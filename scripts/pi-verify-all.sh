@@ -70,6 +70,8 @@ if ! grep -E '^[[:space:]]*(Test Files|Tests)[[:space:]]' "$LOG_DIR/L1-host.log"
   record_failure L1-host
 fi
 
+run_stage architecture python3 "$ROOT/scripts/check-ios-architecture.py" "$ROOT"
+
 run_stage L2-swift arch -arm64 swift test --package-path "$ROOT/apps/ios/PIiOSKit" --disable-sandbox \
   --skip 'RealLongHistoryConnectionTests/testRealLongHistoryBeforeFixClosesWith1009'
 report_xctest L2-core PIiOSCoreTests "$LOG_DIR/L2-swift.log"
