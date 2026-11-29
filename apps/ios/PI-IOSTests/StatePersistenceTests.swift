@@ -357,7 +357,18 @@ final class StatePersistenceTests: XCTestCase {
         let state = PersistedState(
             hosts: [host, other], lastSessionId: sessionID, lastProjectId: projectID,
             projectBindings: [.init(hostID: host.id, projectID: projectID, path: nil, name: "Project")],
-            sessionBindings: [.init(hostID: host.id, sessionID: sessionID, projectID: projectID, isPinned: true)],
+            sessionBindings: [.init(
+                hostID: host.id,
+                sessionID: sessionID,
+                projectID: projectID,
+                titleOverride: "Cached title",
+                messageCount: 7,
+                isPinned: true,
+                pinOrder: 2,
+                lastOpenedAt: Date(),
+                lastKnownRevision: 4,
+                isUnread: true
+            )],
             lastSessionByHost: [host.id.uuidString: sessionID], lastProjectByHost: [host.id.uuidString: projectID]
         )
         try StateFile.save(state, to: target)
@@ -393,6 +404,11 @@ final class StatePersistenceTests: XCTestCase {
         XCTAssertEqual(saved.projectBindings.first?.isDeleted, true)
         XCTAssertEqual(saved.sessionBindings.first?.isDeleted, true)
         XCTAssertEqual(saved.sessionBindings.first?.isPinned, false)
+        XCTAssertNil(saved.sessionBindings.first?.titleOverride)
+        XCTAssertNil(saved.sessionBindings.first?.messageCount)
+        XCTAssertNil(saved.sessionBindings.first?.lastKnownRevision)
+        XCTAssertEqual(saved.sessionBindings.first?.lastActivityAt, .distantPast)
+        XCTAssertEqual(saved.sessionBindings.first?.isUnread, false)
         XCTAssertNil(saved.lastSessionId)
         XCTAssertNil(saved.lastProjectId)
         XCTAssertEqual(try database.loadSnapshot().drafts.map(\.hostID), [other.id])

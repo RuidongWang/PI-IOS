@@ -115,10 +115,7 @@ extension AppModel {
         for index in next.sessionBindings.indices where
             next.sessionBindings[index].hostID == hostID
                 && removedSessionIDs.contains(next.sessionBindings[index].sessionID) {
-            next.sessionBindings[index].isDeleted = true
-            next.sessionBindings[index].isPinned = false
-            next.sessionBindings[index].pinOrder = nil
-            next.sessionBindings[index].updatedAt = now
+            next.sessionBindings[index].markDeleted(now: now)
         }
         let hostKey = hostID.uuidString
         if next.lastProjectByHost[hostKey] == projectID {
@@ -422,17 +419,7 @@ extension AppModel {
         if let index = sessionBindings.firstIndex(where: {
             $0.hostID == hostID && $0.sessionID == sessionID
         }) {
-            sessionBindings[index].isDeleted = true
-            sessionBindings[index].isArchived = true
-            sessionBindings[index].titleOverride = nil
-            sessionBindings[index].messageCount = nil
-            sessionBindings[index].lastOpenedAt = nil
-            sessionBindings[index].lastKnownRevision = nil
-            sessionBindings[index].lastActivityAt = .distantPast
-            sessionBindings[index].isUnread = false
-            sessionBindings[index].isPinned = false
-            sessionBindings[index].pinOrder = nil
-            sessionBindings[index].updatedAt = Date()
+            sessionBindings[index].markDeleted()
         }
         readingPositionsByHost[hostKey]?.removeValue(forKey: sessionID)
         if readingPositionsByHost[hostKey]?.isEmpty == true {
