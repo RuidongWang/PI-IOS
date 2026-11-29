@@ -45,6 +45,21 @@ final class StatePersistenceTests: XCTestCase {
     }
 
     @MainActor
+    func testHostKeyAuditLogKeepsOnlyNewestEvents() throws {
+        let file = root.appendingPathComponent("hostkey-audit-v1.json")
+        for index in 0..<205 {
+            HostKeyAuditLog.append(
+                HostKeyAuditEvent(kind: .pinned, hostAddress: "host-\(index)", fingerprint: "SHA256:\(index)"),
+                to: file
+            )
+        }
+        let events = try JSONDecoder().decode([HostKeyAuditEvent].self, from: Data(contentsOf: file))
+        XCTAssertEqual(events.count, 200)
+        XCTAssertEqual(events.first?.hostAddress, "host-5")
+        XCTAssertEqual(events.last?.hostAddress, "host-204")
+    }
+
+    @MainActor
     func testReadingPositionDeletionIsScopedAcrossRestart() async throws {
         let first = HostRecord(id: UUID(), name: "A", host: "localhost", port: 22, username: UUID().uuidString, authKind: .password, createdAt: Date(), isCurrent: true)
         var other = first
