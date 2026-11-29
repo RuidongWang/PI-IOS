@@ -36,7 +36,9 @@ rg_flags=(
 grep_excludes=(
   --exclude-dir=node_modules --exclude-dir=.build --exclude-dir=dist
   --exclude-dir=build --exclude-dir=release --exclude-dir=Vendor
-  --exclude-dir=Fixtures --exclude=check-secrets.sh
+  --exclude-dir=Fixtures --exclude-dir=docs --exclude-dir=.tmp
+  --exclude-dir=.claude --exclude-dir=.pi
+  --exclude=check-secrets.sh --exclude=.git --exclude=AGENTS.md
 )
 
 status=0

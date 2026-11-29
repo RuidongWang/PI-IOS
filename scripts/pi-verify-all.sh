@@ -57,7 +57,8 @@ report_xctest() {
 }
 
 state_file_regression() {
-  arch -arm64 swiftc "$ROOT/apps/ios/PI-IOS/Model/StateFile.swift" \
+  arch -arm64 swiftc "$ROOT/apps/ios/PI-IOS/Model/ProtectedFile.swift" \
+    "$ROOT/apps/ios/PI-IOS/Model/StateFile.swift" \
     "$ROOT/apps/ios/tests/StateFileRegression.swift" -o "$LOG_DIR/state-file-regression" &&
     "$LOG_DIR/state-file-regression"
 }

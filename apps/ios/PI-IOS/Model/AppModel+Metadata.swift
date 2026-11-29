@@ -266,6 +266,7 @@ extension AppModel {
 #if DEBUG
         if let persistenceOverrideForTesting {
             let positionsSaved = await savePendingReadingPositions()
+            await HostKeyAuditLog.waitForPendingWrites()
             return persistenceOverrideForTesting() && positionsSaved
         }
 #endif
@@ -281,6 +282,7 @@ extension AppModel {
         let attempt = await persistAsyncTracked()
         let result = await StateFile.waitForPendingWritesResult()
         let positionsSaved = await savePendingReadingPositions()
+        await HostKeyAuditLog.waitForPendingWrites()
 #if DEBUG
         afterPersistBarrierHookForTesting?()
 #endif

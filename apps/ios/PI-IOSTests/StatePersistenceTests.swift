@@ -45,7 +45,7 @@ final class StatePersistenceTests: XCTestCase {
     }
 
     @MainActor
-    func testHostKeyAuditLogKeepsOnlyNewestEvents() throws {
+    func testHostKeyAuditLogKeepsOnlyNewestEvents() async throws {
         let file = root.appendingPathComponent("hostkey-audit-v1.json")
         for index in 0..<205 {
             HostKeyAuditLog.append(
@@ -53,10 +53,62 @@ final class StatePersistenceTests: XCTestCase {
                 to: file
             )
         }
+        await HostKeyAuditLog.waitForPendingWrites()
         let events = try JSONDecoder().decode([HostKeyAuditEvent].self, from: Data(contentsOf: file))
         XCTAssertEqual(events.count, 200)
         XCTAssertEqual(events.first?.hostAddress, "host-5")
         XCTAssertEqual(events.last?.hostAddress, "host-204")
+    }
+
+    @MainActor
+    func testSingleSessionDeletionClearsDerivedFields() throws {
+        let host = HostRecord(
+            id: UUID(), name: "Host", host: "localhost", port: 22,
+            username: "fixture", authKind: .password, createdAt: Date(), isCurrent: true
+        )
+        let sessionID = "single-session"
+        let now = Date()
+        let state = PersistedState(
+            hosts: [host],
+            lastSessionId: sessionID,
+            sessionBindings: [.init(
+                hostID: host.id,
+                sessionID: sessionID,
+                projectID: "project",
+                titleOverride: "Cached title",
+                messageCount: 9,
+                isPinned: true,
+                pinOrder: 3,
+                lastOpenedAt: now,
+                lastActivityAt: now,
+                lastKnownRevision: 5,
+                isUnread: true
+            )],
+            lastSessionByHost: [host.id.uuidString: sessionID]
+        )
+        let model = AppModel(seed: state, stateFileURL: stateURL)
+        model.rememberReadingPosition(
+            hostID: host.id,
+            sessionID: sessionID,
+            lastVisibleItemID: "item-1",
+            isNearBottom: false
+        )
+        model.deleteSessionLocally(hostID: host.id, sessionID: sessionID)
+        let binding = try XCTUnwrap(model.sessionBindings.first)
+        XCTAssertTrue(binding.isDeleted)
+        XCTAssertTrue(binding.isArchived)
+        XCTAssertNil(binding.titleOverride)
+        XCTAssertNil(binding.messageCount)
+        XCTAssertNil(binding.lastKnownRevision)
+        XCTAssertEqual(binding.lastActivityAt, .distantPast)
+        XCTAssertFalse(binding.isUnread)
+        XCTAssertFalse(binding.isPinned)
+        XCTAssertNil(binding.pinOrder)
+        XCTAssertNil(model.lastSessionID(for: host.id))
+        XCTAssertNil(model.readingPosition(hostID: host.id, sessionID: sessionID))
+        let saved = StateFile.load(from: stateURL).state
+        XCTAssertEqual(saved.sessionBindings.first?.isDeleted, true)
+        XCTAssertNil(saved.sessionBindings.first?.titleOverride)
     }
 
     @MainActor

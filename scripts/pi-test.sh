@@ -28,6 +28,16 @@ root, udid, target, log, result = sys.argv[1:6]
 lock = open("/tmp/pi-ios-build.lock", "w")
 fcntl.flock(lock, fcntl.LOCK_EX)
 
+architecture = subprocess.run(
+    [sys.executable, f"{root}/scripts/check-ios-architecture.py", root],
+    text=True,
+    capture_output=True
+)
+if architecture.returncode != 0:
+    print(architecture.stdout, architecture.stderr, sep="", end="")
+    print("ARCHITECTURE CHECK FAILED")
+    sys.exit(architecture.returncode)
+
 common = [
     "arch", "-arm64", "env",
     "DEVELOPER_DIR=/Applications/Xcode.app/Contents/Developer",
