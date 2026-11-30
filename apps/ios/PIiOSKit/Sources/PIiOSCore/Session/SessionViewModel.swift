@@ -135,7 +135,7 @@ public final class SessionRequestKeyStore {
 
     private func save(_ payload: Payload, requireResourceValues: Bool) throws {
         guard let fileURL else { throw StoreError.unavailable }
-        try JSONEncoder().encode(payload).write(to: fileURL, options: [.atomic, .completeFileProtectionUnlessOpen])
+        try JSONEncoder().encode(payload).write(to: fileURL, options: ProtectedWrite.atomicOptions)
         // After retirement commits, metadata failure must not turn success into a resend.
         if requireResourceValues { try setResourceValues(fileURL) }
         else { try? setResourceValues(fileURL) }

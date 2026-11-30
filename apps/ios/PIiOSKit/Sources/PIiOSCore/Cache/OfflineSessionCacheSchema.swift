@@ -324,7 +324,7 @@ public enum OfflineSessionCacheFile {
         let data = try JSONEncoder().encode(document)
         // Validate outgoing versions too; never create a document this reader cannot reopen.
         _ = try JSONDecoder().decode(OfflineSessionCacheDocument.self, from: data)
-        try data.write(to: url, options: [.atomic, .completeFileProtectionUnlessOpen])
+        try data.write(to: url, options: ProtectedWrite.atomicOptions)
         var fileURL = url
         var values = URLResourceValues()
         values.isExcludedFromBackup = true
