@@ -111,9 +111,9 @@ final class AppModel: ObservableObject {
         logStore: PILogger = PILog.shared
     ) {
         self.stateFileURL = stateFileURL
-        self.logStore = logStore
         let loadStartedAt = Date()
         let fixture = seed == nil ? UITestFixture.current : nil
+        self.logStore = fixture?.makeLogStore() ?? logStore
         usesUITestFixture = fixture != nil
         connection = connectionOverride ?? ConnectionModel(fixture: fixture)
         let outcome: StateFile.LoadOutcome
@@ -162,7 +162,7 @@ final class AppModel: ObservableObject {
         applyLogConfiguration()
         installProviderAPIKeyResolver()
         if let warning = outcome.warning {
-            logStore.log(level: .warn, category: "StateFile", message: warning)
+            self.logStore.log(level: .warn, category: "StateFile", message: warning)
         }
         if seed == nil, !usesUITestFixture {
             retryHostCredentialCleanup()
@@ -194,7 +194,7 @@ final class AppModel: ObservableObject {
         observeConnectionErrors()
         if !usesUITestFixture {
             let loadMilliseconds = Int((Date().timeIntervalSince(loadStartedAt) * 1000).rounded())
-            logStore.log(
+            self.logStore.log(
                 level: .info,
                 category: "App",
                 message: "启动 \(Self.appVersionText) system=\(UIDevice.current.systemVersion) "

@@ -28,6 +28,7 @@ struct UITestFixture {
 
     var state: PersistedState
     var cache: OfflineSessionCacheSnapshot
+    var initialLogCount: Int? = nil
     var catalog: Catalog? = nil
     var catalogs: [UUID: Catalog] = [:]
     var sessionSnapshots: [String: RACPSessionView] = [:]
@@ -52,9 +53,27 @@ struct UITestFixture {
     /// Delays/failures are available only in the opt-in synthetic UI scenario.
     var sessionOpenBehavior: (delayMilliseconds: Int, failingSessionID: String?)? = nil
     var submissionFailureDelayMilliseconds: Int? = nil
+
+    func makeLogStore() -> PILogger? {
+#if DEBUG
+        guard let initialLogCount else { return nil }
+        let directory = FileManager.default.temporaryDirectory
+            .appendingPathComponent("pi-ui-test-logs-\(UUID().uuidString)", isDirectory: true)
+        let logger = PILogger(directoryURL: directory)
+        for index in 0..<initialLogCount {
+            logger.log(level: .info, category: "UITest", message: "fixture-log-\(index)")
+        }
+        logger.flushSync()
+        return logger
+#else
+        return nil
+#endif
+    }
+
     static var current: Self? {
 #if DEBUG
-        switch ProcessInfo.processInfo.environment["PI_IOS_UI_FIXTURE_SCENARIO"] {
+        let scenario = ProcessInfo.processInfo.environment["PI_IOS_UI_FIXTURE_SCENARIO"]
+        switch scenario {
         case let scenario? where scenario.hasPrefix("extensions-"):
             let allowed = ["extensions-loaded", "extensions-offline", "extensions-unsupported", "extensions-never-run", "extensions-empty", "extensions-error"]
             guard allowed.contains(scenario) else { return nil }
@@ -63,6 +82,10 @@ struct UITestFixture {
             return fixture
         case "offline-two-hosts": return offlineTwoHosts()
         case "empty-state": return emptyState()
+        case "logs-empty", "logs-export":
+            var fixture = emptyState()
+            fixture.initialLogCount = scenario == "logs-export" ? 54 : 0
+            return fixture
         case "offline-cache-205": return offlineCache205()
         case "online-two-sessions": return onlineTwoSessions()
         case "interaction-smoothness":

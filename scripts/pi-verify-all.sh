@@ -36,8 +36,39 @@ run_stage() {
   if [ "$status" -ne 0 ]; then record_failure "$stage"; fi
 }
 
+is_expected_live_skip() {
+  case "$1" in
+    PIiOSNetTests.RealBootstrapInstallTests/testInstallsPairsStartsUnitAndVerifiesDeviceToken|\
+    PIiOSNetTests.RealLongHistoryConnectionTests/testRealLongHistoryAttachesPagesAndStaysOnline|\
+    PIiOSNetTests.RealLongHistoryConnectionTests/testRealLongHistoryAutomaticallyRestoresAfterIsolatedRestart|\
+    PIiOSNetTests.RealLongHistoryConnectionTests/testRealLongHistoryAutomaticallyRestoresAfterLocalTransportDrop|\
+    PIiOSNetTests.RealModelDiscoveryTests/testRemoteModelDiscoveryUsesActiveDirectRACP|\
+    PIiOSNetTests.RealProviderImportTests/testProviderImportUsesRACPV2AgainstIsolatedHost|\
+    PIiOSNetTests.RealProviderRemoveTests/testRACPV2ProviderRemoveAndIdempotentAbsent|\
+    PIiOSNetTests.RealRemoteDirectIntegrationTests/testRemoteDirectReachesOnlineAndListsProjectsWithoutSSH|\
+    PIiOSNetTests.RealServerSmokeTests/testHandshakeExecAndTunnelAgainstRealServer|\
+    PIiOSNetTests.RealServerStabilityTests/testRealServerConnectionStaysOnline|\
+    PI_IOSTests.RealAppConnectionTests/testAppLayerConnectionStaysOnline|\
+    PI_IOSUITests.ConnectionCodefixE2ETests/testAC08StreamingThenRunStateClearedOnCompletion|\
+    PI_IOSUITests.ConnectionCodefixE2ETests/testAC09InterruptStopsTurnAndClearsRunningState|\
+    PI_IOSUITests.HostDeletionIsolationUITests/testDeletingHostBOnlyRemovesLocalRecord|\
+    PI_IOSUITests.LiveChatUITests/testLiveChatRoundTrip|\
+    PI_IOSUITests.ProjectsLaunchUITests/testEditedProjectNameSurvivesDirectoryNavigation|\
+    PI_IOSUITests.ProjectsLaunchUITests/testLiveProviderImportUsingEnvironment|\
+    PI_IOSUITests.ProjectsLaunchUITests/testLiveSessionHistoryMatchesHostContent|\
+    PI_IOSUITests.ProjectsLaunchUITests/testSettingsShowHostVersionAndSystemdState|\
+    PI_IOSUITests.ProjectsLaunchUITests/testUnreadableChildClearsStaleParentAndDisablesRegistration|\
+    PI_IOSUITests.RealTwoHostKeychainUITests/testPairTwoRealHostsAndReconnectEachScopedToken|\
+    PI_IOSUITests.ServerInstallLatestUITests/testInstallsBundledFallbackOnRealServer|\
+    PI_IOSUITests.ServerInstallLatestUITests/testInstallsLatestStableReleaseOnRealServer|\
+    PI_IOSUITests.UIRegressionSuiteTests/testLiveHostSubstitute) return 0 ;;
+    *) return 1 ;;
+  esac
+}
+
 report_xctest() {
   local stage=$1 bundle=$2 log=$3 summary total skipped failures
+  local test_module=${bundle//-/_} identifier identified_skips=0
   summary=$(awk -v suite="Test Suite '$bundle.xctest'" '
     index($0, suite " passed") == 1 || index($0, suite " failed") == 1 {
       if (getline && $0 ~ /Executed [0-9]+ tests?/) result = $0
@@ -50,6 +81,17 @@ report_xctest() {
     failures=${BASH_REMATCH[4]}
     say "$stage $summary"
     if [ "$total" -le "$skipped" ] || [ "$failures" -ne 0 ]; then record_failure "$stage"; fi
+    while IFS= read -r identifier; do
+      identified_skips=$((identified_skips + 1))
+      if ! is_expected_live_skip "$identifier"; then
+        say "$stage 出现意外跳过 $identifier"
+        record_failure "$stage"
+      fi
+    done < <(sed -nE "s|^Test Case '-\[(${test_module}\.[^ ]+) ([^]]+)\]' skipped .*|\1/\2|p" "$log")
+    if [ "$identified_skips" -ne "$skipped" ]; then
+      say "$stage 跳过报告不完整（汇总 ${skipped}，已识别 ${identified_skips}）"
+      record_failure "$stage"
+    fi
   else
     say "$stage 缺少 $bundle 的测试结果"
     record_failure "$stage"

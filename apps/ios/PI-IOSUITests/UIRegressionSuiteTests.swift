@@ -221,7 +221,7 @@ final class UIRegressionSuiteTests: XCTestCase {
     // MARK: - Servers and installation
 
     func testServerFormValidationAndVisibility() {
-        launch()
+        launch("empty-state")
         expect("SRV-01", app.navigationBars["设置"].waitForExistence(timeout: 8), "空状态设置页")
         let addServer = app.buttons["settings.addServer"].firstMatch.exists
             ? app.buttons["settings.addServer"].firstMatch
@@ -559,9 +559,7 @@ final class UIRegressionSuiteTests: XCTestCase {
         scrollUntilHittable(saveProvider)
         expect("HPR-01", saveProvider.exists && !saveProvider.isEnabled, "新增 provider 禁用")
         snapshot("HPR-01", step: 1)
-        // 入口下沉到「模型服务」内部后，回设置要多退一层。
-        goBack()
-        goBack()
+        returnToSettingsFromServerRecords()
 
         // 在同一次离线启动中检查服务器记录、导入提示和 Skill 安装门禁。
         launch("offline-two-hosts")
@@ -702,6 +700,7 @@ final class UIRegressionSuiteTests: XCTestCase {
         app.buttons["sidebar.session.S1"].tap()
         expect("SID-01", app.buttons["sidebar.close"].waitForNonExistence(timeout: 5), "S1 选择后关闭抽屉")
         expect("SID-01", app.staticTexts["Fixture S1 Alpha"].waitForExistence(timeout: 5), "打开 S1")
+        expect("SID-05", textContaining("在线 · Fixture Online PI-adaptor"), "会话副信息")
         app.buttons["打开侧边栏"].tap()
         expect("SID-01", hasCurrentMarker(near: "S1"), "S1 当前标记")
         snapshot("SID-01", step: 1)
@@ -733,11 +732,6 @@ final class UIRegressionSuiteTests: XCTestCase {
         // SID-04 由 `SidebarPinUITests` 在独立的初始活动顺序下覆盖。
         // 本场景前面已打开 S1，不能再用固定顺序断言替代该隔离前提。
 
-        app.buttons["sidebar.session.S1"].tap()
-        expect("SID-05", app.buttons["sidebar.close"].waitForNonExistence(timeout: 5), "S1 切换并关抽屉")
-        expect("SID-05", app.staticTexts["Fixture S1 Alpha"].waitForExistence(timeout: 5), "S1 页面标题")
-        expect("SID-05", textContaining("在线 · Fixture Online PI-adaptor"), "会话副信息")
-        app.buttons["打开侧边栏"].tap()
         app.buttons["sidebar.session.S2"].tap()
         expect(
             "SID-05",
@@ -1054,7 +1048,6 @@ final class UIRegressionSuiteTests: XCTestCase {
         )
         expect("MDL-06", app.staticTexts["模型请求地址不合法"].waitForExistence(timeout: 25), "获取模型失败提示")
         expect("MDL-06", !app.staticTexts.matching(NSPredicate(format: "label BEGINSWITH %@", "可用模型")).firstMatch.exists, "失败不生成模型清单")
-        goBack()
 
         // HPR-02/HPR-03.
         openServerRecords()
@@ -1100,7 +1093,7 @@ final class UIRegressionSuiteTests: XCTestCase {
         } else {
             expect("HPR-03", false, "HPR-02 失败，无法执行删除")
         }
-        goBack()
+        returnToSettingsFromServerRecords()
 
         // SKL-02 against a server-side directory.
         openListRow("全局 Skill", requireExact: false)
@@ -1290,6 +1283,13 @@ final class UIRegressionSuiteTests: XCTestCase {
         let row = app.descendants(matching: .any)["models.serverRecords"].firstMatch
         scrollUntilHittable(row)
         row.tap()
+    }
+
+    private func returnToSettingsFromServerRecords() {
+        goBack()
+        expect("NAV", app.navigationBars["模型服务"].waitForExistence(timeout: 8), "服务器记录返回模型服务")
+        goBack()
+        expect("NAV", app.navigationBars["设置"].waitForExistence(timeout: 8), "模型服务返回设置")
     }
 
     private func goBack() {
