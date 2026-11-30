@@ -69,8 +69,6 @@ if result == "/tmp/pi-uitest.xcresult":
 run = common + ["-resultBundlePath", result, "-only-testing:" + target]
 if target == "PI-IOSUITests":
     run += ["-skip-testing:PI-IOSUITests/VisualReviewUITests"]
-    # 性能阈值需要单独性能 lane 和稳定宿主；功能回归不承担硬件相关阈值。
-    run += ["-skip-testing:PI-IOSUITests/ToolRenderLatencyUITests"]
 run += ["test-without-building"]
 environment = os.environ.copy()
 if target.split("/")[:2] == ["PI-IOSUITests", "VisualReviewUITests"]:

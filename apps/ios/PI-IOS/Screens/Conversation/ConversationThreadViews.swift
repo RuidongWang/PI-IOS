@@ -1,6 +1,5 @@
 import SwiftUI
 import UIKit
-import QuartzCore
 import PhotosUI
 import CoreTransferable
 import ImageIO
@@ -997,10 +996,6 @@ private struct ToolItemCard: View {
     var showsStatus: Bool = true
     private let presentation: ToolResultPresentation
     @State private var expanded = false
-    @State private var renderStartedAt: TimeInterval?
-    @State private var renderMilliseconds: Double?
-    @State private var firstFrameMilliseconds: Double?
-    private let measuresRender: Bool
 
     /// 超过这个体积才把正文放进定高滚动区，短结果仍然随卡片自然增高。
     private static let inlineBodyByteLimit = 1_200
@@ -1011,11 +1006,6 @@ private struct ToolItemCard: View {
         self.style = style
         self.showsStatus = showsStatus
         presentation = ToolResultPresentation(text: item.text ?? "")
-#if DEBUG
-        measuresRender = ProcessInfo.processInfo.environment["PI_IOS_MEASURE_TOOL_RENDER"] == "1"
-#else
-        measuresRender = false
-#endif
     }
 
     var body: some View {
@@ -1037,7 +1027,6 @@ private struct ToolItemCard: View {
             .onTapGesture { toggleExpansion() }
             .accessibilityElement(children: .contain)
             .accessibilityIdentifier("toolCard.\(item.id).toggle")
-            .accessibilityValue(renderMeasurementValue)
             .accessibilityAddTraits(.isButton)
 
             if expanded {
@@ -1093,17 +1082,6 @@ private struct ToolItemCard: View {
             .fixedSize(horizontal: false, vertical: true)
             .frame(maxWidth: .infinity, alignment: .leading)
             .accessibilityIdentifier("toolCard.\(item.id).preview")
-            .onAppear { finishRenderMeasurement() }
-            .background {
-#if DEBUG
-                if measuresRender, let renderStartedAt {
-                    ToolFirstFrameProbe(startedAt: renderStartedAt) { milliseconds in
-                        guard firstFrameMilliseconds == nil else { return }
-                        firstFrameMilliseconds = milliseconds
-                    }
-                }
-#endif
-            }
     }
 
     /// 折叠态一行摘要：有正文取正文首行，没正文时只在结束时说明「无输出」，
@@ -1138,31 +1116,9 @@ private struct ToolItemCard: View {
     }
 
     private func toggleExpansion() {
-        if !expanded {
-            renderStartedAt = CACurrentMediaTime()
-            renderMilliseconds = nil
-            firstFrameMilliseconds = nil
-        }
         withAnimation(.easeInOut(duration: 0.22)) {
             expanded.toggle()
         }
-    }
-
-    private func finishRenderMeasurement() {
-        guard measuresRender,
-              renderMilliseconds == nil,
-              let started = renderStartedAt
-        else { return }
-        renderMilliseconds = (CACurrentMediaTime() - started) * 1_000
-    }
-
-    private var renderMeasurementValue: String {
-        guard let renderMilliseconds, let firstFrameMilliseconds else { return "" }
-        return String(
-            format: "renderMs=%.3f;firstFrameMs=%.3f",
-            renderMilliseconds,
-            firstFrameMilliseconds
-        )
     }
 
     /// 工具名就是标题：图标已经说明这是工具调用，不再加「工具 · 」前缀。
@@ -1377,52 +1333,6 @@ private enum ToolVisuals {
         return PIColor.text3
     }
 }
-
-#if DEBUG
-private struct ToolFirstFrameProbe: UIViewRepresentable {
-    let startedAt: TimeInterval
-    let onFirstFrame: (Double) -> Void
-
-    func makeUIView(context: Context) -> ProbeView {
-        let view = ProbeView()
-        view.startedAt = startedAt
-        view.onFirstFrame = onFirstFrame
-        return view
-    }
-
-    func updateUIView(_ uiView: ProbeView, context: Context) {
-        uiView.startedAt = startedAt
-        uiView.onFirstFrame = onFirstFrame
-    }
-
-    final class ProbeView: UIView {
-        var startedAt: TimeInterval = 0
-        var onFirstFrame: ((Double) -> Void)?
-        private var displayLink: CADisplayLink?
-
-        override func didMoveToWindow() {
-            super.didMoveToWindow()
-            if window == nil {
-                displayLink?.invalidate()
-                displayLink = nil
-                return
-            }
-            guard displayLink == nil else { return }
-            let link = CADisplayLink(target: self, selector: #selector(frameCommitted(_:)))
-            link.add(to: .main, forMode: .common)
-            displayLink = link
-        }
-
-        @objc private func frameCommitted(_ link: CADisplayLink) {
-            let milliseconds = (link.timestamp - startedAt) * 1_000
-            link.invalidate()
-            displayLink = nil
-            onFirstFrame?(milliseconds)
-        }
-    }
-}
-#endif
-
 
 @MainActor
 final class ConversationViewportMeasurement {
