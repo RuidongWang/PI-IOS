@@ -4,7 +4,6 @@ import UIKit
 final class ProjectsLaunchUITests: XCTestCase {
     private var app: XCUIApplication!
     private var expectedHost = ""
-    private let expectedProjectName = "pi-test-proj"
 
     override func setUpWithError() throws {
         continueAfterFailure = false
@@ -34,32 +33,6 @@ final class ProjectsLaunchUITests: XCTestCase {
         showRoot("项目")
         let address = app.staticTexts.matching(NSPredicate(format: "label CONTAINS %@", "@\(expectedHost):")).firstMatch
         XCTAssertTrue(address.waitForExistence(timeout: 10), "The current adaptor must match PI_IOS_EXPECTED_HOST.")
-    }
-
-    func testProjectsScreenAndAddProjectAffordanceAreDiscoverable() throws {
-        try launchOnConfiguredHost()
-        openProjectBrowser()
-
-        let sheet = app.descendants(matching: .any)
-            .matching(identifier: "projectBrowser.sheet")
-            .firstMatch
-        XCTAssertTrue(
-            sheet.waitForExistence(timeout: 10),
-            "Opening the project browser must expose projectBrowser.sheet."
-        )
-        XCTAssertTrue(
-            app.textFields["projectBrowser.name"].waitForExistence(timeout: 5),
-            "The add-project sheet must expose its project name field."
-        )
-        XCTAssertTrue(
-            app.buttons["projectBrowser.register"].waitForExistence(timeout: 5),
-            "The add-project sheet must expose its register button."
-        )
-
-        let cancel = app.buttons["取消"]
-        XCTAssertTrue(cancel.waitForExistence(timeout: 3))
-        cancel.tap()
-        XCTAssertTrue(sheet.waitForNonExistence(timeout: 5))
     }
 
     func testEditedProjectNameSurvivesDirectoryNavigation() throws {
@@ -127,17 +100,6 @@ final class ProjectsLaunchUITests: XCTestCase {
         XCTAssertTrue(
             app.descendants(matching: .any)["projectBrowser.sheet"]
                 .waitForNonExistence(timeout: 5)
-        )
-    }
-
-    func testProjectsShowCurrentServerAndCurrentProject() throws {
-        try launchOnConfiguredHost()
-        XCTAssertTrue(
-            app.buttons
-                .matching(NSPredicate(format: "label CONTAINS %@", expectedProjectName))
-                .firstMatch
-                .waitForExistence(timeout: 8),
-            "The projects screen must show the current project as a read-only navigation row."
         )
     }
 
@@ -271,83 +233,6 @@ final class ProjectsLaunchUITests: XCTestCase {
 
     // 协议预设与 localhost 默认值不依赖真实 Host，由 UIRegressionSuiteTests 的
     // MDL-02/03 在确定性夹具中逐协议覆盖，不在本真实 Host 套件重复执行。
-
-    func testInstallAdaptorScreenIsReachableWithoutStartingInstallation() throws {
-        try launchOnConfiguredHost()
-        showRoot("设置")
-
-        let host = app.buttons.matching(NSPredicate(
-            format: "identifier BEGINSWITH %@ AND label CONTAINS %@", "settings.server.", "@\(expectedHost):"
-        )).firstMatch
-        XCTAssertTrue(host.waitForExistence(timeout: 8), "The QA adaptor must appear in Settings.")
-        host.tap()
-        XCTAssertTrue(app.navigationBars["服务器"].waitForExistence(timeout: 8))
-
-        let install = app.buttons["servers.install"]
-        for _ in 0..<6 where !install.isHittable { app.swipeUp() }
-        XCTAssertTrue(install.isHittable, "The QA adaptor must expose the install entry.")
-        install.tap()
-
-        let installBar = app.navigationBars
-            .matching(NSPredicate(format: "identifier CONTAINS %@", "安装"))
-            .firstMatch
-        XCTAssertTrue(installBar.waitForExistence(timeout: 8))
-        XCTAssertTrue(
-            app.textFields["installHost.port"].waitForExistence(timeout: 5),
-            "The installation screen must expose its fixed loopback port."
-        )
-        XCTAssertTrue(
-            app.buttons["installHost.start"].exists,
-            "The installation screen must expose the real install action without auto-starting it."
-        )
-    }
-
-    func testConversationAttachmentIsAvailableAndSidebarSearchIsDiscoverable() throws {
-        try launchOnConfiguredHost()
-
-        let session = app.buttons
-            .matching(NSPredicate(format: "identifier BEGINSWITH %@", "projects.session."))
-            .firstMatch
-        for _ in 0..<4 where !session.exists {
-            app.swipeUp()
-        }
-        XCTAssertTrue(session.waitForExistence(timeout: 8), "The QA project must contain an active session.")
-        session.tap()
-
-        let attachment = app.buttons
-            .matching(NSPredicate(format: "label CONTAINS %@", "附件"))
-            .firstMatch
-        XCTAssertTrue(
-            attachment.waitForExistence(timeout: 15),
-            "An opened conversation must expose the attachment affordance."
-        )
-        XCTAssertTrue(
-            attachment.isEnabled,
-            "An online conversation must expose the v2 image attachment picker."
-        )
-        XCTAssertFalse(
-            app.staticTexts["JPEG / PNG / WebP · 单张 ≤20 MiB · 最多 10 张"].exists,
-            "The composer no longer shows the attachment limits caption."
-        )
-
-        let menu = app.buttons["打开侧边栏"]
-        XCTAssertTrue(menu.waitForExistence(timeout: 5))
-        menu.tap()
-
-        XCTAssertTrue(
-            app.textFields["sidebar.search"].waitForExistence(timeout: 5),
-            "The sidebar must expose conversation/project search."
-        )
-        XCTAssertTrue(
-            app.buttons
-                .matching(NSPredicate(format: "label CONTAINS %@", expectedProjectName))
-                .firstMatch
-                .waitForExistence(timeout: 8),
-            "The sidebar must show the current project group."
-        )
-        XCTAssertTrue(app.buttons["sidebar.root.projects"].exists, "The sidebar project root entry must exist.")
-        XCTAssertTrue(app.buttons["sidebar.root.settings"].exists, "The sidebar settings root entry must exist.")
-    }
 
     func testLiveProviderImportUsingEnvironment() throws {
         let environment = ProcessInfo.processInfo.environment

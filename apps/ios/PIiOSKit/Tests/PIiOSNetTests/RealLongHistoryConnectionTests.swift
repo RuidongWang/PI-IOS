@@ -57,48 +57,6 @@ final class RealLongHistoryConnectionTests: XCTestCase {
         return (credentials, client)
     }
 
-    func testRealLongHistoryBeforeFixClosesWith1009() async throws {
-        guard ProcessInfo.processInfo.environment["PI_HISTORY_REPRODUCE_LEGACY_1009"] == "1" else {
-            throw XCTSkip("仅在显式启用 PI_HISTORY_REPRODUCE_LEGACY_1009=1 时复现旧版 1009")
-        }
-        let (credentials, client) = try configuredClient()
-        guard ProcessInfo.processInfo.environment["PI_HOST_PORT"] == "19451",
-              credentials.expectedCount > 100 else {
-            throw XCTSkip("仅允许对19451隔离旧版实例执行超限复现")
-        }
-        ConnectionDiagnostics.shared.clear()
-        await client.start()
-        do {
-            try await waitForOnline(client)
-            var attachFailed = false
-            do {
-                _ = try await client.attach(sessionId: credentials.sessionId)
-            } catch {
-                attachFailed = true
-            }
-            let deadline = ContinuousClock.now + .seconds(5)
-            while ContinuousClock.now < deadline {
-                if await client.connectionStatus().phase == .failed { break }
-                try await Task.sleep(for: .milliseconds(100))
-            }
-            let status = await client.connectionStatus()
-            let oversizedFailure = ConnectionDiagnostics.shared.snapshot().contains {
-                $0.kind == .failure && $0.closeCode == 1009 && $0.category == .validation
-            }
-            XCTAssertTrue(attachFailed)
-            XCTAssertEqual(status.phase, .failed)
-            XCTAssertTrue(oversizedFailure, "旧版长会话应因1009超限关闭而终止")
-            guard attachFailed, status.phase == .failed, oversizedFailure else {
-                throw LongHistoryProbeError.baselineDidNotReproduce
-            }
-            print("LONG-HISTORY-BASELINE attachFailed=true close=1009 category=validation final=failed")
-            await client.stop()
-        } catch {
-            await client.stop()
-            throw error
-        }
-    }
-
     func testRealLongHistoryAttachesPagesAndStaysOnline() async throws {
         let (credentials, client) = try configuredClient()
         guard ProcessInfo.processInfo.environment["PI_HOST_PORT"] == "19452" else {
@@ -426,7 +384,6 @@ private enum LongHistoryProbeError: Error {
     case paginationDidNotAdvance
     case historyIntegrityMismatch
     case connectionChanged
-    case baselineDidNotReproduce
 }
 
 /// Diagnostics-only wrapper around the live Swift SSH/WebSocket connection.

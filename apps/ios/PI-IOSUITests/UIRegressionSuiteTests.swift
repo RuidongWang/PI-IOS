@@ -666,16 +666,19 @@ final class UIRegressionSuiteTests: XCTestCase {
         expect("PRJ-08", app.navigationBars["项目详情"].exists, "详情按钮进详情")
         app.buttons["完成"].firstMatch.tap()
 
-        app.buttons["projects.row.P2"].tap()
+        app.buttons["projects.row.P1"].tap()
         app.descendants(matching: .any)["projectDetail.delete"].tap()
-        let deleteAlert = app.alerts["删除「Beta Workspace」？"]
+        let deleteAlert = app.alerts["删除「Alpha Renamed」？"]
         expect("PRJ-07", deleteAlert.waitForExistence(timeout: 5), "项目删除确认")
         expect("PRJ-07", deleteAlert.staticTexts["本机的项目记录、会话记录与缓存都会清除。"].exists, "删除范围说明")
         deleteAlert.buttons["取消"].tap()
-        expect("PRJ-07", app.buttons["projects.row.P2"].exists, "取消保留项目")
+        expect("PRJ-07", app.buttons["projects.row.P1"].exists, "取消保留项目")
         app.descendants(matching: .any)["projectDetail.delete"].tap()
-        app.alerts["删除「Beta Workspace」？"].buttons["删除"].tap()
-        expect("PRJ-07", app.buttons["projects.row.P2"].waitForNonExistence(timeout: 5), "确认后行消失")
+        app.alerts["删除「Alpha Renamed」？"].buttons["删除"].tap()
+        expect("PRJ-07", app.buttons["projects.row.P1"].waitForNonExistence(timeout: 5), "确认后行消失")
+        expect("PRJ-07", app.buttons["projects.row.P2"].exists, "其他项目保留")
+        app.buttons["打开侧边栏"].tap()
+        expect("PRJ-07", app.buttons["sidebar.project.P2"].label.contains("当前项目"), "删除当前项目后切换到下一条")
         snapshot("PRJ-07", step: 1)
 
         launch("offline-two-hosts")

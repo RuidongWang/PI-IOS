@@ -73,8 +73,7 @@ fi
 
 run_stage architecture python3 "$ROOT/scripts/check-ios-architecture.py" "$ROOT"
 
-run_stage L2-swift arch -arm64 swift test --package-path "$ROOT/apps/ios/PIiOSKit" --disable-sandbox \
-  --skip 'RealLongHistoryConnectionTests/testRealLongHistoryBeforeFixClosesWith1009'
+run_stage L2-swift arch -arm64 swift test --package-path "$ROOT/apps/ios/PIiOSKit" --disable-sandbox
 report_xctest L2-core PIiOSCoreTests "$LOG_DIR/L2-swift.log"
 report_xctest L2-net PIiOSNetTests "$LOG_DIR/L2-swift.log"
 
