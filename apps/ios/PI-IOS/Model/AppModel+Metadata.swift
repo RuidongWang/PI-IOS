@@ -30,11 +30,6 @@ extension AppModel {
         return fallback
     }
 
-    func currentProjectDisplayName(projectID: String, fallback: String) -> String {
-        guard let hostID = currentHost?.id else { return fallback }
-        return projectDisplayName(hostID: hostID, projectID: projectID, fallback: fallback)
-    }
-
     @discardableResult
     func recordProjectBinding(
         hostID: UUID,

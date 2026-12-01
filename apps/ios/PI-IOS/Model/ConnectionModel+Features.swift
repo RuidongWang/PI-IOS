@@ -86,24 +86,6 @@ extension ConnectionModel {
         )
     }
 
-    func providerBindingStatus(
-        record: HostRecord,
-        sessionId: String
-    ) async throws -> ProviderBindingReceipt {
-        if let fixtureReceipt = fixtureProviderBindingStatusResult(sessionId: sessionId) {
-            return fixtureReceipt
-        }
-        guard cacheHostID == record.id,
-              state.isOnline,
-              let client
-        else { throw RACPV2Error.notConnected }
-        return try await RemoteProviderOperations.bindingStatus(
-            client: client,
-            sessionId: sessionId,
-            timeout: RemoteProviderOperations.userVisibleTimeout
-        )
-    }
-
     // MARK: - PI-adaptor v2 additive features
 
     func syncExtensionContext() {
@@ -303,63 +285,6 @@ extension ConnectionModel {
                     "idempotencyKey": .string("provider_create_\(UUID().uuidString)")
                 ])
             ])
-        )
-        return result.provider
-    }
-
-    /// Mirror a provider (with its full model list and API key) into the v2 PI-adaptor
-    /// provider store.
-    ///
-    /// The v2 PI-adaptor resolves a session's provider/model only from its own store
-    /// (`provider/list`). Providers imported over the legacy SSH path live in a
-    /// different store, so a session bound to them can never run. Mirroring keeps
-    /// both stores in sync and returns the PI-adaptor-side id to record locally.
-    func registerAdaptorProvider(
-        name: String,
-        vendorKey: String,
-        baseURL: String,
-        apiKey: String,
-        models: [ProviderModelSpec]
-    ) async throws -> RACPV2Provider {
-        guard let client, state.isOnline else {
-            throw RACPV2Error.notConnected
-        }
-        guard !models.isEmpty else {
-            throw RACPV2Error.protocolViolation("provider has no models")
-        }
-        let modelValues: [JSONValue] = models.map { spec in
-            .object([
-                "id": .string(spec.id),
-                "displayName": .string(spec.alias ?? spec.id),
-                "contextWindow": .number(Double(spec.contextWindow)),
-                "maxTokens": .number(Double(spec.maxTokens)),
-                "thinkingLevels": .array(spec.thinkingLevels.map { .string($0) }),
-                "defaultThinkingLevel": spec.defaultThinkingLevel.map { .string($0) } ?? .null,
-                "supportsImages": .bool(spec.supportsImages ?? false)
-            ])
-        }
-        let result: AdaptorV2ProviderEnvelope = try await client.request(
-            .providerCreate,
-            params: .object([
-                "provider": .object([
-                    "name": .string(name),
-                    "vendorKey": .string(vendorKey),
-                    "type": .string("openai_compatible"),
-                    "protocol": .string("openai_completions"),
-                    "baseUrl": .string(baseURL),
-                    "authKind": .string("api_key"),
-                    "apiKey": .string(apiKey),
-                    "models": .array(modelValues)
-                ]),
-                "context": .object([
-                    "requestId": .string("req_\(UUID().uuidString)"),
-                    "idempotencyKey": .string("provider_create_\(UUID().uuidString)")
-                ])
-            ])
-        )
-        PILog.info(
-            "Model",
-            "provider/create(mirror) provider=\(String(result.provider.id.prefix(8))) key=present"
         )
         return result.provider
     }
@@ -631,10 +556,6 @@ extension ConnectionModel {
             releaseHostKeyBroker(operationID)
             throw error
         }
-    }
-
-    func remainingProviderBudget(_ deadline: Date) -> TimeInterval {
-        max(0.1, deadline.timeIntervalSinceNow)
     }
 
 }
