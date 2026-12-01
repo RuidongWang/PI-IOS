@@ -80,7 +80,7 @@ final class CacheWorkerTests: XCTestCase {
     }
 
     func testHundredDraftInputsKeepLatestAcceptedState() async throws {
-        let fileURL = root.appendingPathComponent("drafts.json")
+        let fileURL = root.appendingPathComponent("drafts.sqlite")
         let store = SessionCacheStore(offlineCacheLimit: 200, fileURL: fileURL)
         await store.waitUntilReady()
         let hostID = UUID()
@@ -140,14 +140,14 @@ final class CacheWorkerTests: XCTestCase {
         assertCommitted(await store.flush())
 
         XCTAssertEqual(store.cachedSession(hostID: hostID, sessionID: sessionID)?.draft?.text, "draft-99")
-        let document = try XCTUnwrap(OfflineSessionCacheFile.load(from: fileURL))
-        XCTAssertEqual(document.snapshot.drafts.count, 1)
-        XCTAssertEqual(document.snapshot.drafts.first?.text, "draft-99")
-        XCTAssertEqual(document.snapshot.drafts.first?.idempotencyKey, "key-99")
+        let snapshot = try OfflineSessionCacheSQLite(url: fileURL).loadSnapshot()
+        XCTAssertEqual(snapshot.drafts.count, 1)
+        XCTAssertEqual(snapshot.drafts.first?.text, "draft-99")
+        XCTAssertEqual(snapshot.drafts.first?.idempotencyKey, "key-99")
     }
 
     func testAbandonedNewerPermitDoesNotSuppressEarlierWrite() async throws {
-        let fileURL = root.appendingPathComponent("abandon.json")
+        let fileURL = root.appendingPathComponent("abandon.sqlite")
         let store = SessionCacheStore(offlineCacheLimit: 200, fileURL: fileURL)
         await store.waitUntilReady()
         let clientID = UUID()
@@ -184,7 +184,7 @@ final class CacheWorkerTests: XCTestCase {
     }
 
     func testAbandonedNewerPermitCannotReopenCommittedFloor() async throws {
-        let fileURL = root.appendingPathComponent("abandon-floor.json")
+        let fileURL = root.appendingPathComponent("abandon-floor.sqlite")
         let store = SessionCacheStore(offlineCacheLimit: 200, fileURL: fileURL)
         await store.waitUntilReady()
         let clientID = UUID()
@@ -229,12 +229,12 @@ final class CacheWorkerTests: XCTestCase {
             store.cachedSession(hostID: hostID, sessionID: sessionID)?.entries.first?.text,
             "committed"
         )
-        let document = try XCTUnwrap(OfflineSessionCacheFile.load(from: fileURL))
-        XCTAssertEqual(document.snapshot.entries.first?.text, "committed")
+        let snapshot = try OfflineSessionCacheSQLite(url: fileURL).loadSnapshot()
+        XCTAssertEqual(snapshot.entries.first?.text, "committed")
     }
 
     func testSameSessionIDIsIsolatedByHost() async throws {
-        let fileURL = root.appendingPathComponent("host-isolation.json")
+        let fileURL = root.appendingPathComponent("host-isolation.sqlite")
         let first = SessionCacheStore(offlineCacheLimit: 200, fileURL: fileURL)
         let second = SessionCacheStore(offlineCacheLimit: 200, fileURL: fileURL)
         await first.waitUntilReady()
@@ -275,13 +275,13 @@ final class CacheWorkerTests: XCTestCase {
             second.cachedSession(hostID: hostB, sessionID: sessionID)?.entries.first?.text,
             "host-b"
         )
-        let document = try XCTUnwrap(OfflineSessionCacheFile.load(from: fileURL))
-        XCTAssertEqual(document.snapshot.entries.count, 2)
-        XCTAssertEqual(Set(document.snapshot.entries.compactMap(\.hostID)), Set([hostA, hostB]))
+        let snapshot = try OfflineSessionCacheSQLite(url: fileURL).loadSnapshot()
+        XCTAssertEqual(snapshot.entries.count, 2)
+        XCTAssertEqual(Set(snapshot.entries.compactMap(\.hostID)), Set([hostA, hostB]))
     }
 
     func testDraftUsesHostLeaseWhileSessionWriteUsesSelection() async throws {
-        let fileURL = root.appendingPathComponent("leases.json")
+        let fileURL = root.appendingPathComponent("leases.sqlite")
         let store = SessionCacheStore(offlineCacheLimit: 200, fileURL: fileURL)
         await store.waitUntilReady()
         let clientID = UUID()
@@ -360,7 +360,7 @@ final class CacheWorkerTests: XCTestCase {
     }
 
     func testDeleteBarrierRejectsWritePausedBeforeCommit() async throws {
-        let fileURL = root.appendingPathComponent("delete.json")
+        let fileURL = root.appendingPathComponent("delete.sqlite")
         let store = SessionCacheStore(offlineCacheLimit: 200, fileURL: fileURL)
         await store.waitUntilReady()
         let clientID = UUID()
@@ -408,9 +408,9 @@ final class CacheWorkerTests: XCTestCase {
         assertCommitted(await store.flush())
 
         XCTAssertNil(store.cachedSession(hostID: hostID, sessionID: sessionID))
-        let document = try XCTUnwrap(OfflineSessionCacheFile.load(from: fileURL))
-        XCTAssertTrue(document.snapshot.entries.isEmpty)
-        XCTAssertTrue(document.snapshot.drafts.isEmpty)
+        let snapshot = try OfflineSessionCacheSQLite(url: fileURL).loadSnapshot()
+        XCTAssertTrue(snapshot.entries.isEmpty)
+        XCTAssertTrue(snapshot.drafts.isEmpty)
 
         store.updateContext(
             clientID: clientID,
@@ -430,7 +430,7 @@ final class CacheWorkerTests: XCTestCase {
     }
 
     func testFlushBarrierWaitsForPausedCommit() async throws {
-        let fileURL = root.appendingPathComponent("flush.json")
+        let fileURL = root.appendingPathComponent("flush.sqlite")
         let store = SessionCacheStore(offlineCacheLimit: 200, fileURL: fileURL)
         await store.waitUntilReady()
         let clientID = UUID()
@@ -490,8 +490,8 @@ final class CacheWorkerTests: XCTestCase {
     }
 
     func testCorruptFileStaysUntouchedAndWritesFail() async throws {
-        let fileURL = root.appendingPathComponent("corrupt.json")
-        let original = Data("{not-json".utf8)
+        let fileURL = root.appendingPathComponent("corrupt.sqlite")
+        let original = Data("not a SQLite database".utf8)
         try original.write(to: fileURL)
 
         let store = SessionCacheStore(offlineCacheLimit: 200, fileURL: fileURL)
@@ -527,7 +527,7 @@ final class CacheWorkerTests: XCTestCase {
     }
 
     func testNewerSameEntityFromAnotherFacadeSupersedesEarlierLateSubmit() async throws {
-        let fileURL = root.appendingPathComponent("cross-facade.json")
+        let fileURL = root.appendingPathComponent("cross-facade.sqlite")
         let first = SessionCacheStore(offlineCacheLimit: 200, fileURL: fileURL)
         let second = SessionCacheStore(offlineCacheLimit: 200, fileURL: fileURL)
         await first.waitUntilReady()
@@ -582,13 +582,13 @@ final class CacheWorkerTests: XCTestCase {
             first.cachedSession(hostID: hostID, sessionID: sessionID)?.entries.first?.text,
             "newer"
         )
-        let document = try XCTUnwrap(OfflineSessionCacheFile.load(from: fileURL))
-        XCTAssertEqual(document.snapshot.entries.first?.text, "newer")
+        let snapshot = try OfflineSessionCacheSQLite(url: fileURL).loadSnapshot()
+        XCTAssertEqual(snapshot.entries.first?.text, "newer")
     }
 
     @MainActor
     func testMainActorRemainsResponsiveWhileRealWorkerCommitIsBlocked() async throws {
-        let fileURL = root.appendingPathComponent("main-actor-probe.json")
+        let fileURL = root.appendingPathComponent("main-actor-probe.sqlite")
         let store = SessionCacheStore(offlineCacheLimit: 200, fileURL: fileURL)
         await store.waitUntilReady()
 
@@ -643,20 +643,18 @@ final class CacheWorkerTests: XCTestCase {
         store.worker.beforeCommitForTesting = nil
         release.signal()
         assertCommitted(await save.value)
+        assertCommitted(await store.flush())
     }
 
     func testDeleteWriteFailureKeepsDesiredDeletionUntilAnotherWritePersistsIt() async throws {
-        let fileURL = root.appendingPathComponent("delete-failure.json")
+        let fileURL = root.appendingPathComponent("delete-failure.sqlite")
         let hostID = UUID()
         let deletedSession = "deleted"
         let survivingSession = "surviving"
-        try OfflineSessionCacheFile.save(
-            .init(snapshot: SessionCacheStore.Snapshot(entries: [
-                makeEntry(hostID: hostID, sessionID: deletedSession, text: "must-not-revive"),
-                makeEntry(hostID: hostID, sessionID: survivingSession, text: "old"),
-            ])),
-            to: fileURL
-        )
+        try OfflineSessionCacheSQLite(url: fileURL).save(.init(entries: [
+            makeEntry(hostID: hostID, sessionID: deletedSession, text: "must-not-revive"),
+            makeEntry(hostID: hostID, sessionID: survivingSession, text: "old"),
+        ]))
 
         let store = SessionCacheStore(offlineCacheLimit: 200, fileURL: fileURL)
         await store.waitUntilReady()
@@ -676,9 +674,9 @@ final class CacheWorkerTests: XCTestCase {
         assertFailed(await store.flush())
         XCTAssertNotNil(store.status.error)
         XCTAssertNil(store.cachedSession(hostID: hostID, sessionID: deletedSession))
-        let failedDocument = try XCTUnwrap(OfflineSessionCacheFile.load(from: fileURL))
+        let failedSnapshot = try OfflineSessionCacheSQLite(url: fileURL).loadSnapshot()
         XCTAssertNotNil(
-            failedDocument.snapshot.cachedSession(hostID: hostID, sessionID: deletedSession)
+            failedSnapshot.cachedSession(hostID: hostID, sessionID: deletedSession)
         )
 
         let lease = OfflineSessionCacheWriteLease(
@@ -704,7 +702,7 @@ final class CacheWorkerTests: XCTestCase {
         assertCommitted(await store.flush())
         XCTAssertNil(store.status.error)
 
-        let persisted = try XCTUnwrap(OfflineSessionCacheFile.load(from: fileURL)).snapshot
+        let persisted = try OfflineSessionCacheSQLite(url: fileURL).loadSnapshot()
         XCTAssertNil(persisted.cachedSession(hostID: hostID, sessionID: deletedSession))
         XCTAssertEqual(
             persisted.cachedSession(hostID: hostID, sessionID: survivingSession)?.entries.first?.text,
@@ -714,15 +712,12 @@ final class CacheWorkerTests: XCTestCase {
     }
 
     func testHydrateIsAFlushBarrierAndAcceptedDeleteIsNeverPublishedAsReady() async throws {
-        let fileURL = root.appendingPathComponent("hydrate-delete.json")
+        let fileURL = root.appendingPathComponent("hydrate-delete.sqlite")
         let hostID = UUID()
         let sessionID = "deleted-during-hydrate"
-        try OfflineSessionCacheFile.save(
-            .init(snapshot: SessionCacheStore.Snapshot(entries: [
-                makeEntry(hostID: hostID, sessionID: sessionID, text: "old-mirror"),
-            ])),
-            to: fileURL
-        )
+        try OfflineSessionCacheSQLite(url: fileURL).save(.init(entries: [
+            makeEntry(hostID: hostID, sessionID: sessionID, text: "old-mirror"),
+        ]))
 
         let entered = DispatchSemaphore(value: 0)
         let release = DispatchSemaphore(value: 0)
@@ -737,9 +732,9 @@ final class CacheWorkerTests: XCTestCase {
         defer { release.signal() }
 
         let probe = DeletedReadyMirrorProbe()
-        store.observe { status in
+        store.observe { [weak store] status in
             guard status.ready,
-                  store.cachedSession(hostID: hostID, sessionID: sessionID) != nil
+                  store?.cachedSession(hostID: hostID, sessionID: sessionID) != nil
             else { return }
             probe.recordDeletedEntityPublished()
         }
@@ -770,20 +765,17 @@ final class CacheWorkerTests: XCTestCase {
         assertCommitted(await flush.value)
         XCTAssertFalse(probe.didPublishDeletedEntity)
         XCTAssertNil(store.cachedSession(hostID: hostID, sessionID: sessionID))
-        let document = try XCTUnwrap(OfflineSessionCacheFile.load(from: fileURL))
-        XCTAssertTrue(document.snapshot.entries.isEmpty)
+        let snapshot = try OfflineSessionCacheSQLite(url: fileURL).loadSnapshot()
+        XCTAssertTrue(snapshot.entries.isEmpty)
     }
 
     func testFlushWaitsForInitialHydrateBarrier() async throws {
-        let fileURL = root.appendingPathComponent("hydrate-only.json")
+        let fileURL = root.appendingPathComponent("hydrate-only.sqlite")
         let hostID = UUID()
         let sessionID = "hydrated"
-        try OfflineSessionCacheFile.save(
-            .init(snapshot: SessionCacheStore.Snapshot(entries: [
-                makeEntry(hostID: hostID, sessionID: sessionID, text: "loaded"),
-            ])),
-            to: fileURL
-        )
+        try OfflineSessionCacheSQLite(url: fileURL).save(.init(entries: [
+            makeEntry(hostID: hostID, sessionID: sessionID, text: "loaded"),
+        ]))
 
         let entered = DispatchSemaphore(value: 0)
         let release = DispatchSemaphore(value: 0)
@@ -821,9 +813,10 @@ final class CacheWorkerTests: XCTestCase {
 
     @MainActor
     func testCorruptHydratePublishesReadyFailureWithoutHanging() async throws {
-        let fileURL = root.appendingPathComponent("corrupt-ready.json")
+        let fileURL = root.appendingPathComponent("corrupt-ready.sqlite")
+        let legacyURL = SessionCacheStore.legacyJSONURL(for: fileURL)
         let original = Data("{broken".utf8)
-        try original.write(to: fileURL)
+        try original.write(to: legacyURL)
 
         let store = SessionCacheStore(offlineCacheLimit: 200, fileURL: fileURL)
         let model = ConnectionModel(cacheStoreOverride: store)
@@ -832,7 +825,8 @@ final class CacheWorkerTests: XCTestCase {
         XCTAssertTrue(model.offlineCacheReady)
         XCTAssertNotNil(model.offlineCacheLoadError)
         assertFailed(await store.flush())
-        XCTAssertEqual(try Data(contentsOf: fileURL), original)
+        XCTAssertEqual(try Data(contentsOf: legacyURL), original)
+        XCTAssertFalse(FileManager.default.fileExists(atPath: fileURL.path))
     }
 
     @MainActor
@@ -870,7 +864,7 @@ final class CacheWorkerTests: XCTestCase {
 
     @MainActor
     func testConnectionFlushSurfacesCacheFailureAndRecoveryClearsIt() async throws {
-        let fileURL = root.appendingPathComponent("connection-flush.json")
+        let fileURL = root.appendingPathComponent("connection-flush.sqlite")
         let store = SessionCacheStore(offlineCacheLimit: 200, fileURL: fileURL)
         let model = ConnectionModel(cacheStoreOverride: store)
         await model.waitForOfflineCacheReady()
@@ -920,7 +914,7 @@ final class CacheWorkerTests: XCTestCase {
 
     @MainActor
     func testLateFailureStatusCannotOverwriteNewerRecoveredState() async throws {
-        let fileURL = root.appendingPathComponent("connection-late-error.json")
+        let fileURL = root.appendingPathComponent("connection-late-error.sqlite")
         let store = SessionCacheStore(offlineCacheLimit: 200, fileURL: fileURL)
         let model = ConnectionModel(cacheStoreOverride: store)
         await model.waitForOfflineCacheReady()
@@ -976,7 +970,7 @@ final class CacheWorkerTests: XCTestCase {
 
     @MainActor
     func testStaleFlushFailureDoesNotOverwriteRealNewerRecovery() async throws {
-        let fileURL = root.appendingPathComponent("connection-real-recovery.json")
+        let fileURL = root.appendingPathComponent("connection-real-recovery.sqlite")
         let store = SessionCacheStore(offlineCacheLimit: 200, fileURL: fileURL)
         let model = ConnectionModel(cacheStoreOverride: store)
         await model.waitForOfflineCacheReady()
@@ -1512,13 +1506,14 @@ final class CacheWorkerTests: XCTestCase {
         XCTAssertEqual(store.turnLimit, 1)
     }
 
-    func testSuccessfulCommitWritesBackLegacyTurnProjection() async throws {
-        let fileURL = root.appendingPathComponent("legacy-projection.json")
+    func testMigratedLegacyTurnProjectionSurvivesSQLiteCommit() async throws {
+        let fileURL = root.appendingPathComponent("legacy-projection.sqlite")
+        let legacyURL = SessionCacheStore.legacyJSONURL(for: fileURL)
         let hostID = UUID()
         let sessionID = "legacy-projection"
         try OfflineSessionCacheFile.save(
             .init(snapshot: .init(entries: [makeEntry(hostID: hostID, sessionID: sessionID, text: "legacy")])),
-            to: fileURL
+            to: legacyURL
         )
         let store = SessionCacheStore(offlineCacheLimit: 200, fileURL: fileURL)
         await store.waitUntilReady()
@@ -1531,9 +1526,10 @@ final class CacheWorkerTests: XCTestCase {
                         idempotencyKey: "key", permit: permit)
         assertCommitted(await store.flush())
 
-        let document = try XCTUnwrap(OfflineSessionCacheFile.load(from: fileURL))
-        XCTAssertEqual(document.version, 3)
-        XCTAssertEqual(document.entries.first?.turnId, "legacy:item-\(sessionID)")
+        let snapshot = try OfflineSessionCacheSQLite(url: fileURL).loadSnapshot()
+        XCTAssertEqual(snapshot.entries.first?.turnId, "legacy:item-\(sessionID)")
+        XCTAssertEqual(snapshot.drafts.first?.text, "draft")
+        XCTAssertFalse(FileManager.default.fileExists(atPath: legacyURL.path))
     }
 
     private func makeCacheItem(

@@ -478,16 +478,12 @@ final class SessionCacheWorker: @unchecked Sendable {
     private func loadFromDisk() throws {
         guard let fileURL else { return }
         try FileManager.default.createDirectory(at: fileURL.deletingLastPathComponent(), withIntermediateDirectories: true)
-        if fileURL.pathExtension.lowercased() == "json" {
-            durableSnapshot = try OfflineSessionCacheFile.load(from: fileURL)?.snapshot ?? .init()
-        } else {
-            if !FileManager.default.fileExists(atPath: fileURL.path) {
-                _ = try OfflineSessionCacheSQLite.migrateLegacyJSON(from: SessionCacheStore.legacyJSONURL(for: fileURL), to: fileURL)
-            }
-            let loaded = try OfflineSessionCacheSQLite(url: fileURL)
-            durableSnapshot = try loaded.loadSnapshot()
-            database = loaded
+        if !FileManager.default.fileExists(atPath: fileURL.path) {
+            _ = try OfflineSessionCacheSQLite.migrateLegacyJSON(from: SessionCacheStore.legacyJSONURL(for: fileURL), to: fileURL)
         }
+        let loaded = try OfflineSessionCacheSQLite(url: fileURL)
+        durableSnapshot = try loaded.loadSnapshot()
+        database = loaded
         snapshot = pruned(durableSnapshot)
     }
 
@@ -547,18 +543,11 @@ final class SessionCacheWorker: @unchecked Sendable {
                     completion(.superseded)
                     return
                 }
-                let needsInitialJSON = fileURL.map {
-                    $0.pathExtension.lowercased() == "json" && !FileManager.default.fileExists(atPath: $0.path)
-                } ?? false
-                let needsWrite = next != durableSnapshot || needsInitialJSON
+                let needsWrite = next != durableSnapshot
                 if let fileURL, needsWrite {
-                    if fileURL.pathExtension.lowercased() == "json" {
-                        try OfflineSessionCacheFile.save(.init(snapshot: next), to: fileURL)
-                    } else {
-                        guard let database else { throw CocoaError(.fileWriteUnknown) }
-                        writeStatistics = try database.saveChanges(from: durableSnapshot, to: next)
-                        try? FileManager.default.removeItem(at: SessionCacheStore.legacyJSONURL(for: fileURL))
-                    }
+                    guard let database else { throw CocoaError(.fileWriteUnknown) }
+                    writeStatistics = try database.saveChanges(from: durableSnapshot, to: next)
+                    try? FileManager.default.removeItem(at: SessionCacheStore.legacyJSONURL(for: fileURL))
                 }
                 outcome = needsWrite ? "committed" : "unchanged"
                 // Advance immediately after SQL success, even if context changes
