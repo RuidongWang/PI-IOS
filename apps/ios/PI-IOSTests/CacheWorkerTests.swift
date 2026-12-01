@@ -1510,7 +1510,6 @@ final class CacheWorkerTests: XCTestCase {
         XCTAssertEqual(cached.approvals.map(\.id), ["approval"])
         XCTAssertEqual(cached.draft?.text, "draft")
         XCTAssertEqual(store.turnLimit, 1)
-        XCTAssertEqual(store.itemLimit, store.turnLimit)
     }
 
     func testSuccessfulCommitWritesBackLegacyTurnProjection() async throws {

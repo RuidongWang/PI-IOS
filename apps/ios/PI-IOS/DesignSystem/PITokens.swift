@@ -9,8 +9,6 @@ enum PIColor {
     // MARK: 底色与表面
 
     static let page = dynamic(light: 0xF4F6F9, dark: 0x0F141B)
-    /// 兼容旧调用：页面底。
-    static let bg = page
     static let surface = dynamic(light: 0xFFFFFF, dark: 0x171E27)
     static let surface2 = dynamic(light: 0xEDF1F5, dark: 0x202936)
     /// 禁用图标底与少量内嵌控件，不承载普通文本。

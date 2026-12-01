@@ -186,7 +186,7 @@ final class LogModuleUITests: XCTestCase {
 
         let toast = app.staticTexts["日志已复制"].firstMatch
         XCTAssertTrue(toast.waitForExistence(timeout: 12), "复制全部日志后应出现「日志已复制」提示")
-        guard let exported = waitForClipboard(matches: { $0.hasPrefix("PI-IOS 运行日志\n") }) else {
+        guard let exported = app.waitForClipboard(timeout: 5, matches: { $0.hasPrefix("PI-IOS 运行日志\n") }) else {
             return XCTFail("复制全部日志必须写入系统剪贴板")
         }
 
@@ -230,24 +230,6 @@ final class LogModuleUITests: XCTestCase {
             .matching(identifier: "logs.emptyState")
             .firstMatch
         XCTAssertTrue(empty.waitForExistence(timeout: 8), "清空日志后应回到空态")
-    }
-
-    private func waitForClipboard(
-        timeout: TimeInterval = 5,
-        matches: @escaping (String) -> Bool
-    ) -> String? {
-        var matched: String?
-        let expectation = XCTNSPredicateExpectation(
-            predicate: NSPredicate { _, _ in
-                let value = self.app.descendants(matching: .any)["uitest.clipboard.contents"].label
-                guard matches(value) else { return false }
-                matched = value
-                return true
-            },
-            object: nil
-        )
-        guard XCTWaiter.wait(for: [expectation], timeout: timeout) == .completed else { return nil }
-        return matched
     }
 
     /// 读取「N 条」里的 N（标签形如「3 条」）。

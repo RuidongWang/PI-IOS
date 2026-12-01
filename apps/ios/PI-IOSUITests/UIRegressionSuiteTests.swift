@@ -895,11 +895,11 @@ final class UIRegressionSuiteTests: XCTestCase {
         let offlineMessage = app.descendants(matching: .any)["conversation.offlineMessage.fixture-item"]
         expect("OFF-01", offlineMessage.waitForExistence(timeout: 5), "离线正文稳定 identifier")
         UIPasteboard.general.string = nil
-        expect("OFF-01", waitForClipboard(matches: { $0 == "<empty>" }) != nil, "离线渲染不自动复制")
+        expect("OFF-01", app.waitForClipboard(matches: { $0 == "<empty>" }) != nil, "离线渲染不自动复制")
         let offlineCopy = app.buttons["conversation.offlineCopyMessage.fixture-item"]
         expect("OFF-01", offlineCopy.waitForExistence(timeout: 4), "离线正文出现独立复制按钮")
         if offlineCopy.exists { offlineCopy.tap() }
-        expect("OFF-01", waitForClipboard(matches: { $0 == "Fixture B private history" }) != nil, "离线复制完整非空原文")
+        expect("OFF-01", app.waitForClipboard(matches: { $0 == "Fixture B private history" }) != nil, "离线复制完整非空原文")
 
         let emptyTool = app.descendants(matching: .any)["conversation.offlineMessage.fixture-empty-tool"]
         expect("OFF-01", emptyTool.waitForExistence(timeout: 5), "离线无正文工具行")
@@ -909,7 +909,7 @@ final class UIRegressionSuiteTests: XCTestCase {
         if emptyCopy.exists { emptyCopy.tap() }
         expect(
             "OFF-01",
-            waitForClipboard(matches: { $0 == "<empty>" }) != nil,
+            app.waitForClipboard(matches: { $0 == "<empty>" }) != nil,
             "无正文不得复制 kind/toolName/显示占位"
         )
         UIPasteboard.general.string = nil
@@ -1361,24 +1361,6 @@ final class UIRegressionSuiteTests: XCTestCase {
             .matching(NSPredicate(format: "label == %@", value))
             .firstMatch
             .waitForExistence(timeout: timeout)
-    }
-
-    private func waitForClipboard(
-        timeout: TimeInterval = 4,
-        matches: @escaping (String) -> Bool
-    ) -> String? {
-        var matched: String?
-        let expectation = XCTNSPredicateExpectation(
-            predicate: NSPredicate { _, _ in
-                let value = self.app.descendants(matching: .any)["uitest.clipboard.contents"].label
-                guard matches(value) else { return false }
-                matched = value
-                return true
-            },
-            object: nil
-        )
-        guard XCTWaiter.wait(for: [expectation], timeout: timeout) == .completed else { return nil }
-        return matched
     }
 
     private func textContaining(_ value: String) -> Bool {

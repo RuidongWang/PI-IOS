@@ -79,8 +79,6 @@ final class SessionCacheStore: @unchecked Sendable {
     var status: SessionCacheWorker.Status { worker.currentStatus() }
     var hasPendingMutations: Bool { worker.hasPendingMutations }
     var turnLimit: Int { worker.turnLimit() }
-    /// Compatibility alias; the configured unit is a complete turn.
-    var itemLimit: Int { turnLimit }
 
     func updateContext(clientID: UUID, generation: Int, hostID: UUID?, sessionID: String?, active: Bool) {
         worker.updateContext(source: source, context: .init(clientID: clientID, generation: generation,
