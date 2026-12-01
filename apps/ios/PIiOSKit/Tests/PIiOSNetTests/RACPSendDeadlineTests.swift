@@ -336,7 +336,7 @@ final class RACPSendDeadlineTests: XCTestCase {
     }
 
     func testOrdinaryResponseTimeoutDoesNotCloseSocket() async throws {
-        let socket = SilentSocket()
+        let socket = CountingSocket()
         let client = RACPClient(
             testingSocket: socket,
             subscriptionId: nil,
@@ -358,8 +358,8 @@ final class RACPSendDeadlineTests: XCTestCase {
     }
 
     func testAbandonClosesCapturedGenerationOnly() async throws {
-        let oldSocket = SilentSocket()
-        let newSocket = SilentSocket()
+        let oldSocket = CountingSocket()
+        let newSocket = CountingSocket()
         let gate = UncooperativeSendGate()
         let oldBox = PendingRequest.testing(method: "turn/start")
         let oldCall = Task {
@@ -455,19 +455,6 @@ final class RACPSendDeadlineTests: XCTestCase {
 }
 
 private struct DeadlineTestError: Error {}
-
-private final class LockedCounter: @unchecked Sendable {
-    private let lock = NSLock()
-    private var count = 0
-
-    func increment() {
-        lock.withLock { count += 1 }
-    }
-
-    var value: Int {
-        lock.withLock { count }
-    }
-}
 
 /// Mirrors an uncooperative NIO write: completion is independent of task
 /// cancellation, so only the outer deadline or a physical close can end it.
@@ -641,40 +628,4 @@ private final class OnlineGenerationRecorder: @unchecked Sendable {
     func contains(_ generation: UUID) -> Bool { lock.withLock { generations.contains(generation) } }
     func finish() { lock.withLock { didFinish = true } }
     var finished: Bool { lock.withLock { didFinish } }
-}
-
-private final class SilentSocket: RACPSocket, @unchecked Sendable {
-    let inbound: AsyncStream<Data>
-
-    private let continuation: AsyncStream<Data>.Continuation
-    private let lock = NSLock()
-    private var closeCalls = 0
-    private var closed = false
-
-    init() {
-        var sink: AsyncStream<Data>.Continuation!
-        inbound = AsyncStream { sink = $0 }
-        continuation = sink
-    }
-
-    var closeCount: Int {
-        lock.withLock { closeCalls }
-    }
-
-    func send(text: String) async throws {}
-
-    func close() async {
-        let shouldClose = lock.withLock { () -> Bool in
-            guard !closed else { return false }
-            closed = true
-            closeCalls += 1
-            return true
-        }
-        guard shouldClose else { return }
-        continuation.finish()
-    }
-
-    func waitUntilClosed() async {
-        await Task.yield()
-    }
 }

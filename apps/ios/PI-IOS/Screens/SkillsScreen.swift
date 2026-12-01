@@ -66,30 +66,10 @@ struct SkillsScreen: View {
 
     private var installedSection: some View {
         PIGroup("已安装") {
-            switch skills.presentation() {
-            case let .loading(hasStale):
-                // 正在读：有旧数据就继续画，读不到不清空。
-                if hasStale, let cached = skills.value, !cached.isEmpty {
-                    installedRows(cached)
-                } else {
-                    PIListRow(title: "正在读取…", isEnabled: false, showsDivider: false)
-                }
-            case let .content(cached, _):
-                installedRows(cached)
-            case .empty:
-                // 只有「读成功且确实为空」才是空态。
-                PIListRow(
-                    title: "还没有全局 Skill",
-                    isEnabled: false,
-                    showsDivider: false
-                )
-            case let .failed(reason):
-                // 读失败且没有旧数据：说原因 + 给重试，不写「还没有」。
-                listFailureRow(reason)
-            }
-            if case let .content(_, isStale) = skills.presentation(), isStale {
-                listStaleRow(skills.failureReason ?? "")
-            }
+            PIContentList(
+                state: skills, emptyTitle: "还没有全局 Skill", identifier: "skills",
+                isOnline: connection.state.isOnline, reload: { _ = await reload() }, rows: installedRows
+            )
         }
     }
 
@@ -117,53 +97,6 @@ struct SkillsScreen: View {
                 .accessibilityIdentifier("skills.delete.\(skill.name)")
             }
         }
-    }
-
-    /// 读到过数据、但这次没读到：画旧数据 + 一行 stale 提示，不清空。
-    private func listStaleRow(_ reason: String) -> some View {
-        VStack(alignment: .leading, spacing: PISpacing.s4) {
-            HStack(spacing: PISpacing.s8) {
-                Image(systemName: "clock.arrow.circlepath")
-                    .font(.system(size: 13))
-                    .foregroundStyle(PIColor.warning)
-                    .accessibilityHidden(true)
-                Text("上次读取的数据")
-                    .font(PIFont.captionStrong)
-                    .foregroundStyle(PIColor.text)
-            }
-            if !reason.isEmpty {
-                Text(reason)
-                    .font(PIFont.caption)
-                    .foregroundStyle(PIColor.text2)
-                    .fixedSize(horizontal: false, vertical: true)
-            }
-        }
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .padding(.horizontal, PISpacing.s16)
-        .padding(.vertical, PISpacing.s12)
-        .accessibilityElement(children: .combine)
-        .accessibilityIdentifier("skills.listState")
-    }
-
-    /// 读失败且没有旧数据：原因 + 重试入口。
-    private func listFailureRow(_ reason: String) -> some View {
-        VStack(alignment: .leading, spacing: PISpacing.s8) {
-            PIInlineMessage(kind: .danger, text: reason)
-                .accessibilityIdentifier("skills.listState")
-            Button {
-                Task { await reload() }
-            } label: {
-                Text("重新读取")
-                    .font(PIFont.captionStrong)
-                    .foregroundStyle(PIColor.accent)
-                    .frame(minHeight: PIMetrics.minHitTarget)
-            }
-            .buttonStyle(.plain)
-            .disabled(!connection.state.isOnline)
-            .accessibilityIdentifier("skills.listRetry")
-        }
-        .padding(.horizontal, PISpacing.s16)
-        .padding(.vertical, PISpacing.s12)
     }
 
     /// 安装成功、列表刷新失败时的就地提示（部分成功）。
@@ -325,7 +258,7 @@ struct SkillsScreen: View {
         // 正在读：保留上一次成功的数据，刷新瞬间不闪成空列表。
         skills.beginLoading()
         do {
-            skills.succeed(try await connection.listAdaptorSkills())
+            skills = .loaded(try await connection.listAdaptorSkills())
             return .success
         } catch {
             let message = ConnectionErrorText.describe(error)

@@ -37,26 +37,10 @@ struct AdaptorProvidersScreen: View {
                 // quiet-v2：页面顶部不再放任何错误。列表自己的状态画在列表里，
                 // 表单/删除的失败画在触发它的控件旁。
                 PIGroup("服务器 provider") {
-                    switch providers.presentation() {
-                    case let .loading(hasStale):
-                        // 正在读：有旧数据就继续画旧数据，读不到不清空。
-                        if hasStale, let cached = providers.value, !cached.isEmpty {
-                            providerRows(cached)
-                        } else {
-                            PIListRow(title: "正在读取…", isEnabled: false, showsDivider: false)
-                        }
-                    case let .content(cached, _):
-                        providerRows(cached)
-                    case .empty:
-                        // 只有「读成功且确实为空」才是空态。
-                        PIListRow(title: "还没有 provider", isEnabled: false, showsDivider: false)
-                    case let .failed(reason):
-                        // 读失败且没有可复用的旧数据：说原因 + 给重试，不写「还没有」。
-                        providerListFailure(reason)
-                    }
-                    if case let .content(_, isStale) = providers.presentation(), isStale {
-                        providerListStale(providers.failureReason ?? "")
-                    }
+                    PIContentList(
+                        state: providers, emptyTitle: "还没有 provider", identifier: "providers",
+                        isOnline: connection.state.isOnline, reload: reload, rows: providerRows
+                    )
                 }
                 PIGroup("新增 provider") {
                     PIFormRow {
@@ -286,54 +270,6 @@ struct AdaptorProvidersScreen: View {
         }
     }
 
-    /// 读到过数据、但这次没读到：画旧数据 + 一行 stale 提示。
-    /// 一行说两件事：看到的是旧的、为什么没刷新。不清空列表。
-    private func providerListStale(_ reason: String) -> some View {
-        VStack(alignment: .leading, spacing: PISpacing.s4) {
-            HStack(spacing: PISpacing.s8) {
-                Image(systemName: "clock.arrow.circlepath")
-                    .font(.system(size: 13))
-                    .foregroundStyle(PIColor.warning)
-                    .accessibilityHidden(true)
-                Text("上次读取的数据")
-                    .font(PIFont.captionStrong)
-                    .foregroundStyle(PIColor.text)
-            }
-            if !reason.isEmpty {
-                Text(reason)
-                    .font(PIFont.caption)
-                    .foregroundStyle(PIColor.text2)
-                    .fixedSize(horizontal: false, vertical: true)
-            }
-        }
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .padding(.horizontal, PISpacing.s16)
-        .padding(.vertical, PISpacing.s12)
-        .accessibilityElement(children: .combine)
-        .accessibilityIdentifier("providers.listState")
-    }
-
-    /// 读失败且没有可复用的旧数据：原因 + 重试入口。绝不画成「还没有」。
-    private func providerListFailure(_ reason: String) -> some View {
-        VStack(alignment: .leading, spacing: PISpacing.s8) {
-            PIInlineMessage(kind: .danger, text: reason)
-                .accessibilityIdentifier("providers.listState")
-            Button {
-                Task { await reload() }
-            } label: {
-                Text("重新读取")
-                    .font(PIFont.captionStrong)
-                    .foregroundStyle(PIColor.accent)
-                    .frame(minHeight: PIMetrics.minHitTarget)
-            }
-            .buttonStyle(.plain)
-            .disabled(!connection.state.isOnline)
-            .accessibilityIdentifier("providers.listRetry")
-        }
-        .padding(.horizontal, PISpacing.s16)
-        .padding(.vertical, PISpacing.s12)
-    }
-
     /// v0.0.3 起 `apiKeyMask` 为 null 不再等于「无密钥」；
     /// 由本机 Keychain 决定显示「本机有密钥」还是「本机缺密钥」。
     private func secretText(for provider: RACPV2Provider) -> String {
@@ -431,7 +367,7 @@ struct AdaptorProvidersScreen: View {
         do {
             let fetched = try await connection.listAdaptorProviders()
             guard model.canApplyProviderOperation(context) else { return }
-            providers.succeed(fetched)
+            providers = .loaded(fetched)
             localKeyProviderIDs = Set(
                 fetched.filter { provider in
                     KeychainStore.loadProviderKey(hostID: host.id, providerId: provider.id) != nil

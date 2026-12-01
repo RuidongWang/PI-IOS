@@ -12,7 +12,6 @@ final class ConnectionModel: ObservableObject {
     static let deviceRevokeUnconfirmedMessage =
         "撤销结果未确认：连接在服务器确认前中断，本机凭证尚未改动。请重新连接后确认设备状态，再决定是否重试。"
 
-    nonisolated static let defaultAdaptorInstallReleaseVersion = PIAdaptorRelease.patchedReleaseVersion
     nonisolated static let defaultAdaptorInstallReleaseBaseURL = PIAdaptorRelease.defaultPatchedBaseURL
 
     @Published var state: RACPTunnelState = .offline(reason: nil) {

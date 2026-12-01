@@ -28,7 +28,7 @@ final class RealModelDiscoveryTests: XCTestCase {
                     adaptorHostId: adaptorHostId
                 )
             ),
-            confirmer: RejectDirectDiscoveryHostKey()
+            confirmer: RejectHostKey()
         )
         defer { Task { await client.stop() } }
         let updates = await client.start()
@@ -48,11 +48,5 @@ final class RealModelDiscoveryTests: XCTestCase {
         )
         XCTAssertFalse(models.isEmpty)
         XCTAssertTrue(models.allSatisfy { !$0.modelId.isEmpty })
-    }
-}
-
-private struct RejectDirectDiscoveryHostKey: HostKeyConfirming {
-    func confirmHostKey(_ key: SSHHostKey, status: HostKeyTrustStatus) async -> HostKeyConfirmation {
-        .reject
     }
 }

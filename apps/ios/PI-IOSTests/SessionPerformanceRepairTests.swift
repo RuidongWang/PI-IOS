@@ -37,7 +37,7 @@ final class SessionPerformanceRepairTests: XCTestCase {
 
     func testSameTargetSharesAttachEvenWhileOutgoingFlushIsPaused() async {
         let session = SessionController()
-        session.bind(client: makeClient(), online: true)
+        session.bind(client: makeDisconnectedClient(), online: true)
         let entered = expectation(description: "outgoing flush")
         let gate = PerformanceAsyncGate()
         var calls = 0
@@ -62,7 +62,7 @@ final class SessionPerformanceRepairTests: XCTestCase {
 
     func testRefreshBurstSharesReadAndAwaitsOneFollowUpWithoutPublishingIdenticalView() async {
         let session = SessionController()
-        session.bind(client: makeClient(), online: true)
+        session.bind(client: makeDisconnectedClient(), online: true)
         let gate = PerformanceAsyncGate()
         let entered = expectation(description: "first read")
         var reads = 0
@@ -90,7 +90,7 @@ final class SessionPerformanceRepairTests: XCTestCase {
 
     func testRefreshCannotOverwriteNewSelectionAfterPausedRead() async {
         let session = SessionController()
-        session.bind(client: makeClient(), online: true)
+        session.bind(client: makeDisconnectedClient(), online: true)
         let gate = PerformanceAsyncGate()
         let entered = expectation(description: "read")
         session.beforeRefreshReadForTesting = { entered.fulfill(); await gate.wait() }
@@ -109,7 +109,7 @@ final class SessionPerformanceRepairTests: XCTestCase {
         await session.attach(sessionId: "new")
         XCTAssertEqual(session.attachmentSelectionGeneration, generation)
         XCTAssertNil(session.openingSessionID)
-        session.bind(client: makeClient(), online: true)
+        session.bind(client: makeDisconnectedClient(), online: true)
         session.prepareToOpen(sessionId: "new")
         XCTAssertEqual(session.openingSessionID, "new", "a new connection must attach again")
     }
@@ -292,11 +292,6 @@ final class SessionPerformanceRepairTests: XCTestCase {
         if let turn { payload["turnId"] = .string(turn) }
         return RACPItem(id: id, payload: .object(payload))
     }
-
-
-    private func makeClient() -> RACPClient {
-        RACPClient(configuration: .init(ssh: nil, hostPort: nil, deviceToken: nil), confirmer: PerformanceRejectHost())
-    }
 }
 
 @MainActor
@@ -304,8 +299,4 @@ private final class PerformanceAsyncGate {
     private var continuations: [CheckedContinuation<Void, Never>] = []
     func wait() async { await withCheckedContinuation { continuations.append($0) } }
     func release() { let pending = continuations; continuations = []; for continuation in pending { continuation.resume() } }
-}
-
-private struct PerformanceRejectHost: HostKeyConfirming {
-    func confirmHostKey(_ key: SSHHostKey, status: HostKeyTrustStatus) async -> HostKeyConfirmation { .reject }
 }

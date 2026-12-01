@@ -115,11 +115,6 @@ final class OnlineReadingPositionUITests: XCTestCase {
         XCTAssertTrue(waitForCondition(condition), file: file, line: line)
     }
 
-    private func waitForCondition(_ condition: @escaping () -> Bool) -> Bool {
-        let expectation = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in condition() }, object: nil)
-        return XCTWaiter.wait(for: [expectation], timeout: 8) == .completed
-    }
-
     private var restorationDebug: String {
         let element = app.staticTexts["conversation.debugRestorationState"]
         return element.exists ? element.label : "missing"

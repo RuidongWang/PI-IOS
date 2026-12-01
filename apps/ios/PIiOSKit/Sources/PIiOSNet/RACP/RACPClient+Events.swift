@@ -1,6 +1,4 @@
 import Foundation
-import CryptoKit
-import NIOCore
 import PIiOSCore
 
 extension RACPClient {
@@ -98,7 +96,7 @@ extension RACPClient {
                 await emit(.hostChanged(observation.change))
             }
             if let hostLease, let durableSequence = event.durableSequence {
-                let ack = PendingEventAck(
+                let ack = RACPEventsAckParams(
                     subscriptionId: hostLease,
                     sequence: durableSequence
                 )
@@ -123,7 +121,7 @@ extension RACPClient {
                     return
                 }
                 if let sessionLease, let durableSequence = event.durableSequence {
-                    let ack = PendingEventAck(
+                    let ack = RACPEventsAckParams(
                         subscriptionId: sessionLease,
                         sequence: durableSequence
                     )
@@ -140,7 +138,7 @@ extension RACPClient {
                 }
                 await emit(.sessionChanged)
                 if let sessionLease, let durableSequence = event.durableSequence {
-                    let ack = PendingEventAck(
+                    let ack = RACPEventsAckParams(
                         subscriptionId: sessionLease,
                         sequence: durableSequence
                     )
@@ -192,11 +190,11 @@ extension RACPClient {
         )
     }
 
-    func queueSessionAck(_ ack: PendingEventAck, from socket: any RACPSocket) async {
+    func queueSessionAck(_ ack: RACPEventsAckParams, from socket: any RACPSocket) async {
         guard self.socket === socket, subscriptionId == ack.subscriptionId else { return }
         if let pending = pendingSessionAck,
            pending.subscriptionId == ack.subscriptionId {
-            pendingSessionAck = PendingEventAck(
+            pendingSessionAck = RACPEventsAckParams(
                 subscriptionId: ack.subscriptionId,
                 sequence: max(pending.sequence, ack.sequence)
             )
@@ -219,14 +217,10 @@ extension RACPClient {
             // A delayed task for an old subscription must never acknowledge
             // events from the replacement subscription.
             guard subscriptionId == ack.subscriptionId else { continue }
-            let params = RACPEventsAckParams(
-                subscriptionId: ack.subscriptionId,
-                sequence: ack.sequence
-            )
             do {
                 let _: JSONValue? = try await requestJSON(
                     .eventsAck,
-                    params: params,
+                    params: ack,
                     timeout: 10,
                     recoveryScope: .session
                 )
@@ -334,13 +328,13 @@ extension RACPClient {
         await socket.abort(.transportAborted)
     }
 
-    func queueHostAck(_ ack: PendingEventAck, from socket: any RACPSocket) async {
+    func queueHostAck(_ ack: RACPEventsAckParams, from socket: any RACPSocket) async {
         guard self.socket === socket,
               hostSubscription.subscriptionID == ack.subscriptionId
         else { return }
         if let pending = pendingHostAck,
            pending.subscriptionId == ack.subscriptionId {
-            pendingHostAck = PendingEventAck(
+            pendingHostAck = RACPEventsAckParams(
                 subscriptionId: ack.subscriptionId,
                 sequence: max(pending.sequence, ack.sequence)
             )
@@ -359,14 +353,10 @@ extension RACPClient {
         while let ack = pendingHostAck, self.socket === socket {
             pendingHostAck = nil
             guard hostSubscription.subscriptionID == ack.subscriptionId else { continue }
-            let params = RACPEventsAckParams(
-                subscriptionId: ack.subscriptionId,
-                sequence: ack.sequence
-            )
             do {
                 let _: JSONValue? = try await requestJSON(
                     .eventsAck,
-                    params: params,
+                    params: ack,
                     timeout: 10,
                     recoveryScope: .host
                 )

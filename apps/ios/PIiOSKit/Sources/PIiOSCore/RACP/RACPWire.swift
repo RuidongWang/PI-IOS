@@ -117,18 +117,6 @@ public struct RACPIncomingFrame: Decodable, Sendable {
 
     public var isResponse: Bool { id != nil && method == nil }
 
-    private enum CodingKeys: String, CodingKey {
-        case id, method, result, error
-    }
-
-    public init(from decoder: Decoder) throws {
-        let container = try decoder.container(keyedBy: CodingKeys.self)
-        id = try container.decodeIfPresent(RACPIdentifier.self, forKey: .id)
-        method = try container.decodeIfPresent(String.self, forKey: .method)
-        result = try container.decodeIfPresent(JSONValue.self, forKey: .result)
-        error = try container.decodeIfPresent(RACPErrorBody.self, forKey: .error)
-    }
-
     /// 响应成功时取 `result`；缺 `result` 视为协议异常。
     public func decodeResult<T: Decodable>(as type: T.Type) throws -> T {
         guard let result else {

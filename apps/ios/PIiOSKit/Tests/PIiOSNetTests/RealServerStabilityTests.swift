@@ -35,7 +35,7 @@ final class RealServerStabilityTests: XCTestCase {
         )
         let transport = try await SSHTransport.connect(
             request,
-            confirmer: ProbeHostKeyConfirmer(),
+            confirmer: TestHostKeyPolicy(),
             timeout: 20
         )
         let pair = try await RACPClient.pairOnce(
@@ -54,7 +54,7 @@ final class RealServerStabilityTests: XCTestCase {
                 deviceToken: pair.deviceToken,
                 clientVersion: "0.0.3"
             ),
-            confirmer: ProbeHostKeyConfirmer()
+            confirmer: TestHostKeyPolicy()
         )
         let statusStream = await client.statusStream()
         let statusTask = Task {
@@ -184,11 +184,5 @@ final class RealServerStabilityTests: XCTestCase {
             XCTAssertNotNil(reconnectGeneration, "正常关闭后应使用新的连接代次恢复在线")
             XCTAssertTrue(sawSocketInterruption, "隔离实例关闭应触发传输中断重连，而非终态取消")
         }
-    }
-}
-
-private struct ProbeHostKeyConfirmer: HostKeyConfirming {
-    func confirmHostKey(_ key: SSHHostKey, status: HostKeyTrustStatus) async -> HostKeyConfirmation {
-        TestHostKeyPolicy.confirm(key)
     }
 }

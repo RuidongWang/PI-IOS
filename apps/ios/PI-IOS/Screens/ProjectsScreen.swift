@@ -145,14 +145,6 @@ struct ProjectsScreen: View {
         return activeProjects.first?.id
     }
 
-    private var activeProjectName: String? {
-        guard let activeProjectId,
-              let project = connection.projects.first(where: { $0.id == activeProjectId }),
-              let hostID = model.currentHost?.id
-        else { return nil }
-        return projectDisplayName(project, hostID: hostID)
-    }
-
     @ViewBuilder
     private var content: some View {
         if connection.state.isOnline {
@@ -355,7 +347,7 @@ struct ProjectsScreen: View {
                 } else {
                     ForEach(Array(visible.enumerated()), id: \.element.id) { _, session in
                         PIListRow(
-                            title: sessionDisplayTitle(session),
+                            title: model.sessionDisplayTitle(for: session, hostID: model.currentHost?.id),
                             subtitle: sessionSubtitle(session),
                             icon: "bubble.left.and.bubble.right",
                             showsChevron: true,
@@ -410,15 +402,6 @@ struct ProjectsScreen: View {
             || value.contains("input") || value.contains("pending") { return "待处理" }
         if value == "idle" { return "空闲" }
         return status
-    }
-
-    private func sessionDisplayTitle(_ session: RACPSessionSummary) -> String {
-        guard let hostID = model.currentHost?.id else { return session.title ?? session.id }
-        return model.sessionDisplayTitle(
-            hostID: hostID,
-            sessionID: session.id,
-            fallback: session.title ?? session.id
-        )
     }
 
     // MARK: - 动作

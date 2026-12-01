@@ -1,6 +1,5 @@
 import Foundation
 import CryptoKit
-import NIOCore
 import PIiOSCore
 
 extension RACPClient {
@@ -358,7 +357,7 @@ extension RACPClient {
         subscribedSessionId = sessionId
         if let replayAck {
             await queueSessionAck(
-                PendingEventAck(subscriptionId: result.subscriptionId, sequence: replayAck),
+                RACPEventsAckParams(subscriptionId: result.subscriptionId, sequence: replayAck),
                 from: socket
             )
         }
@@ -441,7 +440,7 @@ extension RACPClient {
                 )
                 if let replayAck {
                     await queueHostAck(
-                        PendingEventAck(
+                        RACPEventsAckParams(
                             subscriptionId: result.subscriptionId,
                             sequence: replayAck
                         ),

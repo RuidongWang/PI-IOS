@@ -1,6 +1,4 @@
 import Foundation
-import CryptoKit
-import NIOCore
 import PIiOSCore
 
 public actor RACPClient {
@@ -14,12 +12,14 @@ public actor RACPClient {
     let connectionFactory: any RACPConnectionFactory
     /// Bootstrap 已经建立并持有 SSH 连接时必须复用它，不能为配对/校验再开第二条连接。
     let suppliedTransport: SSHTransport?
-    let updates: AsyncStream<RACPClientUpdate>
-    let continuation: AsyncStream<RACPClientUpdate>.Continuation
     static let updateCapacity = 512
+    let (updates, continuation) = AsyncStream<RACPClientUpdate>.makeStream(
+        bufferingPolicy: .bufferingOldest(RACPClient.updateCapacity)
+    )
     var updateStreamOverloaded = false
-    let statusUpdates: AsyncStream<ConnectionStatus>
-    let statusContinuation: AsyncStream<ConnectionStatus>.Continuation
+    let (statusUpdates, statusContinuation) = AsyncStream<ConnectionStatus>.makeStream(
+        bufferingPolicy: .bufferingOldest(64)
+    )
     let sessionChangeClientID = UUID()
     var sessionChangeCoalescingEnabled = false
     var sessionChangeDelivery = SessionChangeDelivery()
@@ -62,9 +62,9 @@ public actor RACPClient {
     var bufferedSessionEventsDuringAttach: [RACPEvent] = []
     var rebuildingSnapshots: Set<String> = []
     var hostSubscription = RACPHostSubscriptionTracker()
-    var pendingHostAck: PendingEventAck?
+    var pendingHostAck: RACPEventsAckParams?
     var isDrainingHostAcks = false
-    var pendingSessionAck: PendingEventAck?
+    var pendingSessionAck: RACPEventsAckParams?
     var isDrainingSessionAcks = false
     public init(
         configuration: RACPConfiguration,
@@ -78,12 +78,6 @@ public actor RACPClient {
         self.budgets = budgets
         self.connectionFactory = LiveRACPConnectionFactory()
         self.suppliedTransport = nil
-        var sink: AsyncStream<RACPClientUpdate>.Continuation!
-        self.updates = AsyncStream<RACPClientUpdate>(bufferingPolicy: .bufferingOldest(Self.updateCapacity)) { sink = $0 }
-        self.continuation = sink
-        var statusSink: AsyncStream<ConnectionStatus>.Continuation!
-        self.statusUpdates = AsyncStream<ConnectionStatus>(bufferingPolicy: .bufferingOldest(64)) { statusSink = $0 }
-        self.statusContinuation = statusSink
     }
 
     /// 可注入连接器属于传输测试/后续 candidate 协调边界；生产仍使用 Live factory。
@@ -99,12 +93,6 @@ public actor RACPClient {
         self.budgets = budgets
         self.connectionFactory = connectionFactory
         self.suppliedTransport = nil
-        var sink: AsyncStream<RACPClientUpdate>.Continuation!
-        self.updates = AsyncStream<RACPClientUpdate>(bufferingPolicy: .bufferingOldest(Self.updateCapacity)) { sink = $0 }
-        self.continuation = sink
-        var statusSink: AsyncStream<ConnectionStatus>.Continuation!
-        self.statusUpdates = AsyncStream<ConnectionStatus>(bufferingPolicy: .bufferingOldest(64)) { statusSink = $0 }
-        self.statusContinuation = statusSink
     }
 
     init(
@@ -132,12 +120,6 @@ public actor RACPClient {
         self.budgets = .default
         self.connectionFactory = LiveRACPConnectionFactory()
         self.suppliedTransport = suppliedTransport
-        var sink: AsyncStream<RACPClientUpdate>.Continuation!
-        self.updates = AsyncStream<RACPClientUpdate>(bufferingPolicy: .bufferingOldest(Self.updateCapacity)) { sink = $0 }
-        self.continuation = sink
-        var statusSink: AsyncStream<ConnectionStatus>.Continuation!
-        self.statusUpdates = AsyncStream<ConnectionStatus>(bufferingPolicy: .bufferingOldest(64)) { statusSink = $0 }
-        self.statusContinuation = statusSink
     }
 
 #if DEBUG
@@ -162,12 +144,6 @@ public actor RACPClient {
         self.budgets = .default
         self.connectionFactory = LiveRACPConnectionFactory()
         self.suppliedTransport = nil
-        var sink: AsyncStream<RACPClientUpdate>.Continuation!
-        self.updates = AsyncStream<RACPClientUpdate>(bufferingPolicy: .bufferingOldest(Self.updateCapacity)) { sink = $0 }
-        self.continuation = sink
-        var statusSink: AsyncStream<ConnectionStatus>.Continuation!
-        self.statusUpdates = AsyncStream<ConnectionStatus>(bufferingPolicy: .bufferingOldest(64)) { statusSink = $0 }
-        self.statusContinuation = statusSink
         self.socket = testingSocket
         self.state = .online
         self.status.phase = .online(.ssh)
@@ -231,7 +207,7 @@ public actor RACPClient {
     func enqueueSessionAckForTesting(subscriptionId: String, sequence: Int) async {
         guard let socket else { return }
         await queueSessionAck(
-            PendingEventAck(subscriptionId: subscriptionId, sequence: sequence),
+            RACPEventsAckParams(subscriptionId: subscriptionId, sequence: sequence),
             from: socket
         )
     }

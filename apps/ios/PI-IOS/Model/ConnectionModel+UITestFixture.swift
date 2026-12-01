@@ -132,15 +132,6 @@ extension ConnectionModel {
 #endif
     }
 
-    func fixtureProviderBindingStatusResult(sessionId: String) -> ProviderBindingReceipt? {
-#if DEBUG
-        guard let status = fixtureAdaptorV2BindingStatusResult(sessionId: sessionId) else { return nil }
-        return .success(status)
-#else
-        nil
-#endif
-    }
-
     func fixtureAdaptorV2BindingStatusResult(sessionId: String) -> ProviderBindingStatus? {
 #if DEBUG
         guard fixtureState.isActive else { return nil }

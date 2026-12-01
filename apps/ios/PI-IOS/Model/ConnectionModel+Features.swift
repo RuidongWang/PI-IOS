@@ -71,39 +71,6 @@ extension ConnectionModel {
         )
     }
 
-    func removeProvider(
-        record: HostRecord,
-        providerId: String
-    ) async throws -> ProviderRemoveReceipt {
-        guard cacheHostID == record.id,
-              state.isOnline,
-              let client
-        else { throw RACPV2Error.notConnected }
-        return try await RemoteProviderOperations.removeProvider(
-            client: client,
-            providerId: providerId,
-            timeout: RemoteProviderOperations.userVisibleTimeout
-        )
-    }
-
-    func providerBindingStatus(
-        record: HostRecord,
-        sessionId: String
-    ) async throws -> ProviderBindingReceipt {
-        if let fixtureReceipt = fixtureProviderBindingStatusResult(sessionId: sessionId) {
-            return fixtureReceipt
-        }
-        guard cacheHostID == record.id,
-              state.isOnline,
-              let client
-        else { throw RACPV2Error.notConnected }
-        return try await RemoteProviderOperations.bindingStatus(
-            client: client,
-            sessionId: sessionId,
-            timeout: RemoteProviderOperations.userVisibleTimeout
-        )
-    }
-
     // MARK: - PI-adaptor v2 additive features
 
     func syncExtensionContext() {
@@ -307,63 +274,6 @@ extension ConnectionModel {
         return result.provider
     }
 
-    /// Mirror a provider (with its full model list and API key) into the v2 PI-adaptor
-    /// provider store.
-    ///
-    /// The v2 PI-adaptor resolves a session's provider/model only from its own store
-    /// (`provider/list`). Providers imported over the legacy SSH path live in a
-    /// different store, so a session bound to them can never run. Mirroring keeps
-    /// both stores in sync and returns the PI-adaptor-side id to record locally.
-    func registerAdaptorProvider(
-        name: String,
-        vendorKey: String,
-        baseURL: String,
-        apiKey: String,
-        models: [ProviderModelSpec]
-    ) async throws -> RACPV2Provider {
-        guard let client, state.isOnline else {
-            throw RACPV2Error.notConnected
-        }
-        guard !models.isEmpty else {
-            throw RACPV2Error.protocolViolation("provider has no models")
-        }
-        let modelValues: [JSONValue] = models.map { spec in
-            .object([
-                "id": .string(spec.id),
-                "displayName": .string(spec.alias ?? spec.id),
-                "contextWindow": .number(Double(spec.contextWindow)),
-                "maxTokens": .number(Double(spec.maxTokens)),
-                "thinkingLevels": .array(spec.thinkingLevels.map { .string($0) }),
-                "defaultThinkingLevel": spec.defaultThinkingLevel.map { .string($0) } ?? .null,
-                "supportsImages": .bool(spec.supportsImages ?? false)
-            ])
-        }
-        let result: AdaptorV2ProviderEnvelope = try await client.request(
-            .providerCreate,
-            params: .object([
-                "provider": .object([
-                    "name": .string(name),
-                    "vendorKey": .string(vendorKey),
-                    "type": .string("openai_compatible"),
-                    "protocol": .string("openai_completions"),
-                    "baseUrl": .string(baseURL),
-                    "authKind": .string("api_key"),
-                    "apiKey": .string(apiKey),
-                    "models": .array(modelValues)
-                ]),
-                "context": .object([
-                    "requestId": .string("req_\(UUID().uuidString)"),
-                    "idempotencyKey": .string("provider_create_\(UUID().uuidString)")
-                ])
-            ])
-        )
-        PILog.info(
-            "Model",
-            "provider/create(mirror) provider=\(String(result.provider.id.prefix(8))) key=present"
-        )
-        return result.provider
-    }
-
     /// 完整替换已配置 Provider 的模型列表。
     ///
     /// 密钥语义：缺省表示「本次不改」，请求里省略 `apiKey`；服务器不落盘任何密钥，
@@ -488,15 +398,7 @@ extension ConnectionModel {
         if let snapshot = try fixtureAdaptorUnitSnapshotIfApplicable() {
             return snapshot
         }
-        let account = KeychainStore.account(username: record.username, host: record.host, port: record.port)
-        guard let credential = KeychainStore.loadCredential(account: account) else {
-            throw ConnectionPairingError.missingCredential
-        }
-        let connection = try await connectSSH(
-            record: record,
-            credential: credential,
-            account: account
-        )
+        let connection = try await connectSSH(record: record)
         defer { releaseHostKeyBroker(connection.operationID) }
         let result: SSHExecResult
         do {
@@ -604,11 +506,12 @@ extension ConnectionModel {
     }
 
     func connectSSH(
-        record: HostRecord,
-        credential: SSHCredential,
-        account: String,
-        timeout: TimeInterval = 20
-    ) async throws -> (transport: SSHTransport, operationID: UUID) {
+        record: HostRecord
+    ) async throws -> (transport: SSHTransport, operationID: UUID, account: String) {
+        let account = KeychainStore.account(username: record.username, host: record.host, port: record.port)
+        guard let credential = KeychainStore.loadCredential(account: account) else {
+            throw ConnectionPairingError.missingCredential
+        }
         let pinned = KeychainStore.loadHostKey(account: account)
         let (operationID, promptBroker) = makeHostKeyBroker(
             account: account,
@@ -624,17 +527,13 @@ extension ConnectionModel {
                     pinnedHostKey: pinned
                 ),
                 confirmer: promptBroker,
-                timeout: timeout
+                timeout: 20
             )
-            return (transport, operationID)
+            return (transport, operationID, account)
         } catch {
             releaseHostKeyBroker(operationID)
             throw error
         }
-    }
-
-    func remainingProviderBudget(_ deadline: Date) -> TimeInterval {
-        max(0.1, deadline.timeIntervalSinceNow)
     }
 
 }

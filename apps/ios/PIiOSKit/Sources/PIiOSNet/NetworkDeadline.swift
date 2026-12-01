@@ -6,6 +6,7 @@ import Foundation
 func withNetworkDeadline<T: Sendable>(
     seconds: TimeInterval,
     timeoutError: @escaping @Sendable () -> Error,
+    cancelOnParentCancellation: Bool = true,
     operation: @escaping @Sendable () async throws -> T
 ) async throws -> T {
     let race = NetworkDeadlineRace<T>()
@@ -24,7 +25,7 @@ func withNetworkDeadline<T: Sendable>(
             race.register([worker, timer])
         }
     } onCancel: {
-        race.finish(.failure(CancellationError()))
+        if cancelOnParentCancellation { race.finish(.failure(CancellationError())) }
     }
 }
 

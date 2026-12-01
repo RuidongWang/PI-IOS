@@ -146,6 +146,84 @@ struct PIDangerRow: View {
     }
 }
 
+struct PIContentList<Item, Rows: View>: View {
+    let state: ContentState<[Item]>
+    let emptyTitle: String
+    let identifier: String
+    let isOnline: Bool
+    let reload: () async -> Void
+    let rows: ([Item]) -> Rows
+
+    var body: some View {
+        switch state {
+        case .idle, .loading:
+            if let cached = state.value, !cached.isEmpty {
+                rows(cached)
+            } else {
+                PIListRow(title: "正在读取…", isEnabled: false, showsDivider: false)
+            }
+        case .loaded(let items):
+            if items.isEmpty {
+                PIListRow(title: emptyTitle, isEnabled: false, showsDivider: false)
+            } else {
+                rows(items)
+            }
+        case .failed(let reason, let cached):
+            if let cached, !cached.isEmpty {
+                rows(cached)
+                staleNotice(reason)
+            } else {
+                failureRow(reason)
+            }
+        }
+    }
+
+    private func staleNotice(_ reason: String) -> some View {
+        VStack(alignment: .leading, spacing: PISpacing.s4) {
+            HStack(spacing: PISpacing.s8) {
+                Image(systemName: "clock.arrow.circlepath")
+                    .font(.system(size: 13))
+                    .foregroundStyle(PIColor.warning)
+                    .accessibilityHidden(true)
+                Text("上次读取的数据")
+                    .font(PIFont.captionStrong)
+                    .foregroundStyle(PIColor.text)
+            }
+            if !reason.isEmpty {
+                Text(reason)
+                    .font(PIFont.caption)
+                    .foregroundStyle(PIColor.text2)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .padding(.horizontal, PISpacing.s16)
+        .padding(.vertical, PISpacing.s12)
+        .accessibilityElement(children: .combine)
+        .accessibilityIdentifier("\(identifier).listState")
+    }
+
+    private func failureRow(_ reason: String) -> some View {
+        VStack(alignment: .leading, spacing: PISpacing.s8) {
+            PIInlineMessage(kind: .danger, text: reason)
+                .accessibilityIdentifier("\(identifier).listState")
+            Button {
+                Task { await reload() }
+            } label: {
+                Text("重新读取")
+                    .font(PIFont.captionStrong)
+                    .foregroundStyle(PIColor.accent)
+                    .frame(minHeight: PIMetrics.minHitTarget)
+            }
+            .buttonStyle(.plain)
+            .disabled(!isOnline)
+            .accessibilityIdentifier("\(identifier).listRetry")
+        }
+        .padding(.horizontal, PISpacing.s16)
+        .padding(.vertical, PISpacing.s12)
+    }
+}
+
 /// 成功提示（toast）：表面色卡片 + 轻投影，仅成功提示。
 struct PIToast: Identifiable, Equatable {
     let id = UUID()

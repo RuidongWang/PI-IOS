@@ -25,7 +25,7 @@ public enum RACPWebSocketError: Error, Equatable, CustomStringConvertible {
 ///
 /// 契约 §2.1：路径 `/v1/racp/ws`，升级请求必须携带子协议 `pi-racp.v1.jsonrpc`；
 /// §2.3：设备令牌放 `Authorization: Bearer <token>` 请求头（不进 URL、不进日志）。
-protocol RACPSocket: AnyObject {
+protocol RACPSocket: AnyObject, Sendable {
     var inbound: AsyncStream<Data> { get }
     /// SSH 可报告完整消息之前的入站字节进度；不支持分块观测的通路保持 nil。
     var receiveProgress: RACPReceiveProgress? { get }

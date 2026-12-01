@@ -617,7 +617,7 @@ private final class CountingCloseFrameOutboundHandler: ChannelOutboundHandler {
     }
 }
 
-private final class CountingSocket: RACPSocket, @unchecked Sendable {
+final class CountingSocket: RACPSocket, @unchecked Sendable {
     let inbound: AsyncStream<Data>
 
     private let continuation: AsyncStream<Data>.Continuation
@@ -653,7 +653,7 @@ private final class CountingSocket: RACPSocket, @unchecked Sendable {
     }
 }
 
-private final class LockedCounter: @unchecked Sendable {
+final class LockedCounter: @unchecked Sendable {
     private let lock = NSLock()
     private var count = 0
 

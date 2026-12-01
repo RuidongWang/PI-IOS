@@ -278,18 +278,6 @@ extension RACPSnapshot: Codable {
         pendingApprovals = try container.decodeIfPresent([RACPApprovalRequest].self, forKey: .pendingApprovals) ?? []
         hasMoreHistory = try container.decodeIfPresent(Bool.self, forKey: .hasMoreHistory) ?? false
     }
-
-    public func encode(to encoder: Encoder) throws {
-        var container = encoder.container(keyedBy: CodingKeys.self)
-        try container.encode(cursor, forKey: .cursor)
-        try container.encode(revision, forKey: .revision)
-        try container.encode(items, forKey: .items)
-        try container.encode(activeItems, forKey: .activeItems)
-        try container.encodeIfPresent(activeTurn, forKey: .activeTurn)
-        try container.encode(queuedTurns, forKey: .queuedTurns)
-        try container.encode(pendingApprovals, forKey: .pendingApprovals)
-        try container.encode(hasMoreHistory, forKey: .hasMoreHistory)
-    }
 }
 
 /// 会话模型层错误。

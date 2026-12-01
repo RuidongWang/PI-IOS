@@ -29,7 +29,7 @@ final class RealServerSmokeTests: XCTestCase {
                 credential: .privateKey(openSSHText: keyText, passphrase: nil),
                 pinnedHostKey: nil
             ),
-            confirmer: AcceptHostKey(),
+            confirmer: TestHostKeyPolicy(),
             timeout: 20
         )
         defer { Task { await transport.close() } }
@@ -48,12 +48,5 @@ final class RealServerSmokeTests: XCTestCase {
             let channel = try await transport.directTCPIP(port: hostPort, timeout: 15)
             try? await channel.close().get()
         }
-    }
-}
-
-private struct AcceptHostKey: HostKeyConfirming {
-    func confirmHostKey(_ key: SSHHostKey, status: HostKeyTrustStatus) async -> HostKeyConfirmation {
-        // 测试里信任任何密钥；真实 App 走 HostKeyPromptBroker 让用户确认。
-        TestHostKeyPolicy.confirm(key)
     }
 }

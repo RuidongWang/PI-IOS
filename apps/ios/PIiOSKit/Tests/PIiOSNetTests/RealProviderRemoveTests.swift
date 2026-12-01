@@ -30,7 +30,7 @@ final class RealProviderRemoveTests: XCTestCase {
                 hostPort: hostPort,
                 deviceToken: deviceToken
             ),
-            confirmer: AcceptRemoveTestHostKey()
+            confirmer: TestHostKeyPolicy()
         )
         await startAndWaitForOnline(client)
         defer { Task { await client.stopBestEffort(timeout: 2) } }
@@ -91,14 +91,5 @@ final class RealProviderRemoveTests: XCTestCase {
             if case .ready = update { return }
             if case .error = update { return }
         }
-    }
-}
-
-private struct AcceptRemoveTestHostKey: HostKeyConfirming {
-    func confirmHostKey(
-        _ key: SSHHostKey,
-        status: HostKeyTrustStatus
-    ) async -> HostKeyConfirmation {
-        TestHostKeyPolicy.confirm(key)
     }
 }

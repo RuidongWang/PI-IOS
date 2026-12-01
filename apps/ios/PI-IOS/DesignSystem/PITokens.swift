@@ -9,8 +9,6 @@ enum PIColor {
     // MARK: 底色与表面
 
     static let page = dynamic(light: 0xF4F6F9, dark: 0x0F141B)
-    /// 兼容旧调用：页面底。
-    static let bg = page
     static let surface = dynamic(light: 0xFFFFFF, dark: 0x171E27)
     static let surface2 = dynamic(light: 0xEDF1F5, dark: 0x202936)
     /// 禁用图标底与少量内嵌控件，不承载普通文本。
@@ -99,8 +97,6 @@ enum PIFont {
     // 用**语义字号**而不是 Font.system(size:)：默认档位下像素完全一致，
     // 但会随 Dynamic Type 缩放。固定 size 在「大号文字」下不放大，
     // 等于把需要看清关键状态的人挡在门外。
-    /// 根页大标题 28
-    static let rootTitle = Font.title.weight(.bold)
     /// 浮层标题 20
     static let display = Font.title3.weight(.semibold)
     /// 子页标题 17
@@ -120,8 +116,6 @@ enum PIFont {
     /// 等宽元信息：ID、路径、端口、模型标识。
     static let metaMono = Font.system(.caption, design: .monospaced)
     static let codeMono = Font.system(.footnote, design: .monospaced)
-    /// 计数、进度。
-    static let number = Font.callout.weight(.semibold).monospacedDigit()
     /// 分组标题 13。
     static let section = Font.footnote.weight(.semibold)
 }
@@ -148,7 +142,6 @@ enum PIRadius {
 enum PIMotion {
     static let quick = Animation.easeOut(duration: 0.18)
     static let standard = Animation.easeInOut(duration: 0.22)
-    static let spring = Animation.spring(response: 0.32, dampingFraction: 0.86)
 }
 
 /// 尺寸与安全区 token。
@@ -163,8 +156,6 @@ enum PIMetrics {
     static let minHitTarget: CGFloat = 44
     /// 列表行最小高度 48pt。
     static let listRowMinHeight: CGFloat = 48
-    /// 侧边栏会话行最小高度 48pt。
-    static let sidebarRowMinHeight: CGFloat = 48
     /// 侧边栏宽度。
     static let sidebarWidth: CGFloat = 320
     static let hairline: CGFloat = 1

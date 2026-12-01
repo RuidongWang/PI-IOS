@@ -397,6 +397,7 @@ struct ModelsScreen: View {
         if let supportsProviders = info.capabilities?.value(at: ["providers"])?.boolValue {
             return supportsProviders
         }
+        if !model.currentModelProviders.isEmpty { return true }
         return info.serverName == PIAdaptorRelease.runtimeServerName
     }
 

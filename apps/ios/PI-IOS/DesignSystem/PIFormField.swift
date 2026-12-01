@@ -1,5 +1,4 @@
 import SwiftUI
-import PIiOSCore
 
 /// 表单字段：label 在上，错误在下方用 danger 文本。
 ///
@@ -91,64 +90,4 @@ struct PIFieldChrome: ViewModifier {
 extension View {
     /// 给没有包在 `PIFormField` 里的输入框套同一套外观。
     func piFieldChrome() -> some View { modifier(PIFieldChrome()) }
-}
-
-/// 多选 chip：未选中是次级表面，选中切到强调色柔和底并带勾。
-struct PISelectableChip: View {
-    let title: String
-    let isSelected: Bool
-    let action: () -> Void
-
-    var body: some View {
-        Button(action: action) {
-            HStack(spacing: 6) {
-                if isSelected {
-                    Image(systemName: "checkmark")
-                        .font(.system(size: 11, weight: .bold))
-                }
-                Text(title)
-                    .font(PIFont.caption)
-                    .lineLimit(1)
-            }
-            .foregroundStyle(isSelected ? PIColor.accent : PIColor.text2)
-            .padding(.horizontal, PISpacing.s12)
-            .padding(.vertical, 8)
-            .background(
-                isSelected ? PIColor.accentSoft : PIColor.surface2,
-                in: Capsule()
-            )
-            .overlay(
-                Capsule()
-                    .strokeBorder(
-                        isSelected ? PIColor.accentBorder : PIColor.separator,
-                        lineWidth: PIMetrics.hairline
-                    )
-            )
-            .contentShape(Capsule())
-        }
-        .buttonStyle(PIPressableButtonStyle())
-        .accessibilityAddTraits(isSelected ? [.isButton, .isSelected] : .isButton)
-    }
-}
-
-/// 会话权限徽标。
-///
-/// 枚举来自 `PIiOSCore.RACPPermissionMode`（契约 §3.1 的 `permissionMode` 三值），
-/// App 内不再保留第二份定义；title/tint 的展示映射在 `App/CoreAdapters.swift`。
-struct PIPermissionBadge: View {
-    let mode: RACPPermissionMode
-
-    var body: some View {
-        HStack(spacing: PISpacing.s4) {
-            Circle()
-                .fill(mode.tint)
-                .frame(width: 6, height: 6)
-                .accessibilityHidden(true)
-            Text(mode.title)
-                .font(PIFont.meta.weight(.semibold))
-                .foregroundStyle(PIColor.text2)
-        }
-        .accessibilityElement(children: .ignore)
-        .accessibilityLabel("权限模式：\(mode.title)")
-    }
 }

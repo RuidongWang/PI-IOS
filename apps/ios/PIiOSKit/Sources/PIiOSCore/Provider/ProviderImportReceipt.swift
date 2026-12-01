@@ -164,16 +164,7 @@ public enum ProviderImportFailureCode: Equatable, Sendable {
     ]
 
     public init(raw: String) {
-        switch raw {
-        case "INVALID_REQUEST": self = .invalidRequest
-        case "PAYLOAD_TOO_LARGE": self = .payloadTooLarge
-        case "ADMIN_UNAVAILABLE": self = .adminUnavailable
-        case "ADMIN_BUSY": self = .adminBusy
-        case "TIMEOUT": self = .timeout
-        case "IMPORT_FAILED": self = .importFailed
-        case "CONFLICT": self = .conflict
-        default: self = .unknown(raw)
-        }
+        self = Self.known.first { $0.rawValue == raw } ?? .unknown(raw)
     }
 
     public var rawValue: String {

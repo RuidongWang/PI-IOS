@@ -57,22 +57,7 @@ public enum BootstrapStep: Equatable, Hashable, Sendable {
     }
 
     public init(raw: String) {
-        switch raw {
-        case "probe": self = .probe
-        case "resolve": self = .resolve
-        case "download": self = .download
-        case "verify": self = .verify
-        case "extract": self = .extract
-        case "activate": self = .activate
-        case "write-unit": self = .writeUnit
-        case "start-pair": self = .startPair
-        case "pair": self = .pair
-        case "stop-manual": self = .stopManual
-        case "start-unit": self = .startUnit
-        case "verify-device": self = .verifyDevice
-        case "done": self = .done
-        default: self = .unknown(raw)
-        }
+        self = Self.ordered.first { $0.rawValue == raw } ?? .unknown(raw)
     }
 
     /// 在严格顺序里的位置；`unknown` 没有位置。
@@ -325,19 +310,6 @@ extension BootstrapStateFile: Codable {
         error = try container.decodeIfPresent(JSONValue.self, forKey: .error)
         updatedAt = try container.decodeIfPresent(String.self, forKey: .updatedAt) ?? ""
     }
-
-    public func encode(to encoder: Encoder) throws {
-        var container = encoder.container(keyedBy: CodingKeys.self)
-        try container.encode(version, forKey: .version)
-        try container.encode(attemptId, forKey: .attemptId)
-        try container.encode(step, forKey: .step)
-        try container.encode(status, forKey: .status)
-        try container.encodeIfPresent(host, forKey: .host)
-        try container.encodeIfPresent(artifact, forKey: .artifact)
-        try container.encodeIfPresent(service, forKey: .service)
-        try container.encodeIfPresent(error, forKey: .error)
-        try container.encode(updatedAt, forKey: .updatedAt)
-    }
 }
 
 // MARK: - 终态
@@ -402,6 +374,10 @@ public enum BootstrapFailureCode: Equatable, Hashable, Sendable {
         .platformUnsupported, .pairFailed, .unitFailed, .verifyDeviceFailed,
     ]
 
+    private static let byRawValue = Dictionary(
+        uniqueKeysWithValues: (upstreamCodes + clientSideCodes).map { ($0.rawValue, $0) }
+    )
+
     public var rawValue: String {
         switch self {
         case .noHome: return "no-home"
@@ -435,35 +411,7 @@ public enum BootstrapFailureCode: Equatable, Hashable, Sendable {
     }
 
     public init(raw: String) {
-        switch raw {
-        case "no-home": self = .noHome
-        case "missing-tar": self = .missingTar
-        case "missing-sha256-tool": self = .missingSha256Tool
-        case "bootstrap-permissions": self = .bootstrapPermissions
-        case "stage-failed": self = .stageFailed
-        case "download-failed": self = .downloadFailed
-        case "checksum-mismatch": self = .checksumMismatch
-        case "extract-failed": self = .extractFailed
-        case "unexpected-archive-layout": self = .unexpectedArchiveLayout
-        case "install-failed": self = .installFailed
-        case "installed-verification-failed": self = .installedVerificationFailed
-        case "missing-node": self = .missingNode
-        case "node-too-old": self = .nodeTooOld
-        case "downgrade-blocked": self = .downgradeBlocked
-        case "installed-version-unknown": self = .installedVersionUnknown
-        case "running-version-unknown": self = .runningVersionUnknown
-        case "host-stop-timeout": self = .hostStopTimeout
-        case "host-start-failed": self = .hostStartFailed
-        case "host-exited": self = .hostExited
-        case "ready-timeout": self = .readyTimeout
-        case "receipt-failed": self = .receiptFailed
-        case "artifact-permissions": self = .artifactPermissions
-        case "platform-unsupported": self = .platformUnsupported
-        case "pair-failed": self = .pairFailed
-        case "unit-failed": self = .unitFailed
-        case "verify-device-failed": self = .verifyDeviceFailed
-        default: self = .unknown(raw)
-        }
+        self = Self.byRawValue[raw] ?? .unknown(raw)
     }
 
     /// 契约 §5.2 新增的四个客户端侧失败码。

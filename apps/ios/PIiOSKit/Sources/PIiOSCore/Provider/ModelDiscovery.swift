@@ -16,6 +16,24 @@ private func normalizedThinkingLevel(_ raw: String?) -> String? {
     return modelThinkingLevelOrder.contains(raw) ? raw : nil
 }
 
+private func string(_ value: Any?) -> String? {
+    guard let value = value as? String else { return nil }
+    let trimmed = value.trimmingCharacters(in: .whitespacesAndNewlines)
+    return trimmed.isEmpty ? nil : trimmed
+}
+
+private func firstPositiveInteger(_ row: [String: Any]?, keys: [String]) -> Int? {
+    guard let row else { return nil }
+    for key in keys {
+        guard let number = row[key] as? NSNumber else { continue }
+        let double = number.doubleValue
+        let int = number.intValue
+        guard double.isFinite, double > 0, Double(int) == double else { continue }
+        return int
+    }
+    return nil
+}
+
 // MARK: - 服务端模型清单
 
 /// One model row returned by a provider's own `GET /models` endpoint.
@@ -239,22 +257,6 @@ public enum ModelListParser {
         return result.sorted { $0.modelId.localizedStandardCompare($1.modelId) == .orderedAscending }
     }
 
-    private static func string(_ value: Any?) -> String? {
-        guard let value = value as? String else { return nil }
-        let trimmed = value.trimmingCharacters(in: .whitespacesAndNewlines)
-        return trimmed.isEmpty ? nil : trimmed
-    }
-
-    private static func firstPositiveInteger(_ row: [String: Any], keys: [String]) -> Int? {
-        for key in keys {
-            guard let number = row[key] as? NSNumber else { continue }
-            let double = number.doubleValue
-            let int = number.intValue
-            guard double.isFinite, double > 0, Double(int) == double else { continue }
-            return int
-        }
-        return nil
-    }
 }
 
 /// Envelope printed by the SSH-side discovery helper.
@@ -332,22 +334,8 @@ public struct ModelsDevCatalog: Sendable {
 
     private struct Entry: Sendable {
         var providerKey: String
-        var profile: Profile
+        var profile: ModelsDevProfile
         var keys: Set<String>
-    }
-
-    private struct Profile: Sendable {
-        var providerName: String
-        var modelId: String
-        var displayName: String
-        var contextWindow: Int?
-        var maxTokens: Int?
-        var thinkingLevels: [String]
-        var defaultThinkingLevel: String?
-        var supportsReasoningEffort: Bool?
-        var thinkingProtocol: String?
-        var supportsImages: Bool
-        var supportsDocuments: Bool
     }
 
     private var entries: [Entry]
@@ -384,7 +372,7 @@ public struct ModelsDevCatalog: Sendable {
                 let inputs = stringArray(modalities?["input"])
                 let limit = model["limit"] as? [String: Any]
                 let levels = thinkingLevels(reasoning: reasoning, options: options)
-                let profile = Profile(
+                let profile = ModelsDevProfile(
                     providerName: providerName,
                     modelId: modelId,
                     displayName: string(model["name"]) ?? modelId,
@@ -449,26 +437,10 @@ public struct ModelsDevCatalog: Sendable {
                 guard signatures.count == 1 else { return nil }
             }
         }
-        let profile = best.entry.profile
-        return (
-            ModelsDevProfile(
-                providerName: profile.providerName,
-                modelId: profile.modelId,
-                displayName: profile.displayName,
-                contextWindow: profile.contextWindow,
-                maxTokens: profile.maxTokens,
-                thinkingLevels: profile.thinkingLevels,
-                defaultThinkingLevel: profile.defaultThinkingLevel,
-                supportsReasoningEffort: profile.supportsReasoningEffort,
-                thinkingProtocol: profile.thinkingProtocol,
-                supportsImages: profile.supportsImages,
-                supportsDocuments: profile.supportsDocuments
-            ),
-            best.entry.providerKey
-        )
+        return (best.entry.profile, best.entry.providerKey)
     }
 
-    private func signature(_ profile: Profile) -> String {
+    private func signature(_ profile: ModelsDevProfile) -> String {
         [
             profile.contextWindow.map(String.init) ?? "",
             profile.maxTokens.map(String.init) ?? "",
@@ -559,26 +531,8 @@ public struct ModelsDevCatalog: Sendable {
         return result
     }
 
-    private func string(_ value: Any?) -> String? {
-        guard let value = value as? String else { return nil }
-        let trimmed = value.trimmingCharacters(in: .whitespacesAndNewlines)
-        return trimmed.isEmpty ? nil : trimmed
-    }
-
     private func stringArray(_ value: Any?) -> [String] {
         (value as? [Any])?.compactMap(string) ?? []
-    }
-
-    private func firstPositiveInteger(_ row: [String: Any]?, keys: [String]) -> Int? {
-        guard let row else { return nil }
-        for key in keys {
-            guard let number = row[key] as? NSNumber else { continue }
-            let double = number.doubleValue
-            let int = number.intValue
-            guard double.isFinite, double > 0, Double(int) == double else { continue }
-            return int
-        }
-        return nil
     }
 
     private func thinkingLevels(reasoning: Bool, options: Any?) -> [String] {

@@ -16,17 +16,6 @@ public struct GitHubReleaseListEntry: Decodable, Equatable, Sendable {
             self.name = name
             self.digest = digest
         }
-
-        private enum CodingKeys: String, CodingKey {
-            case name
-            case digest
-        }
-
-        public init(from decoder: Decoder) throws {
-            let container = try decoder.container(keyedBy: CodingKeys.self)
-            name = try container.decode(String.self, forKey: .name)
-            digest = try container.decodeIfPresent(String.self, forKey: .digest)
-        }
     }
 
     public let tagName: String

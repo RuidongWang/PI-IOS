@@ -14,7 +14,7 @@ final class RACPPairingTests: XCTestCase {
 
     func testPairRejectsDeviceTokenBeforeConnecting() async {
         let ssh = SSHConnectionRequest(host: "127.0.0.1", port: 22, username: "test", credential: .password("test"), pinnedHostKey: nil)
-        let client = RACPClient(configuration: RACPConfiguration(ssh: ssh, hostPort: 1, deviceToken: "pdt" + "2.abc"), confirmer: RejectHost())
+        let client = RACPClient(configuration: RACPConfiguration(ssh: ssh, hostPort: 1, deviceToken: "pdt" + "2.abc"), confirmer: RejectHostKey())
         do {
             _ = try await client.pairOnce()
             XCTFail("设备令牌不能用于一次性配对")
@@ -24,8 +24,4 @@ final class RACPPairingTests: XCTestCase {
             XCTFail("不应访问网络：\(error)")
         }
     }
-}
-
-private struct RejectHost: HostKeyConfirming {
-    func confirmHostKey(_ key: SSHHostKey, status: HostKeyTrustStatus) async -> HostKeyConfirmation { .reject }
 }

@@ -29,7 +29,6 @@ struct ProviderDeletionReport: Equatable {
 
     var tone: ProviderDeletionTone { presentation.tone }
     var message: String { presentation.message }
-    var isCompleted: Bool { presentation.tone != .failure }
     /// 失败时给 alert 的文案；成功时 nil。
     var failureMessage: String? { presentation.tone == .failure ? presentation.message : nil }
 

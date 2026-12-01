@@ -147,7 +147,7 @@ struct PIPrimaryButton: View {
     }
 }
 
-private struct OptionalAccessibilityIdentifier: ViewModifier {
+struct OptionalAccessibilityIdentifier: ViewModifier {
     let identifier: String?
 
     @ViewBuilder

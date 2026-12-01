@@ -1,4 +1,5 @@
 import CryptoKit
+import Darwin
 import Foundation
 import XCTest
 
@@ -1187,8 +1188,8 @@ final class BootstrapScriptIntegrationTests: XCTestCase {
     }
 
     private func waitForExit(_ process: Process, timeout: TimeInterval) throws {
-        let deadline = Date().addingTimeInterval(timeout)
-        while process.isRunning && Date() < deadline {
+        let deadline = ContinuousClock.now + .seconds(timeout)
+        while process.isRunning && ContinuousClock.now < deadline {
             RunLoop.current.run(until: Date().addingTimeInterval(0.05))
         }
         if process.isRunning {
@@ -1304,7 +1305,8 @@ final class BootstrapScriptIntegrationTests: XCTestCase {
         process.executableURL = URL(fileURLWithPath: executable)
         process.arguments = arguments
         try process.run()
-        process.waitUntilExit()
+        defer { terminateIfNeeded(process) }
+        try waitForExit(process, timeout: 20)
         guard process.terminationStatus == 0 else {
             throw IntegrationError.toolFailed(executable, process.terminationStatus)
         }
@@ -1316,27 +1318,36 @@ final class BootstrapScriptIntegrationTests: XCTestCase {
         environment: [String: String],
         input: URL? = nil
     ) throws -> (status: Int32, stderr: String) {
+        let errorURL = FileManager.default.temporaryDirectory.appendingPathComponent("pi-bootstrap-stderr-\(UUID().uuidString)")
+        let stderr = try FileHandle(forWritingTo: createEmptyFile(errorURL))
+        defer {
+            try? stderr.close()
+            try? FileManager.default.removeItem(at: errorURL)
+        }
+        let stdin = try input.map { try FileHandle(forReadingFrom: $0) }
+        defer { try? stdin?.close() }
         let process = Process()
         process.executableURL = URL(fileURLWithPath: executable)
         process.arguments = arguments
         process.environment = environment
-        if let input { process.standardInput = try FileHandle(forReadingFrom: input) }
-        let error = Pipe()
-        process.standardError = error
-        process.standardOutput = Pipe()
+        process.standardInput = stdin ?? FileHandle.nullDevice
+        process.standardError = stderr
+        process.standardOutput = FileHandle.nullDevice
         try process.run()
-        process.waitUntilExit()
-        let errorData = error.fileHandleForReading.readDataToEndOfFile()
+        defer { terminateIfNeeded(process) }
+        try waitForExit(process, timeout: 20)
         return (
             process.terminationStatus,
-            String(data: errorData, encoding: .utf8) ?? ""
+            String(decoding: try Data(contentsOf: errorURL), as: UTF8.self)
         )
     }
 
     private func terminateIfNeeded(_ process: Process) {
-        if process.isRunning {
-            process.terminate()
-            process.waitUntilExit()
+        guard process.isRunning else { return }
+        process.terminate()
+        if (try? waitForExit(process, timeout: 2)) == nil, process.isRunning {
+            kill(process.processIdentifier, SIGKILL)
+            try? waitForExit(process, timeout: 2)
         }
     }
 

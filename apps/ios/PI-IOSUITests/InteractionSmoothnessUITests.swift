@@ -68,12 +68,12 @@ final class InteractionSmoothnessUITests: XCTestCase {
         composer.tap()
         composer.typeText("Keep my instruction")
         let send = app.buttons["conversation.send"]
-        XCTAssertTrue(waitUntil { send.isEnabled })
+        XCTAssertTrue(waitForCondition { send.isEnabled })
         send.tap()
         XCTAssertTrue(element("conversation.submitting").waitForExistence(timeout: 2))
         XCTAssertFalse(send.isEnabled)
         XCTAssertEqual(send.label, "正在提交")
-        XCTAssertTrue(waitUntil { send.isEnabled })
+        XCTAssertTrue(waitForCondition { send.isEnabled })
         XCTAssertEqual(composer.value as? String, "Keep my instruction")
         XCTAssertTrue(element("conversation.errorNotice").exists)
         send.tap()
@@ -96,7 +96,7 @@ final class InteractionSmoothnessUITests: XCTestCase {
         }
         XCTAssertTrue(more.isHittable)
         more.tap()
-        XCTAssertTrue(waitUntil { (more.value as? String)?.replacingOccurrences(of: ",", with: "") == "已显示 160 条，共 3500 条" })
+        XCTAssertTrue(waitForCondition { (more.value as? String)?.replacingOccurrences(of: ",", with: "") == "已显示 160 条，共 3500 条" })
         XCTAssertTrue(app.navigationBars["Fixture S2 Beta"].exists)
         XCTAssertFalse(element("conversation.composer").exists)
     }
@@ -129,11 +129,6 @@ final class InteractionSmoothnessUITests: XCTestCase {
         app.activate()
         XCTAssertTrue(app.buttons["conversation.retrySessionOpen"].waitForExistence(timeout: 5))
         XCTAssertEqual(app.state, .runningForeground)
-    }
-
-    private func waitUntil(_ condition: @escaping () -> Bool) -> Bool {
-        let expectation = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in condition() }, object: nil)
-        return XCTWaiter.wait(for: [expectation], timeout: 8) == .completed
     }
 
     private func launch(failingSession: String? = nil, openDelayMilliseconds: Int? = nil) {

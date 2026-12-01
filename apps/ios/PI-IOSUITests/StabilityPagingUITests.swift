@@ -196,26 +196,13 @@ final class StabilityPagingUITests: XCTestCase {
     }
 
     private func openAtPagingBoundary() {
-        openSession("S1", fromConversation: false)
+        app.openSession("S1", fromConversation: false)
         XCTAssertTrue(waitForCondition(timeout: 10) {
             self.topVisibleItem == "paging-tool-2" && self.itemCount == self.initialItemCount
         }, "fixture must open at the cross-page tool group")
         // Let the restore task finish its confirmation tail before touching the
         // load button; the button is disabled while isRestoringReadingPosition.
         RunLoop.current.run(until: Date().addingTimeInterval(0.6))
-    }
-
-    private func openSession(_ id: String, fromConversation: Bool = true) {
-        if fromConversation {
-            app.buttons["打开侧边栏"].tap()
-        }
-        let row = app.buttons["sidebar.session.\(id)"]
-        if !row.waitForExistence(timeout: 2), app.buttons["打开侧边栏"].exists {
-            app.buttons["打开侧边栏"].tap()
-        }
-        XCTAssertTrue(row.waitForExistence(timeout: 5))
-        row.tap()
-        XCTAssertTrue(app.buttons["sidebar.close"].waitForNonExistence(timeout: 5))
     }
 
     private func revealLoadEarlier() {
@@ -257,16 +244,5 @@ final class StabilityPagingUITests: XCTestCase {
             RunLoop.current.run(until: Date().addingTimeInterval(0.1))
         }
         return last.hasPrefix(prefix) ? last : ""
-    }
-
-    private func waitForCondition(
-        timeout: TimeInterval,
-        _ condition: @escaping () -> Bool
-    ) -> Bool {
-        let expectation = XCTNSPredicateExpectation(
-            predicate: NSPredicate { _, _ in condition() },
-            object: nil
-        )
-        return XCTWaiter.wait(for: [expectation], timeout: timeout) == .completed
     }
 }

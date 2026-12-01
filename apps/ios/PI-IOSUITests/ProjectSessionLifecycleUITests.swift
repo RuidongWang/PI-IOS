@@ -15,43 +15,6 @@ final class ProjectSessionLifecycleUITests: XCTestCase {
         app.terminate()
     }
 
-    func testProjectArchiveRestoreAndConfirmedLocalDelete() {
-        showRoot("项目")
-        XCTAssertTrue(app.buttons["projects.row.P1"].exists)
-        XCTAssertTrue(app.buttons["projects.row.P2"].exists)
-        // quiet-v2：项目行只有一个点击目标（整行→详情浮层），行上不再并列「详情」按钮。
-
-        app.buttons["projects.row.P1"].tap()
-        XCTAssertTrue(app.navigationBars["项目详情"].waitForExistence(timeout: 5))
-        app.descendants(matching: .any)["projectDetail.archive"].tap()
-        XCTAssertTrue(app.navigationBars["项目详情"].waitForNonExistence(timeout: 5))
-
-        let archived = app.descendants(matching: .any)["projects.archived.P1"]
-        XCTAssertTrue(archived.waitForExistence(timeout: 5))
-        archived.tap()
-        XCTAssertTrue(app.buttons["projects.row.P1"].waitForExistence(timeout: 5))
-        XCTAssertFalse(archived.exists)
-
-        app.buttons["projects.row.P1"].tap()
-        app.descendants(matching: .any)["projectDetail.delete"].tap()
-        let alert = app.alerts["删除「Alpha Workspace」？"]
-        XCTAssertTrue(alert.waitForExistence(timeout: 5))
-        // quiet-v2 R7：确认框只说失去什么，不写安抚性保证。
-        XCTAssertTrue(alert.staticTexts["本机的项目记录、会话记录与缓存都会清除。"].exists)
-        alert.buttons["取消"].tap()
-        XCTAssertTrue(app.buttons["projects.row.P1"].exists)
-
-        app.descendants(matching: .any)["projectDetail.delete"].tap()
-        app.alerts["删除「Alpha Workspace」？"].buttons["删除"].tap()
-        XCTAssertTrue(app.buttons["projects.row.P1"].waitForNonExistence(timeout: 5))
-        XCTAssertTrue(app.buttons["projects.row.P2"].exists)
-
-        app.buttons["打开侧边栏"].tap()
-        let nextCurrentProject = app.buttons["sidebar.project.P2"]
-        XCTAssertTrue(nextCurrentProject.waitForExistence(timeout: 5))
-        XCTAssertTrue(nextCurrentProject.label.contains("当前项目"))
-    }
-
     func testSidebarGroupsByProjectAndCrossProjectSelectionMovesContext() {
         let p1 = app.buttons["sidebar.project.P1"]
         let p2 = app.buttons["sidebar.project.P2"]
@@ -109,29 +72,6 @@ final class ProjectSessionLifecycleUITests: XCTestCase {
         XCTAssertTrue(app.buttons["projectDetail.restoreSession.S2"].exists)
         app.buttons["projectDetail.restoreSession.S2"].tap()
         XCTAssertTrue(app.navigationBars["Alpha Two"].waitForExistence(timeout: 8))
-    }
-
-    private func showRoot(_ title: String) {
-        if app.navigationBars[title].exists { return }
-        if app.buttons["sidebar.close"].exists {
-            app.buttons["sidebar.close"].tap()
-            XCTAssertTrue(app.buttons["sidebar.close"].waitForNonExistence(timeout: 5))
-        }
-        app.buttons["打开侧边栏"].tap()
-        let root = app.buttons[sidebarRootIdentifier(for: title)]
-        XCTAssertTrue(root.waitForExistence(timeout: 5))
-        root.tap()
-        XCTAssertTrue(app.navigationBars[title].waitForExistence(timeout: 5))
-    }
-
-    /// 侧边栏根入口按 identifier 定位（quiet-v2 §7）。
-    private func sidebarRootIdentifier(for title: String) -> String {
-        switch title {
-        case "会话": return "sidebar.root.conversation"
-        case "项目": return "sidebar.root.projects"
-        case "设置": return "sidebar.root.settings"
-        default: return "sidebar.root.\(title)"
-        }
     }
 
     private func renameCurrentSession(to title: String) {

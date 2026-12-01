@@ -1,6 +1,4 @@
 import Foundation
-import CryptoKit
-import NIOCore
 import PIiOSCore
 
 extension RACPClient {
@@ -8,14 +6,7 @@ extension RACPClient {
         runTask?.cancel()
         runTask = nil
         heartbeatFailureGeneration = nil
-        await teardown(reason: nil)
-        status.phase = .offline
-        status.activeRoute = nil
-        status.activeGeneration = nil
-        status.candidateGeneration = nil
-        statusContinuation.yield(status)
-        continuation.finish()
-        statusContinuation.finish()
+        await finishStop()
     }
 
     /// Bounded cleanup for recovery paths. `teardown` ultimately closes SSH/NIO
@@ -25,7 +16,7 @@ extension RACPClient {
         runTask?.cancel()
         runTask = nil
         let completed = await boundedAsyncValue(seconds: timeout) { [self] in
-            await self.finishStopBestEffort()
+            await self.finishStop()
             return true
         }
         if completed != true {
@@ -37,7 +28,7 @@ extension RACPClient {
         return completed == true
     }
 
-    func finishStopBestEffort() async {
+    private func finishStop() async {
         await teardown(reason: nil)
         status.phase = .offline
         status.activeRoute = nil

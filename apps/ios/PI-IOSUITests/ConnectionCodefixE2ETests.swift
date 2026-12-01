@@ -28,19 +28,8 @@ final class ConnectionCodefixE2ETests: XCTestCase {
         app?.terminate()
     }
 
-    private func showRoot(_ title: String) {
-        if app.navigationBars[title].waitForExistence(timeout: 8) { return }
-        let menu = app.buttons["打开侧边栏"]
-        XCTAssertTrue(menu.waitForExistence(timeout: 8))
-        menu.tap()
-        let root = app.buttons[title].firstMatch
-        XCTAssertTrue(root.waitForExistence(timeout: 5))
-        root.tap()
-        XCTAssertTrue(app.navigationBars[title].waitForExistence(timeout: 10))
-    }
-
     private func openLiveSession() {
-        showRoot("项目")
+        app.showRoot("项目")
         let session = app.buttons
             .matching(NSPredicate(format: "identifier BEGINSWITH %@", "projects.session."))
             .firstMatch

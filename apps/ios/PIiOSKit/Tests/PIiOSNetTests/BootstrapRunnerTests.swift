@@ -324,6 +324,53 @@ final class BootstrapRunnerTests: XCTestCase {
         XCTAssertEqual(pairing.callCount, 0)
     }
 
+    func testPairingCallbackDeadlinePreservesFailureMarkerAndCancellationCleanup() async throws {
+        for cancelParent in [false, true] {
+            let transport = MockBootstrapTransport(responses: [
+                BootstrapRemoteCommand.probe: [SSHExecResult(
+                    exitStatus: 0, stdout: Data("platform=Linux\narch=aarch64\n".utf8), stderr: Data()
+                )],
+                BootstrapRemoteCommand.readState: [
+                    try state(.startPair),
+                    try state(.pair, status: .failed, error: .object(["code": .string("pair-failed")])),
+                ],
+                BootstrapRemoteCommand.readPairing: [pairingResult()],
+            ])
+            let started = expectation(description: "pairing callback entered")
+            let runner = BootstrapRunner(
+                transport: transport,
+                pairing: RecordingPairer(error: TestError.pairing, beforeResult: {
+                    started.fulfill()
+                    try await Task.sleep(for: .seconds(10))
+                }),
+                verifier: RecordingVerifier(),
+                configuration: .init(overallTimeout: 5, pairingCallbackTimeout: 0.5),
+                sleeper: { _ in }
+            )
+            let script = try configuration()
+            let start = ContinuousClock.now
+            let run = Task { try await runner.run(configuration: script, keepTransportOpen: cancelParent) }
+            await fulfillment(of: [started], timeout: 2)
+            if cancelParent { run.cancel() }
+
+            switch await run.result {
+            case .success(.failed(let failure)) where !cancelParent:
+                XCTAssertEqual(failure.callbackFailure, .pairing)
+            case .failure(let error) where cancelParent:
+                XCTAssertTrue(error is CancellationError)
+            default:
+                XCTFail("unexpected result for cancelParent=\(cancelParent)")
+            }
+            let elapsed = start.duration(to: .now)
+            XCTAssertGreaterThanOrEqual(elapsed, .milliseconds(450))
+            XCTAssertLessThan(elapsed, .seconds(5))
+            XCTAssertEqual(transport.count(for: BootstrapRemoteCommand.writePairingFailed), 1)
+            XCTAssertEqual(transport.count(for: BootstrapRemoteCommand.writePairingOK), 0)
+            XCTAssertEqual(transport.count(for: BootstrapRemoteCommand.cancel), cancelParent ? 1 : 0)
+            XCTAssertEqual(transport.closed, !cancelParent)
+        }
+    }
+
     func testVerificationCallbackFailureWritesFailureMarker() async throws {
         let transport = MockBootstrapTransport(
             responses: [
@@ -688,6 +735,7 @@ private final class RecordingPairer: BootstrapPairingCallback, @unchecked Sendab
     private let lock = NSLock()
     private let result: BootstrapPairedDevice?
     private let error: Error?
+    private let beforeResult: (@Sendable () async throws -> Void)?
     private(set) var callCount = 0
     private(set) var material: BootstrapPairingMaterial?
     private(set) var deviceLabel: String?
@@ -696,11 +744,13 @@ private final class RecordingPairer: BootstrapPairingCallback, @unchecked Sendab
     init(result: BootstrapPairedDevice) {
         self.result = result
         self.error = nil
+        self.beforeResult = nil
     }
 
-    init(error: Error) {
+    init(error: Error, beforeResult: (@Sendable () async throws -> Void)? = nil) {
         self.result = nil
         self.error = error
+        self.beforeResult = beforeResult
     }
 
     func pair(
@@ -715,6 +765,7 @@ private final class RecordingPairer: BootstrapPairingCallback, @unchecked Sendab
             transportIdentity = ObjectIdentifier(transport as AnyObject)
             return (self.error, self.result)
         }
+        try await beforeResult?()
         if let error { throw error }
         return result!
     }

@@ -30,11 +30,6 @@ extension AppModel {
         return fallback
     }
 
-    func currentProjectDisplayName(projectID: String, fallback: String) -> String {
-        guard let hostID = currentHost?.id else { return fallback }
-        return projectDisplayName(hostID: hostID, projectID: projectID, fallback: fallback)
-    }
-
     @discardableResult
     func recordProjectBinding(
         hostID: UUID,
@@ -333,6 +328,12 @@ extension AppModel {
                 self.scheduleAutomaticPersist()
             }
         }
+    }
+
+    func sessionDisplayTitle(for session: RACPSessionSummary, hostID: UUID?) -> String {
+        let fallback = session.title ?? session.id
+        guard let hostID else { return fallback }
+        return sessionDisplayTitle(hostID: hostID, sessionID: session.id, fallback: fallback)
     }
 
     func sessionDisplayTitle(

@@ -17,8 +17,8 @@ final class HostDeletionIsolationUITests: XCTestCase {
         let hostAName = ProcessInfo.processInfo.environment["PI_IOS_HOST_A_NAME"] ?? "嗷嗷"
         let hostBName = ProcessInfo.processInfo.environment["PI_IOS_HOST_B_NAME"] ?? "QA PI-adaptor B"
 
-        showRoot("设置")
-        openHost(hostBName)
+        app.showRoot("设置")
+        app.openHost(hostBName)
 
         let delete = app.buttons["servers.delete"].firstMatch.exists
             ? app.buttons["servers.delete"].firstMatch
@@ -53,27 +53,5 @@ final class HostDeletionIsolationUITests: XCTestCase {
                 .firstMatch
                 .waitForExistence(timeout: 10)
         )
-    }
-
-    private func openHost(_ name: String) {
-        let row = app.buttons
-            .matching(NSPredicate(format: "label CONTAINS %@", name))
-            .firstMatch
-        XCTAssertTrue(row.waitForExistence(timeout: 10))
-        row.tap()
-        XCTAssertTrue(app.navigationBars["服务器"].waitForExistence(timeout: 10))
-    }
-
-    private func showRoot(_ title: String) {
-        if app.navigationBars[title].waitForExistence(timeout: 8) {
-            return
-        }
-        let menu = app.buttons["打开侧边栏"]
-        XCTAssertTrue(menu.waitForExistence(timeout: 8))
-        menu.tap()
-        let root = app.buttons[title].firstMatch
-        XCTAssertTrue(root.waitForExistence(timeout: 5))
-        root.tap()
-        XCTAssertTrue(app.navigationBars[title].waitForExistence(timeout: 10))
     }
 }

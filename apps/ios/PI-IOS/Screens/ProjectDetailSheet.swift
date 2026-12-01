@@ -343,9 +343,7 @@ struct ProjectDetailSheet: View {
         let hostID = self.hostID
         let binding = hostID.flatMap { model.sessionBinding(hostID: $0, sessionID: session.id) }
         let archived = binding?.isArchived ?? false
-        let title = hostID.map {
-            model.sessionDisplayTitle(hostID: $0, sessionID: session.id, fallback: session.title ?? session.id)
-        } ?? (session.title ?? session.id)
+        let title = model.sessionDisplayTitle(for: session, hostID: hostID)
         return VStack(spacing: 0) {
             HStack(spacing: PISpacing.s8) {
                 Button {

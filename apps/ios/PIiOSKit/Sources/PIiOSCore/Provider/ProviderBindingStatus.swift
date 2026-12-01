@@ -122,12 +122,6 @@ public enum ProviderBindingStatusParser {
         value is NSNull || value is String
     }
 
-    private static func nullableBool(_ value: Any?) -> Bool? {
-        if value is NSNull { return nil }
-        guard let value = value as? Bool else { return nil }
-        return value
-    }
-
     private static func nullableString(_ value: Any?) -> String? {
         if value is NSNull { return nil }
         return value as? String

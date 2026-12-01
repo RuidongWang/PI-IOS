@@ -69,28 +69,18 @@ extension ConversationScreen {
                             }
                         } else {
                             VStack(alignment: .leading, spacing: PISpacing.s8) {
-                                if dynamicTypeSize.isAccessibilitySize {
-                                    VStack(spacing: PISpacing.s8) {
-                                        PIApprovalPrimaryButton(title: "允许一次", isEnabled: canAllow) {
-                                            Task { await session.decide(approvalId: card.id, decision: .allowOnce, reviewedInputDigest: reviewedDigest) }
-                                        }
-                                        .accessibilityIdentifier("conversation.approval.\(card.id).allowOnce")
-                                        PIApprovalSecondaryButton(title: "本会话允许", isEnabled: canAllow) {
-                                            Task { await session.decide(approvalId: card.id, decision: .allowSession, reviewedInputDigest: reviewedDigest) }
-                                        }
-                                        .accessibilityIdentifier("conversation.approval.\(card.id).allowSession")
+                                let layout = dynamicTypeSize.isAccessibilitySize
+                                    ? AnyLayout(VStackLayout(spacing: PISpacing.s8))
+                                    : AnyLayout(HStackLayout(spacing: PISpacing.s8))
+                                layout {
+                                    PIApprovalPrimaryButton(title: "允许一次", isEnabled: canAllow) {
+                                        Task { await session.decide(approvalId: card.id, decision: .allowOnce, reviewedInputDigest: reviewedDigest) }
                                     }
-                                } else {
-                                    HStack(spacing: PISpacing.s8) {
-                                        PIApprovalPrimaryButton(title: "允许一次", isEnabled: canAllow) {
-                                            Task { await session.decide(approvalId: card.id, decision: .allowOnce, reviewedInputDigest: reviewedDigest) }
-                                        }
-                                        .accessibilityIdentifier("conversation.approval.\(card.id).allowOnce")
-                                        PIApprovalSecondaryButton(title: "本会话允许", isEnabled: canAllow) {
-                                            Task { await session.decide(approvalId: card.id, decision: .allowSession, reviewedInputDigest: reviewedDigest) }
-                                        }
-                                        .accessibilityIdentifier("conversation.approval.\(card.id).allowSession")
+                                    .accessibilityIdentifier("conversation.approval.\(card.id).allowOnce")
+                                    PIApprovalSecondaryButton(title: "本会话允许", isEnabled: canAllow) {
+                                        Task { await session.decide(approvalId: card.id, decision: .allowSession, reviewedInputDigest: reviewedDigest) }
                                     }
+                                    .accessibilityIdentifier("conversation.approval.\(card.id).allowSession")
                                 }
                                 Divider().padding(.top, PISpacing.s4)
                                 PIDangerOutlineButton(title: "拒绝", isEnabled: canDecide) {

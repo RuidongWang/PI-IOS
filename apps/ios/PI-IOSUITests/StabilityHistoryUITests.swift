@@ -18,7 +18,7 @@ final class StabilityHistoryUITests: XCTestCase {
 
     func testLongHistoryReachabilityLazyMountingAndReadingRestore() {
         relaunchStability(start: "oldest", controls: false)
-        openSession("S1", fromConversation: false)
+        app.openSession("S1", fromConversation: false)
 
         let debug = waitForDebugState()
         XCTAssertEqual(debug.items, 1_500, "模型层必须保留完整 1,500 条历史")
@@ -35,7 +35,7 @@ final class StabilityHistoryUITests: XCTestCase {
         // hundreds of fixed inertial swipes tests a screen-height assumption and
         // can pass over the target forever after overshooting it.
         relaunchStability(start: "before-middle")
-        openSession("S1", fromConversation: false)
+        app.openSession("S1", fromConversation: false)
         XCTAssertTrue(waitForCondition(timeout: 10) {
             self.debugState().topItem == "stability-0246-user" && abs(self.debugState().y) <= 8
         })
@@ -46,9 +46,9 @@ final class StabilityHistoryUITests: XCTestCase {
         let savedTop = waitForStableTop()
         XCTAssertFalse(savedTop.isEmpty)
 
-        openSession("S2")
+        app.openSession("S2")
         XCTAssertTrue(app.staticTexts["Fixture history for S2"].waitForExistence(timeout: 5))
-        openSession("S1")
+        app.openSession("S1")
 
         let restored = waitForCondition(timeout: 10) {
             let state = self.debugState()
@@ -71,7 +71,7 @@ final class StabilityHistoryUITests: XCTestCase {
 
     func testAppendingWhileReadingMiddleKeepsViewportAndLazyWindow() throws {
         relaunchStability(start: "middle")
-        openSession("S1", fromConversation: false)
+        app.openSession("S1", fromConversation: false)
         let restoredMarker = app.staticTexts["conversation.userMessage.stability-0248-user"]
         XCTAssertTrue(waitForCondition(timeout: 10) {
             let state = self.debugState()
@@ -106,7 +106,7 @@ final class StabilityHistoryUITests: XCTestCase {
 
     func testAppendingAtBottomContinuesFollowingNewestMessage() {
         relaunchStability(start: "bottom")
-        openSession("S1", fromConversation: false)
+        app.openSession("S1", fromConversation: false)
         let previousNewest = app.staticTexts["Stability final 0495"]
         XCTAssertTrue(waitForCondition(timeout: 10) {
             previousNewest.exists && previousNewest.isHittable
@@ -134,7 +134,7 @@ final class StabilityHistoryUITests: XCTestCase {
 
     func testToolGroupExpansionAndCollapseDoNotLoopOrJumpToBottom() {
         relaunchStability(start: "group")
-        openSession("S1", fromConversation: false)
+        app.openSession("S1", fromConversation: false)
         let group = app.descendants(matching: .any)["toolGroup.stability-0248-tool.toggle"]
         XCTAssertTrue(waitForCondition(timeout: 10) {
             let state = self.debugState()
@@ -265,19 +265,6 @@ final class StabilityHistoryUITests: XCTestCase {
         let items: Int
     }
 
-    private func openSession(_ id: String, fromConversation: Bool = true) {
-        if fromConversation {
-            app.buttons["打开侧边栏"].tap()
-        }
-        let row = app.buttons["sidebar.session.\(id)"]
-        if !row.waitForExistence(timeout: 2), app.buttons["打开侧边栏"].exists {
-            app.buttons["打开侧边栏"].tap()
-        }
-        XCTAssertTrue(row.waitForExistence(timeout: 5))
-        row.tap()
-        XCTAssertTrue(app.buttons["sidebar.close"].waitForNonExistence(timeout: 5))
-    }
-
     /// Feedback from the real viewport determines direction. Near the target,
     /// small held drags avoid flinging past it; overshoot reverses direction on
     /// the next iteration. Every caller has a bounded 15s/24-action search.
@@ -368,16 +355,5 @@ final class StabilityHistoryUITests: XCTestCase {
             RunLoop.current.run(until: Date().addingTimeInterval(0.1))
         }
         return last
-    }
-
-    private func waitForCondition(
-        timeout: TimeInterval,
-        _ condition: @escaping () -> Bool
-    ) -> Bool {
-        let expectation = XCTNSPredicateExpectation(
-            predicate: NSPredicate { _, _ in condition() },
-            object: nil
-        )
-        return XCTWaiter.wait(for: [expectation], timeout: timeout) == .completed
     }
 }

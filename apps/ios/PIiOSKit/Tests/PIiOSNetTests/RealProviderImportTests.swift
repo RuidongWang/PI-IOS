@@ -30,7 +30,7 @@ final class RealProviderImportTests: XCTestCase {
                 hostPort: hostPort,
                 deviceToken: deviceToken
             ),
-            confirmer: AcceptImportHostKey()
+            confirmer: TestHostKeyPolicy()
         )
         await startAndWaitForOnline(client)
         defer { Task { await client.stopBestEffort(timeout: 2) } }
@@ -92,14 +92,5 @@ final class RealProviderImportTests: XCTestCase {
             if case .ready = update { return }
             if case .error = update { return }
         }
-    }
-}
-
-private struct AcceptImportHostKey: HostKeyConfirming {
-    func confirmHostKey(
-        _ key: SSHHostKey,
-        status: HostKeyTrustStatus
-    ) async -> HostKeyConfirmation {
-        TestHostKeyPolicy.confirm(key)
     }
 }

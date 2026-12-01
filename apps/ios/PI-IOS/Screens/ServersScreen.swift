@@ -51,18 +51,6 @@ struct ServersScreen: View {
 
     private var isEditing: Bool { activeHostID != nil }
 
-    private var account: String? {
-        let username = draft.username.piTrimmed
-        let host = draft.host.piTrimmed
-        guard !username.isEmpty, !host.isEmpty else { return nil }
-        return KeychainStore.account(username: username, host: host, port: Int(draft.port.piTrimmed) ?? 22)
-    }
-
-    private var pinnedHostKey: SSHHostKey? {
-        guard let account else { return nil }
-        return KeychainStore.loadHostKey(account: account)
-    }
-
     var body: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: PISpacing.s24) {

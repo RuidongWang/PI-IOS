@@ -34,7 +34,7 @@ let package = Package(
     dependencies: [
         // 本地 vendored 的 swift-nio-ssh 分支：上游 0.15.1 + RSA（RSA 用户密钥 / rsa-sha2-* 主机密钥）。
         .package(path: "Vendor/swift-nio-ssh"),
-        // NIOSSH 的运行期依赖；直接引用是为了拿 NIOCore / NIOPosix / NIOHTTP1 / NIOWebSocket。
+        // NIOSSH 的运行期依赖；传输层直接使用 NIOCore / NIOPosix。
         .package(url: "https://github.com/apple/swift-nio.git", from: "2.81.0"),
     ],
     targets: [
@@ -50,8 +50,6 @@ let package = Package(
                 .product(name: "NIOSSH", package: "swift-nio-ssh"),
                 .product(name: "NIOCore", package: "swift-nio"),
                 .product(name: "NIOPosix", package: "swift-nio"),
-                .product(name: "NIOHTTP1", package: "swift-nio"),
-                .product(name: "NIOWebSocket", package: "swift-nio"),
             ]
         ),
         .testTarget(

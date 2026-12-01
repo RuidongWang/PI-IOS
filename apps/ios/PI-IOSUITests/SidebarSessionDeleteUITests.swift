@@ -1,13 +1,12 @@
 import XCTest
 
-/// 临时复现用例：侧栏会话删除入口在普通 Dynamic Type 与 AX5 下的可达性。
+/// 侧栏会话删除入口在普通 Dynamic Type 与 AX5 下的可达性。
 ///
-/// 背景：0.0.4(9) 用户报告「会话无法删除」，真机日志没有任何 session/delete
-/// 请求或错误。怀疑删除入口在 UI 层就被阻断（左滑不出现操作 / 操作 sheet
-/// 关闭与确认 alert 弹出竞态）。本文件只做复现取证，不修改产品代码。
-final class SidebarSessionDeleteReproUITests: XCTestCase {
+/// 覆盖左滑、确认弹窗、取消保留、确认删除和结果提示；AX5 单独验证
+/// 操作 sheet 与确认 alert 的衔接。
+final class SidebarSessionDeleteUITests: XCTestCase {
     private var app: XCUIApplication!
-    private let evidenceDirectory = "/tmp/pi-sidebar-delete-repro"
+    private let evidenceDirectory = "/tmp/pi-sidebar-delete"
 
     override func setUpWithError() throws {
         continueAfterFailure = true
@@ -23,7 +22,7 @@ final class SidebarSessionDeleteReproUITests: XCTestCase {
 
     // MARK: - 场景 A：普通 Dynamic Type
 
-    func testA_NormalDynamicTypeSwipeDeleteShowsConfirmationAlert() {
+    func testNormalDynamicTypeSwipeDeleteShowsConfirmationAndRemovesRow() {
         launch(scenario: "online-two-sessions")
         guard waitForSidebarOpen() else { return }
 
@@ -86,31 +85,19 @@ final class SidebarSessionDeleteReproUITests: XCTestCase {
         XCTAssertTrue(row.waitForExistence(timeout: 5), "A: 取消删除后会话行应仍然存在")
         snapshot("A-03-after-cancel")
         dumpTree("A-03-after-cancel")
-    }
-
-    // MARK: - 场景 C：夹具内确认删除（验证 UI 成功收尾）
-
-    func testC_FixtureConfirmDeleteRemovesRow() {
-        launch(scenario: "online-two-sessions")
-        guard waitForSidebarOpen() else { return }
-        let row = app.buttons["sidebar.session.S1"]
-        guard row.waitForExistence(timeout: 8) else {
-            XCTFail("C 前置：会话行 sidebar.session.S1 不存在")
-            return
-        }
 
         row.swipeLeft()
-        let deleteButton = app.buttons.matching(identifier: "sidebar.delete.S1").firstMatch
-        XCTAssertTrue(deleteButton.waitForExistence(timeout: 5), "C: 左滑后应出现删除按钮")
-        deleteButton.tap()
+        let confirmDeleteButton = app.buttons.matching(identifier: "sidebar.delete.S1").firstMatch
+        XCTAssertTrue(confirmDeleteButton.waitForExistence(timeout: 5), "A: 再次左滑后应出现删除按钮")
+        confirmDeleteButton.tap()
 
-        let alert = deleteConfirmationAlert()
-        XCTAssertTrue(alert.waitForExistence(timeout: 5), "C: 应出现删除确认 alert")
-        alert.buttons["删除"].tap()
-        XCTAssertTrue(row.waitForNonExistence(timeout: 5), "C: 夹具确认删除后会话行应消失（本机 tombstone）")
-        XCTAssertTrue(app.staticTexts["会话已删除"].waitForExistence(timeout: 3), "C: 应显示删除成功 toast")
-        snapshot("C-01-after-confirm-delete")
-        dumpTree("C-01-after-confirm-delete")
+        let confirm = deleteConfirmationAlert()
+        XCTAssertTrue(confirm.waitForExistence(timeout: 5), "A: 应再次出现删除确认 alert")
+        confirm.buttons["删除"].tap()
+        XCTAssertTrue(row.waitForNonExistence(timeout: 5), "A: 确认删除后会话行应消失（本机 tombstone）")
+        XCTAssertTrue(app.staticTexts["会话已删除"].waitForExistence(timeout: 3), "A: 应显示删除成功 toast")
+        snapshot("A-04-after-confirm-delete")
+        dumpTree("A-04-after-confirm-delete")
     }
 
     // MARK: - 场景 B：AX5（accessibility extra extra extra large）

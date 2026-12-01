@@ -15,7 +15,7 @@ final class LiveChatUITests: XCTestCase {
     }
 
     func testLiveChatRoundTrip() throws {
-        showRoot("项目")
+        app.showRoot("项目")
         let session = app.buttons
             .matching(NSPredicate(format: "label CONTAINS[c] %@", "rev "))
             .firstMatch
@@ -93,18 +93,5 @@ final class LiveChatUITests: XCTestCase {
             reply.waitForExistence(timeout: 90),
             "The imported provider key must produce a real assistant response."
         )
-    }
-
-    private func showRoot(_ title: String) {
-        if app.navigationBars[title].waitForExistence(timeout: 8) {
-            return
-        }
-        let menu = app.buttons["打开侧边栏"]
-        XCTAssertTrue(menu.waitForExistence(timeout: 8))
-        menu.tap()
-        let root = app.buttons[title].firstMatch
-        XCTAssertTrue(root.waitForExistence(timeout: 5))
-        root.tap()
-        XCTAssertTrue(app.navigationBars[title].waitForExistence(timeout: 10))
     }
 }

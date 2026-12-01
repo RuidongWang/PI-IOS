@@ -146,7 +146,6 @@ final class PIColorTests: XCTestCase {
 
     func testAliasesMatchTheirCanonicalTokensInEveryVariant() {
         let aliases: [(String, Color, String, Color)] = [
-            ("bg", PIColor.bg, "page", PIColor.page),
             ("accentBright", PIColor.accentBright, "accent", PIColor.accent),
             ("accentBorder", PIColor.accentBorder, "accent", PIColor.accent)
         ]
@@ -172,7 +171,7 @@ final class PIColorTests: XCTestCase {
             ("success", PIColor.success), ("dangerSoft", PIColor.dangerSoft),
             ("warningSoft", PIColor.warningSoft), ("successSoft", PIColor.successSoft),
             ("scrim", PIColor.scrim), ("floatingShadow", PIColor.floatingShadow),
-            ("cardShadow", PIColor.cardShadow), ("bg", PIColor.bg),
+            ("cardShadow", PIColor.cardShadow),
             ("accentBright", PIColor.accentBright), ("accentBorder", PIColor.accentBorder)
         ]
         for style in [UIUserInterfaceStyle.light, .dark] {

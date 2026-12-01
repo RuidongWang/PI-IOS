@@ -20,7 +20,7 @@ final class RealTwoHostKeychainUITests: XCTestCase {
         let hostAName = environment["PI_IOS_HOST_A_NAME"] ?? "嗷嗷"
         let hostBName = environment["PI_IOS_HOST_B_NAME"] ?? "QA PI-adaptor B"
 
-        showRoot("设置")
+        app.showRoot("设置")
         let hostBRow = app.buttons
             .matching(NSPredicate(format: "label CONTAINS %@", hostBName))
             .firstMatch
@@ -32,7 +32,7 @@ final class RealTwoHostKeychainUITests: XCTestCase {
                 "Configure both real PI-adaptor records and set PI_IOS_HOST_B_PAIRING_TOKEN for the two-PI-adaptor keychain run."
             )
         }
-        openHost(hostBName)
+        app.openHost(hostBName)
 
         // 生产占位符是 `ppt2.…`（v2 令牌）。写死旧 `ppt1.…` 会让未配对 host
         // 永远走「已经配对」分支，首次配对路径反而没人覆盖。
@@ -75,7 +75,7 @@ final class RealTwoHostKeychainUITests: XCTestCase {
         )
 
         backToServerList()
-        openHost(hostAName)
+        app.openHost(hostAName)
         XCTAssertTrue(app.staticTexts["已保存设备令牌"].waitForExistence(timeout: 10))
         connectPiHost()
         XCTAssertTrue(
@@ -84,7 +84,7 @@ final class RealTwoHostKeychainUITests: XCTestCase {
         )
 
         backToServerList()
-        openHost(hostBName)
+        app.openHost(hostBName)
         XCTAssertTrue(app.staticTexts["已保存设备令牌"].waitForExistence(timeout: 10))
         connectPiHost()
         XCTAssertTrue(
@@ -112,15 +112,6 @@ final class RealTwoHostKeychainUITests: XCTestCase {
         connect.tap()
     }
 
-    private func openHost(_ name: String) {
-        let row = app.buttons
-            .matching(NSPredicate(format: "label CONTAINS %@", name))
-            .firstMatch
-        XCTAssertTrue(row.waitForExistence(timeout: 10))
-        row.tap()
-        XCTAssertTrue(app.navigationBars["服务器"].waitForExistence(timeout: 10))
-    }
-
     private func backToServerList() {
         let nav = app.navigationBars["服务器"]
         let back = nav.buttons.firstMatch
@@ -130,18 +121,5 @@ final class RealTwoHostKeychainUITests: XCTestCase {
             app.swipeRight()
         }
         XCTAssertTrue(app.navigationBars["设置"].waitForExistence(timeout: 10))
-    }
-
-    private func showRoot(_ title: String) {
-        if app.navigationBars[title].waitForExistence(timeout: 8) {
-            return
-        }
-        let menu = app.buttons["打开侧边栏"]
-        XCTAssertTrue(menu.waitForExistence(timeout: 8))
-        menu.tap()
-        let root = app.buttons[title].firstMatch
-        XCTAssertTrue(root.waitForExistence(timeout: 5))
-        root.tap()
-        XCTAssertTrue(app.navigationBars[title].waitForExistence(timeout: 10))
     }
 }

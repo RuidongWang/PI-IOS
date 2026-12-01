@@ -49,7 +49,7 @@ final class RealDirectWSSIntegrationTests: XCTestCase {
         // 生产 LiveRACPConnectionFactory 会创建 DirectRACPWebSocket；这里不注入任何 socket/factory。
         let client = RACPClient(
             configuration: configuration,
-            confirmer: RejectUnexpectedDirectIntegrationSSH()
+            confirmer: RejectHostKey()
         )
 
         do {
@@ -103,14 +103,6 @@ final class RealDirectWSSIntegrationTests: XCTestCase {
     }
 }
 
-private struct RejectUnexpectedDirectIntegrationSSH: HostKeyConfirming {
-    func confirmHostKey(
-        _ key: SSHHostKey,
-        status: HostKeyTrustStatus
-    ) async -> HostKeyConfirmation {
-        .reject
-    }
-}
 
 private struct DirectIOSServerError: Error, CustomStringConvertible {
     let description: String

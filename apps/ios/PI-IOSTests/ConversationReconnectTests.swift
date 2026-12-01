@@ -9,10 +9,7 @@ import PIiOSNet
 final class ConversationReconnectTests: XCTestCase {
     func testPreserveViewAcrossSameHostBindKeepsLiveViewAndMarksAttachmentStale() async throws {
         let controller = SessionController(requestKeys: SessionRequestKeyStore(fileURL: nil))
-        let firstClient = RACPClient(
-            configuration: .init(ssh: nil, hostPort: nil, deviceToken: nil),
-            confirmer: ReconnectRejectHost()
-        )
+        let firstClient = makeDisconnectedClient()
         let summary = try makeSummary(id: "sess-1", projectId: "proj-1", title: "Active Session")
         let view = RACPSessionView(
             sessionId: "sess-1",
@@ -41,10 +38,7 @@ final class ConversationReconnectTests: XCTestCase {
         controller.draftText = "unsent message"
         XCTAssertTrue(controller.isAttachedCurrent(to: "sess-1"))
 
-        let secondClient = RACPClient(
-            configuration: .init(ssh: nil, hostPort: nil, deviceToken: nil),
-            confirmer: ReconnectRejectHost()
-        )
+        let secondClient = makeDisconnectedClient()
         controller.bind(client: nil, online: false, preserveView: true)
         XCTAssertEqual(controller.attachedSessionId, "sess-1")
         XCTAssertEqual(controller.view.sessionId, "sess-1")
@@ -65,10 +59,7 @@ final class ConversationReconnectTests: XCTestCase {
 
     func testReconnectSourcesDoNotTriggerOpeningPreviewForSameOrUnboundSession() async {
         let controller = SessionController(requestKeys: SessionRequestKeyStore(fileURL: nil))
-        let client = RACPClient(
-            configuration: .init(ssh: nil, hostPort: nil, deviceToken: nil),
-            confirmer: ReconnectRejectHost()
-        )
+        let client = makeDisconnectedClient()
         controller.bind(client: nil, online: false)
 
         await controller.attach(sessionId: "sess-cached", source: "connectionRestore")
@@ -108,10 +99,7 @@ final class ConversationReconnectTests: XCTestCase {
             pairedAt: nil
         )
         let model = AppModel(seed: PersistedState(hosts: [hostA, hostB]))
-        let client = RACPClient(
-            configuration: .init(ssh: nil, hostPort: nil, deviceToken: nil),
-            confirmer: ReconnectRejectHost()
-        )
+        let client = makeDisconnectedClient()
         model.connection.installConnectionPiecesForTesting(oldClient: client, hostID: hostA.id)
         let summary = try makeSummary(id: "sess-a", projectId: "proj-a", title: "Session A")
         let view = RACPSessionView(
@@ -181,10 +169,4 @@ final class ConversationReconnectTests: XCTestCase {
 private func makeSummary(id: String, projectId: String, title: String) throws -> RACPSessionSummary {
     let data = Data("{\"id\":\"\(id)\",\"projectId\":\"\(projectId)\",\"title\":\"\(title)\",\"status\":\"idle\"}".utf8)
     return try JSONDecoder().decode(RACPSessionSummary.self, from: data)
-}
-
-private struct ReconnectRejectHost: HostKeyConfirming {
-    func confirmHostKey(_ key: SSHHostKey, status: HostKeyTrustStatus) async -> HostKeyConfirmation {
-        .reject
-    }
 }

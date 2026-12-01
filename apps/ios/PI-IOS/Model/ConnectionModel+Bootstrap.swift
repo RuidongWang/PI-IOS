@@ -289,20 +289,7 @@ extension ConnectionModel {
         }
         await recoverStagedPairings(record: record, attemptId: nil)
         try Task.checkCancellation()
-        let account = KeychainStore.account(
-            username: record.username,
-            host: record.host,
-            port: record.port
-        )
-        guard let credential = KeychainStore.loadCredential(account: account) else {
-            throw ConnectionPairingError.missingCredential
-        }
-
-        let connection = try await connectSSH(
-            record: record,
-            credential: credential,
-            account: account
-        )
+        let connection = try await connectSSH(record: record)
         let transport = connection.transport
         var preserveBootstrapTransport = false
         defer {
@@ -387,6 +374,7 @@ extension ConnectionModel {
         // Keep the newly issued token in memory until runtime identity and
         // version have been proven. A failed reinstall therefore cannot
         // overwrite the previous PI-adaptor's working token.
+        let account = connection.account
         let sshFingerprint = KeychainStore.loadHostKey(account: account)?.fingerprint
         let pairingAdapter = BootstrapInstallPairingAdapter(
             persist: { device in
@@ -781,19 +769,7 @@ extension ConnectionModel {
     /// Reads the owner-only bootstrap log through a fresh SSH `exec`. The
     /// remote launcher never writes the pairing FIFO/token to this file.
     func hostInstallLog(record: HostRecord) async throws -> String {
-        let account = KeychainStore.account(
-            username: record.username,
-            host: record.host,
-            port: record.port
-        )
-        guard let credential = KeychainStore.loadCredential(account: account) else {
-            throw ConnectionPairingError.missingCredential
-        }
-        let connection = try await connectSSH(
-            record: record,
-            credential: credential,
-            account: account
-        )
+        let connection = try await connectSSH(record: record)
         defer { releaseHostKeyBroker(connection.operationID) }
         do {
             let result = try await connection.transport.exec(
@@ -816,19 +792,7 @@ extension ConnectionModel {
     /// `loginctl enable-linger`. The password goes over SSH stdin only.
     func authorizeAdaptorInstall(record: HostRecord, sudoPassword: String) async throws {
         guard !sudoPassword.isEmpty else { throw AdaptorInstallError.emptySudoPassword }
-        let account = KeychainStore.account(
-            username: record.username,
-            host: record.host,
-            port: record.port
-        )
-        guard let credential = KeychainStore.loadCredential(account: account) else {
-            throw ConnectionPairingError.missingCredential
-        }
-        let connection = try await connectSSH(
-            record: record,
-            credential: credential,
-            account: account
-        )
+        let connection = try await connectSSH(record: record)
         defer { releaseHostKeyBroker(connection.operationID) }
         do {
             let result = try await connection.transport.exec(

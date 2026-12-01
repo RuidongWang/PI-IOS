@@ -128,10 +128,6 @@ final class SSHLoopbackTests: XCTestCase {
     }
 }
 
-private struct RejectHostKey: HostKeyConfirming {
-    func confirmHostKey(_ key: SSHHostKey, status: HostKeyTrustStatus) async -> HostKeyConfirmation { .reject }
-}
-
 /// 服务器侧：接受任何公钥（只用于本机环回测试，不代表生产行为）。
 private final class AcceptAnyPublicKey: NIOSSHServerUserAuthenticationDelegate, @unchecked Sendable {
     let supportedAuthenticationMethods: NIOSSHAvailableUserAuthenticationMethods = .publicKey

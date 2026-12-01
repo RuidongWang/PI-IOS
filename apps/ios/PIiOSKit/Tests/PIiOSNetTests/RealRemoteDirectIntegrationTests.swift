@@ -44,7 +44,7 @@ final class RealRemoteDirectIntegrationTests: XCTestCase {
                     credential: .privateKey(openSSHText: key, passphrase: nil),
                     pinnedHostKey: nil
                 ),
-                confirmer: RejectUnexpectedRemoteDirectSSH(),
+                confirmer: RejectHostKey(),
                 timeout: 20
             )
             do {
@@ -77,7 +77,7 @@ final class RealRemoteDirectIntegrationTests: XCTestCase {
         )
         let client = RACPClient(
             configuration: configuration,
-            confirmer: RejectUnexpectedRemoteDirectSSH()
+            confirmer: RejectHostKey()
         )
         do {
             await client.start()
@@ -119,13 +119,4 @@ final class RealRemoteDirectIntegrationTests: XCTestCase {
 
 private struct RemoteDirectIntegrationError: Error, CustomStringConvertible {
     let description: String
-}
-
-private struct RejectUnexpectedRemoteDirectSSH: HostKeyConfirming {
-    func confirmHostKey(
-        _ key: SSHHostKey,
-        status: HostKeyTrustStatus
-    ) async -> HostKeyConfirmation {
-        .reject
-    }
 }

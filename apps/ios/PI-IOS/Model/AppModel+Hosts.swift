@@ -834,10 +834,6 @@ extension AppModel {
         return "\(version)(\(build))"
     }
 
-    /// 缓存裁剪时必须传的上限（AC-15.1）：`CacheRetention.pruneItems(items, limit: cacheRetentionLimit)`。
-    /// 传设置里的值而不是用无参默认值，否则设置里选 1000 也会按 200 淘汰。
-    var cacheRetentionLimit: Int { PersistedState.clampOfflineCacheLimit(offlineCacheLimit) }
-
     // MARK: - 提示
 
     func showToast(_ text: String) {

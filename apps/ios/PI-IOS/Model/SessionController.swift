@@ -180,9 +180,6 @@ final class SessionController: ObservableObject {
         )
     }
 
-    /// 没有模型目录时（本轮不提供模型服务管理）档位控件不出现（AC-07.7）。
-    var showsThinkingControl: Bool { !thinkingSupport.declared.isEmpty }
-
     var isTurnRunning: Bool {
         TurnQueuePolicy.isRunning(
             activeItemCount: view.activeItems.count,
@@ -617,14 +614,14 @@ final class SessionController: ObservableObject {
     /// 点击发送时冻结的当前发送意图（U11）。必须在模型可用性检查之前调用，
     /// 之后把返回值原样传给 `send(expected:)`；发送任务只认这份冻结值。
     func makeSendIntent() -> SendIntent? {
-        guard let state = currentSendState() else { return nil }
+        guard let sessionID = attachedSessionId else { return nil }
         return SendIntent(
-            hostID: state.hostID,
-            sessionID: state.sessionID,
-            bindingKey: state.bindingKey,
-            draftText: state.draftText,
-            attachmentIDs: state.attachmentIDs,
-            selectionGeneration: state.selectionGeneration
+            hostID: attachedHostID ?? "",
+            sessionID: sessionID,
+            bindingKey: selectedBindingKey,
+            draftText: trimmedDraft,
+            attachmentIDs: pendingAttachments.map(\.id),
+            selectionGeneration: sessionSelectionGeneration
         )
     }
 
@@ -788,32 +785,10 @@ final class SessionController: ObservableObject {
         !queued && !["canceled", "cancelled", "failed", "interrupted", "uncertain"].contains(status ?? "")
     }
 
-    /// 当前发送状态的快照，用于冻结/核对 `SendIntent`。
-    private struct SendState {
-        let hostID: String
-        let sessionID: String
-        let bindingKey: String
-        let draftText: String
-        let attachmentIDs: [String]
-        let selectionGeneration: Int
-    }
-
-    private func currentSendState() -> SendState? {
-        guard let sessionID = attachedSessionId else { return nil }
-        return SendState(
-            hostID: attachedHostID ?? "",
-            sessionID: sessionID,
-            bindingKey: selectedBindingKey,
-            draftText: trimmedDraft,
-            attachmentIDs: pendingAttachments.map(\.id),
-            selectionGeneration: sessionSelectionGeneration
-        )
-    }
-
     /// `intent == nil` 表示调用方不冻结意图（内部兼容路径）；否则逐项核对。
     private func intentIsCurrent(_ intent: SendIntent?) -> Bool {
         guard let intent else { return true }
-        guard let state = currentSendState() else { return false }
+        guard let state = makeSendIntent() else { return false }
         return intent.matches(
             hostID: state.hostID,
             sessionID: state.sessionID,

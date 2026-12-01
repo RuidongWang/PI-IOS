@@ -125,7 +125,7 @@ struct PIEmptyState: View {
                         .background(PIColor.accent, in: RoundedRectangle(cornerRadius: PIRadius.control, style: .continuous))
                 }
                 .buttonStyle(PIPressableButtonStyle())
-                .modifier(PIEmptyStateActionIdentifier(identifier: actionIdentifier))
+                .modifier(OptionalAccessibilityIdentifier(identifier: actionIdentifier))
             }
         }
         .padding(PIMetrics.cardPadding)
@@ -135,18 +135,5 @@ struct PIEmptyState: View {
             RoundedRectangle(cornerRadius: PIRadius.card, style: .continuous)
                 .strokeBorder(PIColor.separator, lineWidth: PIMetrics.hairline)
         )
-    }
-}
-
-private struct PIEmptyStateActionIdentifier: ViewModifier {
-    let identifier: String?
-
-    @ViewBuilder
-    func body(content: Content) -> some View {
-        if let identifier {
-            content.accessibilityIdentifier(identifier)
-        } else {
-            content
-        }
     }
 }

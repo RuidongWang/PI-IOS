@@ -16,7 +16,7 @@ final class StabilityAttachmentUITests: XCTestCase {
     override func tearDownWithError() throws { app.terminate() }
 
     func testThumbnailOriginalDetailCloseAndSessionSwitchDoNotRetainOldDetail() {
-        openSession("S1", fromConversation: false)
+        app.openSession("S1", fromConversation: false)
         let thumbnail = element("conversation.attachment.stability-image-1")
         XCTAssertTrue(thumbnail.waitForExistence(timeout: 10), "必须经过生产 loader 生成缩略图")
         XCTAssertTrue(thumbnail.isHittable)
@@ -34,13 +34,13 @@ final class StabilityAttachmentUITests: XCTestCase {
         XCTAssertTrue(detail.waitForNonExistence(timeout: 5))
         XCTAssertFalse(share.exists)
 
-        openSession("S2")
+        app.openSession("S2")
         XCTAssertTrue(app.staticTexts["Fixture history for S2"].waitForExistence(timeout: 5))
         XCTAssertFalse(detail.exists, "切换会话后旧原图详情不能残留")
         XCTAssertFalse(share.exists)
         XCTAssertFalse(thumbnail.exists, "另一个会话不能显示旧附件")
 
-        openSession("S1")
+        app.openSession("S1")
         XCTAssertTrue(thumbnail.waitForExistence(timeout: 8))
         XCTAssertFalse(detail.exists, "重新进入会话不应自动打开上次详情")
         XCTAssertFalse(share.exists)
@@ -53,16 +53,5 @@ final class StabilityAttachmentUITests: XCTestCase {
 
     private func element(_ id: String) -> XCUIElement {
         app.descendants(matching: .any)[id]
-    }
-
-    private func openSession(_ id: String, fromConversation: Bool = true) {
-        if fromConversation { app.buttons["打开侧边栏"].tap() }
-        let row = app.buttons["sidebar.session.\(id)"]
-        if !row.waitForExistence(timeout: 2), app.buttons["打开侧边栏"].exists {
-            app.buttons["打开侧边栏"].tap()
-        }
-        XCTAssertTrue(row.waitForExistence(timeout: 5))
-        row.tap()
-        XCTAssertTrue(app.buttons["sidebar.close"].waitForNonExistence(timeout: 5))
     }
 }

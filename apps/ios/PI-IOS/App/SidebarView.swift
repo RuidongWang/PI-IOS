@@ -46,7 +46,7 @@ struct SidebarView: View {
         .alert(item: $sessionPendingDelete) { target in
             let session = target.session
             return Alert(
-                title: Text("删除「\(sessionDisplayTitle(session))」？"),
+                title: Text("删除「\(model.sessionDisplayTitle(for: session, hostID: model.currentHost?.id))」？"),
                 message: Text("服务器会话记录与媒体将永久删除，本机缓存也会清除。此操作不可恢复。"),
                 primaryButton: .destructive(Text("删除")) {
                     sessionPendingDelete = nil
@@ -62,7 +62,7 @@ struct SidebarView: View {
         }) { target in
             NavigationStack {
                 VStack(alignment: .leading, spacing: PISpacing.s16) {
-                    Text(sessionDisplayTitle(target.session))
+                    Text(model.sessionDisplayTitle(for: target.session, hostID: model.currentHost?.id))
                         .font(PIFont.display)
                         .foregroundStyle(PIColor.text)
                         .fixedSize(horizontal: false, vertical: true)
@@ -341,11 +341,7 @@ struct SidebarView: View {
                     return !binding.isArchived && !binding.isDeleted
                 }
                 .filter { session in
-                    let title = model.sessionDisplayTitle(
-                        hostID: hostID,
-                        sessionID: session.id,
-                        fallback: session.title ?? session.id
-                    )
+                    let title = model.sessionDisplayTitle(for: session, hostID: hostID)
                     return SidebarFilterPolicy.matches(
                         title: title,
                         projectName: name,
@@ -647,9 +643,7 @@ struct SidebarView: View {
     ) -> some View {
         let hostID = model.currentHost?.id
         let binding = hostID.flatMap { model.sessionBinding(hostID: $0, sessionID: session.id) }
-        let title = hostID.map {
-            model.sessionDisplayTitle(hostID: $0, sessionID: session.id, fallback: session.title ?? session.id)
-        } ?? (session.title ?? session.id)
+        let title = model.sessionDisplayTitle(for: session, hostID: hostID)
         let isCurrent = connection.session.attachedSessionId == session.id
         let isPinned = binding?.isPinned == true
         let content = HStack(spacing: PISpacing.s8) {
@@ -1063,15 +1057,6 @@ struct SidebarView: View {
                   connection.session.openingSessionID == session.id else { return }
             await connection.session.attach(sessionId: session.id, source: "sidebar")
         }
-    }
-
-    private func sessionDisplayTitle(_ session: RACPSessionSummary) -> String {
-        guard let hostID = model.currentHost?.id else { return session.title ?? session.id }
-        return model.sessionDisplayTitle(
-            hostID: hostID,
-            sessionID: session.id,
-            fallback: session.title ?? session.id
-        )
     }
 
     private func archiveSession(_ session: RACPSessionSummary) {

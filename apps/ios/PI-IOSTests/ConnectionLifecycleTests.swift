@@ -34,8 +34,8 @@ final class ConnectionLifecycleTests: XCTestCase {
     func testDisconnectInvalidatesActiveAndCandidateBeforeDelayedFlush() async throws {
         let model = ConnectionModel()
         let host = makeHost()
-        let oldClient = makeClient()
-        let candidate = makeClient()
+        let oldClient = makeDisconnectedClient()
+        let candidate = makeDisconnectedClient()
         model.installConnectionPiecesForTesting(
             oldClient: oldClient,
             candidate: candidate,
@@ -57,8 +57,8 @@ final class ConnectionLifecycleTests: XCTestCase {
     func testCandidateFailureDoesNotForceDroppedOldClientOnline() async {
         let model = ConnectionModel()
         let host = makeHost()
-        let oldClient = makeClient()
-        let candidate = makeClient()
+        let oldClient = makeDisconnectedClient()
+        let candidate = makeDisconnectedClient()
         model.installConnectionPiecesForTesting(
             oldClient: oldClient,
             candidate: candidate,
@@ -79,8 +79,8 @@ final class ConnectionLifecycleTests: XCTestCase {
     func testCancellationAfterCandidatePointerExchangeCannotRestoreOnline() async throws {
         let model = ConnectionModel()
         let host = makeHost()
-        let oldClient = makeClient()
-        let candidate = makeClient()
+        let oldClient = makeDisconnectedClient()
+        let candidate = makeDisconnectedClient()
         await oldClient.setOnlineForTesting()
         model.installConnectionPiecesForTesting(oldClient: oldClient, candidate: candidate, hostID: host.id)
         model.skipCandidateRestoreForTesting = true
@@ -103,8 +103,8 @@ final class ConnectionLifecycleTests: XCTestCase {
     func testOldSSHFailureBeforePromotionBlocksCandidate() async {
         let model = ConnectionModel()
         let host = makeHost()
-        let oldClient = makeClient()
-        let candidate = makeClient()
+        let oldClient = makeDisconnectedClient()
+        let candidate = makeDisconnectedClient()
         await oldClient.setOnlineForTesting()
         model.installConnectionPiecesForTesting(oldClient: oldClient, candidate: candidate, hostID: host.id)
         model.skipCandidateRestoreForTesting = true
@@ -305,18 +305,5 @@ final class ConnectionLifecycleTests: XCTestCase {
             directEndpoint: "wss://localhost:9443/v1/racp/ws",
             adaptorHostId: "host_1"
         )
-    }
-
-    private func makeClient() -> RACPClient {
-        RACPClient(
-            configuration: RACPConfiguration(ssh: nil, hostPort: nil, deviceToken: nil),
-            confirmer: LifecycleRejectHost()
-        )
-    }
-}
-
-private struct LifecycleRejectHost: HostKeyConfirming {
-    func confirmHostKey(_ key: SSHHostKey, status: HostKeyTrustStatus) async -> HostKeyConfirmation {
-        .reject
     }
 }

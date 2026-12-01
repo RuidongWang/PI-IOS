@@ -33,7 +33,7 @@ final class RealBootstrapInstallTests: XCTestCase {
                 credential: sshAuth,
                 pinnedHostKey: nil
             ),
-            confirmer: AcceptBootstrapHostKey(),
+            confirmer: TestHostKeyPolicy(),
             timeout: 20
         )
         defer { Task { await transport.close() } }
@@ -101,7 +101,7 @@ final class RealBootstrapInstallTests: XCTestCase {
             let client = RACPClient(configuration: RACPConfiguration(
                 ssh: nil, hostPort: nil, deviceToken: success.device.deviceToken, connectionPreference: .directPreferred,
                 direct: DirectRACPConfiguration(endpoint: endpoint, certificateSHA256: trust.certificateSHA256, adaptorHostId: trust.hostId)
-            ), confirmer: AcceptBootstrapHostKey())
+            ), confirmer: TestHostKeyPolicy())
             defer { Task { await client.stopBestEffort() } }
             let updates = await client.start()
             for await update in updates {
@@ -131,11 +131,5 @@ final class RealBootstrapInstallTests: XCTestCase {
             throw BootstrapRunnerError.malformedProbe
         }
         return (platform, architecture)
-    }
-}
-
-private struct AcceptBootstrapHostKey: HostKeyConfirming {
-    func confirmHostKey(_ key: SSHHostKey, status: HostKeyTrustStatus) async -> HostKeyConfirmation {
-        TestHostKeyPolicy.confirm(key)
     }
 }

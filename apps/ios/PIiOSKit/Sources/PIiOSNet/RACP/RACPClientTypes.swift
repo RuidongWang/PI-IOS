@@ -1,6 +1,4 @@
 import Foundation
-import CryptoKit
-import NIOCore
 import PIiOSCore
 
 // MARK: - 隧道状态
@@ -372,7 +370,6 @@ public struct RACPConfiguration: Sendable {
 }
 
 /// 会话视图的对外快照（`SessionViewModel` 只在客户端内部持有）。
-/// 会话视图的对外快照（`SessionViewModel` 只在客户端内部持有）。
 public struct RACPSessionView: Equatable, Sendable {
     public var sessionId: String?
     public var summary: RACPSessionSummary?
@@ -471,11 +468,6 @@ struct SuppliedTransportHostKeyConfirmer: HostKeyConfirming {
 enum RequestRecoveryScope: Sendable {
     case session
     case host
-}
-
-struct PendingEventAck: Equatable, Sendable {
-    let subscriptionId: String
-    let sequence: Int
 }
 
 enum SnapshotRebuildOutcome: Equatable {
@@ -632,14 +624,6 @@ struct RACPAuthenticatedPingResult: Decodable, Sendable {
 let racpResponseProgressCeiling: TimeInterval = 120
 let racpHeartbeatProgressCeiling: TimeInterval = 60
 
-private final class RACPSocketBox: @unchecked Sendable {
-    let socket: any RACPSocket
-
-    init(_ socket: any RACPSocket) {
-        self.socket = socket
-    }
-}
-
 /// Bounded write for messages without a JSON-RPC response (for example
 /// `notifications/initialized`). A stalled NIO write must not hang the caller,
 /// and abandoning it requires closing the original socket generation.
@@ -649,16 +633,15 @@ func sendRACPMessageWithDeadline(
     timeout: TimeInterval,
     phase: String
 ) async throws {
-    let box = RACPSocketBox(socket)
     do {
         try await withNetworkDeadline(
             seconds: timeout,
             timeoutError: { RACPClientError.timedOut(phase) }
         ) {
-            try await box.socket.send(text: text)
+            try await socket.send(text: text)
         }
     } catch {
-        Task { await box.socket.abort(.transportAborted) }
+        Task { await socket.abort(.transportAborted) }
         throw error
     }
 }

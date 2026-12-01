@@ -407,14 +407,14 @@ public enum RemoteProviderOperations {
         let input = entry.input
         var fields: [String: JSONValue] = [
             "name": .string(input.name),
-            "vendorKey": .string(providerVendorKey(for: entry)),
+            "vendorKey": .string("pi-ios-\(entry.sourceId)"),
             "type": .string(input.type),
             "protocol": .string(input.protocol),
             "baseUrl": .string(input.baseUrl ?? ""),
             "authKind": .string(
                 input.authKind == "none" ? "none" : "api_key"
             ),
-            "models": .array(input.models.map(providerModelValue)),
+            "models": .array(input.models.map(ProviderUpdateComposer.modelJSON)),
         ]
         if input.authKind != "none",
            let secret = input.secretValue,
@@ -422,26 +422,6 @@ public enum RemoteProviderOperations {
             fields["apiKey"] = .string(secret)
         }
         return .object(fields)
-    }
-
-    private static func providerVendorKey(
-        for entry: ProviderImportEntry
-    ) -> String {
-        "pi-ios-\(entry.sourceId)"
-    }
-
-    private static func providerModelValue(
-        _ model: ProviderModelSpec
-    ) -> JSONValue {
-        .object([
-            "id": .string(model.id),
-            "displayName": .string(model.alias ?? model.id),
-            "contextWindow": .number(Double(model.contextWindow)),
-            "maxTokens": .number(Double(model.maxTokens)),
-            "thinkingLevels": .array(model.thinkingLevels.map(JSONValue.string)),
-            "defaultThinkingLevel": model.defaultThinkingLevel.map(JSONValue.string) ?? .null,
-            "supportsImages": .bool(model.supportsImages ?? false),
-        ])
     }
 
     private static func writeContext(

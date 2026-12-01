@@ -28,6 +28,7 @@ struct UITestFixture {
 
     var state: PersistedState
     var cache: OfflineSessionCacheSnapshot
+    var initialLogCount: Int? = nil
     var catalog: Catalog? = nil
     var catalogs: [UUID: Catalog] = [:]
     var sessionSnapshots: [String: RACPSessionView] = [:]
@@ -52,9 +53,27 @@ struct UITestFixture {
     /// Delays/failures are available only in the opt-in synthetic UI scenario.
     var sessionOpenBehavior: (delayMilliseconds: Int, failingSessionID: String?)? = nil
     var submissionFailureDelayMilliseconds: Int? = nil
+
+    func makeLogStore() -> PILogger? {
+#if DEBUG
+        guard let initialLogCount else { return nil }
+        let directory = FileManager.default.temporaryDirectory
+            .appendingPathComponent("pi-ui-test-logs-\(UUID().uuidString)", isDirectory: true)
+        let logger = PILogger(directoryURL: directory)
+        for index in 0..<initialLogCount {
+            logger.log(level: .info, category: "UITest", message: "fixture-log-\(index)")
+        }
+        logger.flushSync()
+        return logger
+#else
+        return nil
+#endif
+    }
+
     static var current: Self? {
 #if DEBUG
-        switch ProcessInfo.processInfo.environment["PI_IOS_UI_FIXTURE_SCENARIO"] {
+        let scenario = ProcessInfo.processInfo.environment["PI_IOS_UI_FIXTURE_SCENARIO"]
+        switch scenario {
         case let scenario? where scenario.hasPrefix("extensions-"):
             let allowed = ["extensions-loaded", "extensions-offline", "extensions-unsupported", "extensions-never-run", "extensions-empty", "extensions-error"]
             guard allowed.contains(scenario) else { return nil }
@@ -63,6 +82,10 @@ struct UITestFixture {
             return fixture
         case "offline-two-hosts": return offlineTwoHosts()
         case "empty-state": return emptyState()
+        case "logs-empty", "logs-export":
+            var fixture = emptyState()
+            fixture.initialLogCount = scenario == "logs-export" ? 54 : 0
+            return fixture
         case "offline-cache-205": return offlineCache205()
         case "online-two-sessions": return onlineTwoSessions()
         case "interaction-smoothness":
@@ -128,8 +151,8 @@ struct UITestFixture {
         case "online-host-unit-active": return onlineHostUnitActive()
         case "online-host-unit-stopped": return onlineHostUnitStopped()
         case "online-two-hosts": return onlineTwoHosts()
-        case "online-direct-ssh": return onlineDirectSSH()
-        case "online-direct-active": return onlineDirectActive()
+        case "online-direct-ssh": return directFixture(route: .ssh)
+        case "online-direct-active": return directFixture(route: .direct)
         default: return nil
         }
 #else
@@ -261,23 +284,40 @@ struct UITestFixture {
         Self(state: PersistedState(), cache: OfflineSessionCacheSnapshot())
     }
 
+    private static func sessionSnapshot(
+        for summary: RACPSessionSummary, epoch: String, sequence: Int, revision: Int = 1
+    ) -> RACPSessionView {
+        var snapshot = RACPSessionView.empty
+        snapshot.sessionId = summary.id
+        snapshot.summary = summary
+        snapshot.revision = revision
+        snapshot.replayComplete = true
+        snapshot.cursor = RACPCursor(epoch: epoch, sequence: sequence)
+        return snapshot
+    }
+
+    private static func item(
+        _ id: String, role: String, text: String, toolName: String? = nil, turnID: String? = nil
+    ) -> RACPItem {
+        var payload: [String: JSONValue] = ["id": .string(id), "role": .string(role), "text": .string(text)]
+        if let toolName {
+            payload["itemType"] = .string("tool")
+            payload["kind"] = .string("tool")
+            payload["toolName"] = .string(toolName)
+            payload["status"] = .string("completed")
+        }
+        if let turnID { payload["turnId"] = .string(turnID) }
+        return RACPItem(id: id, payload: .object(payload))
+    }
+
     private static func onlineReadingTwoSessions() -> Self {
         var fixture = onlineTwoSessions()
         for summary in fixture.catalog!.sessions {
-            var snapshot = RACPSessionView.empty
-            snapshot.sessionId = summary.id
-            snapshot.summary = summary
-            snapshot.revision = 1
-            snapshot.replayComplete = true
-            snapshot.cursor = RACPCursor(epoch: "fixture-reading-\(summary.id)", sequence: 40)
+            var snapshot = sessionSnapshot(for: summary, epoch: "fixture-reading-\(summary.id)", sequence: 40)
             snapshot.items = (1...40).map { index in
                 let number = String(format: "%03d", index)
-                let id = "reading-\(summary.id)-\(number)"
-                return RACPItem(id: id, payload: .object([
-                    "id": .string(id),
-                    "role": .string("assistant"),
-                    "text": .string("Reading \(summary.id) item \(number)\nStable synthetic history for reading-position verification.\nThis message belongs only to \(summary.id)."),
-                ]))
+                return item("reading-\(summary.id)-\(number)", role: "assistant",
+                            text: "Reading \(summary.id) item \(number)\nStable synthetic history for reading-position verification.\nThis message belongs only to \(summary.id).")
             }
             fixture.sessionSnapshots[summary.id] = snapshot
         }
@@ -291,12 +331,7 @@ struct UITestFixture {
         guard let summary = fixture.catalog?.sessions.first(where: { $0.id == "S1" }) else {
             return fixture
         }
-        var snapshot = RACPSessionView.empty
-        snapshot.sessionId = summary.id
-        snapshot.summary = summary
-        snapshot.revision = 1
-        snapshot.replayComplete = true
-        snapshot.cursor = RACPCursor(epoch: "fixture-stability-history", sequence: 1_500)
+        var snapshot = sessionSnapshot(for: summary, epoch: "fixture-stability-history", sequence: 1_500)
 
         var items: [RACPItem] = []
         items.reserveCapacity(1_500)
@@ -305,21 +340,6 @@ struct UITestFixture {
         func nextNumber() -> String {
             defer { index += 1 }
             return String(format: "%04d", index)
-        }
-
-        func item(_ id: String, role: String, text: String, toolName: String? = nil) -> RACPItem {
-            var payload: [String: JSONValue] = [
-                "id": .string(id),
-                "role": .string(role),
-                "text": .string(text),
-            ]
-            if let toolName {
-                payload["itemType"] = .string("tool")
-                payload["kind"] = .string("tool")
-                payload["toolName"] = .string(toolName)
-                payload["status"] = .string("completed")
-            }
-            return RACPItem(id: id, payload: .object(payload))
         }
 
         func addSimpleTurn() {
@@ -408,37 +428,8 @@ struct UITestFixture {
               let hostID = fixture.state.hosts.first(where: { $0.isCurrent })?.id
         else { return fixture }
 
-        var snapshot = RACPSessionView.empty
-        snapshot.sessionId = summary.id
-        snapshot.summary = summary
-        snapshot.revision = 2
-        snapshot.replayComplete = true
+        var snapshot = sessionSnapshot(for: summary, epoch: "fixture-stability-paging", sequence: 100, revision: 2)
         snapshot.hasMoreHistory = true
-        snapshot.cursor = RACPCursor(epoch: "fixture-stability-paging", sequence: 100)
-
-        func item(
-            _ id: String,
-            role: String,
-            text: String,
-            toolName: String? = nil,
-            turnID: String? = nil
-        ) -> RACPItem {
-            var payload: [String: JSONValue] = [
-                "id": .string(id),
-                "role": .string(role),
-                "text": .string(text),
-            ]
-            if let toolName {
-                payload["itemType"] = .string("tool")
-                payload["kind"] = .string("tool")
-                payload["toolName"] = .string(toolName)
-                payload["status"] = .string("completed")
-            }
-            if let turnID {
-                payload["turnId"] = .string(turnID)
-            }
-            return RACPItem(id: id, payload: .object(payload))
-        }
 
         // Current page starts in the middle of a turn: two tools form the legacy
         // fallback group, then the final reply closes the segment.
@@ -500,12 +491,7 @@ struct UITestFixture {
     private static func onlineLargeToolResult() -> Self {
         var fixture = onlineTwoSessions()
         let summary = fixture.catalog!.sessions.first(where: { $0.id == "S1" })!
-        var snapshot = RACPSessionView.empty
-        snapshot.sessionId = summary.id
-        snapshot.summary = summary
-        snapshot.revision = 1
-        snapshot.replayComplete = true
-        snapshot.cursor = RACPCursor(epoch: "fixture-large-tool", sequence: 1)
+        var snapshot = sessionSnapshot(for: summary, epoch: "fixture-large-tool", sequence: 1)
         let text = String(repeating: "0123456789abcdef", count: 256 * 1024)
         snapshot.items = [
             RACPItem(id: "large-tool", payload: .object([
@@ -566,12 +552,7 @@ struct UITestFixture {
     private static func onlineToolResultBody() -> Self {
         var fixture = onlineTwoSessions()
         let summary = fixture.catalog!.sessions.first(where: { $0.id == "S1" })!
-        var snapshot = RACPSessionView.empty
-        snapshot.sessionId = summary.id
-        snapshot.summary = summary
-        snapshot.revision = 1
-        snapshot.replayComplete = true
-        snapshot.cursor = RACPCursor(epoch: "fixture-tool-body", sequence: 2)
+        var snapshot = sessionSnapshot(for: summary, epoch: "fixture-tool-body", sequence: 2)
         snapshot.items = [
             // 已完成：正文只存在于 content.result.content[].text。
             RACPItem(id: "call_done", payload: .object([
@@ -616,30 +597,11 @@ struct UITestFixture {
     private static func onlineToolBatch() -> Self {
         var fixture = onlineTwoSessions()
         let summary = fixture.catalog!.sessions.first(where: { $0.id == "S1" })!
-        var snapshot = RACPSessionView.empty
-        snapshot.sessionId = summary.id
-        snapshot.summary = summary
-        snapshot.revision = 1
-        snapshot.replayComplete = true
-        snapshot.cursor = RACPCursor(epoch: "fixture-tool-batch", sequence: 6)
+        var snapshot = sessionSnapshot(for: summary, epoch: "fixture-tool-batch", sequence: 6)
         var items: [RACPItem] = (1...6).map { index in
-            let id = "batch_tool_\(index)"
-            return RACPItem(id: id, payload: .object([
-                "id": .string(id),
-                "itemType": .string("tool"),
-                "kind": .string("tool"),
-                "role": .string("tool"),
-                "toolName": .string("bash"),
-                "status": .string("completed"),
-                "turnId": .string("turn_batch"),
-                "text": .string("batch-output-\(index)"),
-            ]))
+            item("batch_tool_\(index)", role: "tool", text: "batch-output-\(index)", toolName: "bash", turnID: "turn_batch")
         }
-        items.append(RACPItem(id: "batch_final", payload: .object([
-            "id": .string("batch_final"),
-            "role": .string("assistant"),
-            "text": .string("以下是 CPU 分析："),
-        ])))
+        items.append(item("batch_final", role: "assistant", text: "以下是 CPU 分析："))
         snapshot.items = items
         fixture.sessionSnapshots[summary.id] = snapshot
         return fixture
@@ -649,33 +611,11 @@ struct UITestFixture {
     private static func onlineSingleToolTurn() -> Self {
         var fixture = onlineTwoSessions()
         let summary = fixture.catalog!.sessions.first(where: { $0.id == "S1" })!
-        var snapshot = RACPSessionView.empty
-        snapshot.sessionId = summary.id
-        snapshot.summary = summary
-        snapshot.revision = 1
-        snapshot.replayComplete = true
-        snapshot.cursor = RACPCursor(epoch: "fixture-single-tool", sequence: 3)
+        var snapshot = sessionSnapshot(for: summary, epoch: "fixture-single-tool", sequence: 3)
         snapshot.items = [
-            RACPItem(id: "single_user", payload: .object([
-                "id": .string("single_user"),
-                "role": .string("user"),
-                "text": .string("帮我看看磁盘"),
-            ])),
-            RACPItem(id: "single_tool", payload: .object([
-                "id": .string("single_tool"),
-                "itemType": .string("tool"),
-                "kind": .string("tool"),
-                "role": .string("tool"),
-                "toolName": .string("bash"),
-                "status": .string("completed"),
-                "turnId": .string("turn_single"),
-                "text": .string("single-output"),
-            ])),
-            RACPItem(id: "single_final", payload: .object([
-                "id": .string("single_final"),
-                "role": .string("assistant"),
-                "text": .string("磁盘检查完成。"),
-            ])),
+            item("single_user", role: "user", text: "帮我看看磁盘"),
+            item("single_tool", role: "tool", text: "single-output", toolName: "bash", turnID: "turn_single"),
+            item("single_final", role: "assistant", text: "磁盘检查完成。"),
         ]
         fixture.sessionSnapshots[summary.id] = snapshot
         return fixture
@@ -685,19 +625,10 @@ struct UITestFixture {
     private static func onlineRunningToolTurn() -> Self {
         var fixture = onlineTwoSessions()
         let summary = fixture.catalog!.sessions.first(where: { $0.id == "S1" })!
-        var snapshot = RACPSessionView.empty
-        snapshot.sessionId = summary.id
-        snapshot.summary = summary
-        snapshot.revision = 1
-        snapshot.replayComplete = true
-        snapshot.cursor = RACPCursor(epoch: "fixture-running-tool", sequence: 2)
+        var snapshot = sessionSnapshot(for: summary, epoch: "fixture-running-tool", sequence: 2)
         snapshot.runningTurnId = "turn_running"
         snapshot.items = [
-            RACPItem(id: "running_user", payload: .object([
-                "id": .string("running_user"),
-                "role": .string("user"),
-                "text": .string("检查一下磁盘"),
-            ])),
+            item("running_user", role: "user", text: "检查一下磁盘"),
             RACPItem(id: "running_tool", payload: .object([
                 "id": .string("running_tool"),
                 "itemType": .string("tool"),
@@ -716,48 +647,13 @@ struct UITestFixture {
     private static func onlineInterleavedToolTurn() -> Self {
         var fixture = onlineTwoSessions()
         let summary = fixture.catalog!.sessions.first(where: { $0.id == "S1" })!
-        var snapshot = RACPSessionView.empty
-        snapshot.sessionId = summary.id
-        snapshot.summary = summary
-        snapshot.revision = 1
-        snapshot.replayComplete = true
-        snapshot.cursor = RACPCursor(epoch: "fixture-interleaved-tool", sequence: 5)
+        var snapshot = sessionSnapshot(for: summary, epoch: "fixture-interleaved-tool", sequence: 5)
         snapshot.items = [
-            RACPItem(id: "inter_user", payload: .object([
-                "id": .string("inter_user"),
-                "role": .string("user"),
-                "text": .string("分析一下磁盘和内存"),
-            ])),
-            RACPItem(id: "inter_tool_1", payload: .object([
-                "id": .string("inter_tool_1"),
-                "itemType": .string("tool"),
-                "kind": .string("tool"),
-                "role": .string("tool"),
-                "toolName": .string("bash"),
-                "status": .string("completed"),
-                "turnId": .string("turn_interleaved"),
-                "text": .string("disk-output"),
-            ])),
-            RACPItem(id: "inter_message", payload: .object([
-                "id": .string("inter_message"),
-                "role": .string("assistant"),
-                "text": .string("磁盘看完了，接着看内存。"),
-            ])),
-            RACPItem(id: "inter_tool_2", payload: .object([
-                "id": .string("inter_tool_2"),
-                "itemType": .string("tool"),
-                "kind": .string("tool"),
-                "role": .string("tool"),
-                "toolName": .string("grep"),
-                "status": .string("completed"),
-                "turnId": .string("turn_interleaved"),
-                "text": .string("memory-output"),
-            ])),
-            RACPItem(id: "inter_final", payload: .object([
-                "id": .string("inter_final"),
-                "role": .string("assistant"),
-                "text": .string("磁盘和内存都正常。"),
-            ])),
+            item("inter_user", role: "user", text: "分析一下磁盘和内存"),
+            item("inter_tool_1", role: "tool", text: "disk-output", toolName: "bash", turnID: "turn_interleaved"),
+            item("inter_message", role: "assistant", text: "磁盘看完了，接着看内存。"),
+            item("inter_tool_2", role: "tool", text: "memory-output", toolName: "grep", turnID: "turn_interleaved"),
+            item("inter_final", role: "assistant", text: "磁盘和内存都正常。"),
         ]
         fixture.sessionSnapshots[summary.id] = snapshot
         return fixture
@@ -768,12 +664,7 @@ struct UITestFixture {
     private static func onlineMarkdownMessage() -> Self {
         var fixture = onlineTwoSessions()
         let summary = fixture.catalog!.sessions.first(where: { $0.id == "S1" })!
-        var snapshot = RACPSessionView.empty
-        snapshot.sessionId = summary.id
-        snapshot.summary = summary
-        snapshot.revision = 1
-        snapshot.replayComplete = true
-        snapshot.cursor = RACPCursor(epoch: "fixture-markdown", sequence: 4)
+        var snapshot = sessionSnapshot(for: summary, epoch: "fixture-markdown", sequence: 4)
         let text = """
         ## 磁盘信息
 
@@ -791,23 +682,11 @@ struct UITestFixture {
         ```
         """
         snapshot.items = [
-            RACPItem(id: "markdown-user-message", payload: .object([
-                "id": .string("markdown-user-message"),
-                "role": .string("user"),
-                "text": .string("请用 Markdown 展示磁盘信息"),
-            ])),
-            RACPItem(id: "markdown-message", payload: .object([
-                "id": .string("markdown-message"),
-                "role": .string("assistant"),
-                "text": .string(text),
-            ])),
+            item("markdown-user-message", role: "user", text: "请用 Markdown 展示磁盘信息"),
+            item("markdown-message", role: "assistant", text: text),
             // Keep the empty tool in its own turn so it cannot pull the Markdown
             // response above into a collapsed tool-run group.
-            RACPItem(id: "markdown-empty-tool-user", payload: .object([
-                "id": .string("markdown-empty-tool-user"),
-                "role": .string("user"),
-                "text": .string("执行一个无输出工具"),
-            ])),
+            item("markdown-empty-tool-user", role: "user", text: "执行一个无输出工具"),
             // No `text`: copy tests must not mistake kind/toolName for a raw body.
             RACPItem(id: "markdown-empty-tool", payload: .object([
                 "id": .string("markdown-empty-tool"),
@@ -895,18 +774,9 @@ struct UITestFixture {
             )
         )
         for summary in sessions {
-            var snapshot = RACPSessionView.empty
-            snapshot.sessionId = summary.id
-            snapshot.summary = summary
-            snapshot.revision = 1
-            snapshot.replayComplete = true
-            snapshot.cursor = RACPCursor(epoch: "fixture-lifecycle-\(summary.id)", sequence: 1)
+            var snapshot = sessionSnapshot(for: summary, epoch: "fixture-lifecycle-\(summary.id)", sequence: 1)
             snapshot.items = [
-                RACPItem(id: "fixture-lifecycle-item-\(summary.id)", payload: .object([
-                    "id": .string("fixture-lifecycle-item-\(summary.id)"),
-                    "role": .string("assistant"),
-                    "text": .string("Lifecycle history for \(summary.id)"),
-                ])),
+                item("fixture-lifecycle-item-\(summary.id)", role: "assistant", text: "Lifecycle history for \(summary.id)"),
             ]
             fixture.sessionSnapshots[summary.id] = snapshot
         }
@@ -914,20 +784,14 @@ struct UITestFixture {
     }
 
     private static func onlineUpstreamImport() -> Self {
-        let fixture = onlineProjectLifecycle()
-        var state = fixture.state
-        state.projectBindings = []
-        state.sessionBindings = []
-        state.lastProjectByHost = [:]
-        state.lastSessionByHost = [:]
-        state.lastProjectId = nil
-        state.lastSessionId = nil
-        return Self(
-            state: state,
-            cache: fixture.cache,
-            catalog: fixture.catalog,
-            sessionSnapshots: fixture.sessionSnapshots
-        )
+        var fixture = onlineProjectLifecycle()
+        fixture.state.projectBindings = []
+        fixture.state.sessionBindings = []
+        fixture.state.lastProjectByHost = [:]
+        fixture.state.lastSessionByHost = [:]
+        fixture.state.lastProjectId = nil
+        fixture.state.lastSessionId = nil
+        return fixture
     }
 
     private static func onlineModelUpdate() -> Self {
@@ -1142,44 +1006,19 @@ struct UITestFixture {
         return fixture
     }
 
-    private static func onlineDirectSSH() -> Self {
-        directFixture(route: .ssh)
-    }
-
-    private static func onlineDirectActive() -> Self {
-        directFixture(route: .direct)
-    }
-
     private static func directFixture(route: ConnectionRoute) -> Self {
         var fixture = onlineProjectLifecycle()
-        var state = fixture.state
-        var host = state.hosts[0]
-        host.directEndpoint = "wss://host.example:9443/v1/racp/ws"
-        host.adaptorHostId = "host_fixture_direct"
-        host.connectionPreference = .directPreferred
-        state.hosts = [host]
-        var configured = Self(
-            state: state,
-            cache: fixture.cache,
-            catalog: fixture.catalog,
-            catalogs: fixture.catalogs,
-            sessionSnapshots: fixture.sessionSnapshots,
-            providerBindingStatuses: fixture.providerBindingStatuses,
-            adaptorUnitSnapshot: fixture.adaptorUnitSnapshot,
-            connectionState: .online,
-            updatableProviders: fixture.updatableProviders,
-            directTrustPin: DirectTLSTrustPin(
-                hostId: "host_fixture_direct",
-                certificateSHA256: String(repeating: "a", count: 64),
-                authorizedAt: Date(timeIntervalSince1970: 1_700_000_000)
-            ),
-            connectionStatus: ConnectionStatus(
-                phase: .online(route),
-                activeRoute: route
-            )
+        fixture.state.hosts[0].directEndpoint = "wss://host.example:9443/v1/racp/ws"
+        fixture.state.hosts[0].adaptorHostId = "host_fixture_direct"
+        fixture.state.hosts[0].connectionPreference = .directPreferred
+        fixture.directTrustPin = DirectTLSTrustPin(
+            hostId: "host_fixture_direct",
+            certificateSHA256: String(repeating: "a", count: 64),
+            authorizedAt: Date(timeIntervalSince1970: 1_700_000_000)
         )
-        configured.connectionState = .online
-        return configured
+        fixture.connectionStatus = ConnectionStatus(phase: .online(route), activeRoute: route)
+        fixture.connectionState = .online
+        return fixture
     }
 
     private static func onlineTwoHosts() -> Self {
@@ -1287,18 +1126,9 @@ struct UITestFixture {
         )
         var snapshots: [String: RACPSessionView] = [:]
         for (summary, title) in [(sessionA[0], "PI-adaptor A Session"), (sessionB[0], "PI-adaptor B Session")] {
-            var snapshot = RACPSessionView.empty
-            snapshot.sessionId = summary.id
-            snapshot.summary = summary
-            snapshot.revision = 1
-            snapshot.replayComplete = true
-            snapshot.cursor = RACPCursor(epoch: "fixture-\(summary.id)", sequence: 1)
+            var snapshot = sessionSnapshot(for: summary, epoch: "fixture-\(summary.id)", sequence: 1)
             snapshot.items = [
-                RACPItem(id: "\(summary.id)-item", payload: .object([
-                    "id": .string("\(summary.id)-item"),
-                    "role": .string("assistant"),
-                    "text": .string("\(title) history"),
-                ])),
+                item("\(summary.id)-item", role: "assistant", text: "\(title) history"),
             ]
             snapshots[summary.id] = snapshot
         }
@@ -1368,26 +1198,13 @@ struct UITestFixture {
         )
         fixture.supportsFixtureRevoke = true
         for summary in sessions {
-            var snapshot = RACPSessionView.empty
-            snapshot.sessionId = summary.id
-            snapshot.summary = summary
-            snapshot.revision = 1
-            snapshot.replayComplete = true
-            snapshot.cursor = RACPCursor(epoch: "fixture-online-\(summary.id)", sequence: 1)
+            var snapshot = sessionSnapshot(for: summary, epoch: "fixture-online-\(summary.id)", sequence: 1)
             snapshot.items = [
-                RACPItem(id: "fixture-online-item-\(summary.id)", payload: .object([
-                    "id": .string("fixture-online-item-\(summary.id)"),
-                    "role": .string("assistant"),
-                    "text": .string("Fixture history for \(summary.id)"),
-                ])),
+                item("fixture-online-item-\(summary.id)", role: "assistant", text: "Fixture history for \(summary.id)"),
             ]
             if summary.id == "S2" {
                 snapshot.activeItems = [
-                    RACPItem(id: "fixture-online-running-s2", payload: .object([
-                        "id": .string("fixture-online-running-s2"),
-                        "role": .string("assistant"),
-                        "text": .string("S2 is running"),
-                    ])),
+                    item("fixture-online-running-s2", role: "assistant", text: "S2 is running"),
                 ]
                 snapshot.runningTurnId = "turn-s2"
             }
@@ -1395,10 +1212,7 @@ struct UITestFixture {
         }
         return fixture
     }
-#endif
-
     private static func offlineTwoHosts() -> Self {
-#if DEBUG
         let hostA = UUID(uuidString: "AAAAAAAA-AAAA-AAAA-AAAA-AAAAAAAAAAAA")!
         let hostB = UUID(uuidString: "BBBBBBBB-BBBB-BBBB-BBBB-BBBBBBBBBBBB")!
         let originalTime = Date(timeIntervalSince1970: 1_704_164_640)
@@ -1466,13 +1280,9 @@ struct UITestFixture {
         state.lastSessionId = state.lastSessionByHost[hostB.uuidString]
         state.lastProjectId = state.lastProjectByHost[hostB.uuidString]
         return Self(state: state, cache: cache)
-#else
-        fatalError("UI test fixtures are unavailable in release builds")
-#endif
     }
 
     private static func offlineCache205() -> Self {
-#if DEBUG
         let hostID = UUID(uuidString: "EEEEEEEE-EEEE-EEEE-EEEE-EEEEEEEEEEEE")!
         let time = Date(timeIntervalSince1970: 1_704_164_640)
         let projectID = "fixture-cache-project"
@@ -1554,8 +1364,6 @@ struct UITestFixture {
             ),
         ]
         return Self(state: state, cache: cache)
-#else
-        fatalError("UI test fixtures are unavailable in release builds")
-#endif
     }
+#endif
 }

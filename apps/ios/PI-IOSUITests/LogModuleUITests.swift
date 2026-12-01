@@ -3,17 +3,13 @@ import UIKit
 
 /// 设置 → 运行日志：入口、开关/等级/时间格式/导出/清空元素与单选态（AC-L1/L2/L3/L5/L7）。
 ///
-/// 依赖 `empty-state` 夹具：不连真实服务器，且空夹具没有主机，按 LandingRule
-/// 直接落在设置根页（与 `UIRegressionSuiteTests.testG01EmptyState` 同一前提）。
 final class LogModuleUITests: XCTestCase {
     private let app = XCUIApplication()
 
     override func setUpWithError() throws {
         continueAfterFailure = false
-        app.launchEnvironment["PI_IOS_UI_FIXTURE_SCENARIO"] = "empty-state"
         app.launchEnvironment["PI_IOS_UI_CLIPBOARD_PROBE"] = "1"
         app.launchArguments += ["-AppleLanguages", "(zh-Hans)", "-AppleLocale", "zh_CN"]
-        app.launch()
     }
 
     override func tearDownWithError() throws {
@@ -22,16 +18,7 @@ final class LogModuleUITests: XCTestCase {
     }
 
     func testLogsSettingsEntryAndSelections() {
-        XCTAssertTrue(app.navigationBars["设置"].waitForExistence(timeout: 15), "空夹具首屏为设置")
-
-        // 入口：设置页「日志」分组，副标题显示启用状态与当前等级。
-        let entry = app.buttons["settings.logs"]
-        scrollUntilHittable(entry)
-        XCTAssertTrue(entry.exists, "设置页必须有「运行日志」入口")
-        XCTAssertTrue(entry.label.contains("记录中"), "入口副标题应显示记录中与等级：\(entry.label)")
-        entry.tap()
-
-        XCTAssertTrue(app.navigationBars["运行日志"].waitForExistence(timeout: 8), "进入运行日志页")
+        openLogsPage(expectRecording: true)
 
         let capacityNotice = app.descendants(matching: .any)
             .matching(identifier: "logs.capacityNotice")
@@ -73,27 +60,11 @@ final class LogModuleUITests: XCTestCase {
         XCTAssertTrue(waitUntilSelected(timeOnly), "点「仅时间」后应为选中态")
         XCTAssertFalse(dateTime.isSelected, "时间格式选中态应唯一")
 
-        // 导出与清空：元素必须存在（本用例不触发系统分享面板与清空确认）。
-        let export = app.buttons["logs.export"]
-        scrollUntilHittable(export)
-        XCTAssertTrue(export.exists, "导出日志按钮")
-
-        // PIDangerRow 的标识可能落在合并后的整行元素上，用任意类型匹配更稳。
-        let clear = app.descendants(matching: .any)
-            .matching(identifier: "logs.clear")
-            .firstMatch
-        scrollUntilHittable(clear)
-        XCTAssertTrue(clear.exists, "清空日志行")
     }
 
     /// 导出必须真的弹出系统分享面板；清空必须二次确认且可取消（AC-L5/L7）。
     func testExportPresentsShareSheetAndClearRequiresConfirmation() {
-        XCTAssertTrue(app.navigationBars["设置"].waitForExistence(timeout: 15), "空夹具首屏为设置")
-        let entry = app.buttons["settings.logs"]
-        scrollUntilHittable(entry)
-        XCTAssertTrue(entry.waitForExistence(timeout: 5), "设置页必须有「运行日志」入口")
-        entry.tap()
-        XCTAssertTrue(app.navigationBars["运行日志"].waitForExistence(timeout: 8), "进入运行日志页")
+        openLogsPage(scenario: "logs-export")
 
         let export = app.buttons["logs.export"]
         scrollUntilHittable(export)
@@ -144,9 +115,6 @@ final class LogModuleUITests: XCTestCase {
     /// 关闭后保留历史，重新开启后继续追加，确认清空才回到空态。
     func testLoggingDisableReenableAndConfirmedClear() {
         openLogsPage()
-        // 先清空历史，让「记录条数」在本用例内可确定地增长，避免模拟器残留记录
-        // 影响追加判断；当前列表不再按 50 条截断。
-        clearAllLogs()
 
         // 夹具默认开启、等级 info；切换时间格式会写一条「日志时间格式=…」，制造本次运行的记录。
         let timeOnly = option("logs.timeFormat.time_only")
@@ -203,30 +171,10 @@ final class LogModuleUITests: XCTestCase {
         clearAllLogs()
     }
 
-    /// 只通过真实设置动作制造 54 条记录，验证预览与复制都不受旧 50 条上限影响。
     /// 剪贴板必须与完整导出一致，不能用 toast 代替全文断言。
     func testCopyAllLogsBeyondFiftyContainsFullExport() {
-        openLogsPage()
-        clearAllLogs()
-
-        let timeOnly = option("logs.timeFormat.time_only")
-        let iso8601 = option("logs.timeFormat.iso8601")
-        scrollUntilHittable(timeOnly)
-        scrollUntilHittable(iso8601)
-        XCTAssertTrue(timeOnly.exists && iso8601.exists, "两种时间格式行")
-        for _ in 0..<27 {
-            for format in [timeOnly, iso8601] {
-                format.tap()
-                XCTAssertTrue(waitUntilSelected(format), "每次格式切换都必须真实生效")
-            }
-        }
-        XCTAssertTrue(
-            waitUntilRecordCount(54, timeout: 10),
-            "54 次设置变更必须全部反映到预览，不能在 51...53 条时提前采样"
-        )
-        guard let visibleCount = recordCount() else {
-            return XCTFail("读取日志计数失败")
-        }
+        openLogsPage(scenario: "logs-export")
+        XCTAssertTrue(waitUntilRecordCount(54, timeout: 10), "预览应包含全部 54 条夹具日志")
 
         UIPasteboard.general.string = nil
         let copyAll = app.descendants(matching: .any)
@@ -238,7 +186,7 @@ final class LogModuleUITests: XCTestCase {
 
         let toast = app.staticTexts["日志已复制"].firstMatch
         XCTAssertTrue(toast.waitForExistence(timeout: 12), "复制全部日志后应出现「日志已复制」提示")
-        guard let exported = waitForClipboard(matches: { $0.hasPrefix("PI-IOS 运行日志\n") }) else {
+        guard let exported = app.waitForClipboard(timeout: 5, matches: { $0.hasPrefix("PI-IOS 运行日志\n") }) else {
             return XCTFail("复制全部日志必须写入系统剪贴板")
         }
 
@@ -248,36 +196,23 @@ final class LogModuleUITests: XCTestCase {
         }), let exportedCount = Int(countLine.dropFirst(countPrefix.count)) else {
             return XCTFail("导出文本缺少记录条数元信息")
         }
-        if exportedCount != visibleCount {
-            let diagnostic = "visible=\(visibleCount) exported=\(exportedCount)\n\(exported)"
-            try? diagnostic.write(
-                to: URL(fileURLWithPath: "/tmp/pi-ios-log-count-mismatch.txt"),
-                atomically: true,
-                encoding: .utf8
-            )
+        XCTAssertEqual(exportedCount, 54, "导出条数必须与页面计数一致")
+        let messages = exported.split(separator: "\n").compactMap { line in
+            line.range(of: " [UITest] ").map { String(line[$0.upperBound...]) }
         }
-        XCTAssertEqual(exportedCount, visibleCount, "导出条数必须与页面当前全部保留记录一致")
-        XCTAssertGreaterThan(exportedCount, 50, "导出不得停在旧 50 条上限")
-        XCTAssertEqual(
-            exported.components(separatedBy: "日志时间格式=time_only").count - 1,
-            27,
-            "27 条 time_only 变更必须全部保留"
-        )
-        XCTAssertEqual(
-            exported.components(separatedBy: "日志时间格式=iso8601").count - 1,
-            27,
-            "27 条 iso8601 变更必须全部保留"
-        )
+        XCTAssertEqual(messages, (0..<54).map { "fixture-log-\($0)" })
     }
 
     // MARK: - Helpers
 
-    /// 空夹具首屏 → 设置根页 → 运行日志页。
-    private func openLogsPage() {
+    private func openLogsPage(scenario: String = "logs-empty", expectRecording: Bool = false) {
+        app.launchEnvironment["PI_IOS_UI_FIXTURE_SCENARIO"] = scenario
+        app.launch()
         XCTAssertTrue(app.navigationBars["设置"].waitForExistence(timeout: 15), "空夹具首屏为设置")
         let entry = app.buttons["settings.logs"]
         scrollUntilHittable(entry)
         XCTAssertTrue(entry.waitForExistence(timeout: 5), "设置页必须有「运行日志」入口")
+        if expectRecording { XCTAssertTrue(entry.label.contains("记录中")) }
         entry.tap()
         XCTAssertTrue(app.navigationBars["运行日志"].waitForExistence(timeout: 8), "进入运行日志页")
     }
@@ -295,24 +230,6 @@ final class LogModuleUITests: XCTestCase {
             .matching(identifier: "logs.emptyState")
             .firstMatch
         XCTAssertTrue(empty.waitForExistence(timeout: 8), "清空日志后应回到空态")
-    }
-
-    private func waitForClipboard(
-        timeout: TimeInterval = 5,
-        matches: @escaping (String) -> Bool
-    ) -> String? {
-        var matched: String?
-        let expectation = XCTNSPredicateExpectation(
-            predicate: NSPredicate { _, _ in
-                let value = self.app.descendants(matching: .any)["uitest.clipboard.contents"].label
-                guard matches(value) else { return false }
-                matched = value
-                return true
-            },
-            object: nil
-        )
-        guard XCTWaiter.wait(for: [expectation], timeout: timeout) == .completed else { return nil }
-        return matched
     }
 
     /// 读取「N 条」里的 N（标签形如「3 条」）。

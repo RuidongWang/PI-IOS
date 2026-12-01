@@ -76,16 +76,16 @@ final class MarkdownMessageUITests: XCTestCase {
         UIPasteboard.general.string = nil
         let agentMessage = app.descendants(matching: .any)["conversation.agentMessage.markdown-message"]
         XCTAssertTrue(agentMessage.waitForExistence(timeout: 5))
-        XCTAssertNotNil(waitForClipboard { $0 == "<empty>" }, "仅渲染消息不得自动复制")
+        XCTAssertNotNil(app.waitForClipboard { $0 == "<empty>" }, "仅渲染消息不得自动复制")
 
         copyMessage(identifier: "conversation.copyMessage.markdown-message")
-        XCTAssertNotNil(waitForClipboard { $0 == self.originalMarkdown }, "必须复制完整 Markdown 原文")
+        XCTAssertNotNil(app.waitForClipboard { $0 == self.originalMarkdown }, "必须复制完整 Markdown 原文")
 
         UIPasteboard.general.string = nil
         let userMessage = app.staticTexts["conversation.userMessage.markdown-user-message"]
         XCTAssertTrue(userMessage.waitForExistence(timeout: 5))
         copyMessage(identifier: "conversation.copyMessage.markdown-user-message")
-        XCTAssertNotNil(waitForClipboard { $0 == self.originalUserText }, "必须复制 user 的非空原始正文")
+        XCTAssertNotNil(app.waitForClipboard { $0 == self.originalUserText }, "必须复制 user 的非空原始正文")
     }
 
     /// 无正文不等于 kind、工具名或占位文案。当前若返回非空值，应将实际 UI 表现
@@ -101,7 +101,7 @@ final class MarkdownMessageUITests: XCTestCase {
         tool.tap()
         copyMessage(identifier: "conversation.copyMessage.markdown-empty-tool")
         XCTAssertNotNil(
-            waitForClipboard { $0 == "<empty>" },
+            app.waitForClipboard { $0 == "<empty>" },
             "无正文工具行不得复制 kind/toolName/占位文案"
         )
     }
@@ -142,24 +142,6 @@ final class MarkdownMessageUITests: XCTestCase {
             if candidate.waitForExistence(timeout: 0.4) { return true }
         }
         return false
-    }
-
-    private func waitForClipboard(
-        timeout: TimeInterval = 4,
-        matches: @escaping (String) -> Bool
-    ) -> String? {
-        var matched: String?
-        let expectation = XCTNSPredicateExpectation(
-            predicate: NSPredicate { _, _ in
-                let value = self.app.descendants(matching: .any)["uitest.clipboard.contents"].label
-                guard matches(value) else { return false }
-                matched = value
-                return true
-            },
-            object: nil
-        )
-        guard XCTWaiter.wait(for: [expectation], timeout: timeout) == .completed else { return nil }
-        return matched
     }
 
     private func textContaining(_ value: String) -> Bool {

@@ -168,18 +168,6 @@ enum KeychainStore {
         "host-token:\(hostID.uuidString.lowercased())"
     }
 
-    private static func pairing(from data: Data?) -> PairingCredential? {
-        guard let data,
-              let pairing = try? JSONDecoder().decode(StoredPairing.self, from: data),
-              !pairing.deviceId.isEmpty,
-              pairing.deviceToken.hasPrefix("pdt2.")
-        else { return nil }
-        return PairingCredential(
-            deviceId: pairing.deviceId,
-            deviceToken: pairing.deviceToken
-        )
-    }
-
     private static func validPairing(hostID: UUID) -> StoredPairing? {
         let data = get(service: Service.deviceToken, account: deviceTokenAccount(hostID: hostID))
         guard let data,
