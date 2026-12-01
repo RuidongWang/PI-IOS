@@ -57,7 +57,8 @@ report_xctest() {
 }
 
 state_file_regression() {
-  arch -arm64 swiftc "$ROOT/apps/ios/PI-IOS/Model/StateFile.swift" \
+  arch -arm64 swiftc "$ROOT/apps/ios/PI-IOS/Model/ProtectedFile.swift" \
+    "$ROOT/apps/ios/PI-IOS/Model/StateFile.swift" \
     "$ROOT/apps/ios/tests/StateFileRegression.swift" -o "$LOG_DIR/state-file-regression" &&
     "$LOG_DIR/state-file-regression"
 }
@@ -69,6 +70,8 @@ if ! grep -E '^[[:space:]]*(Test Files|Tests)[[:space:]]' "$LOG_DIR/L1-host.log"
   say "L1-host 缺少 Vitest 测试结果"
   record_failure L1-host
 fi
+
+run_stage architecture python3 "$ROOT/scripts/check-ios-architecture.py" "$ROOT"
 
 run_stage L2-swift arch -arm64 swift test --package-path "$ROOT/apps/ios/PIiOSKit" --disable-sandbox \
   --skip 'RealLongHistoryConnectionTests/testRealLongHistoryBeforeFixClosesWith1009'

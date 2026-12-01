@@ -260,11 +260,17 @@ extension RACPClient {
                     phase: "attempt.start",
                     budgetSeconds: connectBudget
                 )
-                try await withTimeoutValue(seconds: connectBudget, phase: "RACP 建连与身份验证") {
+                try await withNetworkDeadline(
+                    seconds: connectBudget,
+                    timeoutError: { RACPClientError.timedOut("RACP 建连与身份验证") }
+                ) {
                     try await self.establish(route: attemptRoute, generation: generation)
                     try await self.verifyIdentity(route: attemptRoute, generation: generation)
                 }
-                try await withTimeoutValue(seconds: budgets.restore, phase: "RACP 恢复") {
+                try await withNetworkDeadline(
+                    seconds: budgets.restore,
+                    timeoutError: { RACPClientError.timedOut("RACP 恢复") }
+                ) {
                     try await self.restore(route: attemptRoute, generation: generation)
                 }
                 guard let socket, status.candidateGeneration == generation else {
@@ -481,7 +487,10 @@ extension RACPClient {
         let params = RACPInitializeParams(
             client: RACPClientInfo(version: configuration.clientVersion)
         )
-        let result: JSONValue = try await withTimeoutValue(seconds: 10, phase: "RACP 握手") {
+        let result: JSONValue = try await withNetworkDeadline(
+            seconds: 10,
+            timeoutError: { RACPClientError.timedOut("RACP 握手") }
+        ) {
             try await self.requestJSON(.initialize, params: params, timeout: 10)
         }
         let info = try RACPInitializeResult.decoded(from: result).serverInfo()

@@ -123,4 +123,19 @@ struct StoredSessionBinding: Codable, Equatable, Identifiable {
         self.isDeleted = isDeleted
         self.updatedAt = updatedAt
     }
+
+    /// A deleted session must lose every user-visible/derived field in one place.
+    mutating func markDeleted(now: Date = Date()) {
+        isDeleted = true
+        isArchived = true
+        titleOverride = nil
+        messageCount = nil
+        lastOpenedAt = nil
+        lastKnownRevision = nil
+        lastActivityAt = .distantPast
+        isUnread = false
+        isPinned = false
+        pinOrder = nil
+        updatedAt = now
+    }
 }

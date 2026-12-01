@@ -191,20 +191,12 @@ enum StateFile {
         invokeWriteObserver(.began, url: url)
         defer { invokeWriteObserver(.finished, url: url) }
 #endif
-        let directory = url.deletingLastPathComponent()
-        if !FileManager.default.fileExists(atPath: directory.path) {
-            try FileManager.default.createDirectory(
-                at: directory,
-                withIntermediateDirectories: true,
-                attributes: [.protectionKey: FileProtectionType.complete]
-            )
-        }
         let encoder = JSONEncoder()
         encoder.dateEncodingStrategy = .iso8601
         encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
         let data = try encoder.encode(state)
         try invokeBeforeWriteHook(url)
-        try data.write(to: url, options: [.atomic, .completeFileProtection])
+        try ProtectedFile.write(data, to: url)
     }
 
     private static func recordWriteResult(_ error: Error?) {

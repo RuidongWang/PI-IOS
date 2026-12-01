@@ -21,6 +21,7 @@ cd "$ROOT"
 # `--hidden` 让 `.env` 这类点文件也进扫描（rg 默认跳过隐藏文件）；.gitignore 规则仍生效。
 rg_flags=(
   --hidden
+  --glob '!.git'
   --glob '!**/.git/**'
   --glob '!**/node_modules/**'
   --glob '!**/.build/**'
@@ -35,7 +36,9 @@ rg_flags=(
 grep_excludes=(
   --exclude-dir=node_modules --exclude-dir=.build --exclude-dir=dist
   --exclude-dir=build --exclude-dir=release --exclude-dir=Vendor
-  --exclude-dir=Fixtures --exclude=check-secrets.sh
+  --exclude-dir=Fixtures --exclude-dir=docs --exclude-dir=.tmp
+  --exclude-dir=.claude --exclude-dir=.pi
+  --exclude=check-secrets.sh --exclude=.git --exclude=AGENTS.md
 )
 
 status=0

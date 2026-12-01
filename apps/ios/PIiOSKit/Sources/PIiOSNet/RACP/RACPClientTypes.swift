@@ -663,18 +663,6 @@ func sendRACPMessageWithDeadline(
     }
 }
 
-func withTimeoutValue<T: Sendable>(
-    seconds: TimeInterval,
-    phase: String,
-    _ body: @escaping @Sendable () async throws -> T
-) async throws -> T {
-    try await withNetworkDeadline(
-        seconds: seconds,
-        timeoutError: { RACPClientError.timedOut(phase) },
-        operation: body
-    )
-}
-
 /// 一次请求-响应的等待者：按 JSON-RPC `id` 关联，不按到达顺序（契约 §3 请求-响应关联）。
 final class PendingRequest: @unchecked Sendable {
     let recoveryScope: RequestRecoveryScope?

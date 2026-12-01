@@ -49,12 +49,10 @@ enum ReadingPositionStore {
     ) -> Bool {
         guard let url else { return false }
         do {
-            let directory = url.deletingLastPathComponent()
-            try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
             let encoder = JSONEncoder()
             encoder.outputFormatting = [.sortedKeys]
             let data = try encoder.encode(positions)
-            try data.write(to: url, options: [.atomic, .completeFileProtection])
+            try ProtectedFile.write(data, to: url)
             return true
         } catch {
             PILog.warn("StateFile", "阅读位置保存失败：\(error.localizedDescription)")

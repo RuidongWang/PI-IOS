@@ -791,78 +791,9 @@ public func withTimeout<T: Sendable>(
     phase: String,
     _ body: @escaping @Sendable () async throws -> T
 ) async throws -> T {
-    let state = TimeoutRaceState<T>()
-    return try await withTaskCancellationHandler {
-        try await withCheckedThrowingContinuation { continuation in
-            state.install(continuation)
-            let bodyTask = Task {
-                do {
-                    state.resolve(.success(try await body()))
-                } catch {
-                    state.resolve(.failure(error))
-                }
-            }
-            let timeoutTask = Task {
-                do {
-                    try await Task.sleep(nanoseconds: UInt64(seconds * 1_000_000_000))
-                } catch {
-                    return
-                }
-                state.resolve(.failure(SSHTransportError.timedOut(phase)))
-            }
-            state.register([bodyTask, timeoutTask])
-        }
-    } onCancel: {
-        state.resolve(.failure(CancellationError()))
-    }
-}
-
-/// Resolve exactly once without waiting for a non-cancellable body task when the deadline wins.
-private final class TimeoutRaceState<T: Sendable>: @unchecked Sendable {
-    private let lock = NSLock()
-    private var continuation: CheckedContinuation<T, Error>?
-    private var settled: Result<T, Error>?
-    private var tasks: [Task<Void, Never>] = []
-    private var completed = false
-
-    func install(_ continuation: CheckedContinuation<T, Error>) {
-        lock.lock()
-        if let settled {
-            lock.unlock()
-            continuation.resume(with: settled)
-            return
-        }
-        self.continuation = continuation
-        lock.unlock()
-    }
-
-    func register(_ tasks: [Task<Void, Never>]) {
-        lock.lock()
-        if completed {
-            lock.unlock()
-            tasks.forEach { $0.cancel() }
-            return
-        }
-        self.tasks = tasks
-        lock.unlock()
-    }
-
-    func resolve(_ result: Result<T, Error>) {
-        lock.lock()
-        guard !completed else {
-            lock.unlock()
-            return
-        }
-        completed = true
-        let continuation = self.continuation
-        self.continuation = nil
-        let tasks = self.tasks
-        self.tasks = []
-        if continuation == nil {
-            settled = result
-        }
-        lock.unlock()
-        tasks.forEach { $0.cancel() }
-        continuation?.resume(with: result)
-    }
+    try await withNetworkDeadline(
+        seconds: seconds,
+        timeoutError: { SSHTransportError.timedOut(phase) },
+        operation: body
+    )
 }
