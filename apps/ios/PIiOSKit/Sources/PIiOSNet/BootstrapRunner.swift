@@ -397,8 +397,10 @@ public final class BootstrapRunner {
                     }
                     await emit(.verificationStarted)
                     do {
-                        let serverInfo = try await withTimeout(
-                            seconds: configuration.verificationCallbackTimeout
+                        let serverInfo = try await withNetworkDeadline(
+                            seconds: configuration.verificationCallbackTimeout,
+                            timeoutError: { CallbackTimedOut() },
+                            cancelOnParentCancellation: false
                         ) {
                             try await self.verifier.verify(
                                 using: self.transport,
@@ -497,8 +499,10 @@ public final class BootstrapRunner {
 
         await emit(.pairingStarted)
         do {
-            let device = try await withTimeout(
-                seconds: configuration.pairingCallbackTimeout
+            let device = try await withNetworkDeadline(
+                seconds: configuration.pairingCallbackTimeout,
+                timeoutError: { CallbackTimedOut() },
+                cancelOnParentCancellation: false
             ) {
                 try await self.pairing.pair(
                     using: self.transport,
@@ -610,56 +614,4 @@ public final class BootstrapRunner {
     }
 
     private struct CallbackTimedOut: Error {}
-
-    /// Set-once gate for the resume race. The lock lives behind a synchronous
-    /// method so the async task bodies below never call `NSLock` directly from
-    /// an async context (a Swift 6 error).
-    private final class ResumeGate: @unchecked Sendable {
-        private let lock = NSLock()
-        private var resumed = false
-
-        /// Returns `true` only to the single caller that wins the race and must resume.
-        func claimIfFirst() -> Bool {
-            lock.lock()
-            defer { lock.unlock() }
-            if resumed { return false }
-            resumed = true
-            return true
-        }
-    }
-
-    private func withTimeout<T: Sendable>(
-        seconds: TimeInterval,
-        operation: @escaping @Sendable () async throws -> T
-    ) async throws -> T {
-        let gate = ResumeGate()
-        return try await withCheckedThrowingContinuation { continuation in
-            var task: Task<Void, Never>?
-            var timer: Task<Void, Never>?
-
-            task = Task {
-                do {
-                    let value = try await operation()
-                    if gate.claimIfFirst() {
-                        timer?.cancel()
-                        continuation.resume(returning: value)
-                    }
-                } catch {
-                    if gate.claimIfFirst() {
-                        timer?.cancel()
-                        continuation.resume(throwing: error)
-                    }
-                }
-            }
-
-            let nanoseconds = UInt64(max(0, seconds) * 1_000_000_000)
-            timer = Task {
-                try? await Task.sleep(nanoseconds: nanoseconds)
-                if gate.claimIfFirst() {
-                    task?.cancel()
-                    continuation.resume(throwing: CallbackTimedOut())
-                }
-            }
-        }
-    }
 }
