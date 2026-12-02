@@ -33,19 +33,11 @@ final class LogModuleUITests: XCTestCase {
             .firstMatch
         XCTAssertTrue(toggle.waitForExistence(timeout: 5), "日志开关")
 
-        // 等级：默认「信息」选中；点「警告」后选中态转移到警告。
+        // 在默认信息等级下核对时间格式产生的日志，避免被等级切换的日志掩盖。
         let info = option("logs.level.info")
         scrollUntilHittable(info)
         XCTAssertTrue(info.exists, "信息等级行")
         XCTAssertTrue(info.isSelected, "默认等级为信息")
-
-        let warn = option("logs.level.warn")
-        scrollUntilHittable(warn)
-        XCTAssertTrue(warn.exists, "警告等级行")
-        XCTAssertTrue(option("logs.level.debug").exists, "调试等级行")
-        warn.tap()
-        XCTAssertTrue(waitUntilSelected(warn), "点「警告」后应为选中态")
-        XCTAssertFalse(info.isSelected, "等级选中态应唯一")
 
         // 时间格式：默认「完整时间」；点「仅时间」后选中。
         let dateTime = option("logs.timeFormat.date_time")
@@ -59,7 +51,23 @@ final class LogModuleUITests: XCTestCase {
         timeOnly.tap()
         XCTAssertTrue(waitUntilSelected(timeOnly), "点「仅时间」后应为选中态")
         XCTAssertFalse(dateTime.isSelected, "时间格式选中态应唯一")
+        let formatRecord = app.staticTexts.containing(NSPredicate(format: "label CONTAINS %@", "日志时间格式=time_only")).firstMatch
+        scrollUntilHittable(capacityNotice)
+        XCTAssertTrue(formatRecord.waitForExistence(timeout: 8), "预览应显示本次时间格式修改的日志")
 
+        let warn = option("logs.level.warn")
+        scrollUntilHittable(warn)
+        XCTAssertTrue(warn.exists, "警告等级行")
+        XCTAssertTrue(option("logs.level.debug").exists, "调试等级行")
+        warn.tap()
+        XCTAssertTrue(waitUntilSelected(warn), "点「警告」后应为选中态")
+        XCTAssertFalse(info.isSelected, "等级选中态应唯一")
+
+        // 恢复信息等级后验证记录开关，确保本次状态改变能产生新日志。
+        scrollUntilHittable(info)
+        info.tap()
+        XCTAssertTrue(waitUntilSelected(info))
+        verifyLoggingDisableReenableAndConfirmedClear(toggle: toggle)
     }
 
     /// 导出必须真的弹出系统分享面板；清空必须二次确认且可取消（AC-L5/L7）。
@@ -113,26 +121,11 @@ final class LogModuleUITests: XCTestCase {
     }
 
     /// 关闭后保留历史，重新开启后继续追加，确认清空才回到空态。
-    func testLoggingDisableReenableAndConfirmedClear() {
-        openLogsPage()
-
-        // 夹具默认开启、等级 info；切换时间格式会写一条「日志时间格式=…」，制造本次运行的记录。
-        let timeOnly = option("logs.timeFormat.time_only")
-        scrollUntilHittable(timeOnly)
-        XCTAssertTrue(timeOnly.exists, "仅时间行")
-        timeOnly.tap()
-        XCTAssertTrue(waitUntilSelected(timeOnly), "点「仅时间」后应为选中态")
-
+    private func verifyLoggingDisableReenableAndConfirmedClear(toggle: XCUIElement) {
         let preview = app.descendants(matching: .any)
             .matching(identifier: "logs.preview")
             .firstMatch
-        XCTAssertTrue(preview.waitForExistence(timeout: 8), "切换时间格式后预览应有记录")
-
         // 关闭日志。
-        let toggle = app.descendants(matching: .any)
-            .matching(identifier: "logs.toggleEnabled")
-            .firstMatch
-        XCTAssertTrue(toggle.waitForExistence(timeout: 5), "日志开关")
         scrollUntilHittable(toggle)
         toggle.tap()
         XCTAssertTrue(waitForToggleValue(toggle, expected: "0"), "关闭后开关应为关")

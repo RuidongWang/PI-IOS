@@ -218,20 +218,25 @@ public final class OfflineSessionCacheSQLite {
     private func delta<Row: Equatable>(
         _ old: [Row], _ new: [Row], key: (Row) -> [String]
     ) throws -> Delta<Row> {
-        func index(_ rows: [Row]) throws -> [[String]: Row] {
-            var result: [[String]: Row] = [:]
-            for row in rows {
-                guard result.updateValue(row, forKey: key(row)) == nil else {
+        // SQLite BINARY compares each PRIMARY KEY component by bytes.
+        let oldKeys = old.map(key)
+        let oldBytes = oldKeys.map { $0.map { Data($0.utf8) } }
+        let newBytes = new.map { key($0).map { Data($0.utf8) } }
+        func index(_ rows: [Row], keys: [[Data]]) throws -> [[Data]: Row] {
+            var result: [[Data]: Row] = [:]
+            result.reserveCapacity(rows.count)
+            for (row, bytes) in zip(rows, keys) {
+                guard result.updateValue(row, forKey: bytes) == nil else {
                     throw DatabaseError(message: "duplicate cache composite key")
                 }
             }
             return result
         }
-        let oldIndex = try index(old)
-        let newIndex = try index(new)
+        let oldIndex = try index(old, keys: oldBytes)
+        let newIndex = try index(new, keys: newBytes)
         return Delta(
-            removed: old.compactMap { newIndex[key($0)] == $0 ? nil : key($0) },
-            inserted: new.filter { oldIndex[key($0)] != $0 }
+            removed: old.indices.compactMap { newIndex[oldBytes[$0]] == old[$0] ? nil : oldKeys[$0] },
+            inserted: new.indices.compactMap { oldIndex[newBytes[$0]] == new[$0] ? nil : new[$0] }
         )
     }
 
@@ -639,11 +644,10 @@ public final class OfflineSessionCacheSQLite {
             let result: Int32
             switch binding {
             case .text(let value):
-                result = sqlite3_bind_text(statement, index, value, -1, Self.sqliteTransient)
+                result = Self.bindText(value, at: index, to: statement)
             case .optionalText(let value):
-                result = value.map {
-                    sqlite3_bind_text(statement, index, $0, -1, Self.sqliteTransient)
-                } ?? sqlite3_bind_null(statement, index)
+                result = value.map { Self.bindText($0, at: index, to: statement) }
+                    ?? sqlite3_bind_null(statement, index)
             case .integer(let value):
                 result = sqlite3_bind_int64(statement, index, sqlite3_int64(value))
             case .optionalInt(let value):
@@ -657,6 +661,10 @@ public final class OfflineSessionCacheSQLite {
                 throw DatabaseError(message: String(cString: sqlite3_errmsg(database)))
             }
         }
+    }
+
+    private static func bindText(_ value: String, at index: Int32, to statement: OpaquePointer) -> Int32 {
+        sqlite3_bind_text64(statement, index, value, UInt64(value.utf8.count), sqliteTransient, UInt8(SQLITE_UTF8))
     }
 
     private static let sqliteTransient = unsafeBitCast(
@@ -723,7 +731,8 @@ private func text(_ statement: OpaquePointer, _ index: Int32) -> String? {
     guard sqlite3_column_type(statement, index) != SQLITE_NULL,
           let pointer = sqlite3_column_text(statement, index)
     else { return nil }
-    return String(cString: pointer)
+    let count = Int(sqlite3_column_bytes(statement, index))
+    return String(decoding: UnsafeBufferPointer(start: pointer, count: count), as: UTF8.self)
 }
 
 private func integer(_ statement: OpaquePointer, _ index: Int32) -> Int? {

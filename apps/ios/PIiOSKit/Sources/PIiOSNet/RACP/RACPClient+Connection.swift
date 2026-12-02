@@ -512,6 +512,8 @@ extension RACPClient {
         connection = nil
         let oldSocket = socket
         socket = nil
+        snapshotInstallation?.completion.succeed(())
+        snapshotInstallation = nil
         let oldTransport = transport
         transport = nil
         subscriptionId = nil

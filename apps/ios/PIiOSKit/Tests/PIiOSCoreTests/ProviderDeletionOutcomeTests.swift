@@ -44,20 +44,19 @@ final class ProviderDeletionOutcomeTests: XCTestCase {
         XCTAssertFalse(outcome.needsAttention)
     }
 
-    func testBusinessFailureKeepsRecoveryContext() {
-        let outcome = ProviderDeletionOutcome(receipt: .failure(.removeFailed))
-        XCTAssertEqual(outcome, .failure(.removeFailed))
-        XCTAssertFalse(outcome.isCompleted)
-        XCTAssertFalse(outcome.removesLocalRecord)
-        XCTAssertFalse(outcome.clearsLocalKey)
-        XCTAssertTrue(outcome.keepsRecoveryContext)
-    }
-
-    func testUnparseableKeepsRecoveryContext() {
-        let outcome = ProviderDeletionOutcome(receipt: .unparseable(reason: "no marker"))
-        XCTAssertEqual(outcome, .unparseable(reason: "no marker"))
-        XCTAssertFalse(outcome.isCompleted)
-        XCTAssertTrue(outcome.keepsRecoveryContext)
+    func testUnsuccessfulReceiptsKeepRecoveryContext() {
+        let cases: [(ProviderRemoveReceipt, ProviderDeletionOutcome)] = [
+            (.failure(.removeFailed), .failure(.removeFailed)),
+            (.unparseable(reason: "no marker"), .unparseable(reason: "no marker")),
+        ]
+        for (receipt, expected) in cases {
+            let outcome = ProviderDeletionOutcome(receipt: receipt)
+            XCTAssertEqual(outcome, expected, "\(receipt)")
+            XCTAssertFalse(outcome.isCompleted, "\(receipt)")
+            XCTAssertFalse(outcome.removesLocalRecord, "\(receipt)")
+            XCTAssertFalse(outcome.clearsLocalKey, "\(receipt)")
+            XCTAssertTrue(outcome.keepsRecoveryContext, "\(receipt)")
+        }
     }
 
     func testDefaultTransferOrderUnknownIsCompletedButNeedsAttention() {
@@ -141,54 +140,31 @@ final class ProviderDeletionOutcomeTests: XCTestCase {
         XCTAssertTrue(presentation.message.contains("原本已没有这条记录"))
     }
 
-    func testDefaultTransferOrderUnknownPresentationNeedsAttention() {
-        let presentation = ProviderDeletionPresenter.present(
-            outcome: .defaultTransferOrderUnknown(
-                removedProviderId: providerID,
-                secretCleared: true
-            ),
-            stages: ProviderDeletionStages(v2Removed: true),
-            providerName: "DeepSeek"
-        )
-        XCTAssertEqual(presentation.tone, .needsAttention)
-        XCTAssertEqual(presentation.headline, "已删除模型服务「DeepSeek」")
-        XCTAssertTrue(presentation.message.contains("默认模型因创建时间不可比未转移"))
+    func testUnknownTransferOrderExplainsCleanupState() {
+        for (secretCleared, message) in [(true, "默认模型因创建时间不可比未转移"), (false, "密钥未清除")] {
+            let presentation = ProviderDeletionPresenter.present(
+                outcome: .defaultTransferOrderUnknown(removedProviderId: providerID, secretCleared: secretCleared),
+                stages: ProviderDeletionStages(v2Removed: true),
+                providerName: "DeepSeek"
+            )
+            XCTAssertEqual(presentation.tone, .needsAttention, message)
+            XCTAssertEqual(presentation.headline, "已删除模型服务「DeepSeek」", message)
+            XCTAssertTrue(presentation.message.contains(message), "\(presentation.message)")
+        }
     }
 
-    func testSecretNotClearedVariantIsExplained() {
-        let presentation = ProviderDeletionPresenter.present(
-            outcome: .defaultTransferOrderUnknown(
-                removedProviderId: providerID,
-                secretCleared: false
-            ),
-            stages: ProviderDeletionStages(v2Removed: true),
-            providerName: "DeepSeek"
-        )
-        XCTAssertEqual(presentation.tone, .needsAttention)
-        XCTAssertTrue(presentation.message.contains("密钥未清除"))
-    }
-
-    func testFailurePresentationKeepsRecoveryContextVisible() {
-        let presentation = ProviderDeletionPresenter.present(
-            outcome: .failure(.removeFailed),
-            stages: ProviderDeletionStages(),
-            providerName: "DeepSeek"
-        )
-        XCTAssertEqual(presentation.tone, .failure)
-        XCTAssertNil(presentation.headline)
-        XCTAssertTrue(presentation.message.contains(ProviderRemoveFailureCode.removeFailed.displayMessage))
-        XCTAssertTrue(presentation.message.contains("本机记录与密钥未改动"))
-    }
-
-    func testUnparseablePresentationKeepsRecoveryContextVisible() {
-        let presentation = ProviderDeletionPresenter.present(
-            outcome: .unparseable(reason: "PI_HOST_REMOVED 的 JSON 无法解析"),
-            stages: ProviderDeletionStages(),
-            providerName: "DeepSeek"
-        )
-        XCTAssertEqual(presentation.tone, .failure)
-        XCTAssertTrue(presentation.message.contains("服务器回执无法解析"))
-        XCTAssertTrue(presentation.message.contains("本机记录与密钥未改动"))
+    func testFailedDeletionExplainsWhyLocalRecoveryContextWasKept() {
+        let cases: [(ProviderDeletionOutcome, String)] = [
+            (.failure(.removeFailed), ProviderRemoveFailureCode.removeFailed.displayMessage),
+            (.unparseable(reason: "PI_HOST_REMOVED 的 JSON 无法解析"), "服务器回执无法解析"),
+        ]
+        for (outcome, reason) in cases {
+            let presentation = ProviderDeletionPresenter.present(outcome: outcome, stages: .init(), providerName: "DeepSeek")
+            XCTAssertEqual(presentation.tone, .failure, reason)
+            XCTAssertNil(presentation.headline, reason)
+            XCTAssertTrue(presentation.message.contains(reason), presentation.message)
+            XCTAssertTrue(presentation.message.contains("本机记录与密钥未改动"), reason)
+        }
     }
 
     func testBlockedPresentationsAreDistinct() {

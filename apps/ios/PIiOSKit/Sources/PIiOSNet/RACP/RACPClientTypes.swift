@@ -480,8 +480,7 @@ enum SnapshotRebuildOutcome: Equatable {
 
 // MARK: - 帧与结果形状
 
-/// 入站帧：在 `RACPIncomingFrame` 之外还需 `params`（事件帧的有效载荷），
-/// 因此这里单独解一层；响应部分与 `RACPIncomingFrame` 的语义一致。
+/// 入站帧：响应（带 `id`）或通知/事件（带 `method` + `params` 有效载荷）。
 struct RACPInboundEnvelope: Decodable {
     var id: RACPIdentifier?
     var method: String?

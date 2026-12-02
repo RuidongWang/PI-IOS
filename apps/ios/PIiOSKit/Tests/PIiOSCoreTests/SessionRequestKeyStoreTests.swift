@@ -46,14 +46,11 @@ final class SessionRequestKeyStoreTests: XCTestCase {
         XCTAssertNotEqual(try store.prepare(request).idempotencyKey, attempt.idempotencyKey)
     }
 
-    func testHostSessionAndItemAreIsolated() throws {
+    func testHostSessionAndItemIdentityRemainsDistinctWithSeparators() throws {
         let requests = [identity(), identity(host: "other-host"), identity(session: "other-session"),
                         identity(item: "item-one"), identity(item: "item-two")]
         let keys = try requests.map { try store.prepare($0).idempotencyKey }
         XCTAssertEqual(Set(keys).count, requests.count)
-    }
-
-    func testStructuredIdentityCannotCollideThroughSeparators() throws {
         let first = identity(session: "s#i", item: "j")
         let second = identity(session: "s", item: "i#j")
         XCTAssertNotEqual(try store.prepare(first).idempotencyKey, try store.prepare(second).idempotencyKey)
@@ -64,6 +61,36 @@ final class SessionRequestKeyStoreTests: XCTestCase {
         let edited = try store.prepare(identity(action: .turn(text: "different fixture message")))
         XCTAssertNotEqual(original.idempotencyKey, edited.idempotencyKey)
         XCTAssertEqual(try store.prepare(identity()), original)
+    }
+
+    func testRequestEqualityTracksV1WireBytesAndOriginalSpellingRetries() throws {
+        let decomposed = "e\u{0301}"
+        let composed = "\u{00e9}"
+        XCTAssertEqual(decomposed, composed, "The spellings must be canonically equivalent")
+        let pairs: [(SessionRequestIdentity, SessionRequestIdentity)] = [
+            (identity(action: .turn(text: decomposed)), identity(action: .turn(text: composed))),
+            (identity(host: decomposed), identity(host: composed)),
+            (identity(session: decomposed), identity(session: composed)),
+            (identity(item: decomposed), identity(item: composed)),
+            (identity(action: .turnAttachments(text: "text", attachmentIds: [decomposed, "b"])),
+             identity(action: .turnAttachments(text: "text", attachmentIds: [composed, "b"]))),
+            (identity(action: .turnAttachments(text: "text", attachmentIds: ["a", "b"])),
+             identity(action: .turnAttachments(text: "text", attachmentIds: ["b", "a"]))),
+            (identity(action: .sessionCreate(.init(modelId: decomposed))),
+             identity(action: .sessionCreate(.init(modelId: composed)))),
+        ]
+        for (original, edited) in pairs {
+            XCTAssertNotEqual(original, edited)
+            let first = try store.prepareSubmission(original)
+            let second = try store.prepareSubmission(edited)
+            XCTAssertFalse(first.isRetry)
+            XCTAssertFalse(second.isRetry)
+            XCTAssertNotEqual(first.attempt, second.attempt)
+            let reopened = SessionRequestKeyStore(fileURL: fileURL)
+            let retry = try reopened.prepareSubmission(original)
+            XCTAssertTrue(retry.isRetry)
+            XCTAssertEqual(retry.attempt, first.attempt)
+        }
     }
 
     func testChangedDecisionContractOrPermissionGetsNewKey() throws {
@@ -130,11 +157,8 @@ final class SessionRequestKeyStoreTests: XCTestCase {
         XCTAssertEqual(try Data(contentsOf: fileURL), corrupt)
     }
 
-    func testUnknownSchemaVersionFailsClosed() throws {
+    func testUnsupportedSchemaOrCorruptRecordsLeaveTheFileIntact() throws {
         try assertBadFileIsPreserved(Data(#"{"version":99,"pending":{}}"#.utf8))
-    }
-
-    func testCorruptRecordsFailClosedIncludingUnrelatedRecords() throws {
         let digest = String(repeating: "a", count: 64)
         let other = String(repeating: "b", count: 64)
         let invalid: [[String: [String: String]]] = [
@@ -145,8 +169,11 @@ final class SessionRequestKeyStoreTests: XCTestCase {
             [digest: ["fingerprint": digest, "idempotencyKey": "request_same"],
              other: ["fingerprint": other, "idempotencyKey": "request_same"]],
         ]
-        for pending in invalid {
-            try assertBadFileIsPreserved(JSONSerialization.data(withJSONObject: ["version": 1, "pending": pending]))
+        for (index, pending) in invalid.enumerated() {
+            try assertBadFileIsPreserved(
+                JSONSerialization.data(withJSONObject: ["version": 1, "pending": pending]),
+                label: "corrupt record case \(index)"
+            )
         }
     }
 
@@ -161,11 +188,11 @@ final class SessionRequestKeyStoreTests: XCTestCase {
         ] { try assertBadFileIsPreserved(Data(raw.utf8)) }
     }
 
-    private func assertBadFileIsPreserved(_ data: Data) throws {
+    private func assertBadFileIsPreserved(_ data: Data, label: String = "") throws {
         try data.write(to: fileURL)
-        XCTAssertThrowsError(try store.prepare(identity()))
-        XCTAssertThrowsError(try store.acknowledge(SessionRequestAttempt(fingerprint: "unused", idempotencyKey: "unused", admission: nil)))
-        XCTAssertEqual(try Data(contentsOf: fileURL), data)
+        XCTAssertThrowsError(try store.prepare(identity()), label)
+        XCTAssertThrowsError(try store.acknowledge(SessionRequestAttempt(fingerprint: "unused", idempotencyKey: "unused", admission: nil)), label)
+        XCTAssertEqual(try Data(contentsOf: fileURL), data, label)
     }
 
     func testPreparationAttributeFailureBlocksBothNewAndPersistedKey() throws {

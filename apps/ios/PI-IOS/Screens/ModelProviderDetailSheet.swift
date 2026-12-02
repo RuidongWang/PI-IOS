@@ -97,8 +97,8 @@ struct ModelProviderDetailSheet: View {
                     }
 
                     PIGroup("模型") {
-                        ForEach(Array(snapshot.models.enumerated()), id: \.element.id) { index, item in
-                            modelRow(item, isDefault: snapshot.defaultModelId == item.id)
+                        ForEach(Array(snapshot.models.enumerated()), id: \.element.idBytes) { index, item in
+                            modelRow(item, isDefault: snapshot.defaultModelId?.utf8.elementsEqual(item.id.utf8) == true)
                             if index < snapshot.models.count - 1 { PIRowDivider() }
                         }
                     }
@@ -167,7 +167,7 @@ struct ModelProviderDetailSheet: View {
             .sheet(item: $editingModel) { target in
                 ProviderModelEditSheet(
                     spec: target.binding.providerSpec,
-                    isDefault: snapshot.defaultModelId == target.binding.id
+                    isDefault: snapshot.defaultModelId?.utf8.elementsEqual(target.binding.id.utf8) == true
                 ) { spec, makeDefault in
                     await saveSingleModel(spec, replacing: target.binding.id, makeDefault: makeDefault)
                 }
@@ -215,8 +215,8 @@ struct ModelProviderDetailSheet: View {
                 .font(PIFont.codeMono)
                 .foregroundStyle(PIColor.text2)
             Text(
-                "\(compact(item.contextWindow)) ctx"
-                    + " · \(compact(item.maxTokens)) output"
+                "\(PIFormat.compactTokens(item.contextWindow)) ctx"
+                    + " · \(PIFormat.compactTokens(item.maxTokens)) output"
                     + (item.thinkingLevels.isEmpty
                         ? " · 无思考档位"
                         : " · 思考 \(item.thinkingLevels.joined(separator: "/"))")
@@ -257,7 +257,7 @@ struct ModelProviderDetailSheet: View {
         makeDefault: Bool
     ) async -> String? {
         var models = snapshot.models.map(\.providerSpec)
-        guard let index = models.firstIndex(where: { $0.id == originalID }) else {
+        guard let index = models.firstIndex(where: { $0.id.utf8.elementsEqual(originalID.utf8) }) else {
             return "要编辑的模型已不在清单中，请重新打开详情页。"
         }
         // 保留本机记录里的扩展能力，只覆盖可编辑字段。
@@ -355,15 +355,13 @@ struct ModelProviderDetailSheet: View {
                 errorMessage = "PI-adaptor 在获取过程中已切换，请重试。"
                 return
             }
-            let existing = Dictionary(uniqueKeysWithValues: snapshot.models.map { ($0.id, $0) })
-            var seen = Set<String>()
+            var seen = Set(snapshot.models.map(\.idBytes))
             var candidates: [RefetchCandidate] = snapshot.models.map { item in
                 RefetchCandidate(spec: item.providerSpec, isNew: false, isSelected: true)
             }
             for candidate in resolved {
                 let id = candidate.spec.id
-                guard !id.isEmpty, !seen.contains(id), existing[id] == nil else { continue }
-                seen.insert(id)
+                guard !id.isEmpty, seen.insert(Data(id.utf8)).inserted else { continue }
                 candidates.append(
                     RefetchCandidate(spec: candidate.spec, isNew: true, isSelected: true)
                 )
@@ -429,7 +427,7 @@ struct ModelProviderDetailSheet: View {
                 baseUrl: updated.baseUrl,
                 models: updated.models.map { wire in
                     var spec = ProviderUpdateComposer.modelSpec(wire)
-                    let previous = snapshot.models.first { $0.id == wire.id }?.providerSpec
+                    let previous = snapshot.models.first { $0.id.utf8.elementsEqual(wire.id.utf8) }?.providerSpec
                     spec.contextWindowSource = previous?.contextWindowSource
                     spec.maxTokensSource = previous?.maxTokensSource
                     spec.thinkingProtocol = previous?.thinkingProtocol
@@ -474,7 +472,7 @@ struct ModelProviderDetailSheet: View {
                     // thinkingProtocol / supportsReasoningEffort /
                     // supportsDocuments 覆盖成 nil。
                     var spec = ProviderUpdateComposer.modelSpec(wire)
-                    if let merged = createInput.models.first(where: { $0.id == wire.id }) {
+                    if let merged = createInput.models.first(where: { $0.id.utf8.elementsEqual(wire.id.utf8) }) {
                         spec = merged
                     }
                     return StoredModelBinding(spec: spec)
@@ -527,18 +525,13 @@ struct ModelProviderDetailSheet: View {
         onDeleted(report.notice ?? .success(report.message))
     }
 
-    private func compact(_ value: Int) -> String {
-        if value >= 1_000_000, value % 1_000_000 == 0 { return "\(value / 1_000_000)M" }
-        if value >= 1_000, value % 1_000 == 0 { return "\(value / 1_000)K" }
-        return String(value)
-    }
 }
 
 // MARK: - 单个模型编辑
 
 private struct ModelEditTarget: Identifiable {
     let binding: StoredModelBinding
-    var id: String { binding.id }
+    var id: Data { binding.idBytes }
 }
 
 private struct ProviderServiceEditSheet: View {
@@ -769,7 +762,7 @@ private struct RefetchCandidate: Identifiable {
     let spec: ProviderModelSpec
     let isNew: Bool
     var isSelected: Bool
-    var id: String { spec.id }
+    var id: Data { Data(spec.id.utf8) }
 }
 
 private struct RefetchPresentation: Identifiable {
@@ -875,7 +868,7 @@ private struct RefetchModelsSheet: View {
         }
     }
 
-    private func binding(for id: String) -> Binding<Bool> {
+    private func binding(for id: Data) -> Binding<Bool> {
         Binding(
             get: { candidates.first { $0.id == id }?.isSelected ?? false },
             set: { value in

@@ -167,6 +167,19 @@ final class OfflineSessionCacheSchemaTests: XCTestCase {
         )
     }
 
+    func testDiskProjectionKeepsHighestKnownApprovalRevisionAcrossInputOrders() {
+        let newest = approval("ap", session: "ses_1", host: hostA, offset: 0, revision: 2)
+        let older = approval("ap", session: "ses_1", host: hostA, offset: 1, revision: 1)
+        var legacy = older
+        legacy.revision = nil
+        legacy.createdAt = older.createdAt.addingTimeInterval(1)
+        for values in [[newest, older, legacy], [legacy, older, newest]] {
+            let snapshot = OfflineSessionCacheSnapshot(approvals: values)
+            XCTAssertEqual(snapshot.cachedSession(hostID: hostA, sessionID: "ses_1")?.approvals, [newest])
+            XCTAssertEqual(OfflineSessionCachePolicy.prunedSnapshot(snapshot, offlineCacheLimit: nil).approvals, [newest])
+        }
+    }
+
     func testPruningAppliesTwentySessionsAndTwoHundredItemsAcrossSchema() {
         var snapshot = OfflineSessionCacheSnapshot()
         for sessionIndex in 0..<25 {
@@ -208,98 +221,39 @@ final class OfflineSessionCacheSchemaTests: XCTestCase {
         })
     }
 
-    func testWriteLeaseRejectsClientGenerationHostAndSessionMismatch() {
+    func testWriteAndDraftLeaseRequireCurrentClientGenerationAndHost() {
         let lease = OfflineSessionCacheWriteLease(
             clientID: clientA,
             connectionGeneration: 7,
             hostID: hostA,
             sessionID: "ses_1"
         )
-        XCTAssertTrue(
-            lease.isCurrent(
-                clientID: clientA,
-                connectionGeneration: 7,
-                hostID: hostA,
-                sessionID: "ses_1"
-            )
-        )
-        XCTAssertFalse(
-            lease.isCurrent(
-                clientID: UUID(),
-                connectionGeneration: 7,
-                hostID: hostA,
-                sessionID: "ses_1"
-            )
-        )
-        XCTAssertFalse(
-            lease.isCurrent(
-                clientID: clientA,
-                connectionGeneration: 8,
-                hostID: hostA,
-                sessionID: "ses_1"
-            )
-        )
-        XCTAssertFalse(
-            lease.isCurrent(
-                clientID: clientA,
-                connectionGeneration: 7,
-                hostID: hostB,
-                sessionID: "ses_1"
-            )
-        )
-        XCTAssertFalse(
-            lease.isCurrent(
-                clientID: clientA,
-                connectionGeneration: 7,
-                hostID: hostA,
-                sessionID: "ses_2"
-            )
-        )
+        let cases: [(name: String, client: UUID, generation: Int, host: UUID, isCurrent: Bool)] = [
+            ("matching", clientA, 7, hostA, true),
+            ("other client", UUID(), 7, hostA, false),
+            ("new generation", clientA, 8, hostA, false),
+            ("other Host", clientA, 7, hostB, false),
+        ]
+        for entry in cases {
+            XCTAssertEqual(lease.isCurrent(clientID: entry.client, connectionGeneration: entry.generation,
+                                           hostID: entry.host, sessionID: "ses_1"), entry.isCurrent, entry.name)
+            XCTAssertEqual(lease.isCurrentHost(clientID: entry.client, connectionGeneration: entry.generation,
+                                               hostID: entry.host), entry.isCurrent, entry.name)
+        }
+        XCTAssertFalse(lease.isCurrent(clientID: clientA, connectionGeneration: 7, hostID: hostA, sessionID: "ses_2"),
+                       "会话变更阻止提交会话快照，但仍允许原 Host 的草稿提交")
     }
 
-    func testDraftLeaseSurvivesSessionSwitchButNotHostOrClientChange() {
-        let lease = OfflineSessionCacheWriteLease(
-            clientID: clientA,
-            connectionGeneration: 7,
-            hostID: hostA,
-            sessionID: "ses_1"
+    func testWriteLeasesDoNotEquateByteDistinctSessionIDs() {
+        let first = OfflineSessionCacheWriteLease(
+            clientID: clientA, connectionGeneration: 7, hostID: hostA, sessionID: "e\u{0301}"
         )
-        XCTAssertFalse(
-            lease.isCurrent(
-                clientID: clientA,
-                connectionGeneration: 7,
-                hostID: hostA,
-                sessionID: "ses_2"
-            )
+        let second = OfflineSessionCacheWriteLease(
+            clientID: clientA, connectionGeneration: 7, hostID: hostA, sessionID: "\u{00E9}"
         )
-        XCTAssertTrue(
-            lease.isCurrentHost(
-                clientID: clientA,
-                connectionGeneration: 7,
-                hostID: hostA
-            )
-        )
-        XCTAssertFalse(
-            lease.isCurrentHost(
-                clientID: UUID(),
-                connectionGeneration: 7,
-                hostID: hostA
-            )
-        )
-        XCTAssertFalse(
-            lease.isCurrentHost(
-                clientID: clientA,
-                connectionGeneration: 8,
-                hostID: hostA
-            )
-        )
-        XCTAssertFalse(
-            lease.isCurrentHost(
-                clientID: clientA,
-                connectionGeneration: 7,
-                hostID: hostB
-            )
-        )
+        XCTAssertNotEqual(first, second)
+        XCTAssertFalse(first.isCurrent(clientID: clientA, connectionGeneration: 7, hostID: hostA, sessionID: second.sessionID))
+        XCTAssertTrue(first.isCurrentHost(clientID: clientA, connectionGeneration: 7, hostID: hostA))
     }
 
     func testNewSchemaColumnsContainNoCredentialFields() {

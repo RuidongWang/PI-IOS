@@ -21,8 +21,8 @@ final class ConnectionDiagnosticsTests: XCTestCase {
         }
     }
 
-    func testParsesFieldsInAnyOrderAndIgnoresExtraLines() throws {
-        let snapshot = try AdaptorUnitSnapshotParser.parse(
+    func testParsesUnitFieldsAcrossOrderNoiseAndWhitespace() {
+        let inputs = [
             """
             WantedBy=default.target
             ActiveState=active
@@ -30,47 +30,30 @@ final class ConnectionDiagnosticsTests: XCTestCase {
             UnitFileState=enabled
             ExecMainPID=1234
             LoadState=loaded
-            """
-        )
-
-        XCTAssertEqual(snapshot.loadState, "loaded")
-        XCTAssertEqual(snapshot.activeState, "active")
-        XCTAssertEqual(snapshot.unitFileState, "enabled")
-    }
-
-    func testHandlesCRLFAndWhitespace() throws {
-        let snapshot = try AdaptorUnitSnapshotParser.parse(
-            " LoadState = loaded \r\n ActiveState = active \r\n UnitFileState = enabled \r\n"
-        )
-
-        XCTAssertEqual(snapshot.loadState, "loaded")
-        XCTAssertEqual(snapshot.activeState, "active")
-        XCTAssertEqual(snapshot.unitFileState, "enabled")
-    }
-
-    func testMissingFieldThrows() {
-        XCTAssertThrowsError(
-            try AdaptorUnitSnapshotParser.parse(
-                "LoadState=loaded\nActiveState=active"
-            )
-        ) { error in
-            XCTAssertEqual(
-                error as? AdaptorUnitParseError,
-                .missingField("UnitFileState")
-            )
+            """,
+            " LoadState = loaded \r\n ActiveState = active \r\n UnitFileState = enabled \r\n",
+        ]
+        for input in inputs {
+            do {
+                let snapshot = try AdaptorUnitSnapshotParser.parse(input)
+                XCTAssertEqual(snapshot.loadState, "loaded", input)
+                XCTAssertEqual(snapshot.activeState, "active", input)
+                XCTAssertEqual(snapshot.unitFileState, "enabled", input)
+            } catch {
+                XCTFail("\(String(reflecting: input)): \(error)")
+            }
         }
     }
 
-    func testEmptyFieldIsTreatedAsMissing() {
-        XCTAssertThrowsError(
-            try AdaptorUnitSnapshotParser.parse(
-                "LoadState=loaded\nActiveState=\nUnitFileState=enabled"
-            )
-        ) { error in
-            XCTAssertEqual(
-                error as? AdaptorUnitParseError,
-                .missingField("ActiveState")
-            )
+    func testEmptyOrMissingUnitFieldsReportTheirName() {
+        let cases = [
+            ("LoadState=loaded\nActiveState=active", "UnitFileState"),
+            ("LoadState=loaded\nActiveState=\nUnitFileState=enabled", "ActiveState"),
+        ]
+        for (input, field) in cases {
+            XCTAssertThrowsError(try AdaptorUnitSnapshotParser.parse(input), input) { error in
+                XCTAssertEqual(error as? AdaptorUnitParseError, .missingField(field), input)
+            }
         }
     }
 
@@ -88,58 +71,17 @@ final class ConnectionDiagnosticsTests: XCTestCase {
         )
     }
 
-    func testHTTPStatusClassification() {
-        XCTAssertEqual(
-            ConnectionFailureClassifier.classify(httpStatus: 401),
-            .authentication
-        )
-        XCTAssertEqual(
-            ConnectionFailureClassifier.classify(httpStatus: 403),
-            .authentication
-        )
-        XCTAssertEqual(
-            ConnectionFailureClassifier.classify(httpStatus: 429),
-            .rateLimit
-        )
-        XCTAssertEqual(
-            ConnectionFailureClassifier.classify(httpStatus: 402),
-            .insufficientBalance
-        )
-        XCTAssertEqual(
-            ConnectionFailureClassifier.classify(httpStatus: 408),
-            .timeout
-        )
-        XCTAssertEqual(
-            ConnectionFailureClassifier.classify(httpStatus: 504),
-            .timeout
-        )
-        XCTAssertEqual(
-            ConnectionFailureClassifier.classify(httpStatus: 503),
-            .remoteUnavailable
-        )
-    }
-
-    func testRACPCodesClassification() {
-        XCTAssertEqual(
-            ConnectionFailureClassifier.classify(code: "racp.UNAUTHORIZED"),
-            .authentication
-        )
-        XCTAssertEqual(
-            ConnectionFailureClassifier.classify(code: "racp.RATE_LIMITED"),
-            .rateLimit
-        )
-        XCTAssertEqual(
-            ConnectionFailureClassifier.classify(code: "racp.AGENT_UNAVAILABLE"),
-            .remoteUnavailable
-        )
-        XCTAssertEqual(
-            ConnectionFailureClassifier.classify(code: "racp.PROTOCOL_MISMATCH"),
-            .protocolViolation
-        )
-        XCTAssertEqual(
-            ConnectionFailureClassifier.classify(code: "racp.NOT_CONNECTED"),
-            .offline
-        )
+    func testRACPAndSSHCodeClassification() {
+        let cases: [(String, ConnectionFailureKind)] = [
+            ("racp.UNAUTHORIZED", .authentication), ("racp.RATE_LIMITED", .rateLimit),
+            ("racp.AGENT_UNAVAILABLE", .remoteUnavailable), ("racp.PROTOCOL_MISMATCH", .protocolViolation),
+            ("racp.NOT_CONNECTED", .offline), ("ssh.authenticationFailed", .authentication),
+            ("ssh.hostKeyRejected", .hostKey), ("ssh.tunnelRefused", .remoteUnavailable),
+            ("ssh.timedOut", .timeout),
+        ]
+        for (code, expected) in cases {
+            XCTAssertEqual(ConnectionFailureClassifier.classify(code: code), expected, code)
+        }
     }
 
     func testEveryHTTPServerFailureHasAFixedClassification() {
@@ -157,6 +99,7 @@ final class ConnectionDiagnosticsTests: XCTestCase {
             (503, .remoteUnavailable), (504, .timeout), (599, .remoteUnavailable),
         ]
         for (status, expected) in cases {
+            XCTAssertEqual(ConnectionFailureClassifier.classify(httpStatus: status), expected, "HTTP \(status)")
             for prefix in ["HTTP", "HTTP/1.1", "HTTP/2", "HTTP status"] {
                 let kind = ConnectionFailureClassifier.classify(
                     message: "\(prefix) \(status): PRIVATE_SERVER_DETAIL"
@@ -307,77 +250,19 @@ final class ConnectionDiagnosticsTests: XCTestCase {
         )
     }
 
-    func testSSHCodesClassification() {
-        XCTAssertEqual(
-            ConnectionFailureClassifier.classify(code: "ssh.authenticationFailed"),
-            .authentication
-        )
-        XCTAssertEqual(
-            ConnectionFailureClassifier.classify(code: "ssh.hostKeyRejected"),
-            .hostKey
-        )
-        XCTAssertEqual(
-            ConnectionFailureClassifier.classify(code: "ssh.tunnelRefused"),
-            .remoteUnavailable
-        )
-        XCTAssertEqual(
-            ConnectionFailureClassifier.classify(code: "ssh.timedOut"),
-            .timeout
-        )
-    }
-
-    func testDNSAndTLSMessagesClassification() {
-        XCTAssertEqual(
-            ConnectionFailureClassifier.classify(
-                message: "curl: (6) Could not resolve host: example.invalid"
-            ),
-            .dns
-        )
-        XCTAssertEqual(
-            ConnectionFailureClassifier.classify(
-                message: "SSL certificate problem: self-signed certificate"
-            ),
-            .tls
-        )
-    }
-
     func testNetworkMessagesClassification() {
-        XCTAssertEqual(
-            ConnectionFailureClassifier.classify(
-                message: "A server with the specified hostname could not be found."
-            ),
-            .dns
-        )
-        XCTAssertEqual(
-            ConnectionFailureClassifier.classify(
-                message: "Operation timed out after 10 seconds"
-            ),
-            .timeout
-        )
-        XCTAssertEqual(
-            ConnectionFailureClassifier.classify(
-                message: "connect: Connection refused"
-            ),
-            .remoteUnavailable
-        )
-        XCTAssertEqual(
-            ConnectionFailureClassifier.classify(
-                message: "HTTP 401 Unauthorized"
-            ),
-            .authentication
-        )
-        XCTAssertEqual(
-            ConnectionFailureClassifier.classify(
-                message: "HTTP 429 Too Many Requests"
-            ),
-            .rateLimit
-        )
-        XCTAssertEqual(
-            ConnectionFailureClassifier.classify(
-                message: "The Internet connection appears to be offline."
-            ),
-            .offline
-        )
+        let cases: [(String, ConnectionFailureKind)] = [
+            ("curl: (6) Could not resolve host: example.invalid", .dns),
+            ("SSL certificate problem: self-signed certificate", .tls),
+            ("A server with the specified hostname could not be found.", .dns),
+            ("Operation timed out after 10 seconds", .timeout),
+            ("connect: Connection refused", .remoteUnavailable),
+            ("HTTP 401 Unauthorized", .authentication), ("HTTP 429 Too Many Requests", .rateLimit),
+            ("The Internet connection appears to be offline.", .offline),
+        ]
+        for (message, expected) in cases {
+            XCTAssertEqual(ConnectionFailureClassifier.classify(message: message), expected, message)
+        }
     }
 
     func testClassifiedMessageNeverEchoesTransportDetails() {

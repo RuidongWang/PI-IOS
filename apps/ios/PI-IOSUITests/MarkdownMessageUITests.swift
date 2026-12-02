@@ -44,6 +44,7 @@ final class MarkdownMessageUITests: XCTestCase {
 
     func testAssistantMarkdownRendersBlocksWithoutRawMarkers() {
         openSession()
+        UIPasteboard.general.string = nil
 
         let message = app.descendants(matching: .any)["conversation.agentMessage.markdown-message"]
         XCTAssertTrue(message.waitForExistence(timeout: 5), "Agent 消息必须有稳定 identifier")
@@ -67,15 +68,7 @@ final class MarkdownMessageUITests: XCTestCase {
         attachment.name = "markdown-message"
         attachment.lifetime = .keepAlways
         add(attachment)
-    }
-
-    /// 菜单复制必须写入完整原始正文，而不是渲染后的 Markdown 片段；非空正文
-    /// 也证明流式/渲染过程不会自动污染剪贴板。
-    func testCopyMessageWritesFullOriginalText() {
-        openSession()
-        UIPasteboard.general.string = nil
-        let agentMessage = app.descendants(matching: .any)["conversation.agentMessage.markdown-message"]
-        XCTAssertTrue(agentMessage.waitForExistence(timeout: 5))
+        // 复制应写入完整原文。先核对渲染没有把正文自动写入剪贴板。
         XCTAssertNotNil(app.waitForClipboard { $0 == "<empty>" }, "仅渲染消息不得自动复制")
 
         copyMessage(identifier: "conversation.copyMessage.markdown-message")

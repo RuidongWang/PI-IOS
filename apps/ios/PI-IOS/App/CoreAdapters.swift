@@ -34,8 +34,8 @@ extension RACPSessionMode {
     }
 }
 
-/// 契约 §7「客户端行为」对用户显示的文案。行为本身在 `RACPErrorCode.action` 里，
-/// 这里只负责「发生了什么 + 下一步」（quiet-v2 R6）：不写协议名、状态码与内部标识。
+/// 契约 §7「客户端行为」对用户显示的文案：只负责「发生了什么 + 下一步」
+/// （quiet-v2 R6），不写协议名、状态码与内部标识。
 extension RACPErrorCode {
     var userMessage: String {
         switch self {
@@ -256,8 +256,6 @@ struct PairingEntryPolicy: Equatable {
     }
 
     var settingsRepairTitle: String { "重新配对" }
-
-    var settingsRepairSubtitle: String? { nil }
 
     /// 从连接状态推导失败分类（只读现有状态，不新增写接口）。
     ///

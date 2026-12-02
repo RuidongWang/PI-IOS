@@ -60,63 +60,28 @@ final class HostSaveIntentTests: XCTestCase {
         XCTAssertTrue(intent.requiresSecret)
     }
 
-    func testEditingCurrentHostWithNewIdentityRequiresReconnect() {
-        let existing = makeHost(host: "a.example.com", port: 22, username: "pi", isCurrent: true)
-        var draft = HostDraft(record: existing)
-        draft.host = "b.example.com"
-        let intent = HostSaveIntent.freeze(
-            hostID: existing.id,
-            draft: draft,
-            existing: existing,
-            account: "account",
-            credential: .password("pw")
-        )
-        XCTAssertTrue(intent.identity?.connectionIdentityChanged(by: intent.draft) == true)
-        XCTAssertTrue(intent.requiresReconnect)
-        XCTAssertFalse(intent.requiresSecret)
-    }
-
-    func testEditingCurrentHostWithNewCredentialRequiresReconnectEvenIfIdentitySame() {
-        let existing = makeHost(host: "a.example.com", port: 22, username: "pi", isCurrent: true)
-        var draft = HostDraft(record: existing)
-        draft.secret = "new-password"
-        let intent = HostSaveIntent.freeze(
-            hostID: existing.id,
-            draft: draft,
-            existing: existing,
-            account: "account",
-            credential: .password("new-password")
-        )
-        XCTAssertFalse(intent.identity?.connectionIdentityChanged(by: intent.draft) == true)
-        XCTAssertTrue(intent.requiresReconnect)
-    }
-
-    func testDisplayNameOnlyChangeDoesNotRequireReconnect() {
-        let existing = makeHost(host: "a.example.com", port: 22, username: "pi", isCurrent: true)
-        var draft = HostDraft(record: existing)
-        draft.name = "书房服务器"
-        let intent = HostSaveIntent.freeze(
-            hostID: existing.id,
-            draft: draft,
-            existing: existing,
-            account: "account",
-            credential: .password("pw")
-        )
-        XCTAssertFalse(intent.requiresReconnect)
-    }
-
-    func testChangingNonCurrentHostDoesNotRequireReconnect() {
-        let existing = makeHost(host: "a.example.com", port: 22, username: "pi", isCurrent: false)
-        var draft = HostDraft(record: existing)
-        draft.host = "b.example.com"
-        let intent = HostSaveIntent.freeze(
-            hostID: existing.id,
-            draft: draft,
-            existing: existing,
-            account: "account",
-            credential: .password("pw")
-        )
-        XCTAssertFalse(intent.requiresReconnect)
+    func testOnlyCurrentHostConnectionChangesRequireReconnect() {
+        let cases: [(String, Bool, Bool, Bool, (inout HostDraft) -> Void)] = [
+            ("current host identity", true, true, true, { $0.host = "b.example.com" }),
+            ("current host credential", true, false, true, { $0.secret = "new-password" }),
+            ("display name", true, false, false, { $0.name = "书房服务器" }),
+            ("non-current host identity", false, true, false, { $0.host = "b.example.com" }),
+        ]
+        for (scenario, isCurrent, changesIdentity, reconnect, edit) in cases {
+            let existing = makeHost(host: "a.example.com", port: 22, username: "pi", isCurrent: isCurrent)
+            var draft = HostDraft(record: existing)
+            edit(&draft)
+            let intent = HostSaveIntent.freeze(
+                hostID: existing.id,
+                draft: draft,
+                existing: existing,
+                account: "account",
+                credential: .password(draft.secret.isEmpty ? "pw" : draft.secret)
+            )
+            XCTAssertEqual(intent.identity?.connectionIdentityChanged(by: intent.draft), changesIdentity, scenario)
+            XCTAssertEqual(intent.requiresReconnect, reconnect, scenario)
+            XCTAssertFalse(intent.requiresSecret, scenario)
+        }
     }
 
     func testNewRecordNeverRequiresReconnect() {
@@ -134,20 +99,14 @@ final class HostSaveIntentTests: XCTestCase {
         XCTAssertTrue(intent.requiresSecret)
     }
 
-    func testIdentityGateSkipsValidationWhenNoReconnectIsRequired() {
-        let intent = makeIntent(requiresReconnect: false)
-        XCTAssertTrue(intent.canApplyIdentityChange(identityGeneration: nil, isValid: { _ in false }))
-    }
+    func testIdentityGateRequiresCurrentGenerationOnlyForReconnect() {
+        let unchanged = makeIntent(requiresReconnect: false)
+        XCTAssertTrue(unchanged.canApplyIdentityChange(identityGeneration: nil, isValid: { _ in false }))
 
-    func testIdentityGateAbortsWhenReconnectNeededButGenerationMissing() {
-        let intent = makeIntent(requiresReconnect: true)
-        XCTAssertFalse(intent.canApplyIdentityChange(identityGeneration: nil, isValid: { _ in true }))
-    }
-
-    func testIdentityGateRechecksCurrentGeneration() {
-        let intent = makeIntent(requiresReconnect: true)
-        XCTAssertTrue(intent.canApplyIdentityChange(identityGeneration: 7, isValid: { $0 == 7 }))
-        XCTAssertFalse(intent.canApplyIdentityChange(identityGeneration: 7, isValid: { $0 == 8 }))
+        let reconnect = makeIntent(requiresReconnect: true)
+        XCTAssertFalse(reconnect.canApplyIdentityChange(identityGeneration: nil, isValid: { _ in true }))
+        XCTAssertTrue(reconnect.canApplyIdentityChange(identityGeneration: 7, isValid: { $0 == 7 }))
+        XCTAssertFalse(reconnect.canApplyIdentityChange(identityGeneration: 7, isValid: { $0 == 8 }))
     }
 
     // MARK: - Helpers

@@ -3,7 +3,7 @@ import Foundation
 /// Pure release coordinates for a PI-adaptor artifact.
 ///
 /// The app version selects the bundle, checksum, install root and systemd unit.
-/// Production callers use `patched`/`production`, which always pin a checksum.
+/// Production callers use `patched`, which always pins a checksum.
 public struct PIAdaptorRelease: Equatable, Sendable {
     public static let defaultRepository = "RuidongWang/PI-adaptor"
     public static let releaseRepository = "RuidongWang/PI-adaptor"
@@ -11,7 +11,6 @@ public struct PIAdaptorRelease: Equatable, Sendable {
     public static let releaseTag = "pi-adaptor-v0.0.9"
     public static let minimumBundledClientVersion = "0.0.9"
     public static let runtimeServerName = "pi-adaptor"
-    public static let installHomeName = ".pi-adaptor"
     public static let unitName = "pi-adaptor.service"
     public static let entrypoint = "dist/main.js"
     public static let minimumNodeVersion = "22.19.0"
@@ -111,13 +110,6 @@ public struct PIAdaptorRelease: Equatable, Sendable {
             baseURL: baseURL,
             pinnedChecksum: checksum
         )
-    }
-
-    public static func production(
-        target: BootstrapArtifactTarget,
-        baseURL: String = defaultPatchedBaseURL
-    ) -> PIAdaptorRelease? {
-        patched(target: target, baseURL: baseURL)
     }
 
     /// Trims surrounding whitespace, tolerates one release-tag `v`, and rejects

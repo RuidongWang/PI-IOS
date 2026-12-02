@@ -9,11 +9,13 @@ func withNetworkDeadline<T: Sendable>(
     cancelOnParentCancellation: Bool = true,
     operation: @escaping @Sendable () async throws -> T
 ) async throws -> T {
+    if cancelOnParentCancellation { try Task.checkCancellation() }
     let race = NetworkDeadlineRace<T>()
     return try await withTaskCancellationHandler {
         try await withCheckedThrowingContinuation { continuation in
             race.install(continuation)
             let worker = Task {
+                guard race.isPending else { return }
                 do { race.finish(.success(try await operation())) }
                 catch { race.finish(.failure(error)) }
             }
@@ -34,6 +36,8 @@ private final class NetworkDeadlineRace<T: Sendable>: @unchecked Sendable {
     private var result: Result<T, Error>?
     private var continuation: CheckedContinuation<T, Error>?
     private var tasks: [Task<Void, Never>] = []
+
+    var isPending: Bool { lock.withLock { result == nil } }
 
     func install(_ continuation: CheckedContinuation<T, Error>) {
         let result = lock.withLock { () -> Result<T, Error>? in

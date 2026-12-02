@@ -1,20 +1,5 @@
 import Foundation
 
-public struct RACPV2ServerInfo: Codable, Equatable, Sendable {
-    public struct Server: Codable, Equatable, Sendable {
-        public var name: String
-        public var version: String
-        public var hostId: String
-        public var piVersion: String
-    }
-    public var protocolVersion: String
-    public var server: Server
-    public var connectionId: String
-    public var roles: [String]
-    public var policy: JSONValue
-    public var capabilities: JSONValue
-}
-
 /// `session/suggest-title` 的回执：服务器用当前模型根据首条指令生成标题。
 public struct RACPV2SuggestTitleResult: Codable, Equatable, Sendable {
     public var title: String

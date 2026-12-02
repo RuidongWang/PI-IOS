@@ -5,29 +5,20 @@ import XCTest
 final class SessionPolicyTests: XCTestCase {
     // MARK: - AC-07.6 / AC-07.7 档位
 
-    func testKeepsCurrentLevelWhenModelDeclaresIt() {
-        let support = ThinkingLevelSupport(declared: [.off, .high], defaultLevel: .off)
-        let result = ThinkingLevelPolicy.resolve(current: .high, support: support)
-        XCTAssertEqual(result.level, .high)
-        XCTAssertFalse(result.didFallback)
-        XCTAssertNil(result.fallbackSource)
-    }
-
-    func testFallsBackToModelDefaultWhenCurrentLevelIsNotDeclared() {
-        let support = ThinkingLevelSupport(declared: [.off, .high], defaultLevel: .high)
-        let result = ThinkingLevelPolicy.resolve(current: .low, support: support)
-        XCTAssertEqual(result.level, .high)
-        XCTAssertTrue(result.didFallback)
-        XCTAssertEqual(result.fallbackSource, .modelDefault)
-    }
-
-    func testFallsBackToFirstDeclaredWhenDefaultIsNotDeclared() {
-        // 上游允许 defaultThinkingLevel 不在声明列表里；把它下发会被服务器拒绝。
-        let support = ThinkingLevelSupport(declared: [.minimal, .medium], defaultLevel: .max)
-        let result = ThinkingLevelPolicy.resolve(current: .xhigh, support: support)
-        XCTAssertEqual(result.level, .minimal)
-        XCTAssertTrue(result.didFallback)
-        XCTAssertEqual(result.fallbackSource, .firstDeclared)
+    func testThinkingLevelPrefersCurrentThenValidDefaultThenFirstDeclared() {
+        let cases: [(current: RACPThinkingLevel, support: ThinkingLevelSupport,
+                     level: RACPThinkingLevel, source: ThinkingLevelResolution.FallbackSource?)] = [
+            (.high, .init(declared: [.off, .high], defaultLevel: .off), .high, nil),
+            (.low, .init(declared: [.off, .high], defaultLevel: .high), .high, .modelDefault),
+            (.xhigh, .init(declared: [.minimal, .medium], defaultLevel: .max), .minimal, .firstDeclared),
+        ]
+        for entry in cases {
+            let result = ThinkingLevelPolicy.resolve(current: entry.current, support: entry.support)
+            let label = "current=\(entry.current), default=\(String(describing: entry.support.defaultLevel))"
+            XCTAssertEqual(result.level, entry.level, label)
+            XCTAssertEqual(result.didFallback, entry.source != nil, label)
+            XCTAssertEqual(result.fallbackSource, entry.source, label)
+        }
     }
 
     func testHidesPickerAndOmitsLevelWhenModelDeclaresNone() {
@@ -38,12 +29,9 @@ final class SessionPolicyTests: XCTestCase {
         XCTAssertFalse(result.didFallback)
     }
 
-    func testFallbackExplanationNamesBothLevels() {
+    func testFallbackExplanationNamesPriorAndChosenLevels() {
         let text = ThinkingLevelPolicy.fallbackExplanation(from: .low, to: .high)
         XCTAssertEqual(text, "原档位「low」不被新模型声明，已改用「high」。")
-    }
-
-    func testFallbackExplanationDistinguishesMissingOriginalLevel() {
         XCTAssertEqual(
             ThinkingLevelPolicy.fallbackExplanation(
                 from: nil,
@@ -64,17 +52,14 @@ final class SessionPolicyTests: XCTestCase {
 
     // MARK: - AC-14.5 / AC-14.6 决策
 
-    func testApprovalUsesItsOwnSnapshotRevision() {
+    func testApprovalAvailabilityRequiresMatchingPendingRevision() {
         let card = RACPApprovalRequest(id: "ap_1", payload: .object(["id": .string("ap_1"), "revision": .number(7)]))
-        let availability = DecisionPolicy.approvalAvailability(id: "ap_1", pending: [card], expiredIds: [])
-        XCTAssertEqual(availability, .actionable(revision: 7))
-    }
-
-    func testMissingApprovalIsNotActionableAndNeverFallsBackToSessionRevision() {
-        let availability = DecisionPolicy.approvalAvailability(id: "ap_gone", pending: [], expiredIds: ["ap_gone"])
-        XCTAssertEqual(availability, .expired)
-        XCTAssertFalse(availability.isActionable)
-        XCTAssertNil(DecisionPolicy.approvalAvailability(id: "ap_unknown", pending: [], expiredIds: []).isActionable ? 1 : nil)
+        let pending = DecisionPolicy.approvalAvailability(id: "ap_1", pending: [card], expiredIds: [])
+        XCTAssertEqual(pending, .actionable(revision: 7))
+        let expired = DecisionPolicy.approvalAvailability(id: "ap_gone", pending: [], expiredIds: ["ap_gone"])
+        XCTAssertEqual(expired, .expired)
+        XCTAssertFalse(expired.isActionable)
+        XCTAssertFalse(DecisionPolicy.approvalAvailability(id: "ap_unknown", pending: [], expiredIds: []).isActionable)
     }
 
     func testQueuedTurnDoesNotReplaceRunningTurnID() {
@@ -96,21 +81,12 @@ final class SessionPolicyTests: XCTestCase {
         )
     }
 
-    func testInterruptRemainsAvailableWhenActiveItemsLackResolvedTurnID() {
-        XCTAssertTrue(
-            TurnQueuePolicy.canInterrupt(
-                online: true,
-                activeItemCount: 1,
-                runningTurnId: nil
-            )
-        )
-        XCTAssertFalse(
-            TurnQueuePolicy.canInterrupt(
-                online: false,
-                activeItemCount: 1,
-                runningTurnId: nil
-            )
-        )
+    func testInterruptRequiresOnlineAndActiveItemsOrTurnID() {
+        XCTAssertTrue(TurnQueuePolicy.canInterrupt(online: true, activeItemCount: 1, runningTurnId: nil))
+        XCTAssertFalse(TurnQueuePolicy.canInterrupt(online: false, activeItemCount: 1, runningTurnId: nil))
+        XCTAssertFalse(TurnQueuePolicy.canInterrupt(online: true, runningTurnId: nil))
+        XCTAssertTrue(TurnQueuePolicy.canInterrupt(online: true, runningTurnId: "turn_3"))
+        XCTAssertFalse(TurnQueuePolicy.canInterrupt(online: false, runningTurnId: "turn_3"))
     }
 
     func testStaleErrorMarksCardExpiredButTimeoutDoesNot() {
@@ -149,8 +125,12 @@ final class SessionPolicyTests: XCTestCase {
                                    .object(["allowedPermissionModes": .array([.number(1)])])]
         for payload in invalid {
             let card = RACPApprovalRequest(id: "contract", payload: payload)
-            XCTAssertThrowsError(try DecisionPolicy.contractAction(for: card, decision: .approve, currentMode: .ask))
-            XCTAssertThrowsError(try DecisionPolicy.contractAction(for: card, decision: .reject, currentMode: .ask))
+            for decision: RACPContractDecision in [.approve, .reject] {
+                XCTAssertThrowsError(
+                    try DecisionPolicy.contractAction(for: card, decision: decision, currentMode: .ask),
+                    "decision=\(decision), payload=\(payload)"
+                )
+            }
         }
     }
 
@@ -180,10 +160,7 @@ final class SessionPolicyTests: XCTestCase {
         XCTAssertEqual(SendAdmission.queue(runningTurnId: nil).turnAdmission, .queue)
     }
 
-    func testInterruptAndCancelRequireMatchingState() {
-        XCTAssertFalse(TurnQueuePolicy.canInterrupt(online: true, runningTurnId: nil))
-        XCTAssertTrue(TurnQueuePolicy.canInterrupt(online: true, runningTurnId: "turn_3"))
-        XCTAssertFalse(TurnQueuePolicy.canInterrupt(online: false, runningTurnId: "turn_3"))
+    func testCancelRequiresMatchingQueuedTurn() {
         let queued = [QueuedTurn(id: "turn_4")]
         XCTAssertTrue(TurnQueuePolicy.canCancel(queued: queued, id: "turn_4"))
         XCTAssertFalse(TurnQueuePolicy.canCancel(queued: queued, id: "turn_5"))

@@ -32,6 +32,10 @@ final class SessionViewModelTests: XCTestCase {
         XCTAssertNotEqual(editedKey, "draft-fixture")
         model.updateDraft(text: "edited fixture")
         XCTAssertEqual(model.draft?.idempotencyKey, editedKey)
+
+        model.beginDraft(idempotencyKey: "utf8-fixture", text: "e\u{0301}")
+        model.updateDraft(text: "\u{00e9}")
+        XCTAssertNotEqual(model.draft?.idempotencyKey, "utf8-fixture")
     }
 
     func testAC14_4_decisionsUseRebuiltCardRevisionAndNeverSessionRevision() {
@@ -443,6 +447,64 @@ final class SessionViewModelTests: XCTestCase {
         XCTAssertNil(viewModel.activeTurnId, "快照游标已经越过终态，不得用陈旧的 activeTurn 复活轮次")
     }
 
+    func testCompletedTurnStaysSettledAfterNewIdleSnapshotAndLateReceipts() {
+        let model = SessionViewModel()
+        let turnID = "turn-fast"
+        let epoch = "ep_turn"
+        let initial = RACPSnapshot(cursor: .init(epoch: epoch, sequence: 10), revision: 1)
+        model.applySnapshot(initial, replayComplete: true)
+        model.applyEvents([.init(sequence: 11, epoch: epoch, payload: .object([
+            "kind": .string("turn.completed"), "turnId": .string(turnID),
+        ]))])
+        model.applySnapshot(.init(cursor: .init(epoch: epoch, sequence: 12), revision: 2), replayComplete: true)
+        model.recordActiveTurn(id: turnID)
+        model.recordQueuedTurn(id: turnID, text: "late")
+        model.applyEvents([.init(sequence: 13, epoch: epoch, payload: .object([
+            "kind": .string("turn.started"), "turnId": .string(turnID),
+        ]))])
+        XCTAssertNil(model.activeTurnId)
+        XCTAssertTrue(model.queuedTurns.isEmpty)
+
+        let staleActive = RACPItem(id: "answer", payload: .object([
+            "turnId": .string(turnID), "text": .string("partial"),
+        ]))
+        model.applySnapshot(.init(cursor: .init(epoch: "new", sequence: 1), revision: 3,
+                                  items: [item("answer", text: "final")],
+                                  activeItems: [staleActive, item("orphan", text: "partial")],
+                                  activeTurn: .init(id: turnID),
+                                  queuedTurns: [.object(["id": .string(turnID)])]), replayComplete: true)
+        XCTAssertNil(model.activeTurnId)
+        XCTAssertTrue(model.activeItems.isEmpty)
+        XCTAssertTrue(model.queuedTurns.isEmpty)
+        XCTAssertEqual(model.items.map(\.id), ["answer"])
+        XCTAssertEqual(model.item(id: "answer")?.text, "final")
+    }
+
+    func testCompletionWindowBoundsLateReceiptProjectionAcrossBusySession() {
+        let model = SessionViewModel()
+        let initialGeneration = model.turnCompletionGeneration
+        for index in 0..<128 { model.recordSettledTurn(id: "turn-\(index)") }
+        XCTAssertTrue(model.canProjectTurnReceipt(since: initialGeneration))
+        model.recordActiveTurn(id: "turn-0")
+        XCTAssertNil(model.activeTurnId)
+        model.recordSettledTurn(id: "turn-128")
+        XCTAssertFalse(model.canProjectTurnReceipt(since: initialGeneration))
+        let recentGeneration = model.turnCompletionGeneration
+        XCTAssertTrue(model.canProjectTurnReceipt(since: recentGeneration))
+        model.recordActiveTurn(id: "new-turn")
+        XCTAssertEqual(model.activeTurnId, "new-turn")
+        model.resetForSession()
+        XCTAssertFalse(model.canProjectTurnReceipt(since: recentGeneration))
+    }
+
+    func testUnrelatedTerminalReceiptDoesNotClearUnscopedActiveItems() {
+        let model = SessionViewModel()
+        model.applySnapshot(.init(cursor: .init(epoch: "epoch", sequence: 1), revision: 1,
+                                  activeItems: [item("answer", text: "streaming")]), replayComplete: true)
+        model.recordSettledTurn(id: "previous-turn")
+        XCTAssertEqual(model.activeItems.map(\.id), ["answer"])
+    }
+
     func testCompletedTurnDoesNotReviveAcrossStaleEpochRebuild() {
         let viewModel = SessionViewModel()
         viewModel.applySnapshot(
@@ -599,18 +661,6 @@ final class SessionViewModelTests: XCTestCase {
         XCTAssertEqual(outcome.newlyExpiredApprovalIds, ["ap_a"])
         XCTAssertEqual(viewModel.expiredApprovalIds, Set(["ap_a"]), "已失效的卡片应显示为过期而不是可点击")
         XCTAssertTrue(viewModel.pendingApprovals.allSatisfy { !viewModel.expiredApprovalIds.contains($0.id) })
-    }
-
-    func testAC14_6_approvalRevisionComesFromSnapshot() {
-        let viewModel = SessionViewModel()
-        viewModel.applySnapshot(
-            RACPSnapshot(
-                cursor: RACPCursor(epoch: "ep_80", sequence: 1),
-                revision: 30,
-                pendingApprovals: [approval("ap_b", revision: 9)]
-            ),
-            replayComplete: false
-        )
         XCTAssertEqual(viewModel.expectedRevisionForApproval(id: "ap_b"), 9, "必须用快照里该卡的 revision")
         XCTAssertNil(viewModel.expectedRevisionForApproval(id: "ap_missing"))
         XCTAssertEqual(viewModel.approval(id: "ap_b")?.revision, 9)

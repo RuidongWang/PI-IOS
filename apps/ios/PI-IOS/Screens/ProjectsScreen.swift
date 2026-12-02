@@ -307,15 +307,11 @@ struct ProjectsScreen: View {
     private func statusCount(for projectId: String, kind: SessionStatusKind) -> Int {
         sessions(for: projectId).filter { session in
             guard isSessionVisible(projectId: projectId, sessionID: session.id) else { return false }
-            let value = session.status?.lowercased() ?? ""
             switch kind {
             case .running:
-                return value.contains("running") || value.contains("working")
+                return SessionStatusDisplay.isRunning(session.status)
             case .pending:
-                return value.contains("waiting")
-                    || value.contains("approval")
-                    || value.contains("input")
-                    || value.contains("pending")
+                return SessionStatusDisplay.isPending(session.status)
             }
         }.count
     }
@@ -387,21 +383,12 @@ struct ProjectsScreen: View {
     /// 用户不需要核对，所以不显示。
     private func sessionSubtitle(_ session: RACPSessionSummary) -> String {
         var parts: [String] = []
-        if let status = session.status { parts.append(Self.statusText(status)) }
+        if let status = session.status { parts.append(SessionStatusDisplay.text(status)) }
         if let hostID = model.currentHost?.id,
            let count = model.sessionBinding(hostID: hostID, sessionID: session.id)?.messageCount {
             parts.append("\(count) 条")
         }
         return parts.joined(separator: " · ")
-    }
-
-    private static func statusText(_ status: String) -> String {
-        let value = status.lowercased()
-        if value.contains("running") || value.contains("working") { return "运行中" }
-        if value.contains("waiting") || value.contains("approval")
-            || value.contains("input") || value.contains("pending") { return "待处理" }
-        if value == "idle" { return "空闲" }
-        return status
     }
 
     // MARK: - 动作

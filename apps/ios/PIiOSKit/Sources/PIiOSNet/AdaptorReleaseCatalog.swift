@@ -193,7 +193,8 @@ public actor AdaptorReleaseCatalog: AdaptorReleaseResolving {
         target: BootstrapArtifactTarget,
         fallbackBaseURL: String
     ) async throws -> AdaptorReleaseResolution? {
-        let entries = try await releasesList()
+        let list = try await releasesList()
+        let entries = list.entries
         guard let candidate = AdaptorReleaseSelection.latest(
             from: entries,
             target: target,
@@ -217,6 +218,12 @@ public actor AdaptorReleaseCatalog: AdaptorReleaseResolving {
                 return fallback(target: target, baseURL: fallbackBaseURL, reason: "校验摘要无效")
             }
             let (checksumData, status) = try await http.data(for: checksumURL)
+            if let latest = listCache, latest.requestID != list.requestID,
+               AdaptorReleaseSelection.latest(
+                   from: latest.entries, target: target, repository: repository, clientVersion: clientVersion
+               ) != candidate {
+                return fallback(target: target, baseURL: fallbackBaseURL, reason: "发布列表已更新，请重新查询")
+            }
             guard status == 200 else {
                 return fallback(
                     target: target,
@@ -247,10 +254,10 @@ public actor AdaptorReleaseCatalog: AdaptorReleaseResolving {
         return AdaptorReleaseResolution(release: release, source: .latest)
     }
 
-    private func releasesList() async throws -> [GitHubReleaseListEntry] {
+    private func releasesList() async throws -> ListCacheEntry {
         if let cached = listCache,
            now().timeIntervalSince(cached.storedAt) < listCacheLifetime {
-            return cached.entries
+            return cached
         }
 
         guard let url = URL(
@@ -261,7 +268,7 @@ public actor AdaptorReleaseCatalog: AdaptorReleaseResolving {
         nextListRequestID += 1
         let requestID = nextListRequestID
         let (data, status) = try await http.data(for: url)
-        if let cached = listCache, cached.requestID > requestID { return cached.entries }
+        if let cached = listCache, cached.requestID > requestID { return cached }
         guard status == 200 else {
             throw HTTPStatusError.status(status)
         }
@@ -269,7 +276,8 @@ public actor AdaptorReleaseCatalog: AdaptorReleaseResolving {
               let entries = try? JSONDecoder().decode([GitHubReleaseListEntry].self, from: data) else {
             throw AdaptorReleaseHTTPError.invalidResponse
         }
-        listCache = ListCacheEntry(entries: entries, storedAt: now(), requestID: requestID)
+        let fresh = ListCacheEntry(entries: entries, storedAt: now(), requestID: requestID)
+        listCache = fresh
         if repository == Self.defaultRepository,
            let bundled = entries.first(where: { !$0.draft && !$0.prerelease && $0.tagName == PIAdaptorRelease.releaseTag }) {
             // An explicit malformed declaration blocks the bundled release as well.
@@ -277,7 +285,7 @@ public actor AdaptorReleaseCatalog: AdaptorReleaseResolving {
             publishedBundledMinimum = minimum
             compatibilityDefaults?.set(minimum, forKey: Self.bundledMinimumKey)
         }
-        return entries
+        return fresh
     }
 
     // MARK: 回退

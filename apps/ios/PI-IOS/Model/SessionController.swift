@@ -60,12 +60,14 @@ final class SessionController: ObservableObject {
         func isEchoed(in items: [RACPItem]) -> Bool {
             items.contains { item in
                 guard item.id != id, item.role == "user" else { return false }
-                if item.turnId == turnID { return true }
+                if let existingTurnID = item.turnId {
+                    return existingTurnID.utf8.elementsEqual(turnID.utf8)
+                }
                 // A server reply may omit turnId. Only then compare text, and
                 // never match an item that existed before this send.
                 guard !baselineItemIDs.contains(item.id) else { return false }
-                return (item.text ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
-                    == text.trimmingCharacters(in: .whitespacesAndNewlines)
+                return (item.text ?? "").trimmingCharacters(in: .whitespacesAndNewlines).utf8
+                    .elementsEqual(text.trimmingCharacters(in: .whitespacesAndNewlines).utf8)
             }
         }
 
@@ -192,13 +194,13 @@ final class SessionController: ObservableObject {
             selectedProviderId ?? "",
             selectedModelId ?? "",
             thinkingLevel?.rawValue ?? "",
-        ].joined(separator: "\u{1F}")
+        ].map { "\($0.utf8.count):\($0)" }.joined()
     }
 
     var trimmedDraft: String { draftText.trimmingCharacters(in: .whitespacesAndNewlines) }
 
     private func prepareDraft(for sessionID: String) {
-        guard draftSessionID != sessionID else { return }
+        guard draftSessionID?.utf8.elementsEqual(sessionID.utf8) != true else { return }
         if let previousSessionID = draftSessionID {
             let normalized = draftText.trimmingCharacters(in: .whitespacesAndNewlines)
             onDraftChanged?(
@@ -217,7 +219,7 @@ final class SessionController: ObservableObject {
     private func persistDraftIfNeeded() {
         guard !isReplacingDraft,
               let sessionID = attachedSessionId,
-              sessionID == draftSessionID
+              draftSessionID?.utf8.elementsEqual(sessionID.utf8) == true
         else { return }
         let normalized = draftText.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !normalized.isEmpty else {
@@ -225,7 +227,7 @@ final class SessionController: ObservableObject {
             onDraftChanged?(sessionID, "", nil)
             return
         }
-        if draftPreview?.text != normalized {
+        if draftPreview?.text.utf8.elementsEqual(normalized.utf8) != true {
             draftPreview = (normalized, "draft_\(UUID().uuidString)")
         }
         onDraftChanged?(sessionID, draftText, draftPreview?.key)
@@ -381,7 +383,7 @@ final class SessionController: ObservableObject {
             PILog.debug("Session", "attach skipped source=\(source) reason=alreadyAttached session=\(sessionId.prefix(8))")
             return
         }
-        if pendingAttachSessionId == sessionId, let task = attachTask {
+        if pendingAttachSessionId?.utf8.elementsEqual(sessionId.utf8) == true, let task = attachTask {
             PILog.debug("Session", "attach reused source=\(source) session=\(sessionId.prefix(8))")
             await task.value
             return
@@ -389,7 +391,7 @@ final class SessionController: ObservableObject {
         // 断线重连/回到前台恢复同一会话时，保持当前已展示的离线缓存或实时消息列表，
         // 避免切换到 openingThread 重新渲染一份缓存历史再跳回实时线程。
         let isReconnectRestore = source == "connectionRestore" || source == "foreground"
-        let keepCurrentThreadVisible = isReconnectRestore && (attachedSessionId == nil || attachedSessionId == sessionId)
+        let keepCurrentThreadVisible = isReconnectRestore && attachedSessionId?.utf8.elementsEqual(sessionId.utf8) != false
         prepareToOpen(sessionId: sessionId, showPreview: !keepCurrentThreadVisible)
         let selection = sessionSelectionGeneration
         let generation = bindGeneration
@@ -404,7 +406,8 @@ final class SessionController: ObservableObject {
 
     private func alreadyAttached(to sessionID: String) -> Bool {
         attachedBindGeneration == bindGeneration && openingSessionID == nil
-            && attachedSessionId == sessionID && view.sessionId == sessionID && view.summary?.readOnlyReason == nil
+            && attachedSessionId?.utf8.elementsEqual(sessionID.utf8) == true
+            && view.sessionId?.utf8.elementsEqual(sessionID.utf8) == true && view.summary?.readOnlyReason == nil
     }
 
     private func performAttach(sessionId: String, generation: Int, selection: Int, source: String) async {
@@ -669,7 +672,7 @@ final class SessionController: ObservableObject {
         defer { endBusy(busy) }
         await refreshView()
         guard isCurrent(client, generation: generation, selection: selection),
-              trimmedDraft == text,
+              trimmedDraft.utf8.elementsEqual(text.utf8),
               sendAdmission.isAllowed,
               let hostID = currentRequestHostID()
         else { return }
@@ -707,6 +710,7 @@ final class SessionController: ObservableObject {
                 "turn/start provider=\(String((selectedProviderId ?? "-").prefix(8)))"
                     + " apiKey=\(apiKey == nil ? "absent" : "present")"
             )
+            let baselineItems = view.items
             let result = try await client.startTurn(
                 sessionId: sessionId,
                 text: text,
@@ -728,14 +732,14 @@ final class SessionController: ObservableObject {
 #endif
             let status = result.turn.status?.lowercased()
             let queued = status == "queued" || (status == nil && attempt.admission == .queue)
-            if Self.shouldEchoSend(status: status, queued: queued) {
+            if result.accepted, Self.shouldEchoSend(status: status, queued: queued, isRetry: isRetry) {
                 let echo = PendingUserEcho(
                     id: "local-user-\(result.turn.id)",
                     sessionID: sessionId,
                     turnID: result.turn.id,
                     text: text.isEmpty ? "已发送 \(attachmentIDs.count) 个附件" : text,
-                    baselineItemIDs: Set(view.items.map(\.id)),
-                    anchorItemID: view.items.last?.id
+                    baselineItemIDs: Set(baselineItems.map(\.id)),
+                    anchorItemID: baselineItems.last?.id
                 )
                 pendingUserEchoes.removeAll { $0.id == echo.id }
                 pendingUserEchoes.append(echo)
@@ -748,11 +752,11 @@ final class SessionController: ObservableObject {
                 if optimistic != view { view = optimistic }
                 PILog.debug("Session", "local echo added turn=\(echo.turnID.prefix(8)) items=\(view.items.count)")
             }
-            let currentRunningTurnID = await client.sessionView().runningTurnId
+            let currentView = await client.sessionView()
             guard isCurrent(client, generation: generation, selection: selection) else { return }
-            runningTurnId = currentRunningTurnID
+            runningTurnId = currentView.runningTurnId
             if intentIsCurrent(intent),
-               trimmedDraft == text,
+               trimmedDraft.utf8.elementsEqual(text.utf8),
                draftPreview?.key == attempt.idempotencyKey {
                 if status == "uncertain" {
                     let previewKey = "draft_\(UUID().uuidString)"
@@ -767,7 +771,10 @@ final class SessionController: ObservableObject {
             if status == "uncertain" {
                 notice = "服务器无法确认上一轮执行结果。草稿已保留，请核对会话后再决定是否重新发送。"
             } else {
-                notice = queued ? "已排队：当前 turn 结束后自动开始（\(result.turn.id)）" : nil
+                let confirmedQueued = queued && currentView.queuedTurns.contains {
+                    $0.id.utf8.elementsEqual(result.turn.id.utf8)
+                }
+                notice = confirmedQueued ? "已排队：当前 turn 结束后自动开始（\(result.turn.id)）" : nil
             }
             lastError = nil
             await refreshView()
@@ -779,10 +786,9 @@ final class SessionController: ObservableObject {
         }
     }
 
-    static func shouldEchoSend(status: String?, queued: Bool) -> Bool {
-        // The queue already shows waiting messages. Only put submitted
-        // messages in the transcript when the server can have written them.
-        !queued && !["canceled", "cancelled", "failed", "interrupted", "uncertain"].contains(status ?? "")
+    static func shouldEchoSend(status: String?, queued: Bool, isRetry: Bool = false) -> Bool {
+        // A retry can refer to a user item already in history without a turn ID.
+        !isRetry && !queued && !["canceled", "cancelled", "failed", "interrupted", "uncertain"].contains(status ?? "")
     }
 
     /// `intent == nil` 表示调用方不冻结意图（内部兼容路径）；否则逐项核对。
@@ -1173,7 +1179,7 @@ final class SessionController: ObservableObject {
     func hasRecentModelAvailability(now: Date = Date()) -> Bool {
         guard modelAvailability == .available, openingSessionID == nil,
               let check = modelAvailabilityCheck,
-              check.binding == selectedBindingKey,
+              check.binding.utf8.elementsEqual(selectedBindingKey.utf8),
               check.bind == bindGeneration,
               check.selection == sessionSelectionGeneration else { return false }
         let age = now.timeIntervalSince(check.date)

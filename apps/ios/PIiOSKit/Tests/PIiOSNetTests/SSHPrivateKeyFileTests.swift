@@ -13,23 +13,33 @@ final class SSHPrivateKeyFileTests: XCTestCase {
 
     // MARK: 成功
 
-    func testLoadsUnencryptedEd25519File() throws {
-        let file = try SSHPrivateKeyFileLoader.load(contentsOf: fixture("ed25519_none.key"))
-        XCTAssertEqual(file.info.keyType, "ssh-ed25519")
-        XCTAssertFalse(file.info.isEncrypted)
-        XCTAssertEqual(file.fileName, "ed25519_none.key")
-        XCTAssertTrue(file.text.contains("PRIVATE KEY-----"))
-    }
-
-    func testLoadsEncryptedFileAndMarksItAsNeedingPassphrase() throws {
-        let file = try SSHPrivateKeyFileLoader.load(contentsOf: fixture("ed25519_pass.key"))
-        XCTAssertTrue(file.info.isEncrypted, "带口令的私钥必须被识别，界面才能要求填口令")
-        XCTAssertNotEqual(file.info.cipherName, "none")
-    }
-
-    func testLoadsRSAPrivateKeyFile() throws {
-        let file = try SSHPrivateKeyFileLoader.load(contentsOf: fixture("rsa2048_none.key"))
-        XCTAssertTrue(file.info.keyType.contains("rsa"))
+    func testLoadsSupportedKeyFilesAndReportsTheirMetadata() throws {
+        let source = fixture("ed25519_none.key")
+        let directory = FileManager.default.temporaryDirectory
+            .appendingPathComponent("pi-key-pick-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let renamed = directory.appendingPathComponent("server-prod.key")
+        try FileManager.default.copyItem(at: source, to: renamed)
+        let cases = [
+            (source, "ssh-ed25519", false),
+            (renamed, "ssh-ed25519", false),
+            (fixture("ed25519_pass.key"), "ssh-ed25519", true),
+            (fixture("rsa2048_none.key"), "ssh-rsa", false),
+        ]
+        for (url, keyType, isEncrypted) in cases {
+            let label = url.lastPathComponent
+            do {
+                let file = try SSHPrivateKeyFileLoader.load(contentsOf: url)
+                XCTAssertEqual(file.info.keyType, keyType, label)
+                XCTAssertEqual(file.info.isEncrypted, isEncrypted, label)
+                XCTAssertEqual(file.info.cipherName != "none", isEncrypted, label)
+                XCTAssertEqual(file.fileName, label)
+                XCTAssertTrue(file.text.contains("PRIVATE KEY-----"), label)
+            } catch {
+                XCTFail("\(label): \(error)")
+            }
+        }
     }
 
     // MARK: 失败：不可读 / 空 / 过大
@@ -44,17 +54,15 @@ final class SSHPrivateKeyFileTests: XCTestCase {
         }
     }
 
-    func testEmptyFileIsRejected() {
-        XCTAssertThrowsError(try SSHPrivateKeyFileLoader.load(fileName: "empty.key", data: Data())) { error in
-            XCTAssertEqual(error as? SSHPrivateKeyFileError, .empty)
-        }
-    }
-
-    func testOversizedFileIsRejectedBeforeParsing() {
+    func testFileSizeIsCheckedBeforeParsing() {
         let big = Data(repeating: 0x41, count: SSHPrivateKeyFileLoader.maxBytes + 1)
-        XCTAssertThrowsError(try SSHPrivateKeyFileLoader.load(fileName: "big.key", data: big)) { error in
-            guard case .tooLarge = error as? SSHPrivateKeyFileError else {
-                return XCTFail("应为 tooLarge，实际 \(error)")
+        let cases: [(name: String, bytes: Data, expected: SSHPrivateKeyFileError)] = [
+            ("empty.key", Data(), .empty),
+            ("big.key", big, .tooLarge(bytes: big.count)),
+        ]
+        for (name, bytes, expected) in cases {
+            XCTAssertThrowsError(try SSHPrivateKeyFileLoader.load(fileName: name, data: bytes), name) { error in
+                XCTAssertEqual(error as? SSHPrivateKeyFileError, expected, name)
             }
         }
     }
@@ -70,33 +78,22 @@ final class SSHPrivateKeyFileTests: XCTestCase {
         }
     }
 
-    func testPuTTYKeyIsRejectedWithConversionCommand() {
+    func testUnsupportedPrivateKeyBytesAreRejected() {
         let ppk = Data("PuTTY-User-Key-File-3: ssh-rsa\n".utf8)
-        XCTAssertThrowsError(try SSHPrivateKeyFileLoader.load(fileName: "id.ppk", data: ppk)) { error in
-            guard case let SSHPrivateKeyFileError.unsupported(detail) = error else {
-                return XCTFail("应为 unsupported，实际 \(error)")
-            }
-            XCTAssertTrue(detail.contains("ssh-keygen"))
-        }
-    }
-
-    func testNonUTF8FileIsRejected() {
         let binary = Data([0xFF, 0xFE, 0x00, 0x01])
-        XCTAssertThrowsError(try SSHPrivateKeyFileLoader.load(fileName: "blob", data: binary)) { error in
-            guard case .unsupported = error as? SSHPrivateKeyFileError else {
-                return XCTFail("应为 unsupported，实际 \(error)")
-            }
-        }
-    }
-
-    func testCorruptedPrivateKeyIsRejectedByParser() {
         // 用拼接而不是字面量：避免把整段私钥块当成疑似敏感内容被工具改写。
         let begin = "-----BEGIN " + "OPENSSH PRIVATE KEY-----"
         let end = "-----END " + "OPENSSH PRIVATE KEY-----"
         let corrupted = Data("\(begin)\nAAAA\n\(end)\n".utf8)
-        XCTAssertThrowsError(try SSHPrivateKeyFileLoader.load(fileName: "broken.key", data: corrupted)) { error in
-            guard case .unsupported = error as? SSHPrivateKeyFileError else {
-                return XCTFail("应为 unsupported，实际 \(error)")
+        let cases: [(name: String, bytes: Data, hint: String?)] = [
+            ("id.ppk", ppk, "ssh-keygen"), ("blob", binary, nil), ("broken.key", corrupted, nil),
+        ]
+        for (name, bytes, hint) in cases {
+            XCTAssertThrowsError(try SSHPrivateKeyFileLoader.load(fileName: name, data: bytes), name) { error in
+                guard case let SSHPrivateKeyFileError.unsupported(detail) = error else {
+                    return XCTFail("\(name): 应为 unsupported，实际 \(error)")
+                }
+                if let hint { XCTAssertTrue(detail.contains(hint), name) }
             }
         }
     }

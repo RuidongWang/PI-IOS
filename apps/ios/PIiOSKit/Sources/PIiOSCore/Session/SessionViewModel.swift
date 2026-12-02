@@ -9,6 +9,33 @@ public enum SessionRequestAction: Codable, Equatable, Sendable {
     case turnAttachments(text: String, attachmentIds: [String])
     case approval(decision: RACPApprovalDecision, permissionMode: RACPPermissionMode?)
     case contract(decision: RACPContractDecision, permissionMode: RACPPermissionMode? = nil)
+
+    public static func == (lhs: SessionRequestAction, rhs: SessionRequestAction) -> Bool {
+        switch (lhs, rhs) {
+        case let (.sessionCreate(left), .sessionCreate(right)):
+            return equalUTF8(left.title, right.title)
+                && equalUTF8(left.projectId, right.projectId)
+                && left.mode == right.mode
+                && equalUTF8(left.providerId, right.providerId)
+                && equalUTF8(left.modelId, right.modelId)
+                && left.thinkingLevel == right.thinkingLevel
+                && left.permissionMode == right.permissionMode
+                && equalUTF8(left.context?.requestId, right.context?.requestId)
+                && equalUTF8(left.context?.idempotencyKey, right.context?.idempotencyKey)
+                && left.context?.expectedRevision == right.context?.expectedRevision
+                && equalUTF8(left.context?.traceparent, right.context?.traceparent)
+        case let (.turn(left), .turn(right)):
+            return equalUTF8(left, right)
+        case let (.turnAttachments(left, leftIDs), .turnAttachments(right, rightIDs)):
+            return equalUTF8(left, right) && equalOrderedUTF8(leftIDs, rightIDs)
+        case let (.approval(left, leftMode), .approval(right, rightMode)):
+            return left == right && leftMode == rightMode
+        case let (.contract(left, leftMode), .contract(right, rightMode)):
+            return left == right && leftMode == rightMode
+        default:
+            return false
+        }
+    }
 }
 
 public struct SessionRequestIdentity: Codable, Equatable, Sendable {
@@ -22,6 +49,12 @@ public struct SessionRequestIdentity: Codable, Equatable, Sendable {
         self.sessionID = sessionID
         self.itemID = itemID
         self.action = action
+    }
+
+    // Equivalence follows the bytes hashed by the version-1 fingerprint.
+    public static func == (lhs: SessionRequestIdentity, rhs: SessionRequestIdentity) -> Bool {
+        equalUTF8(lhs.hostID, rhs.hostID) && equalUTF8(lhs.sessionID, rhs.sessionID)
+            && equalUTF8(lhs.itemID, rhs.itemID) && lhs.action == rhs.action
     }
 
     fileprivate func fingerprint() throws -> String {
@@ -391,10 +424,12 @@ public final class SessionViewModel {
     public private(set) var items: [RACPItem] = []
     public private(set) var activeItems: [RACPItem] = []
     public private(set) var activeTurnId: String?
-    private var terminalTurnSequences: [String: Int] = [:]
+    private static let terminalTurnLimit: UInt64 = 128
+    private var terminalTurnGenerations: [Data: UInt64] = [:]
+    public private(set) var turnCompletionGeneration: UInt64 = 0
     public private(set) var queuedTurns: [JSONValue] = []
     public private(set) var failedQueueStartID: String?
-    private var queuedTurnIDs: Set<String> = []
+    private var queuedTurnIDs: Set<Data> = []
     public private(set) var pendingApprovals: [RACPApprovalRequest] = []
     public private(set) var hasMoreHistory: Bool = false
     /// 快照/会话边界；历史页只能补入发起请求时的同一视图，不能穿过快照重建。
@@ -439,7 +474,8 @@ public final class SessionViewModel {
         items = []
         activeItems = []
         activeTurnId = nil
-        terminalTurnSequences = [:]
+        terminalTurnGenerations = [:]
+        turnCompletionGeneration &+= Self.terminalTurnLimit + 1
         queuedTurns = []
         queuedTurnIDs = []
         failedQueueStartID = nil
@@ -470,13 +506,9 @@ public final class SessionViewModel {
 
     public func updateDraft(text: String) {
         guard var current = draft else { return }
-        if current.text != text { current.idempotencyKey = "draft_\(UUID().uuidString)" }
+        if !equalUTF8(current.text, text) { current.idempotencyKey = "draft_\(UUID().uuidString)" }
         current.text = text
         draft = current
-    }
-
-    public func discardDraft() {
-        draft = nil
     }
 
     // MARK: 快照
@@ -489,38 +521,27 @@ public final class SessionViewModel {
     public func applySnapshot(_ snapshot: RACPSnapshot, replayComplete: Bool) -> SessionSnapshotOutcome {
         historySnapshotGeneration &+= 1
         let previousApprovalIds = Set(pendingApprovals.map(\.id))
-        let deduplicated = Self.mergingActiveItems(
-            snapshot.activeItems,
-            into: Self.deduplicatedByID(snapshot.items)
-        )
-
         let snapshotEpoch = snapshot.cursor.epoch
         if let previousEpoch = cursor?.epoch, previousEpoch != snapshotEpoch {
             staleEpochs.insert(previousEpoch)
         }
         staleEpochs.remove(snapshotEpoch)
 
-        items = deduplicated
-        itemIndexByID = Self.indexByID(deduplicated)
-        activeItems = snapshot.activeItems
-        activeTurnId = Self.validTurnId(snapshot.activeTurn?.id)
+        let snapshotTurnID = Self.validTurnId(snapshot.activeTurn?.id)
             ?? Self.inferredActiveTurnId(from: snapshot.activeItems)
-        if let activeTurnId,
-           let terminalSequence = terminalTurnSequences[activeTurnId],
-           snapshot.cursor.epoch != cursor?.epoch || snapshot.cursor.sequence >= terminalSequence {
-            // A rebuilt epoch may restart its sequence, but must not restore a
-            // running projection for a turn already settled in this session.
-            activeItems.removeAll { $0.turnId == activeTurnId }
-            self.activeTurnId = nil
+        let settledSnapshotTurn = snapshotTurnID.map(isSettledTurn) ?? false
+        activeItems = snapshot.activeItems.filter { item in
+            item.turnId.map { !isSettledTurn($0) } ?? !settledSnapshotTurn
         }
-        if cursor?.epoch == snapshotEpoch {
-            terminalTurnSequences = terminalTurnSequences.filter {
-                $0.value >= snapshot.cursor.sequence
-            }
+        activeTurnId = settledSnapshotTurn ? Self.inferredActiveTurnId(from: activeItems) : snapshotTurnID
+        items = Self.mergingActiveItems(activeItems, into: Self.deduplicatedByID(snapshot.items))
+        itemIndexByID = Self.indexByID(items)
+        let liveQueue = snapshot.queuedTurns.filter { turn in
+            turn.value(at: ["id"])?.stringValue.map { !isSettledTurn($0) } ?? true
         }
-        queuedTurns = Self.mergedQueuedTurns(snapshot.queuedTurns, preservingLocalFrom: queuedTurns)
+        queuedTurns = Self.mergedQueuedTurns(liveQueue, preservingLocalFrom: queuedTurns)
         queuedTurnIDs = Set(queuedTurns.compactMap {
-            $0.value(at: ["id"])?.stringValue
+            $0.value(at: ["id"])?.stringValue.map { Data($0.utf8) }
         })
         pendingApprovals = snapshot.pendingApprovals
         hasMoreHistory = snapshot.hasMoreHistory
@@ -739,12 +760,9 @@ public final class SessionViewModel {
         else { return }
         switch kind {
         case "turn.queued":
-            if activeTurnId != turnId, !queuedTurnIDs.contains(turnId) {
-                recordQueuedTurn(id: turnId, text: nil)
-            }
+            recordQueuedTurn(id: turnId, text: nil)
         case "turn.started":
-            if let terminalSequence = terminalTurnSequences[turnId],
-               event.sequence <= terminalSequence { return }
+            guard !isSettledTurn(turnId) else { return }
             activeTurnId = turnId
             removeQueuedTurn(id: turnId)
         case "turn.completed", "turn.interrupted", "turn.failed", "turn.canceled":
@@ -752,19 +770,44 @@ public final class SessionViewModel {
                event.payload.value(at: ["payload", "turn", "settledReason"])?.stringValue == "queue_start_failed" {
                 failedQueueStartID = turnId
             }
-            if event.sequence > 0 {
-                terminalTurnSequences[turnId] = max(terminalTurnSequences[turnId] ?? 0, event.sequence)
-            }
-            if activeTurnId == turnId {
-                activeTurnId = nil
-                activeItems.removeAll()
-            } else {
-                activeItems.removeAll { $0.turnId == turnId || (activeTurnId == nil && $0.turnId == nil) }
-            }
-            removeQueuedTurn(id: turnId)
+            recordSettledTurn(id: turnId)
+            // Legacy events may omit the turn id from active rows.
+            if activeTurnId == nil { activeItems.removeAll { $0.turnId == nil } }
         default:
             break
         }
+    }
+
+    /// Requests older than the bounded terminal window have to leave the view
+    /// to the current event stream or snapshot. Callers also check the snapshot generation.
+    public func canProjectTurnReceipt(since generation: UInt64) -> Bool {
+        turnCompletionGeneration &- generation <= Self.terminalTurnLimit
+    }
+
+    public func recordSettledTurn(id: String) {
+        guard let id = Self.validTurnId(id) else { return }
+        let key = Data(id.utf8)
+        if terminalTurnGenerations[key] == nil {
+            turnCompletionGeneration &+= 1
+            terminalTurnGenerations[key] = turnCompletionGeneration
+            if terminalTurnGenerations.count > Int(Self.terminalTurnLimit),
+               let oldest = terminalTurnGenerations.max(by: {
+                   turnCompletionGeneration &- $0.value < turnCompletionGeneration &- $1.value
+               }) {
+                terminalTurnGenerations.removeValue(forKey: oldest.key)
+            }
+        }
+        if equalUTF8(activeTurnId, id) {
+            activeTurnId = nil
+            activeItems.removeAll()
+        } else {
+            activeItems.removeAll { equalUTF8($0.turnId, id) }
+        }
+        removeQueuedTurn(id: id)
+    }
+
+    private func isSettledTurn(_ id: String) -> Bool {
+        terminalTurnGenerations[Data(id.utf8)] != nil
     }
 
     public func recordActiveTurn(id: String?) {
@@ -772,7 +815,7 @@ public final class SessionViewModel {
             activeTurnId = nil
             return
         }
-        guard terminalTurnSequences[id] == nil else { return }
+        guard !isSettledTurn(id) else { return }
         activeTurnId = id
     }
 
@@ -807,9 +850,8 @@ public final class SessionViewModel {
     }
 
     public func recordQueuedTurn(id: String, text: String?, attachmentCount: Int? = nil) {
-        guard !id.isEmpty, activeTurnId != id, terminalTurnSequences[id] == nil else { return }
-        queuedTurnIDs.insert(id)
-        guard !queuedTurns.contains(where: { $0.value(at: ["id"])?.stringValue == id }) else { return }
+        guard !id.isEmpty, !equalUTF8(activeTurnId, id), !isSettledTurn(id),
+              queuedTurnIDs.insert(Data(id.utf8)).inserted else { return }
         var payload: [String: JSONValue] = ["id": .string(id)]
         if let text, !text.isEmpty { payload["text"] = .string(text) }
         if let attachmentCount, attachmentCount > 0 {
@@ -827,15 +869,15 @@ public final class SessionViewModel {
         preservingLocalFrom local: [JSONValue]
     ) -> [JSONValue] {
         guard !local.isEmpty else { return snapshot }
-        var localByID: [String: JSONValue] = [:]
+        var localByID: [Data: JSONValue] = [:]
         for payload in local {
             guard let id = payload.value(at: ["id"])?.stringValue, !id.isEmpty else { continue }
-            localByID[id] = payload
+            localByID[Data(id.utf8)] = payload
         }
         return snapshot.map { payload in
             guard var object = payload.objectValue,
                   let id = object["id"]?.stringValue,
-                  let known = localByID[id]
+                  let known = localByID[Data(id.utf8)]
             else { return payload }
             let snapshotText = object["text"]?.stringValue?
                 .trimmingCharacters(in: .whitespacesAndNewlines)
@@ -853,13 +895,14 @@ public final class SessionViewModel {
     }
 
     public func removeQueuedTurn(id: String) {
-        queuedTurnIDs.remove(id)
-        queuedTurns.removeAll { $0.value(at: ["id"])?.stringValue == id }
+        queuedTurnIDs.remove(Data(id.utf8))
+        queuedTurns.removeAll { equalUTF8($0.value(at: ["id"])?.stringValue, id) }
     }
 
     private static func inferredActiveTurnId(from activeItems: [RACPItem]) -> String? {
-        let ids = Set(activeItems.compactMap(\.turnId).filter { !$0.isEmpty })
-        return ids.count == 1 ? ids.first : nil
+        let ids = activeItems.compactMap { validTurnId($0.turnId) }
+        guard let id = ids.first, ids.dropFirst().allSatisfy({ equalUTF8($0, id) }) else { return nil }
+        return id
     }
 
     private static func validTurnId(_ raw: String?) -> String? {

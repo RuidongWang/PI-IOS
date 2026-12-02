@@ -66,7 +66,7 @@ public struct ProviderRecord: Equatable, Sendable {
 public struct ProviderModelGroup: Equatable, Sendable {
     /// `nil` = 「未确认」组（记录没有 `providerId`），固定排在最后。
     public let providerId: String?
-    /// 已消歧的显示名（同名 provider 追加 `providerId` 末 6 位）。
+    /// 已消歧的显示名（同名 provider 优先使用 `providerId` 末 6 位）。
     public let name: String
     public let isDefaultGroup: Bool
     /// 原对象引用，不复制、不重写字段。
@@ -147,7 +147,7 @@ public func groupModelsByProviderDetailed(_ providers: [ProviderRecord]) -> Mode
     for (index, provider) in providers.enumerated() {
         // AC-05.5：未确认记录（`providerId == nil`）按记录下标各自成桶，
         // 否则不同「未确认」provider 之间的同一 `modelId` 会被跨 provider 去重。
-        let key: ProviderBucketKey = provider.providerId.map { .confirmed($0) } ?? .unconfirmed(index)
+        let key: ProviderBucketKey = provider.providerId.map { .confirmed(Data($0.utf8)) } ?? .unconfirmed(index)
         // 纯空白名称等同空名称：否则组标题会渲染成一片空白。
         let trimmedName = provider.name.trimmingCharacters(in: .whitespacesAndNewlines)
         var bucket: Bucket
@@ -162,17 +162,14 @@ public func groupModelsByProviderDetailed(_ providers: [ProviderRecord]) -> Mode
             bucket.name = trimmedName
         }
 
-        var seen = Set(bucket.seenModelIds)
         for model in provider.models {
-            if seen.contains(model.modelId) {
+            guard bucket.seenModelIds.insert(Data(model.modelId.utf8)).inserted else {
                 diagnostics.append(
                     ModelGroupingDiagnostic(kind: .duplicateModel, providerId: provider.providerId, modelId: model.modelId)
                 )
                 continue
             }
-            seen.insert(model.modelId)
             bucket.models.append(model)
-            bucket.seenModelIds.append(model.modelId)
         }
         buckets[key] = bucket
     }
@@ -180,8 +177,6 @@ public func groupModelsByProviderDetailed(_ providers: [ProviderRecord]) -> Mode
     // 空 models 的 provider 不渲染。
     let rendered = order.compactMap { buckets[$0] }.filter { !$0.models.isEmpty }
 
-    // 标题：同名 provider 追加 providerId 末 6 位，并对最终标题集合做不动点判定
-    // （契约 §4.8.5 不变量 2：对结果再分组一次必须不变）。
     let displayNames = resolvedDisplayNames(for: rendered)
     let groups: [ProviderModelGroup] = zip(rendered, displayNames).map { bucket, displayName in
         ProviderModelGroup(
@@ -204,7 +199,7 @@ public func flatten(_ groups: [ProviderModelGroup]) -> [ModelRecord] {
 
 /// 分组键：已确认记录按 `providerId`；未确认记录按记录下标各自成桶。
 private enum ProviderBucketKey: Hashable {
-    case confirmed(String)
+    case confirmed(Data)
     case unconfirmed(Int)
 }
 
@@ -212,7 +207,7 @@ private struct Bucket {
     let providerId: String?
     var name: String
     var models: [ModelRecord]
-    var seenModelIds: [String]
+    var seenModelIds: Set<Data>
 }
 
 private let zhLocale = Locale(identifier: "zh_Hans_CN")
@@ -221,27 +216,10 @@ private func zhCompare(_ lhs: String, _ rhs: String) -> ComparisonResult {
     lhs.compare(rhs, options: [], range: nil, locale: zhLocale)
 }
 
-private func disambiguated(name: String, providerId: String?) -> String {
-    guard let providerId, !providerId.isEmpty else { return name }
-    let suffix = String(providerId.suffix(6))
-    // 已带同一后缀时不再追加：保证对结果再分组一次仍然幂等（§4.8.5 不变量 2）。
-    if name.hasSuffix(" · \(suffix)") { return name }
-    return "\(name) · \(suffix)"
-}
-
-/// 按「最终标题集合」计算显示名，直到再分组不再变化。
-///
-/// 只做一轮「按原始名称计数加后缀」不幂等：两个同名 `X` 的 provider 加上一个名称
-/// 字面量正好是 `X · aaa111` 的 provider 时，首轮会产出两个同名标题，再分组一次又会
-/// 继续追加后缀。这里从当前标题出发反复施加同一条规则，取不动点；每轮至少有一个桶
-/// 追加后缀，而一个桶最多追加一次（追加后已带自己的后缀），故循环次数上界是桶数 + 1。
-///
-/// 「未确认」桶的标题固定为 `unconfirmedProviderGroupName`，其原始 `name` 不参与同名
-/// 计数（否则同名计数会被未确认记录抬高，正常 provider 被无谓加后缀）。
 private func resolvedDisplayNames(for buckets: [Bucket]) -> [String] {
     let unconfirmedCount = buckets.filter { $0.providerId == nil }.count
     var unconfirmedSeen = 0
-    var names = buckets.map { bucket -> String in
+    let baseNames = buckets.map { bucket -> String in
         guard bucket.providerId != nil else {
             unconfirmedSeen += 1
             // 单条残留沿用契约口径的「未确认」；多条时各自成桶，标题必须可区分——
@@ -253,21 +231,26 @@ private func resolvedDisplayNames(for buckets: [Bucket]) -> [String] {
         return bucket.name.isEmpty ? unnamedProviderGroupName : bucket.name
     }
 
-    for _ in 0...buckets.count {
-        var counts: [String: Int] = [:]
-        for (bucket, name) in zip(buckets, names) where bucket.providerId != nil {
-            counts[name, default: 0] += 1
+    var counts: [String: Int] = [:]
+    for name in baseNames { counts[name, default: 0] += 1 }
+    // Reserve literal names before generating suffixes, including unconfirmed labels.
+    // Once confirmed names are unique, regrouping preserves their resolved titles.
+    var used = Set(baseNames)
+    return buckets.indices.map { index in
+        let base = baseNames[index]
+        guard let id = buckets[index].providerId, counts[base, default: 0] > 1 else { return base }
+        let shortName = "\(base) · \(id.suffix(6))".trimmingCharacters(in: .whitespacesAndNewlines)
+        if used.insert(shortName).inserted { return shortName }
+        // A literal title, equal suffixes, or equivalent spellings can collide again.
+        let fullName = "\(base) · \(id)".trimmingCharacters(in: .whitespacesAndNewlines)
+        if used.insert(fullName).inserted { return fullName }
+        var ordinal = 2
+        while true {
+            let numberedName = "\(fullName) (\(ordinal))"
+            if used.insert(numberedName).inserted { return numberedName }
+            ordinal += 1
         }
-        var next = names
-        for (index, bucket) in buckets.enumerated() where bucket.providerId != nil {
-            if (counts[names[index]] ?? 0) > 1 {
-                next[index] = disambiguated(name: names[index], providerId: bucket.providerId)
-            }
-        }
-        if next == names { return names }
-        names = next
     }
-    return names
 }
 
 /// 组顺序：默认组置顶 → 名称（zh）→ providerId；「未确认」组恒排最后；
@@ -289,8 +272,8 @@ private func sortedGroups(_ groups: [ProviderModelGroup]) -> [ProviderModelGroup
             }
             let lhsId = lhs.element.providerId ?? ""
             let rhsId = rhs.element.providerId ?? ""
-            if lhsId != rhsId {
-                return lhsId < rhsId
+            if !equalUTF8(lhsId, rhsId) {
+                return lhsId == rhsId ? lhsId.utf8.lexicographicallyPrecedes(rhsId.utf8) : lhsId < rhsId
             }
             return lhs.offset < rhs.offset
         }

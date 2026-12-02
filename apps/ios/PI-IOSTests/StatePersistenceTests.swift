@@ -159,6 +159,97 @@ final class StatePersistenceTests: XCTestCase {
     }
 
     @MainActor
+    func testFailedLegacyPositionMigrationSurvivesOrdinaryWritesAndRestart() async throws {
+        let host = UUID()
+        let sessionID = "legacy"
+        let position = ConversationReadingPosition(lastVisibleItemID: "message-17", isNearBottom: false)
+        let positionsURL = root.appendingPathComponent("reading-positions-v1.json")
+        try StateFile.save(.init(readingPositionsByHost: [host.uuidString: [sessionID: position]]), to: stateURL)
+        try FileManager.default.createDirectory(at: positionsURL, withIntermediateDirectories: false)
+
+        let model = AppModel(stateFileURL: stateURL)
+        XCTAssertEqual(model.readingPosition(hostID: host, sessionID: sessionID), position)
+        model.setOfflineCacheLimit(500)
+        let saved = await model.persistAsync()
+        XCTAssertTrue(saved)
+        let legacy = StateFile.load(from: stateURL).state
+        XCTAssertEqual(legacy.offlineCacheLimit, 500)
+        XCTAssertEqual(legacy.readingPositionsByHost[host.uuidString]?[sessionID], position)
+        XCTAssertNil(ReadingPositionStore.load(from: positionsURL))
+        let restarted = AppModel(stateFileURL: stateURL)
+        XCTAssertEqual(restarted.readingPosition(hostID: host, sessionID: sessionID), position)
+
+        try FileManager.default.removeItem(at: positionsURL)
+        let recovered = await restarted.flushPersistentState()
+        XCTAssertTrue(recovered)
+        XCTAssertEqual(ReadingPositionStore.load(from: positionsURL)?[host.uuidString]?[sessionID], position)
+        restarted.setOfflineCacheLimit(1000)
+        XCTAssertTrue(StateFile.load(from: stateURL).state.readingPositionsByHost.isEmpty)
+        XCTAssertEqual(AppModel(stateFileURL: stateURL).readingPosition(hostID: host, sessionID: sessionID), position)
+    }
+
+    @MainActor
+    func testDeletionRemovesOnlyItsLegacyAnchorsDuringFailedMigration() async throws {
+        let host = HostRecord(id: UUID(), name: "A", host: "localhost", port: 22, username: UUID().uuidString, authKind: .password, createdAt: Date(), isCurrent: true)
+        var other = host
+        other.id = UUID()
+        other.isCurrent = false
+        let position = ConversationReadingPosition(lastVisibleItemID: "message-17", isNearBottom: false)
+        let positionsURL = root.appendingPathComponent("reading-positions-v1.json")
+        try StateFile.save(.init(
+            hosts: [host, other],
+            sessionBindings: [.init(hostID: host.id, sessionID: "gone", projectID: "P"),
+                              .init(hostID: other.id, sessionID: "gone", projectID: "P")],
+            readingPositionsByHost: [host.id.uuidString: ["gone": position], other.id.uuidString: ["gone": position]]
+        ), to: stateURL)
+        try FileManager.default.createDirectory(at: positionsURL, withIntermediateDirectories: false)
+
+        let model = AppModel(stateFileURL: stateURL)
+        XCTAssertTrue(model.deleteProjectLocally(hostID: host.id, projectID: "P", name: "P"))
+        let afterProject = StateFile.load(from: stateURL).state
+        XCTAssertNil(afterProject.readingPositionsByHost[host.id.uuidString])
+        XCTAssertEqual(afterProject.readingPositionsByHost[other.id.uuidString]?["gone"], position)
+        model.deleteSessionLocally(hostID: other.id, sessionID: "gone")
+        XCTAssertTrue(StateFile.load(from: stateURL).state.readingPositionsByHost.isEmpty)
+
+        try FileManager.default.removeItem(at: positionsURL)
+        let recovered = await model.flushPersistentState()
+        XCTAssertTrue(recovered)
+        XCTAssertEqual(ReadingPositionStore.load(from: positionsURL), [:])
+        XCTAssertTrue(AppModel(stateFileURL: stateURL).readingPositionsByHost.isEmpty)
+    }
+
+    @MainActor
+    func testFailedRenamePreservesCommittedNamesAndCanRetry() throws {
+        let host = UUID()
+        let projects = [StoredProjectBinding(hostID: host, projectID: "P", path: nil, name: "original-project")]
+        let sessions = [StoredSessionBinding(hostID: host, sessionID: "S", projectID: "P", titleOverride: "original-session")]
+        try StateFile.save(.init(projectBindings: projects, sessionBindings: sessions), to: stateURL)
+        let model = AppModel(stateFileURL: stateURL)
+        let backup = root.appendingPathComponent("state-backup.json")
+        try FileManager.default.moveItem(at: stateURL, to: backup)
+        try FileManager.default.createDirectory(at: stateURL, withIntermediateDirectories: false)
+
+        XCTAssertFalse(model.renameProject(hostID: host, projectID: "P", name: "new-project"))
+        XCTAssertNotNil(model.saveError)
+        XCTAssertEqual(model.projectBindings.first?.name, "original-project")
+        XCTAssertFalse(model.renameSession(hostID: host, sessionID: "S", title: "new-session"))
+        XCTAssertNotNil(model.saveError)
+        XCTAssertEqual(model.sessionBindings.first?.titleOverride, "original-session")
+
+        try FileManager.default.removeItem(at: stateURL)
+        try FileManager.default.moveItem(at: backup, to: stateURL)
+        XCTAssertEqual(StateFile.load(from: stateURL).state.projectBindings.first?.name, "original-project")
+        XCTAssertEqual(StateFile.load(from: stateURL).state.sessionBindings.first?.titleOverride, "original-session")
+        XCTAssertTrue(model.renameProject(hostID: host, projectID: "P", name: " new-project "))
+        XCTAssertTrue(model.renameSession(hostID: host, sessionID: "S", title: " new-session "))
+        XCTAssertNil(model.saveError)
+        let recovered = StateFile.load(from: stateURL).state
+        XCTAssertEqual(recovered.projectBindings.first?.name, "new-project")
+        XCTAssertEqual(recovered.sessionBindings.first?.titleOverride, "new-session")
+    }
+
+    @MainActor
     func testFlushPersistsReadingPositionAndNewerSetting() async throws {
         let model = AppModel(seed: .empty, stateFileURL: stateURL)
         let hostID = UUID()

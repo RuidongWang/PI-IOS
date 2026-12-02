@@ -124,7 +124,10 @@ public enum AdaptorReleaseSelection {
                   isCompatible(
                 entry, hostVersion: rawVersion, clientVersion: clientVersion, minimumHostVersion: minimumHostVersion
             ) else { continue }
-            if let selected, version <= selected.version { continue }
+            if let selected,
+               version < selected.version || (version == selected.version && rawVersion >= selected.candidate.version) {
+                continue
+            }
             guard let release = PIAdaptorRelease(
                 version: rawVersion,
                 target: target,

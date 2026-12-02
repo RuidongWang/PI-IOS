@@ -48,6 +48,7 @@ public actor RACPClient {
     var subscribedSessionId: String?
     var sessionAttachGeneration = 0
     var historyRequest: (id: UUID, attach: Int, snapshot: UInt64, socket: ObjectIdentifier)?
+    var snapshotInstallation: (sessionID: String, completion: NetworkResult<Void>)?
     var sessionEventsSuspended = false
     /// Visible publication is independent from transport-event suspension. The token
     /// lets an old attach clear only its own suspension after a newer attach starts.

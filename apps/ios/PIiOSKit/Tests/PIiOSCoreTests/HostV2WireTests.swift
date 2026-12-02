@@ -34,7 +34,7 @@ final class HostV2WireTests: XCTestCase {
 
     /// v2 `turn/start` 的冻结响应体只有 `turn`（见 golden），不带 v1 的 `accepted`。
     /// 客户端必须容忍缺失字段，否则发送会以 “数据丢失” 的 DecodingError 失败。
-    func testTurnStartResultDecodesWithoutAcceptedField() throws {
+    func testTurnStartDefaultsAcceptedForV2AndHonoursExplicitV1Value() throws {
         let json = """
         {"turn":{"id":"t1","sessionId":"s1","status":"running"}}
         """
@@ -42,15 +42,12 @@ final class HostV2WireTests: XCTestCase {
         XCTAssertTrue(result.accepted)
         XCTAssertEqual(result.turn.id, "t1")
         XCTAssertEqual(result.turn.status, "running")
-    }
-
-    /// v1 旧 PI-adaptor 仍会带 `accepted`，显式值必须被尊重。
-    func testTurnStartResultHonoursExplicitAcceptedField() throws {
-        let json = """
+        // v1 旧 PI-adaptor 仍会带 `accepted`，显式值必须被尊重。
+        let legacy = """
         {"accepted":false,"turn":{"id":"t2"}}
         """
-        let result = try JSONDecoder().decode(RACPTurnStartResult.self, from: Data(json.utf8))
-        XCTAssertFalse(result.accepted)
-        XCTAssertEqual(result.turn.id, "t2")
+        let rejected = try JSONDecoder().decode(RACPTurnStartResult.self, from: Data(legacy.utf8))
+        XCTAssertFalse(rejected.accepted)
+        XCTAssertEqual(rejected.turn.id, "t2")
     }
 }

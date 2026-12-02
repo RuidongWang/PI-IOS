@@ -5,41 +5,23 @@ import XCTest
 final class ToolCallGroupingTests: XCTestCase {
     // MARK: - 分组
 
-    func testConsecutiveToolRunBeforeFinalReplyCollapsesIntoOneGroup() {
-        let rows = ToolCallGroupingPolicy.rows(for: [
-            user("u1"),
-            tool("t1", name: "bash"),
-            tool("t2", name: "bash"),
-            tool("t3", name: "grep"),
-            message("final"),
-        ])
-
-        XCTAssertEqual(rows.count, 3)
-        XCTAssertEqual(rows[0].id, "u1")
-        guard case let .toolGroup(group) = rows[1] else {
-            return XCTFail("最终回复之前的工具调用应合并为一组")
+    func testConsecutiveToolsFoldWithCountAndSummaryBeforeFinalReply() {
+        let cases = [
+            ([tool("t1")], ["t1"], "1 次工具调用", "bash"),
+            ([tool("t1"), tool("t2"), tool("t3", name: "grep")], ["t1", "t2", "t3"], "3 次工具调用", "bash ×2、grep"),
+        ]
+        for (tools, ids, title, summary) in cases {
+            let rows = ToolCallGroupingPolicy.rows(for: [user("u1")] + tools + [message("final")])
+            XCTAssertEqual(rows.map(\.id), ["u1", "tool-group:turn:u1", "final"], title)
+            guard rows.count == 3, case let .toolGroup(group) = rows[1] else {
+                XCTFail("\(title) 必须能折叠")
+                continue
+            }
+            XCTAssertEqual(group.items.map(\.id), ids, title)
+            XCTAssertEqual(group.title, title)
+            XCTAssertEqual(group.toolSummary, summary, title)
+            XCTAssertEqual(group.statusSummary, "已完成", title)
         }
-        XCTAssertEqual(group.items.map(\.id), ["t1", "t2", "t3"])
-        XCTAssertEqual(group.title, "3 次工具调用")
-        XCTAssertEqual(group.toolSummary, "bash ×2、grep")
-        XCTAssertEqual(group.statusSummary, "已完成")
-        XCTAssertEqual(rows[2].id, "final")
-    }
-
-    func testSingleToolCallBeforeFinalReplyIsFoldable() {
-        let rows = ToolCallGroupingPolicy.rows(for: [
-            user("u1"),
-            tool("t1"),
-            message("final"),
-        ])
-
-        XCTAssertEqual(rows.count, 3)
-        guard case let .toolGroup(group) = rows[1] else {
-            return XCTFail("单次工具调用也必须能折叠")
-        }
-        XCTAssertEqual(group.items.map(\.id), ["t1"])
-        XCTAssertEqual(group.title, "1 次工具调用")
-        XCTAssertEqual(rows[2].id, "final")
     }
 
     func testRunningTurnIsFoldableBeforeFinalReplyArrives() {
@@ -57,26 +39,25 @@ final class ToolCallGroupingTests: XCTestCase {
         XCTAssertTrue(group.isRunning)
     }
 
-    func testInterleavedMessagesAndToolsFoldIntoOneTurnGroup() {
-        let rows = ToolCallGroupingPolicy.rows(for: [
-            user("u1"),
-            message("m1", text: "先看一下磁盘"),
-            tool("t1"),
-            message("m2", text: "再看内存"),
-            tool("t2"),
-            message("final"),
-        ])
-
-        XCTAssertEqual(rows.count, 3)
-        guard case let .toolGroup(group) = rows[1] else {
-            return XCTFail("同一轮内的所有中间过程应合并成一组")
+    func testInterleavedMessagesAndToolRunsFoldBeforeFinalReply() {
+        let cases: [(String, [RACPItem], [String], Int, Int)] = [
+            ("前置及过渡消息", [message("m1", text: "先看一下磁盘"), tool("t1"), message("m2", text: "再看内存"), tool("t2")],
+             ["m1", "t1", "m2", "t2"], 2, 2),
+            ("两段工具调用", [tool("a1"), tool("a2"), message("mid"), tool("b1"), tool("b2"), tool("b3")],
+             ["a1", "a2", "mid", "b1", "b2", "b3"], 5, 1),
+        ]
+        for (scenario, items, ids, toolCount, messageCount) in cases {
+            let rows = ToolCallGroupingPolicy.rows(for: [user("u1")] + items + [message("final")])
+            XCTAssertEqual(rows.map(\.id), ["u1", "tool-group:turn:u1", "final"], scenario)
+            guard rows.count == 3, case let .toolGroup(group) = rows[1] else {
+                XCTFail("\(scenario) 应合并成一组")
+                continue
+            }
+            XCTAssertEqual(group.items.map(\.id), ids, scenario)
+            XCTAssertEqual(group.count, toolCount, scenario)
+            XCTAssertEqual(group.messageCount, messageCount, scenario)
+            XCTAssertEqual(group.title, "\(toolCount) 次工具调用", scenario)
         }
-        XCTAssertEqual(group.items.map(\.id), ["m1", "t1", "m2", "t2"])
-        XCTAssertEqual(group.count, 2)
-        XCTAssertEqual(group.messageCount, 2)
-        XCTAssertEqual(group.title, "2 次工具调用")
-        XCTAssertEqual(group.id, "tool-group:turn:u1")
-        XCTAssertEqual(rows[2].id, "final")
     }
 
     func testMessageAfterToolIsNotFinalReplyWhenMoreToolsFollow() {
@@ -92,22 +73,6 @@ final class ToolCallGroupingTests: XCTestCase {
             return XCTFail("末尾仍是工具调用时，整轮都还是中间过程")
         }
         XCTAssertEqual(group.items.map(\.id), ["t1", "mid", "t2"])
-    }
-
-    func testSeparateToolRunsInsideOneTurnMergeIntoOneGroup() {
-        let rows = ToolCallGroupingPolicy.rows(for: [
-            user("u1"),
-            tool("a1"), tool("a2"),
-            message("mid"),
-            tool("b1"), tool("b2"), tool("b3"),
-            message("final"),
-        ])
-
-        XCTAssertEqual(rows.count, 3)
-        guard case let .toolGroup(group) = rows[1] else {
-            return XCTFail("同一轮内被过渡消息隔开的工具调用应共享一个分组")
-        }
-        XCTAssertEqual(group.items.map(\.id), ["a1", "a2", "mid", "b1", "b2", "b3"])
     }
 
     // MARK: - 空行

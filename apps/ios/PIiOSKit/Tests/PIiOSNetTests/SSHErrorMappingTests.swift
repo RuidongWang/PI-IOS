@@ -24,69 +24,46 @@ final class SSHErrorMappingTests: XCTestCase {
         XCTAssertLessThan(Date().timeIntervalSince(started), 0.4)
     }
 
-    func testEOFDuringHandshakeBecomesClosedByPeer() {
-        let mapped = SSHTransport.mapTransportError(ChannelError.eof, phase: "SSH 握手与认证")
-        guard case let SSHTransportError.closedByPeer(phase) = mapped else {
-            return XCTFail("eof 必须映射为 closedByPeer，实际：\(mapped)")
-        }
-        XCTAssertEqual(phase, "SSH 握手与认证")
-        let text = SSHTransportError.closedByPeer(phase: phase).description
-        XCTAssertTrue(text.contains("EOF"))
-        XCTAssertTrue(text.contains("SSH 端口"), "必须提示检查是否把 SSH 端口填成了 PI-adaptor 端口")
-        XCTAssertTrue(text.contains("sshd"))
-    }
-
-    func testClosedChannelVariantsAllMapToClosedByPeer() {
-        for error in [ChannelError.inputClosed, .outputClosed, .alreadyClosed, .ioOnClosedChannel] {
-            let mapped = SSHTransport.mapTransportError(error, phase: "打开 direct-tcpip 通道")
-            guard case SSHTransportError.closedByPeer = mapped else {
-                return XCTFail("\(error) 应映射为 closedByPeer")
-            }
-        }
-    }
-
-    func testConnectTimeoutMapsToTimedOut() {
-        let mapped = SSHTransport.mapTransportError(ChannelError.connectTimeout(.seconds(1)), phase: "建立 TCP 连接")
-        guard case let SSHTransportError.timedOut(phase) = mapped else {
-            return XCTFail("connectTimeout 应映射为 timedOut")
-        }
-        XCTAssertEqual(phase, "建立 TCP 连接")
-    }
-
-    func testOtherChannelErrorsKeepANetworkFailureWithDetail() {
-        let mapped = SSHTransport.mapTransportError(ChannelError.operationUnsupported, phase: "建立 TCP 连接")
-        guard case let SSHTransportError.networkFailure(_, detail) = mapped else {
-            return XCTFail("其它 ChannelError 应映射为 networkFailure")
-        }
+    func testTransportErrorMappingPreservesCategoryAndPhase() {
+        let handshake = "SSH 握手与认证"
+        let forwarding = "打开 direct-tcpip 通道"
+        let connect = "建立 TCP 连接"
+        let unsupported = ChannelError.operationUnsupported
+        let detail = String(describing: unsupported)
         XCTAssertFalse(detail.isEmpty)
-    }
+        let cases: [(original: Error, phase: String, expected: SSHTransportError)] = [
+            (ChannelError.eof, handshake, .closedByPeer(phase: handshake)),
+            (ChannelError.inputClosed, forwarding, .closedByPeer(phase: forwarding)),
+            (ChannelError.outputClosed, forwarding, .closedByPeer(phase: forwarding)),
+            (ChannelError.alreadyClosed, forwarding, .closedByPeer(phase: forwarding)),
+            (ChannelError.ioOnClosedChannel, forwarding, .closedByPeer(phase: forwarding)),
+            (ChannelError.connectTimeout(.seconds(1)), connect, .timedOut(connect)),
+            (unsupported, connect, .networkFailure(phase: connect, detail: detail)),
+            (SSHTransportError.authenticationFailed, handshake, .authenticationFailed),
+        ]
+        for (original, phase, expected) in cases {
+            let mapped = SSHTransport.mapTransportError(original, phase: phase)
+            XCTAssertEqual(mapped as? SSHTransportError, expected, "\(phase), \(original)")
+        }
 
-    func testAlreadyTypedTransportErrorsPassThroughUnchanged() {
-        let original = SSHTransportError.authenticationFailed
-        let mapped = SSHTransport.mapTransportError(original, phase: "SSH 握手与认证")
-        XCTAssertEqual(mapped as? SSHTransportError, original)
+        let message = SSHTransportError.closedByPeer(phase: handshake).description
+        for hint in ["EOF", "SSH 端口", "sshd"] {
+            XCTAssertTrue(message.contains(hint), "缺少握手 EOF 排查提示：\(hint)")
+        }
     }
 
     /// S4：`probeActivation` 的兜底 catch 以前把一切都改写成 timedOut，
     /// 导致真实认证/握手失败被当成超时（无限退避而非报「认证失败」）。
-    func testProbeActivationFailureKeepsRealErrorsClassified() {
-        let eof = SSHTransport.probeActivationFailure(ChannelError.eof)
-        guard case SSHTransportError.closedByPeer = eof else {
-            return XCTFail("握手期 EOF 必须保真为 closedByPeer，实际：\(eof)")
-        }
-
-        let auth = SSHTransport.probeActivationFailure(SSHTransportError.authenticationFailed)
-        XCTAssertEqual(auth as? SSHTransportError, .authenticationFailed)
-
-        let hostKey = SSHTransport.probeActivationFailure(
-            SSHTransportError.hostKeyAlgorithmUnsupported
-        )
-        XCTAssertEqual(hostKey as? SSHTransportError, .hostKeyAlgorithmUnsupported)
-    }
-
-    /// 只有取消才允许转成超时（预算到点用取消表达）。
     func testProbeActivationFailureMapsOnlyCancellationToTimeout() {
-        let canceled = SSHTransport.probeActivationFailure(CancellationError())
-        XCTAssertEqual(canceled as? SSHTransportError, .timedOut("SSH 握手与认证"))
+        let phase = "SSH 握手与认证"
+        let cases: [(original: Error, expected: SSHTransportError)] = [
+            (ChannelError.eof, .closedByPeer(phase: phase)),
+            (SSHTransportError.authenticationFailed, .authenticationFailed),
+            (SSHTransportError.hostKeyAlgorithmUnsupported, .hostKeyAlgorithmUnsupported),
+            (CancellationError(), .timedOut(phase)),
+        ]
+        for (original, expected) in cases {
+            XCTAssertEqual(SSHTransport.probeActivationFailure(original) as? SSHTransportError, expected, "\(original)")
+        }
     }
 }

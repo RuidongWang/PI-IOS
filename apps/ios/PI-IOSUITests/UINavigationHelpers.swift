@@ -1,5 +1,15 @@
 import XCTest
 
+extension XCUIElement {
+    func replaceFocusedText(with value: String) {
+        let existing = self.value as? String ?? ""
+        if !existing.isEmpty {
+            typeText(String(repeating: XCUIKeyboardKey.delete.rawValue, count: existing.count))
+        }
+        if !value.isEmpty { typeText(value) }
+    }
+}
+
 extension XCUIApplication {
     func showRoot(_ title: String, file: StaticString = #filePath, line: UInt = #line) {
         if navigationBars[title].waitForExistence(timeout: 8) { return }

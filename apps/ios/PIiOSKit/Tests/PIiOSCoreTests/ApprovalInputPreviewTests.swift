@@ -3,25 +3,22 @@ import XCTest
 @testable import PIiOSCore
 
 final class ApprovalInputPreviewTests: XCTestCase {
-    func testCommandStringIsShownWithShellPrompt() {
-        let payload = JSONValue.object([
+    func testCommandStringAndCommandObjectUseShellPrompt() {
+        let command = JSONValue.object([
             "toolName": .string("bash"),
             "input": .string("rm -rf build && pnpm test\n"),
         ])
 
-        XCTAssertEqual(ApprovalInputPreview.text(from: payload), "$ rm -rf build && pnpm test")
-    }
-
-    func testCommandObjectIsShownWithShellPrompt() {
-        let payload = JSONValue.object([
+        XCTAssertEqual(ApprovalInputPreview.text(from: command), "$ rm -rf build && pnpm test")
+        let tool = JSONValue.object([
             "input": .object(["command": .string("git status"), "timeout": .number(30)]),
         ])
 
-        XCTAssertEqual(ApprovalInputPreview.text(from: payload), "$ git status")
+        XCTAssertEqual(ApprovalInputPreview.text(from: tool), "$ git status")
     }
 
-    func testGenericInputIsRenderedAsSortedJSON() {
-        let payload = JSONValue.object([
+    func testGenericInputUsesSortedJSONWithEscapedStrings() {
+        let nested = JSONValue.object([
             "input": .object([
                 "path": .string("a.txt"),
                 "options": .object(["z": .bool(true), "a": .number(1.5)]),
@@ -29,18 +26,15 @@ final class ApprovalInputPreviewTests: XCTestCase {
         ])
 
         XCTAssertEqual(
-            ApprovalInputPreview.text(from: payload),
+            ApprovalInputPreview.text(from: nested),
             "{\"options\": {\"a\": 1.5, \"z\": true}, \"path\": \"a.txt\"}"
         )
-    }
-
-    func testEscapesQuotesAndControlCharacters() {
-        let payload = JSONValue.object([
+        let escaped = JSONValue.object([
             "input": .object(["text": .string("say \"hi\"\n\tend")]),
         ])
 
         XCTAssertEqual(
-            ApprovalInputPreview.text(from: payload),
+            ApprovalInputPreview.text(from: escaped),
             "{\"text\": \"say \\\"hi\\\"\\n\\tend\"}"
         )
     }

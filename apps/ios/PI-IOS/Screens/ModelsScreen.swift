@@ -524,8 +524,8 @@ struct ModelsScreen: View {
     private func summary(_ draft: EditableModelDraft) -> String {
         let spec = draft.editedSpec
         var parts = [
-            "\(compactTokens(spec.contextWindow)) ctx",
-            "\(compactTokens(spec.maxTokens)) output",
+            "\(PIFormat.compactTokens(spec.contextWindow)) ctx",
+            "\(PIFormat.compactTokens(spec.maxTokens)) output",
         ]
         if !spec.thinkingLevels.isEmpty {
             parts.append("思考 \(spec.thinkingLevels.joined(separator: "/"))")
@@ -533,12 +533,6 @@ struct ModelsScreen: View {
         if spec.supportsImages == true { parts.append("图片") }
         if spec.supportsDocuments == true { parts.append("PDF") }
         return parts.joined(separator: " · ")
-    }
-
-    private func compactTokens(_ value: Int) -> String {
-        if value >= 1_000_000, value % 1_000_000 == 0 { return "\(value / 1_000_000)M" }
-        if value >= 1_000, value % 1_000 == 0 { return "\(value / 1_000)K" }
-        return String(value)
     }
 
     private func fetchModels() {

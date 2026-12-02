@@ -38,9 +38,7 @@ struct SessionConfigSheet: View {
     @EnvironmentObject private var model: AppModel
 
     private var selectedBinding: ModelRecord? {
-        flatten(groups).first {
-            $0.providerId == session.selectedProviderId && $0.modelId == session.selectedModelId
-        }
+        flatten(groups).first(where: isSelected)
     }
 
     private var configLocked: Bool { session.isTurnRunning || session.isBusy }
@@ -187,27 +185,22 @@ struct SessionConfigSheet: View {
     }
 
     private func isSelected(_ record: ModelRecord) -> Bool {
-        record.providerId == session.selectedProviderId && record.modelId == session.selectedModelId
+        guard let modelID = session.selectedModelId, record.providerId == session.selectedProviderId else { return false }
+        return record.modelId.utf8.elementsEqual(modelID.utf8)
     }
 
     private func modelSubtitle(_ record: ModelRecord) -> String {
         var parts = [record.modelId]
         if let context = record.contextWindow {
-            parts.append("\(compactModelTokens(context)) ctx")
+            parts.append("\(PIFormat.compactTokens(context)) ctx")
         }
         if let output = record.maxTokens {
-            parts.append("\(compactModelTokens(output)) output")
+            parts.append("\(PIFormat.compactTokens(output)) output")
         }
         if !record.thinkingLevels.isEmpty {
             parts.append("思考 \(record.thinkingLevels.joined(separator: "/"))")
         }
         return parts.joined(separator: " · ")
-    }
-
-    private func compactModelTokens(_ value: Int) -> String {
-        if value >= 1_000_000, value % 1_000_000 == 0 { return "\(value / 1_000_000)M" }
-        if value >= 1_000, value % 1_000 == 0 { return "\(value / 1_000)K" }
-        return String(value)
     }
 
     private func select(_ record: ModelRecord, thinking: RACPThinkingLevel? = nil) {
@@ -227,5 +220,3 @@ struct SessionConfigSheet: View {
         }
     }
 }
-
-/// 在发出历史请求前同步记录旧行位置；工具分组跨页重组时，新行也能沿用同一像素基准。

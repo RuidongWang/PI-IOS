@@ -10,11 +10,8 @@ final class SidebarFilterPolicyTests: XCTestCase {
         XCTAssertEqual(SidebarFilterPolicy.normalizedQuery("修复 登录"), "修复 登录")
     }
 
-    func testMatchesWithoutQueryAlwaysHits() {
+    func testMatchesEmptyQueryOrCaseInsensitiveTitleOrProject() {
         XCTAssertTrue(SidebarFilterPolicy.matches(title: "任意", projectName: "任意项目", query: ""))
-    }
-
-    func testMatchesTitleCaseInsensitively() {
         XCTAssertTrue(
             SidebarFilterPolicy.matches(title: "Alpha One", projectName: "Workspace", query: "alpha")
         )
@@ -24,9 +21,6 @@ final class SidebarFilterPolicyTests: XCTestCase {
         XCTAssertFalse(
             SidebarFilterPolicy.matches(title: "Beta One", projectName: "Workspace", query: "alpha")
         )
-    }
-
-    func testMatchesProjectNameKeepsEverySession() {
         // 项目名命中时，组内每个会话都应命中（与在线既有行为一致：搜项目名能看到该项目全部会话）。
         let query = "workspace"
         XCTAssertTrue(
@@ -61,7 +55,7 @@ final class SidebarFilterPolicyTests: XCTestCase {
         )
     }
 
-    func testSearchForcesExpansionAndRestoresUserCollapse() {
+    func testSearchForcesExpansionAndDisallowsCollapseToggle() {
         XCTAssertFalse(
             SidebarFilterPolicy.isCollapsed(storedCollapsed: true, query: "alpha"),
             "搜索时必须展开，否则命中内容被折叠隐藏"
@@ -71,9 +65,6 @@ final class SidebarFilterPolicyTests: XCTestCase {
             "清空搜索后恢复用户原来的折叠状态"
         )
         XCTAssertFalse(SidebarFilterPolicy.isCollapsed(storedCollapsed: false, query: ""))
-    }
-
-    func testCollapseToggleOnlyWithoutQuery() {
         XCTAssertTrue(SidebarFilterPolicy.canToggleGroup(query: ""))
         XCTAssertFalse(SidebarFilterPolicy.canToggleGroup(query: "alpha"))
     }

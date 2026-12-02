@@ -34,9 +34,18 @@ final class ProviderUpdateComposerTests: XCTestCase {
 
     func testPreservesUneditedSecondModelAndDefaultModel() throws {
         let existing = try Self.provider()
+        let specs = existing.models.map(ProviderUpdateComposer.modelSpec)
+        let second = try XCTUnwrap(specs.dropFirst().first)
+        XCTAssertEqual(second.contextWindow, 65_536)
+        XCTAssertEqual(second.maxTokens, 4_096)
+        XCTAssertEqual(second.thinkingLevels, ["off", "low"])
+        XCTAssertEqual(second.defaultThinkingLevel, "low")
+        XCTAssertEqual(second.alias, "Second")
+        XCTAssertEqual(second.supportsImages, false)
+
         let composition = ProviderUpdateComposer.compose(existing: existing, input: ProviderUpdateInput(
             name: "Alpha", baseURL: existing.baseUrl, apiKey: nil,
-            models: existing.models.map(ProviderUpdateComposer.modelSpec),
+            models: specs,
             defaultModelID: "second"
         ))
 
@@ -74,18 +83,6 @@ final class ProviderUpdateComposerTests: XCTestCase {
         XCTAssertFalse(composition.isValid)
         XCTAssertTrue(composition.issues.contains { $0.path.hasSuffix(".secretValue") })
         XCTAssertNil(composition.fields.objectValue?["apiKey"])
-    }
-
-
-    func testModelSpecPreservesSecondaryModelCapabilities() throws {
-        let model = try Self.provider().models[1]
-        let spec = ProviderUpdateComposer.modelSpec(model)
-        XCTAssertEqual(spec.contextWindow, 65_536)
-        XCTAssertEqual(spec.maxTokens, 4_096)
-        XCTAssertEqual(spec.thinkingLevels, ["off", "low"])
-        XCTAssertEqual(spec.defaultThinkingLevel, "low")
-        XCTAssertEqual(spec.alias, "Second")
-        XCTAssertEqual(spec.supportsImages, false)
     }
 
     private static func model(id: String, alias: String, context: Int, output: Int) -> ProviderModelSpec {

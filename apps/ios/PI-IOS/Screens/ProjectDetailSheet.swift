@@ -331,9 +331,12 @@ struct ProjectDetailSheet: View {
 
     private func saveName() {
         guard let hostID else { return }
+        let generation = model.persistenceGeneration
         if model.renameProject(hostID: hostID, projectID: project.id, name: projectName) {
             nameError = nil
             model.showToast("项目名称已更新")
+        } else if generation != model.persistenceGeneration {
+            nameError = model.saveError ?? "项目名称未能保存"
         } else {
             nameError = "项目名称不能为空，且同一 PI-adaptor 内不能重名"
         }
@@ -359,7 +362,7 @@ struct ProjectDetailSheet: View {
                             Text(title)
                                 .font(PIFont.listTitle)
                                 .foregroundStyle(PIColor.text)
-                            Text(archived ? "已归档" : Self.statusText(session.status))
+                            Text(archived ? "已归档" : SessionStatusDisplay.text(session.status))
                                 .font(PIFont.caption)
                                 .foregroundStyle(archived ? PIColor.text3 : PIColor.text2)
                         }
@@ -385,17 +388,6 @@ struct ProjectDetailSheet: View {
             .padding(.vertical, PISpacing.s12)
             if showsDivider { PIRowDivider() }
         }
-    }
-
-    /// 服务器下发的是英文状态码，只在展示层翻译一次。
-    private static func statusText(_ status: String?) -> String {
-        guard let status else { return "空闲" }
-        let value = status.lowercased()
-        if value.contains("running") || value.contains("working") { return "运行中" }
-        if value.contains("waiting") || value.contains("approval")
-            || value.contains("input") || value.contains("pending") { return "待处理" }
-        if value == "idle" { return "空闲" }
-        return status
     }
 
     private func restoreSession(_ session: RACPSessionSummary) {

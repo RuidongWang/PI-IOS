@@ -161,6 +161,53 @@ final class RACPSendDeadlineTests: XCTestCase {
         gate.release()
     }
 
+    func testCanceledDeadlineSkipsOperation() async throws {
+        let started = LockedCounter()
+        let call = Task {
+            withUnsafeCurrentTask { $0?.cancel() }
+            return try await withNetworkDeadline(seconds: 1, timeoutError: { DeadlineTestError() }) {
+                started.increment()
+                return 1
+            }
+        }
+        do {
+            _ = try await call.value
+            XCTFail("Expected cancellation")
+        } catch is CancellationError {}
+        XCTAssertEqual(started.value, 0)
+    }
+
+    func testCancellationUnblocksOneNetworkWaiterAndPreservesThePhysicalResult() async throws {
+        let result = NetworkResult<Int>()
+        let canceled = expectation(description: "bounded waiter exits before physical completion")
+        let owner = Task { try await result.wait(cancellable: false) }
+        let waiter = Task {
+            do {
+                _ = try await result.wait()
+                XCTFail("Expected only this waiter to be canceled")
+            } catch is CancellationError {
+                canceled.fulfill()
+            }
+        }
+        let clock = ContinuousClock()
+        let limit = clock.now.advanced(by: .seconds(2))
+        while result.waitingCount < 2, clock.now < limit {
+            try await Task.sleep(for: .milliseconds(2))
+        }
+        XCTAssertEqual(result.waitingCount, 2)
+        waiter.cancel()
+        owner.cancel()
+        await fulfillment(of: [canceled], timeout: 2)
+        XCTAssertEqual(result.waitingCount, 1)
+        result.succeed(11)
+        result.succeed(22)
+        try await waiter.value
+        let ownerResult = try await owner.value
+        let replayed = try await result.wait()
+        XCTAssertEqual(ownerResult, 11)
+        XCTAssertEqual(replayed, 11)
+    }
+
     func testStalledNotificationSendClosesOriginalSocket() async throws {
         let socket = StallingSocket()
         let started = ContinuousClock.now

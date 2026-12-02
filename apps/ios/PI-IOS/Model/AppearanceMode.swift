@@ -35,14 +35,17 @@ enum AppearanceMode: String, CaseIterable, Identifiable {
 /// 根视图 `preferredColorScheme` 立即随 `@Published` 更新。
 @MainActor
 final class AppearanceStore: ObservableObject {
+    private let defaults: UserDefaults
+
     @Published var mode: AppearanceMode {
         didSet {
             guard mode != oldValue else { return }
-            UserDefaults.standard.set(mode.rawValue, forKey: AppearanceMode.storageKey)
+            defaults.set(mode.rawValue, forKey: AppearanceMode.storageKey)
         }
     }
 
     init(defaults: UserDefaults = .standard) {
+        self.defaults = defaults
         let raw = defaults.string(forKey: AppearanceMode.storageKey)
         self.mode = AppearanceMode(rawValue: raw ?? "") ?? .system
     }

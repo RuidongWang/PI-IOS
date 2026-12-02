@@ -120,6 +120,34 @@ final class SessionFlowPolicyTests: XCTestCase {
         XCTAssertFalse(frozen.isSameSession(hostID: "host-a", sessionID: "s2"))
     }
 
+    func testSendIntentUsesProtocolBytesButIgnoresAttachmentOrder() {
+        let decomposed = "e\u{0301}"
+        let composed = "\u{00e9}"
+        let frozen = intent(hostID: decomposed, sessionID: decomposed, bindingKey: decomposed,
+                            draftText: decomposed, attachmentIDs: [decomposed, composed])
+        let candidates = [
+            intent(hostID: composed, sessionID: decomposed, bindingKey: decomposed,
+                   draftText: decomposed, attachmentIDs: [decomposed, composed]),
+            intent(hostID: decomposed, sessionID: composed, bindingKey: decomposed,
+                   draftText: decomposed, attachmentIDs: [decomposed, composed]),
+            intent(hostID: decomposed, sessionID: decomposed, bindingKey: composed,
+                   draftText: decomposed, attachmentIDs: [decomposed, composed]),
+            intent(hostID: decomposed, sessionID: decomposed, bindingKey: decomposed,
+                   draftText: composed, attachmentIDs: [decomposed, composed]),
+            intent(hostID: decomposed, sessionID: decomposed, bindingKey: decomposed,
+                   draftText: decomposed, attachmentIDs: [composed, composed]),
+        ]
+        for candidate in candidates {
+            XCTAssertNotEqual(frozen, candidate)
+            XCTAssertFalse(frozen.matches(hostID: candidate.hostID, sessionID: candidate.sessionID,
+                                          bindingKey: candidate.bindingKey, draftText: candidate.draftText,
+                                          attachmentIDs: candidate.attachmentIDs, selectionGeneration: candidate.selectionGeneration))
+        }
+        XCTAssertTrue(frozen.matches(hostID: frozen.hostID, sessionID: frozen.sessionID, bindingKey: frozen.bindingKey,
+                                     draftText: frozen.draftText, attachmentIDs: [composed, decomposed],
+                                     selectionGeneration: frozen.selectionGeneration))
+    }
+
     func testSendIntentRejectsAnyChangedTargetOrDraftPart() {
         let frozen = intent()
         let current = (

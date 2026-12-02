@@ -254,6 +254,7 @@ final class SessionPerformanceRepairTests: XCTestCase {
         XCTAssertFalse(SessionController.shouldEchoSend(status: nil, queued: true))
         XCTAssertFalse(SessionController.shouldEchoSend(status: "canceled", queued: false))
         XCTAssertFalse(SessionController.shouldEchoSend(status: "failed", queued: false))
+        XCTAssertFalse(SessionController.shouldEchoSend(status: "running", queued: false, isRetry: true))
         XCTAssertTrue(SessionController.shouldEchoSend(status: "running", queued: false))
     }
 

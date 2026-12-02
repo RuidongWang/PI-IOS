@@ -71,6 +71,7 @@ final class AppModel: ObservableObject {
     var foregroundNotificationTransitionID: UUID?
     var deferredReadingPositionTask: Task<Void, Never>?
     var readingPositionsDirty = false
+    var readingPositionMigrationPending = false
     var readingPositionWriteGeneration: UInt64 = 0
     var automaticStatePersistenceTask: Task<Void, Never>?
     var automaticStatePersistencePending = false
@@ -145,7 +146,9 @@ final class AppModel: ObservableObject {
         } else {
             readingPositionsByHost = outcome.state.readingPositionsByHost
             if !readingPositionsByHost.isEmpty {
-                ReadingPositionStore.save(readingPositionsByHost, to: readingPositionsFileURL)
+                let saved = ReadingPositionStore.save(readingPositionsByHost, to: readingPositionsFileURL)
+                readingPositionMigrationPending = !saved
+                readingPositionsDirty = !saved
             }
         }
         if let host = hosts.first(where: { $0.isCurrent }) ?? hosts.first {

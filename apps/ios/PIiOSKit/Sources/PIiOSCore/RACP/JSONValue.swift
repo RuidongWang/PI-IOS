@@ -7,9 +7,12 @@ import Foundation
 /// `project/browse` 的 `entries[]`），客户端**不得**臆造字段名：这里保留原始 JSON，
 /// 需要时再用 `value(at:)` 读已知键，避免把猜测写进类型。
 public enum JSONValue: Equatable, Sendable {
+    private static let maxSafeJSONInteger: Int64 = 9_007_199_254_740_991
+
     case null
     case bool(Bool)
     case number(Double)
+    case integer(Int64)
     case string(String)
     case array([JSONValue])
     case object([String: JSONValue])
@@ -32,8 +35,9 @@ public enum JSONValue: Equatable, Sendable {
     public var intValue: Int? {
         switch self {
         case let .number(value):
-            guard value.rounded() == value, value.magnitude < Double(Int.max) else { return nil }
-            return Int(value)
+            return Int(exactly: value)
+        case let .integer(value):
+            return Int(exactly: value)
         case let .string(text):
             return Int(text)
         default:
@@ -55,6 +59,27 @@ public enum JSONValue: Equatable, Sendable {
         if case let .object(value) = self { return value }
         return nil
     }
+
+    public static func == (lhs: Self, rhs: Self) -> Bool {
+        switch (lhs, rhs) {
+        case (.null, .null): return true
+        case let (.bool(lhs), .bool(rhs)): return lhs == rhs
+        case let (.number(lhs), .number(rhs)): return lhs == rhs
+        case let (.integer(lhs), .integer(rhs)): return lhs == rhs
+        case let (.number(number), .integer(integer)), let (.integer(integer), .number(number)):
+            return Int64(exactly: number) == integer
+        case let (.string(lhs), .string(rhs)): return lhs.utf8.elementsEqual(rhs.utf8)
+        case let (.array(lhs), .array(rhs)): return lhs == rhs
+        case let (.object(lhs), .object(rhs)):
+            // Dictionary uses canonical-equivalent keys. Inspect stored spellings
+            // so comparing two JSON objects does not erase a change on the wire.
+            return lhs.count == rhs.count && lhs.allSatisfy { key, value in
+                guard let index = rhs.index(forKey: key) else { return false }
+                return key.utf8.elementsEqual(rhs[index].key.utf8) && value == rhs[index].value
+            }
+        default: return false
+        }
+    }
 }
 
 extension JSONValue: Codable {
@@ -64,6 +89,11 @@ extension JSONValue: Codable {
             self = .null
         } else if let value = try? container.decode(Bool.self) {
             self = .bool(value)
+        } else if let value = try? container.decode(Int64.self),
+                  !(-Self.maxSafeJSONInteger...Self.maxSafeJSONInteger).contains(value) {
+            // Beyond this range the shortest decimal encoding of a Double can
+            // change the integer even when the Double itself represents it exactly.
+            self = .integer(value)
         } else if let value = try? container.decode(Double.self) {
             self = .number(value)
         } else if let value = try? container.decode(String.self) {
@@ -86,6 +116,7 @@ extension JSONValue: Codable {
         case .null: try container.encodeNil()
         case let .bool(value): try container.encode(value)
         case let .number(value): try container.encode(value)
+        case let .integer(value): try container.encode(value)
         case let .string(value): try container.encode(value)
         case let .array(value): try container.encode(value)
         case let .object(value): try container.encode(value)

@@ -1260,13 +1260,7 @@ final class UIRegressionSuiteTests: XCTestCase {
         // 不能拿 value 和 placeholder 比较后再决定删不删：SSH 端口默认值「22」
         // 与占位符完全相同，会被误判成空字段，输入变成「2222」并连到错误端口。
         // 空字段里发删除键是无害的，所以一律先清空。
-        let current = field.value as? String ?? ""
-        if !current.isEmpty {
-            field.typeText(String(repeating: XCUIKeyboardKey.delete.rawValue, count: current.count))
-        }
-        if !value.isEmpty {
-            field.typeText(value)
-        }
+        field.replaceFocusedText(with: value)
     }
 
     /// 键盘会挡住表单底部的「保存并测试连接」；滚动一次即可收起（页面已设

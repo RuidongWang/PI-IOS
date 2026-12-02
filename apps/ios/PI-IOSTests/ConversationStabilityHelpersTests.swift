@@ -41,27 +41,30 @@ final class ConversationStabilityHelpersTests: XCTestCase {
         XCTAssertFalse(ConversationViewportGeometry.isAnchorAlignedAtViewportTop(measuredMinY: 20))
     }
 
-    func testFirstVisibleExcludesPreviousRowTouchingViewportBoundary() {
-        let frames: [String: CGRect] = [
-            "15": CGRect(x: 0, y: -107.666667, width: 300, height: 107.666668),
-            "16": CGRect(x: 0, y: 0, width: 300, height: 107.666667)
-        ]
-        XCTAssertEqual(ConversationViewportGeometry.firstVisibleItemID(frames: frames, viewportBottom: 600), "16")
+    func testFirstVisibleBreaksEqualTopCoordinatesByItemID() {
+        let row = CGRect(x: 0, y: 10, width: 150, height: 40)
+        let lowerRow = row.offsetBy(dx: 0, dy: 1)
+        let entries = [("B", row), ("C", row), ("A", row), ("0", lowerRow)]
+        for order in [entries, Array(entries.reversed())] {
+            let frames = Dictionary(uniqueKeysWithValues: order)
+            XCTAssertEqual(ConversationViewportGeometry.firstVisibleItemID(frames: frames, viewportBottom: 200), "A")
+        }
     }
 
-    func testAlignedTargetStaysFirstVisibleAtTheToleranceEdge() {
-        let frames: [String: CGRect] = [
-            "15": CGRect(x: 0, y: -106.166667, width: 300, height: 107.666667),
-            "16": CGRect(x: 0, y: 1.5, width: 300, height: 107.666667)
+    func testFirstVisibleAgreesWithRestoreAlignmentAtViewportBoundary() {
+        let cases: [(CGFloat, CGFloat, CGFloat)] = [
+            (-107.666667, 107.666668, 0),
+            (-106.166667, 107.666667, 1.5),
         ]
-        XCTAssertTrue(
-            ConversationViewportGeometry.isAnchorAlignedAtViewportTop(measuredMinY: 1.5)
-        )
-        XCTAssertEqual(
-            ConversationViewportGeometry.firstVisibleItemID(frames: frames, viewportBottom: 600),
-            "16",
-            "A restore confirmed within tolerance must report the same row as first visible"
-        )
+        for (previousY, previousHeight, anchorY) in cases {
+            let frames = [
+                "15": CGRect(x: 0, y: previousY, width: 300, height: previousHeight),
+                "16": CGRect(x: 0, y: anchorY, width: 300, height: 107.666667),
+            ]
+            XCTAssertTrue(ConversationViewportGeometry.isAnchorAlignedAtViewportTop(measuredMinY: anchorY))
+            XCTAssertEqual(ConversationViewportGeometry.firstVisibleItemID(frames: frames, viewportBottom: 600),
+                           "16", "The previous row must be excluded with anchor y=\(anchorY)")
+        }
     }
 
     func testRestoreContentOffsetMatchesTheConfirmedViewportGeometry() {
@@ -78,7 +81,6 @@ final class ConversationStabilityHelpersTests: XCTestCase {
             adjustedTopInset,
             "UIKit conversion is distinct from SwiftUI named-space visual frames"
         )
-        XCTAssertTrue(ConversationViewportGeometry.isAnchorAlignedAtViewportTop(measuredMinY: 0))
     }
 
     func testPagingContentTopExcludesTheRowTopSpacing() {
@@ -89,21 +91,18 @@ final class ConversationStabilityHelpersTests: XCTestCase {
             ),
             contentOffsetY: 100
         )
-        let correctedOffset = ConversationViewportGeometry.pagingContentMinY(
+        let correctedContentTop = ConversationViewportGeometry.pagingContentMinY(
             anchorMinY: 359,
             topSpacing: 12
-        ) - viewportY
+        )
 
         XCTAssertEqual(
-            ConversationViewportGeometry.pagingContentMinY(
-                anchorMinY: 359,
-                topSpacing: 12
-            ),
+            correctedContentTop,
             371,
             "content top sits 12pt below the padded row top"
         )
         XCTAssertEqual(
-            correctedOffset,
+            correctedContentTop - viewportY,
             112,
             "the offset must move with the 12pt spacer so the preserved item keeps its visual top"
         )
@@ -141,19 +140,16 @@ final class ConversationStabilityHelpersTests: XCTestCase {
         XCTAssertEqual(measurement.registeredAnchorCount, 0)
     }
 
-    func testShareFormatUsesConcreteImageTypesInsteadOfGenericImage() {
-        XCTAssertEqual(
-            AttachmentShareFormat(mimeType: "image/png", fileName: "photo.bin"),
-            .png
-        )
-        XCTAssertEqual(
-            AttachmentShareFormat(mimeType: "image/jpeg", fileName: "photo.bin"),
-            .jpeg
-        )
-        XCTAssertEqual(
-            AttachmentShareFormat(mimeType: "image/webp", fileName: "photo.bin"),
-            .webp
-        )
+    func testShareFormatKeepsConcreteTypeAndNormalizesFilename() {
+        let cases: [(String, AttachmentShareFormat, String, String)] = [
+            ("image/png", .png, "capture.png", "capture.png"),
+            ("image/jpeg", .jpeg, "capture.png", "capture.jpg"),
+            ("image/webp", .webp, "capture", "capture.webp"),
+        ]
+        for (mime, expected, filename, normalized) in cases {
+            XCTAssertEqual(AttachmentShareFormat(mimeType: mime, fileName: "photo.bin"), expected, mime)
+            XCTAssertEqual(expected.normalizedFileName(filename), normalized, mime)
+        }
         XCTAssertEqual(
             AttachmentShareFormat(mimeType: "", fileName: "photo.PNG"),
             .png
@@ -166,20 +162,5 @@ final class ConversationStabilityHelpersTests: XCTestCase {
             "image/webp"
         )
         XCTAssertNotEqual(UTType.image, AttachmentShareFormat.png.contentType)
-    }
-
-    func testShareFileNameTracksTheConcreteContentType() {
-        XCTAssertEqual(
-            AttachmentShareFormat.png.normalizedFileName("capture.png"),
-            "capture.png"
-        )
-        XCTAssertEqual(
-            AttachmentShareFormat.jpeg.normalizedFileName("capture.png"),
-            "capture.jpg"
-        )
-        XCTAssertEqual(
-            AttachmentShareFormat.webp.normalizedFileName("capture"),
-            "capture.webp"
-        )
     }
 }

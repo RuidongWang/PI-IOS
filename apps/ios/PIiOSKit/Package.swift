@@ -30,6 +30,7 @@ let package = Package(
     products: [
         .library(name: "PIiOSCore", targets: ["PIiOSCore"]),
         .library(name: "PIiOSNet", targets: ["PIiOSNet"]),
+        .library(name: "PIHistoryTestSupport", targets: ["PIHistoryTestSupport"]),
     ],
     dependencies: [
         // 本地 vendored 的 swift-nio-ssh 分支：上游 0.15.1 + RSA（RSA 用户密钥 / rsa-sha2-* 主机密钥）。
@@ -52,15 +53,16 @@ let package = Package(
                 .product(name: "NIOPosix", package: "swift-nio"),
             ]
         ),
+        .target(name: "PIHistoryTestSupport", path: "Tests/HistoryTestSupport"),
         .testTarget(
             name: "PIiOSCoreTests",
-            dependencies: ["PIiOSCore"],
+            dependencies: ["PIiOSCore", "PIHistoryTestSupport"],
             linkerSettings: [.linkedLibrary("sqlite3")]
         ),
         // 私钥 fixture 由 ssh-keygen 临时生成后放入 Fixtures/（不是真实密钥），见该目录 README。
         .testTarget(
             name: "PIiOSNetTests",
-            dependencies: ["PIiOSNet"],
+            dependencies: ["PIiOSNet", "PIHistoryTestSupport"],
             resources: [.process("Fixtures")]
         ),
     ]

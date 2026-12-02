@@ -60,32 +60,17 @@ final class ProjectRegistrationTests: XCTestCase {
         XCTAssertEqual(draft.text, "mobile")
     }
 
-    func testProjectNameDraftPreservesTypedNameAcrossDirectoryNavigation() {
-        var draft = ProjectNameDraft()
-        draft.suggestIfNeeded(for: "/srv/desktop")
-        draft.edit("Team workspace")
-
-        draft.suggestIfNeeded(for: "/srv/mobile")
-        draft.suggestIfNeeded(for: "/")
-
-        XCTAssertEqual(draft.text, "Team workspace")
-        XCTAssertTrue(draft.isUserEdited)
-    }
-
-    func testProjectNameDraftPreservesAnIntentionallyClearedName() {
-        var draft = ProjectNameDraft()
-        draft.suggestIfNeeded(for: "/srv/desktop")
-        draft.edit("  ")
-
-        draft.suggestIfNeeded(for: "/srv/mobile")
-
-        XCTAssertEqual(draft.text, "  ")
+    func testProjectNameDraftPreservesEditsIncludingAnIntentionallyClearedName() {
+        for (name, paths) in [("Team workspace", ["/srv/mobile", "/"]), ("  ", ["/srv/mobile"])] {
+            var draft = ProjectNameDraft()
+            draft.suggestIfNeeded(for: "/srv/desktop")
+            draft.edit(name)
+            for path in paths { draft.suggestIfNeeded(for: path) }
+            XCTAssertEqual(draft.text, name, "edited name \(String(reflecting: name))")
+            XCTAssertTrue(draft.isUserEdited)
+        }
         XCTAssertEqual(
-            ProjectRegistrationRules.validate(
-                name: draft.text,
-                path: "/srv/mobile",
-                existing: []
-            ),
+            ProjectRegistrationRules.validate(name: "  ", path: "/srv/mobile", existing: []),
             .emptyName
         )
     }
@@ -215,7 +200,7 @@ final class ProjectRegistrationTests: XCTestCase {
         )
     }
 
-    func testProjectRegisterReceiptAppendsWithoutReorderingExistingProjects() {
+    func testProjectRegisterReceiptAppendsOrUpdatesInPlace() {
         let existing = [
             RACPProjectSummary(id: "one", label: "One", archived: false),
             RACPProjectSummary(id: "two", label: "Two", archived: false),
@@ -226,18 +211,15 @@ final class ProjectRegistrationTests: XCTestCase {
             ProjectCatalogRules.upsert(created, in: existing),
             existing + [created]
         )
-    }
-
-    func testProjectRegisterReceiptReplacesTheMatchingRowInPlace() {
-        let existing = [
+        let previous = [
             RACPProjectSummary(id: "one", label: "Old", archived: false),
             RACPProjectSummary(id: "two", label: "Two", archived: false),
         ]
         let refreshed = RACPProjectSummary(id: "one", label: "Updated", archived: true)
 
         XCTAssertEqual(
-            ProjectCatalogRules.upsert(refreshed, in: existing),
-            [refreshed, existing[1]]
+            ProjectCatalogRules.upsert(refreshed, in: previous),
+            [refreshed, previous[1]]
         )
     }
 

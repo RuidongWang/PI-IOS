@@ -165,10 +165,10 @@ public enum RemoteProviderOperations {
                         providerId: result.provider.id
                     )
                 )
-                if payload.defaultModel?.sourceId == entry.sourceId {
+                if let defaultModel = payload.defaultModel, defaultModel.sourceId == entry.sourceId {
                     defaultSet = result.provider.isDefault
                         && result.provider.models.contains {
-                            $0.id == payload.defaultModel?.modelId
+                            $0.id.utf8.elementsEqual(defaultModel.modelId.utf8)
                         }
                 }
             } catch is ProviderOperationDeadlineExceeded {
@@ -330,7 +330,7 @@ public enum RemoteProviderOperations {
             guard !provider.models.isEmpty else {
                 return .success(status(available: false, reason: "models_empty", effective: false))
             }
-            guard provider.models.contains(where: { $0.id == modelId }) else {
+            guard provider.models.contains(where: { $0.id.utf8.elementsEqual(modelId.utf8) }) else {
                 return .success(status(available: false, reason: "model_removed", effective: false))
             }
             if provider.authKind != "none", !provider.hasApiKey {

@@ -60,6 +60,8 @@ public enum ApprovalInputPreview {
                 return String(Int64(number))
             }
             return String(number)
+        case let .integer(number):
+            return String(number)
         case let .string(text):
             return quoted(text)
         case let .array(items):

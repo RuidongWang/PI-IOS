@@ -28,6 +28,7 @@ struct StoredModelBinding: Codable, Equatable, Identifiable {
     }
 
     var displayName: String { alias ?? id }
+    var idBytes: Data { Data(id.utf8) }
 
     var providerSpec: ProviderModelSpec {
         ProviderModelSpec(
@@ -69,7 +70,7 @@ struct StoredModelProvider: Codable, Equatable, Identifiable {
                 maxTokens: binding.maxTokens,
                 thinkingLevels: binding.thinkingLevels,
                 defaultThinkingLevel: binding.defaultThinkingLevel,
-                isDefault: binding.id == defaultModelId
+                isDefault: defaultModelId?.utf8.elementsEqual(binding.id.utf8) == true
             )
         }
     }

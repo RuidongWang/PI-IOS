@@ -20,7 +20,7 @@ final class BootstrapTests: XCTestCase {
         }
     }
 
-    func testAC01_1_detectsStepRegressionWithUnchangedAttemptId() {
+    func testAC01_1_validatesStepProgressionAndAttemptIdentity() {
         let previous = state(step: .activate, attemptId: "boot_1")
         let regressed = state(step: .download, attemptId: "boot_1")
         let issues = BootstrapStateValidator.issues(previous: previous, current: regressed)
@@ -34,14 +34,11 @@ final class BootstrapTests: XCTestCase {
             "步骤倒退本身仍要报告"
         )
         XCTAssertFalse(forwardOnly.contains(.attemptIdUnchanged("boot_2")))
-    }
-
-    func testAC01_2_shortCircuitForInstalledVersionIsNotARegression() {
-        let issues = BootstrapStateValidator.issues(
+        let shortCircuit = BootstrapStateValidator.issues(
             previous: state(step: .resolve, attemptId: "boot_1"),
             current: state(step: .activate, attemptId: "boot_1")
         )
-        XCTAssertTrue(issues.isEmpty, "已安装同版本可 probe → resolve → activate，跳过 download/verify/extract：\(issues)")
+        XCTAssertTrue(shortCircuit.isEmpty, "已安装同版本可跳过 download/verify/extract：\(shortCircuit)")
         XCTAssertEqual(BootstrapStep.shortCircuitableSteps, [.download, .verify, .extract])
     }
 
@@ -89,21 +86,24 @@ final class BootstrapTests: XCTestCase {
         XCTAssertNil(file.failureCode)
     }
 
-    func testAC01_2_failedStateCarriesClientSideCode() throws {
-        let file = try decode(step: "verify", status: "failed", error: #"{"code":"checksum-mismatch"}"#)
-        XCTAssertEqual(file.outcome, .failed(.checksumMismatch))
-        XCTAssertTrue(file.outcome.isFailed)
-        XCTAssertEqual(file.failureCode, .checksumMismatch)
-        XCTAssertFalse(file.failureCode?.displayMessage.isEmpty ?? true)
-    }
-
-    func testAC01_3_unknownFailureCodeIsPreservedAndClassifiedAsFailed() throws {
-        let file = try decode(step: "extract", status: "failed", error: #"{"code":"brand-new-die"}"#)
-        XCTAssertEqual(file.outcome, .failed(.unknown("brand-new-die")))
-        XCTAssertTrue(file.outcome.isFailed, "未知码一律归类为 failed，不得吞掉")
-        XCTAssertEqual(file.failureCode?.rawValue, "brand-new-die")
-        XCTAssertTrue(file.failureCode?.isUnknown ?? false)
-        XCTAssertTrue(file.failureCode?.displayMessage.contains("brand-new-die") ?? false)
+    func testFailedStatePreservesKnownAndUnrecognizedCodes() throws {
+        let cases: [(step: String, code: String, expected: BootstrapFailureCode)] = [
+            ("verify", "checksum-mismatch", .checksumMismatch),
+            ("extract", "brand-new-die", .unknown("brand-new-die")),
+        ]
+        for entry in cases {
+            let file = try decode(step: entry.step, status: "failed", error: #"{"code":"\#(entry.code)"}"#)
+            XCTAssertEqual(file.outcome, .failed(entry.expected), entry.code)
+            XCTAssertTrue(file.outcome.isFailed, entry.code)
+            XCTAssertEqual(file.failureCode, entry.expected, entry.code)
+            XCTAssertEqual(file.failureCode?.rawValue, entry.code)
+            if entry.expected.isUnknown {
+                XCTAssertTrue(file.failureCode?.isUnknown ?? false)
+                XCTAssertTrue(file.failureCode?.displayMessage.contains(entry.code) ?? false)
+            } else {
+                XCTAssertFalse(file.failureCode?.displayMessage.isEmpty ?? true)
+            }
+        }
     }
 
     func testFailureDetailsExposeLegacyUnitsAndRecoveryState() throws {
@@ -193,59 +193,44 @@ final class BootstrapTests: XCTestCase {
 
     // MARK: - 架构映射与产物名（AC-01.5 / AC-01.6）
 
-    func testAC01_5_mapsX86_64AndAmd64ToLinuxX64() {
-        for machine in ["x86_64", "amd64", "X86_64"] {
-            XCTAssertEqual(
-                BootstrapPlatformProbe.decide(unameSystem: "Linux", unameMachine: machine),
-                .supported(.linuxX64),
-                "uname -m=\(machine)"
-            )
-        }
-        XCTAssertEqual(
-            BootstrapPlatformProbe.artifactName(version: "0.21.0", target: .linuxX64),
-            "pi-adaptor-0.21.0-linux-x64.tar.gz"
-        )
-    }
-
-    func testAC01_5_mapsAarch64AndArm64ToLinuxArm64() {
-        for machine in ["aarch64", "arm64", "AARCH64"] {
-            XCTAssertEqual(
-                BootstrapPlatformProbe.decide(unameSystem: "Linux", unameMachine: machine),
-                .supported(.linuxArm64),
-                "uname -m=\(machine)"
-            )
-        }
-        XCTAssertEqual(
-            BootstrapPlatformProbe.artifactName(version: "0.21.0", target: .linuxArm64),
-            "pi-adaptor-0.21.0-linux-arm64.tar.gz"
-        )
-    }
-
-    func testAC01_6_rejectsUnpublishedArchitectures() {
-        for machine in ["armv7l", "i686", "armv6l", ""] {
-            let decision = BootstrapPlatformProbe.decide(unameSystem: "Linux", unameMachine: machine)
-            XCTAssertFalse(decision.shouldDownload, "未发布架构不得下载：\(machine)")
-            XCTAssertEqual(decision.failureCode, .platformUnsupported)
-            guard case let .unsupported(reason) = decision else {
-                return XCTFail("应判定为不支持：\(machine)")
+    func testAC01_5_mapsSupportedLinuxArchitecturesToArtifacts() {
+        let cases: [(machines: [String], target: BootstrapArtifactTarget, artifact: String)] = [
+            (["x86_64", "amd64", "X86_64"], .linuxX64, "pi-adaptor-0.21.0-linux-x64.tar.gz"),
+            (["aarch64", "arm64", "AARCH64"], .linuxArm64, "pi-adaptor-0.21.0-linux-arm64.tar.gz"),
+        ]
+        for (machines, target, artifact) in cases {
+            for machine in machines {
+                XCTAssertEqual(BootstrapPlatformProbe.decide(unameSystem: "Linux", unameMachine: machine),
+                               .supported(target), "uname -m=\(machine)")
             }
-            XCTAssertTrue(reason.message.contains("x86_64 / arm64"), "需说明只支持两种架构：\(reason.message)")
+            XCTAssertEqual(BootstrapPlatformProbe.artifactName(version: "0.21.0", target: target), artifact)
         }
     }
 
-    func testAC01_3_rejectsNonLinuxPlatformWithoutDownload() {
-        let decision = BootstrapPlatformProbe.decide(unameSystem: "Darwin", unameMachine: "arm64")
-        XCTAssertFalse(decision.shouldDownload)
-        XCTAssertEqual(decision.failureCode, .platformUnsupported)
-        guard case let .unsupported(reason) = decision else {
-            return XCTFail("macOS 应被判定为不支持")
+    func testUnsupportedPlatformCannotDownloadAndNamesItsRestriction() {
+        let cases = ["armv7l", "i686", "armv6l", ""].map { ("Linux", $0, "x86_64 / arm64") }
+            + [("Darwin", "arm64", "仅支持 Linux")]
+        for (system, machine, hint) in cases {
+            let label = "uname=\(system) \(machine)"
+            let decision = BootstrapPlatformProbe.decide(unameSystem: system, unameMachine: machine)
+            XCTAssertFalse(decision.shouldDownload, label)
+            XCTAssertEqual(decision.failureCode, .platformUnsupported, label)
+            guard case let .unsupported(reason) = decision else {
+                XCTFail("应判定为不支持：\(label)")
+                continue
+            }
+            XCTAssertTrue(reason.message.contains(hint), "\(label)：\(reason.message)")
         }
-        XCTAssertTrue(reason.message.contains("仅支持 Linux"), "AC-01.3 要求明确提示仅支持 Linux：\(reason.message)")
     }
 
     // MARK: - 停滞判定（AC-01.1、契约 §5.3 第 2 条）
 
-    func testAC01_1_stallIsDetectedAfterFiveMinutes() {
+    func testAC01_1_stallThresholdIsFiveMinutes() {
+        XCTAssertEqual(BootstrapStallDetector.defaultThreshold, 300)
+        let since = Date(timeIntervalSince1970: 0)
+        XCTAssertNil(BootstrapStallDetector.stallMessage(unchangedSince: since, now: since.addingTimeInterval(299)))
+        XCTAssertNotNil(BootstrapStallDetector.stallMessage(unchangedSince: since, now: since.addingTimeInterval(300)))
+
         let start = Date(timeIntervalSince1970: 1_000_000)
         var detector = BootstrapStallDetector()
         XCTAssertEqual(detector.observe(sample(step: .download, bytes: 0, at: start)), .progressing)
@@ -281,13 +266,6 @@ final class BootstrapTests: XCTestCase {
         guard case .stalled = detector.observe(sample(step: .verify, bytes: 1_024, at: start.addingTimeInterval(660))) else {
             return XCTFail("步骤停在 verify 且字节数未变，5 分钟后应判定停滞")
         }
-    }
-
-    func testAC01_1_stallThresholdIsFiveMinutes() {
-        XCTAssertEqual(BootstrapStallDetector.defaultThreshold, 300)
-        let since = Date(timeIntervalSince1970: 0)
-        XCTAssertNil(BootstrapStallDetector.stallMessage(unchangedSince: since, now: since.addingTimeInterval(299)))
-        XCTAssertNotNil(BootstrapStallDetector.stallMessage(unchangedSince: since, now: since.addingTimeInterval(300)))
     }
 
     func testAC01_1_progressSampleUsesStepAndDownloadedBytesOnly() {

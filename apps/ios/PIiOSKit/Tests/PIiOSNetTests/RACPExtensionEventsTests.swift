@@ -33,19 +33,16 @@ final class RACPExtensionEventsTests: XCTestCase {
         let event = try makeEvent(sequence: 41)
         XCTAssertEqual(RACPEventRouter.route(event, currentSessionID: "s"), .session(event))
         XCTAssertEqual(RACPEventRouter.route(event, currentSessionID: "other"), .ignored)
-        var reducer = SessionViewModel()
+        let reducer = SessionViewModel()
         _ = reducer.applyEvents([event])
         XCTAssertEqual(reducer.cursor, RACPCursor(epoch: "ep", sequence: 41))
         XCTAssertTrue(reducer.items.isEmpty, "extension state must never become a chat item")
         XCTAssertEqual(event.extensionSnapshot?.id, "snapshot")
-        _ = reducer.applyEvents([try makeEvent(sequence: 42)])
+        let next = try makeEvent(sequence: 42)
+        _ = reducer.applyEvents([next])
         XCTAssertEqual(reducer.cursor?.sequence, 42, "unknown additive events must not freeze ACK progress")
-    }
 
-    func testDuplicateExtensionEventDoesNotAppendMessagesOrRegressCursor() throws {
-        var reducer = SessionViewModel()
-        _ = reducer.applyEvents([try makeEvent(sequence: 42)])
-        _ = reducer.applyEvents([try makeEvent(sequence: 41), try makeEvent(sequence: 42)])
+        _ = reducer.applyEvents([event, next])
         XCTAssertEqual(reducer.cursor?.sequence, 42)
         XCTAssertTrue(reducer.items.isEmpty)
     }

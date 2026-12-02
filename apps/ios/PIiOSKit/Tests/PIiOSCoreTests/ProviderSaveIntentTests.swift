@@ -36,8 +36,9 @@ final class ProviderSaveIntentTests: XCTestCase {
                 .unchanged,
                 "「\(input ?? "nil")」必须表示不改密钥"
             )
-            XCTAssertNil(intent(apiKey: input).requestAPIKey)
-            XCTAssertNil(intent(apiKey: input).keychainAPIKey)
+            let frozen = intent(apiKey: input)
+            XCTAssertNil(frozen.requestAPIKey)
+            XCTAssertNil(frozen.keychainAPIKey)
         }
     }
 
@@ -62,16 +63,6 @@ final class ProviderSaveIntentTests: XCTestCase {
         XCTAssertEqual(intent.updateInput().apiKey, intent.requestAPIKey)
     }
 
-    func testUpdateInputOnlyCarriesFrozenValues() {
-        let intent = self.intent(apiKey: "sk-live-A")
-        let input = intent.updateInput()
-        XCTAssertEqual(input.name, "DeepSeek")
-        XCTAssertEqual(input.baseURL, "https://api.deepseek.com")
-        XCTAssertEqual(input.apiKey, "sk-live-A")
-        XCTAssertEqual(input.models.map(\.id), ["alpha"])
-        XCTAssertEqual(input.defaultModelID, "alpha")
-    }
-
     func testIntentIsValueSnapshotAndSurvivesLaterDraftEdits() {
         var models = [model("alpha")]
         let intent = self.intent(apiKey: "sk-live-A", models: models)
@@ -82,6 +73,10 @@ final class ProviderSaveIntentTests: XCTestCase {
         XCTAssertEqual(intent.requestAPIKey, "sk-live-A")
         XCTAssertEqual(intent.keychainAPIKey, "sk-live-A")
         XCTAssertNotEqual(intent.requestAPIKey, laterDraft)
+        XCTAssertEqual(intent.updateInput(), ProviderUpdateInput(
+            name: "DeepSeek", baseURL: "https://api.deepseek.com", apiKey: "sk-live-A",
+            models: [model()], defaultModelID: "alpha"
+        ))
     }
 
     func testDraftComparisonDetectsLaterEdits() {
@@ -94,8 +89,9 @@ final class ProviderSaveIntentTests: XCTestCase {
 
     func testCreateRequiresANewKey() {
         XCTAssertEqual(intent(kind: .create, apiKey: "  ").createRejection != nil, true)
-        XCTAssertNil(intent(kind: .create, apiKey: "test-key-create").createRejection)
-        XCTAssertNil(intent(kind: .create, apiKey: "test-key-create").providerId)
+        let created = intent(kind: .create, apiKey: "test-key-create")
+        XCTAssertNil(created.createRejection)
+        XCTAssertNil(created.providerId)
     }
 
     func testUpdateCarriesProviderIdAndAllowsNoKeyChange() {

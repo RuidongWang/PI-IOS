@@ -5,69 +5,44 @@ final class ForegroundResumePolicyTests: XCTestCase {
     private let hostA = UUID()
     private let hostB = UUID()
 
-    func testNewSessionWithUnknownRevisionStillMarksItsRow() {
-        let updates = compare([:], ["new": .init(revision: nil)])
-        XCTAssertEqual(updates, [reference("new")])
-    }
-
-    func testRevisionChangesMarkOnlyAffectedSessions() {
-        let updates = compare(
-            ["a": .init(revision: 1), "b": .init(revision: 2)],
-            ["a": .init(revision: 2), "b": .init(revision: 2)]
-        )
-        XCTAssertEqual(updates, [reference("a")])
-    }
-
-    func testApprovalsAddedRemovedOrReplacedMarkTheirOwnRows() {
-        let updates = compare(
-            ["added": .init(revision: 1, pendingApprovalIDs: []),
-             "removed": .init(revision: 1, pendingApprovalIDs: ["old"]),
-             "replaced": .init(revision: 1, pendingApprovalIDs: ["old"])],
-            ["added": .init(revision: 1, pendingApprovalIDs: ["new"]),
-             "removed": .init(revision: 1, pendingApprovalIDs: []),
-             "replaced": .init(revision: 1, pendingApprovalIDs: ["new"])]
-        )
-        XCTAssertEqual(updates, [reference("added"), reference("removed"), reference("replaced")])
-    }
-
-    func testUnloadedApprovalsDoNotMeanPreviouslyPendingCardsWereRemoved() {
-        XCTAssertTrue(compare(
-            ["a": .init(revision: 1, pendingApprovalIDs: ["old"])],
-            ["a": .init(revision: 1)]
-        ).isEmpty)
-    }
-
-    func testFirstLoadedPendingApprovalIsAnUpdateButEmptyCardsAreNot() {
-        XCTAssertEqual(compare(
-            ["a": .init(revision: 1), "b": .init(revision: 1)],
-            ["a": .init(revision: 1, pendingApprovalIDs: ["pending"]),
-             "b": .init(revision: 1, pendingApprovalIDs: [])]
-        ), [reference("a")])
-    }
-
-    func testUnattachedApprovalStatusChangesIdentifySessionWithoutCardIDs() {
-        XCTAssertEqual(compare(
-            ["a": .init(revision: 1, status: "idle"),
-             "b": .init(revision: 1, status: "waiting_approval"),
-             "c": .init(revision: 1, status: "running")],
-            ["a": .init(revision: 1, status: "waiting_approval"),
-             "b": .init(revision: 1, status: "idle"),
-             "c": .init(revision: 1, status: "idle")]
-        ), [reference("a"), reference("b")])
-    }
-
-    func testUnchangedAndRemovedSessionsDoNotProduceUpdates() {
-        XCTAssertTrue(compare(
-            ["a": .init(revision: 1, pendingApprovalIDs: ["pending"]), "gone": .init(revision: 1)],
-            ["a": .init(revision: 1, pendingApprovalIDs: ["pending"])]
-        ).isEmpty)
-    }
-
-    func testRevisionAndApprovalChangesForSameRowCountOnce() {
-        XCTAssertEqual(compare(
-            ["a": .init(revision: 1, pendingApprovalIDs: [])],
-            ["a": .init(revision: 2, pendingApprovalIDs: ["pending"])]
-        ).count, 1)
+    func testChangedSessionRowsUseRevisionsAndKnownApprovalState() {
+        let cases: [(name: String, before: [String: ForegroundSessionState],
+                     after: [String: ForegroundSessionState], changed: [String])] = [
+            ("new session with unknown revision", [:], ["new": .init(revision: nil)], ["new"]),
+            ("only the changed revision",
+             ["a": .init(revision: 1), "b": .init(revision: 2)],
+             ["a": .init(revision: 2), "b": .init(revision: 2)], ["a"]),
+            ("added, removed and replaced approval cards",
+             ["added": .init(revision: 1, pendingApprovalIDs: []),
+              "removed": .init(revision: 1, pendingApprovalIDs: ["old"]),
+              "replaced": .init(revision: 1, pendingApprovalIDs: ["old"])],
+             ["added": .init(revision: 1, pendingApprovalIDs: ["new"]),
+              "removed": .init(revision: 1, pendingApprovalIDs: []),
+              "replaced": .init(revision: 1, pendingApprovalIDs: ["new"])], ["added", "removed", "replaced"]),
+            ("unloaded cards are not removed",
+             ["a": .init(revision: 1, pendingApprovalIDs: ["old"])],
+             ["a": .init(revision: 1)], []),
+            ("first loaded pending card versus loaded empty list",
+             ["a": .init(revision: 1), "b": .init(revision: 1)],
+             ["a": .init(revision: 1, pendingApprovalIDs: ["pending"]),
+              "b": .init(revision: 1, pendingApprovalIDs: [])], ["a"]),
+            ("unattached approval status changes without card IDs",
+             ["a": .init(revision: 1, status: "idle"),
+              "b": .init(revision: 1, status: "waiting_approval"),
+              "c": .init(revision: 1, status: "running")],
+             ["a": .init(revision: 1, status: "waiting_approval"),
+              "b": .init(revision: 1, status: "idle"),
+              "c": .init(revision: 1, status: "idle")], ["a", "b"]),
+            ("unchanged and removed sessions",
+             ["a": .init(revision: 1, pendingApprovalIDs: ["pending"]), "gone": .init(revision: 1)],
+             ["a": .init(revision: 1, pendingApprovalIDs: ["pending"])], []),
+            ("revision and approval change count the same row once",
+             ["a": .init(revision: 1, pendingApprovalIDs: [])],
+             ["a": .init(revision: 2, pendingApprovalIDs: ["pending"])], ["a"]),
+        ]
+        for entry in cases {
+            XCTAssertEqual(compare(entry.before, entry.after), Set(entry.changed.map(reference)), entry.name)
+        }
     }
 
     func testHostSwitchRejectsEvenIdenticalSessionIDs() {

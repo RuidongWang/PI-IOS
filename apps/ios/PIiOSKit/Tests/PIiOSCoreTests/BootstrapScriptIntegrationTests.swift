@@ -1,6 +1,7 @@
 import CryptoKit
 import Darwin
 import Foundation
+import PIHistoryTestSupport
 import XCTest
 
 @testable import PIiOSCore
@@ -10,6 +11,29 @@ import XCTest
 final class BootstrapScriptIntegrationTests: XCTestCase {
     private let pairingToken = "ppt2." + "integration-token"
     private let attemptId = "boot_integration"
+
+    func testHistoricalInstallerNeverReplacesANewerActiveVersion() throws {
+        for trial in try HistoryStressRun(defaultCases: 2, casesKey: "PI_STRESS_INSTALL_CASES").trials {
+            var random = trial.random
+            let newer = "2.0.\(random.pick([2, 9, 10, 99, random.int(in: 100...999)]))"
+            let diskVersion = random.bool() ? "2.0.0" : newer
+            let environment = try makeEnvironment(piAdaptorInitiallyActive: true, runningVersion: newer)
+            let previous = try installCurrentFixture(diskVersion, in: environment)
+            let forced = random.bool()
+            let evidence = "\(trial.label) running=\(newer) current=\(diskVersion) force=\(forced)"
+            let process = try launch(script: generatedScript(environment, force: forced), environment: environment)
+            defer { terminateIfNeeded(process) }
+            try waitForExit(process, timeout: 10)
+            let state = try decodeState(environment.stateURL)
+            XCTAssertNotEqual(process.terminationStatus, 0, evidence)
+            XCTAssertEqual(state.failureCode, .downgradeBlocked, evidence)
+            XCTAssertEqual(state.failureDetails?.actualVersion, newer, evidence)
+            XCTAssertEqual(try downloadCount(environment), 0, evidence)
+            let current = environment.installRoot.appendingPathComponent("current")
+            XCTAssertEqual(try FileManager.default.destinationOfSymbolicLink(atPath: current.path), previous, evidence)
+            XCTAssertTrue(FileManager.default.fileExists(atPath: environment.home.appendingPathComponent(".fake-pi-adaptor-active").path), evidence)
+        }
+    }
 
     func testInstallsImmutablePIAdaptorReleaseAndStartsNewUnit() throws {
         let environment = try makeEnvironment()

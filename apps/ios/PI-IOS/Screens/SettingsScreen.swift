@@ -327,7 +327,6 @@ struct SettingsScreen: View {
                 if showsRepair, let repairPolicy = currentPairingPolicy {
                     PIListRow(
                         title: repairPolicy.settingsRepairTitle,
-                        subtitle: repairPolicy.settingsRepairSubtitle,
                         icon: "link",
                         iconTint: PIColor.warning,
                         showsChevron: true,

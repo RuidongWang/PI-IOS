@@ -220,8 +220,13 @@ extension ConversationScreen {
         }
     }
 
-    var modelAvailabilityContextKey: String {
-        "\(connection.currentConnectionGeneration):\(session.attachedSessionId ?? ""):\(session.selectedBindingKey):\(session.openingSessionID ?? "")"
+    var modelAvailabilityContextKey: [Data] {
+        [
+            String(connection.currentConnectionGeneration),
+            session.attachedSessionId ?? "",
+            session.selectedBindingKey,
+            session.openingSessionID ?? "",
+        ].map { Data($0.utf8) }
     }
 
     /// 检查当前会话模型的可用性，并返回显式结果（U11）：`superseded` 表示检查期间
@@ -249,7 +254,7 @@ extension ConversationScreen {
                   connection.currentConnectionGeneration == connectionGeneration,
                   model.currentHost?.id == host.id,
                   session.attachedSessionId == sessionID,
-                  session.selectedBindingKey == bindingKey
+                  session.selectedBindingKey.utf8.elementsEqual(bindingKey.utf8)
             else { return .superseded }
             session.applyModelAvailability(status)
             return Self.availabilityCheckResult(session.modelAvailability)
@@ -283,7 +288,7 @@ extension ConversationScreen {
               let modelID = session.selectedModelId
         else { return "模型未绑定" }
         for group in model.currentModelGroups where group.providerId == providerID {
-            if let record = group.models.first(where: { $0.modelId == modelID }) {
+            if let record = group.models.first(where: { $0.modelId.utf8.elementsEqual(modelID.utf8) }) {
                 return "\(group.name) · \(record.displayName)"
             }
         }

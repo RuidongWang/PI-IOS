@@ -19,43 +19,16 @@ final class NotificationPromptPolicyTests: XCTestCase {
 
     // MARK: - 何时该问
 
-    func testFirstLaunchWithoutSessionDoesNotPrompt() {
-        XCTAssertEqual(
-            NotificationPromptPolicy.decision(
-                context(status: .notDetermined, hasResumableWork: false)
-            ),
-            .hidden,
-            "首次启动还没有可继续的会话时不能弹解释，更不能弹系统授权"
-        )
-    }
-
-    func testExplainsOnlyOnceBeforeAuthorization() {
-        XCTAssertEqual(
-            NotificationPromptPolicy.decision(context(status: .notDetermined)),
-            .explain
-        )
-        XCTAssertEqual(
-            NotificationPromptPolicy.decision(context(status: .notDetermined, explained: true)),
-            .hidden,
-            "解释过一次（点了稍后）就不再打扰"
-        )
-    }
-
-    func testUserChoiceEnablesSystemRequest() {
-        XCTAssertEqual(
-            NotificationPromptPolicy.decision(context(status: .notDetermined, userEnabled: true)),
-            .requestAuthorization
-        )
-        XCTAssertEqual(
-            NotificationPromptPolicy.decision(
-                context(status: .notDetermined, userEnabled: true, explained: true)
-            ),
-            .requestAuthorization,
-            "用户明确启用后，即使已经解释过也要继续请求系统授权"
-        )
-    }
-
-    func testResolvedStatusNeverPromptsAgain() {
+    func testPromptRequiresResumableWorkAndRespectsUserChoice() {
+        XCTAssertEqual(NotificationPromptPolicy.decision(context(status: .notDetermined, hasResumableWork: false)),
+                       .hidden, "首次启动还没有可继续的会话时不能弹解释，更不能弹系统授权")
+        XCTAssertEqual(NotificationPromptPolicy.decision(context(status: .notDetermined)), .explain)
+        XCTAssertEqual(NotificationPromptPolicy.decision(context(status: .notDetermined, explained: true)),
+                       .hidden, "解释过一次（点了稍后）就不再打扰")
+        for explained in [false, true] {
+            XCTAssertEqual(NotificationPromptPolicy.decision(context(status: .notDetermined, userEnabled: true, explained: explained)),
+                           .requestAuthorization, "用户明确启用，explained=\(explained)")
+        }
         for status: LocalNotificationAuthorizationStatus in [.authorized, .denied, .provisional, .ephemeral] {
             XCTAssertEqual(
                 NotificationPromptPolicy.decision(
@@ -69,27 +42,18 @@ final class NotificationPromptPolicyTests: XCTestCase {
 
     // MARK: - 设置页动作
 
-    func testSettingsActionFollowsSystemStatus() {
-        XCTAssertEqual(
-            NotificationPromptPolicy.settingsAction(status: .notDetermined),
-            .requestAuthorization
-        )
-        XCTAssertEqual(
-            NotificationPromptPolicy.settingsAction(status: .denied),
-            .openSystemSettings,
-            "已拒绝时 App 内无法再弹系统框，只能跳系统设置"
-        )
-        for status: LocalNotificationAuthorizationStatus in [.authorized, .provisional, .ephemeral] {
-            XCTAssertEqual(NotificationPromptPolicy.settingsAction(status: status), .none)
+    func testSettingsActionAndLabelFollowSystemStatus() {
+        let states: [(LocalNotificationAuthorizationStatus, NotificationPromptPolicy.SettingsAction, String)] = [
+            (.notDetermined, .requestAuthorization, "未询问"),
+            (.denied, .openSystemSettings, "已拒绝"),
+            (.authorized, .none, "已允许"),
+            (.provisional, .none, "临时允许"),
+            (.ephemeral, .none, "仅本次允许"),
+        ]
+        for (status, action, title) in states {
+            XCTAssertEqual(NotificationPromptPolicy.settingsAction(status: status), action, "\(status)")
+            XCTAssertEqual(NotificationPromptPolicy.statusText(status), title, "\(status)")
         }
-    }
-
-    func testStatusTextCoversEveryStatus() {
-        XCTAssertEqual(NotificationPromptPolicy.statusText(.notDetermined), "未询问")
-        XCTAssertEqual(NotificationPromptPolicy.statusText(.denied), "已拒绝")
-        XCTAssertEqual(NotificationPromptPolicy.statusText(.authorized), "已允许")
-        XCTAssertEqual(NotificationPromptPolicy.statusText(.provisional), "临时允许")
-        XCTAssertEqual(NotificationPromptPolicy.statusText(.ephemeral), "仅本次允许")
     }
 
     // MARK: - 文案真实性

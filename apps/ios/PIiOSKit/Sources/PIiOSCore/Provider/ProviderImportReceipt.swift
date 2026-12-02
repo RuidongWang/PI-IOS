@@ -225,11 +225,6 @@ public enum ProviderImportReceipt: Equatable, Sendable {
     case failure(ProviderImportFailure)
     /// 两种单行 stdout 标记都没找到（或 JSON 解不开）：原样上报原因，不当作成功。
     case unparseable(reason: String)
-
-    /// 契约 §4.6：整次导入 30 秒截止。
-    public static let timeLimitSeconds = 30
-    public static let successMarkers = ["PI_HOST_PROVIDERS"]
-    public static let failureMarker = "PI_HOST_FAILED"
 }
 
 /// `provider-import` 的单行 stdout 解析器（契约 §4.6）。
@@ -242,7 +237,7 @@ public enum ProviderImportReceiptParser {
     ///   - exitCode: 进程退出码。非 0 时不得判成功：PI-adaptor 可能只打印了成功标记就异常退出，
     ///     因此成功标记会降级为 `unparseable` 并说明退出码，交由调用方按失败处理。
     public static func parse(stdout: String, exitCode: Int32? = nil) -> ProviderImportReceipt {
-        let lines = stdout.split(whereSeparator: { $0 == "\n" || $0 == "\r" })
+        let lines = stdout.split(whereSeparator: { $0 == "\n" || $0 == "\r" || $0 == "\r\n" })
 
         for line in lines {
             let text = line.trimmingCharacters(in: .whitespaces)

@@ -42,7 +42,7 @@ public enum AdaptorRuntimeVersionPolicy {
 
 /// 只解析 `major[.minor[.patch]]` 的数字段；无法解析时返回 nil，绝不把未知值当成兼容。
 struct SemverParts: Comparable, Equatable, Sendable {
-    private let parts: [Int]
+    private let parts: [String]
 
     init?(_ raw: String) {
         var text = raw.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -50,21 +50,22 @@ struct SemverParts: Comparable, Equatable, Sendable {
         // 只取开头的数字/点前缀：`0.0.3-beta` → `0.0.3`；`fixture-only` → 空 → nil。
         let numeric = text.prefix { $0.isNumber || $0 == "." }
         guard !numeric.isEmpty else { return nil }
-        var parsed: [Int] = []
+        var parsed: [String] = []
         for component in numeric.split(separator: ".", omittingEmptySubsequences: false) {
-            guard !component.isEmpty, let value = Int(component) else { return nil }
-            parsed.append(value)
+            guard !component.isEmpty, component.utf8.allSatisfy({ (48...57).contains($0) }) else { return nil }
+            parsed.append(String(component.drop(while: { $0 == "0" })))
         }
         guard !parsed.isEmpty else { return nil }
         // 去掉末尾的 0，让 1.2 与 1.2.0 等价。
-        while parsed.count > 1, parsed.last == 0 { parsed.removeLast() }
+        while parsed.count > 1, parsed.last == "" { parsed.removeLast() }
         self.parts = parsed
     }
 
     static func < (lhs: SemverParts, rhs: SemverParts) -> Bool {
         for index in 0..<max(lhs.parts.count, rhs.parts.count) {
-            let left = index < lhs.parts.count ? lhs.parts[index] : 0
-            let right = index < rhs.parts.count ? rhs.parts[index] : 0
+            let left = index < lhs.parts.count ? lhs.parts[index] : ""
+            let right = index < rhs.parts.count ? rhs.parts[index] : ""
+            if left.utf8.count != right.utf8.count { return left.utf8.count < right.utf8.count }
             if left != right { return left < right }
         }
         return false

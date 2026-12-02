@@ -45,26 +45,34 @@ final class InteractionSmoothnessTests: XCTestCase {
         XCTAssertFalse(session.isAttaching)
     }
 
-    func testSuccessfulCheckExpiresAndDisconnectInvalidatesIt() {
+    func testRecentAvailabilityRequiresFreshSuccessfulCheckAndConnection() {
         let session = SessionController()
         session.bind(client: nil, online: true)
         session.applyModelAvailability(availableStatus())
         XCTAssertTrue(session.hasRecentModelAvailability())
         XCTAssertFalse(session.hasRecentModelAvailability(now: Date().addingTimeInterval(31)))
         XCTAssertFalse(session.hasRecentModelAvailability(now: Date().addingTimeInterval(-1)))
+
+        session.markModelAvailabilityChecking()
+        XCTAssertFalse(session.hasRecentModelAvailability())
+        session.applyModelAvailability(availableStatus())
+        session.markModelUnavailable("removed")
+        XCTAssertFalse(session.hasRecentModelAvailability())
+
+        session.applyModelAvailability(availableStatus())
         session.setOnline(false)
         XCTAssertFalse(session.hasRecentModelAvailability())
         session.bind(client: nil, online: false)
         XCTAssertFalse(session.hasRecentModelAvailability())
     }
 
-    func testCheckingOrUnavailableStateNeverReusesPreviousSuccess() {
+    func testRecentModelAvailabilityRequiresOriginalModelIDBytes() {
         let session = SessionController()
-        session.applyModelAvailability(availableStatus())
-        session.markModelAvailabilityChecking()
-        XCTAssertFalse(session.hasRecentModelAvailability())
-        session.applyModelAvailability(availableStatus())
-        session.markModelUnavailable("removed")
+        session.selectedModelId = "e\u{0301}"
+        session.modelAvailability = .available
+        session.modelAvailabilityCheck = (Date(), session.selectedBindingKey, session.bindGeneration, session.sessionSelectionGeneration)
+        XCTAssertTrue(session.hasRecentModelAvailability())
+        session.selectedModelId = "\u{00e9}"
         XCTAssertFalse(session.hasRecentModelAvailability())
     }
 

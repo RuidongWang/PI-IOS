@@ -94,7 +94,7 @@ public struct ForegroundNotificationTracker: Sendable {
     }
 
     private var activeTransition: ActiveTransition?
-    private var lastHandledTransitionID: UUID?
+    private var handledTransitionIDs: Set<UUID> = []
 
     public init() {}
 
@@ -106,6 +106,7 @@ public struct ForegroundNotificationTracker: Sendable {
         transitionID: UUID,
         baseline: BackgroundNotificationBaseline
     ) {
+        guard !handledTransitionIDs.contains(transitionID) else { return }
         activeTransition = ActiveTransition(id: transitionID, baseline: baseline)
     }
 
@@ -113,7 +114,7 @@ public struct ForegroundNotificationTracker: Sendable {
         transitionID: UUID,
         current: BackgroundNotificationSnapshot
     ) -> BackgroundNotificationDecision {
-        if lastHandledTransitionID == transitionID {
+        if handledTransitionIDs.contains(transitionID) {
             return .alreadyHandled
         }
         guard let activeTransition,
@@ -122,7 +123,7 @@ public struct ForegroundNotificationTracker: Sendable {
             return .alreadyHandled
         }
 
-        lastHandledTransitionID = transitionID
+        handledTransitionIDs.insert(transitionID)
         self.activeTransition = nil
         return BackgroundNotificationPolicy.evaluate(
             baseline: activeTransition.baseline,

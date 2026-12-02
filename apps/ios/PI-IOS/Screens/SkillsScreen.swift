@@ -18,6 +18,7 @@ struct SkillsScreen: View {
     @State private var pendingDelete: RACPV2Skill?
     /// 安装阶段（U08）：区分「未受理 / 正在安装 / 已安装但列表没刷新 / 安装失败」。
     @State private var install = SkillInstallMachine()
+    @State private var installedRequest: SkillInstallRequest?
 
     var body: some View {
         ScrollView {
@@ -37,8 +38,9 @@ struct SkillsScreen: View {
             guard connection.state.isOnline else {
                 // 断线：把已取到的列表降级为 stale，而不是清成「没有」。
                 skills.markStale(reason: "未连接")
-                // 离线不打断在途安装：让它自己收尾，避免把「正在安装」清成「没装过」。
-                if !install.phase.isSubmitting { install = SkillInstallMachine() }
+                if !install.phase.isSubmitting && !install.phase.isInstalledPendingListRefresh {
+                    install = SkillInstallMachine()
+                }
                 return
             }
             await reload()
@@ -107,11 +109,11 @@ struct SkillsScreen: View {
                 kind: .warning,
                 text: "已安装，但列表未刷新：\(message)。"
             )
-            Button(install.phase.isSubmitting ? "正在刷新…" : "重新读取列表") {
+            Button("重新读取列表") {
                 Task { await retryListRefresh() }
             }
             .font(PIFont.captionStrong)
-            .disabled(install.phase.isSubmitting || !connection.state.isOnline)
+            .disabled(!connection.state.isOnline)
             .accessibilityIdentifier("skills.reloadStaleList")
         }
         .accessibilityIdentifier("skills.installStale")
@@ -257,10 +259,18 @@ struct SkillsScreen: View {
         }
         // 正在读：保留上一次成功的数据，刷新瞬间不闪成空列表。
         skills.beginLoading()
+        let generation = connection.currentConnectionGeneration
         do {
-            skills = .loaded(try await connection.listAdaptorSkills())
+            let list = try await connection.listAdaptorSkills()
+            guard connection.state.isOnline, generation == connection.currentConnectionGeneration else {
+                return .notAttempted
+            }
+            skills = .loaded(list)
             return .success
         } catch {
+            guard connection.state.isOnline, generation == connection.currentConnectionGeneration else {
+                return .notAttempted
+            }
             let message = ConnectionErrorText.describe(error)
             // 失败不清空：有旧数据就降级成 stale，没有就画原因 + 重试。
             skills.markStale(reason: message)
@@ -272,24 +282,20 @@ struct SkillsScreen: View {
         // 冻结提交值：await 之后只用这份快照，表单此刻再怎么改都不影响本次安装。
         let request = installRequest
         guard connection.state.isOnline, install.begin(request) else { return }
+        installedRequest = nil
+        let generation = connection.currentConnectionGeneration
         do {
             _ = try await connection.installAdaptorSkill(
                 source: request.sourcePayload(),
                 replace: request.replace
             )
             install.installSucceeded()
-            switch await reload() {
-            case .failed(let failure):
-                // 安装已成功，只有列表过期：保留来源，给出「重新读取列表」而不是再装一次。
-                install.listRefreshFailed(failure)
-            case .notAttempted:
+            installedRequest = request
+            guard generation == connection.currentConnectionGeneration else {
                 install.listRefreshFailed("安装成功，但当前未连接，列表未刷新")
-            case .success:
-                if install.listRefreshSucceeded() {
-                    // 安装成功且列表刷新成功，才清空输入。
-                    clearSourceFields()
-                }
+                return
             }
+            await refreshInstalledList(offlineMessage: "安装成功，但当前未连接，列表未刷新")
         } catch {
             // 失败原因随阶段一起就地显示在安装按钮旁（install.phase）。
             install.installFailed(ConnectionErrorText.describe(error))
@@ -298,14 +304,20 @@ struct SkillsScreen: View {
 
     /// 「已安装但列表没刷新」后的手动重试；成功后同样清空来源。
     private func retryListRefresh() async {
+        guard install.beginListRefreshRetry() else { return }
+        await refreshInstalledList(offlineMessage: "仍未连接，列表未刷新")
+    }
+
+    private func refreshInstalledList(offlineMessage: String) async {
         switch await reload() {
         case .failed(let failure):
             install.listRefreshFailed(failure)
         case .notAttempted:
-            install.listRefreshFailed("仍未连接，列表未刷新")
+            install.listRefreshFailed(offlineMessage)
         case .success:
             if install.listRefreshSucceeded() {
-                clearSourceFields()
+                if installedRequest == installRequest { clearSourceFields() }
+                installedRequest = nil
             }
         }
     }

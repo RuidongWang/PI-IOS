@@ -45,6 +45,15 @@ public struct OfflineSessionCacheEntry: Codable, Equatable, Sendable {
         self.turnId = turnId
     }
 
+    public static func == (lhs: Self, rhs: Self) -> Bool {
+        lhs.hostID == rhs.hostID && equalUTF8(lhs.sessionId, rhs.sessionId) && equalUTF8(lhs.id, rhs.id)
+            && lhs.createdAt == rhs.createdAt && lhs.sequence == rhs.sequence
+            && equalUTF8(lhs.kind, rhs.kind) && equalUTF8(lhs.role, rhs.role)
+            && equalUTF8(lhs.toolName, rhs.toolName) && equalUTF8(lhs.status, rhs.status)
+            && equalUTF8(lhs.epoch, rhs.epoch) && equalUTF8(lhs.turnId, rhs.turnId)
+            && equalUTF8(lhs.text, rhs.text)
+    }
+
     /// Reuse the live message renderer without inventing text for empty messages.
     /// Cache metadata is sufficient for role styling and collapsed tool results.
     public var conversationItem: RACPItem {
@@ -107,6 +116,15 @@ public struct OfflineSessionCacheSession: Codable, Equatable, Sendable {
         self.sequence = sequence
         self.updatedAt = updatedAt
     }
+
+    public static func == (lhs: Self, rhs: Self) -> Bool {
+        lhs.hostID == rhs.hostID && equalUTF8(lhs.id, rhs.id)
+            && lhs.updatedAt == rhs.updatedAt && lhs.sequence == rhs.sequence
+            && equalUTF8(lhs.title, rhs.title) && equalUTF8(lhs.projectID, rhs.projectID)
+            && equalUTF8(lhs.mode, rhs.mode) && equalUTF8(lhs.permissionMode, rhs.permissionMode)
+            && equalUTF8(lhs.modelID, rhs.modelID) && equalUTF8(lhs.providerID, rhs.providerID)
+            && equalUTF8(lhs.epoch, rhs.epoch)
+    }
 }
 
 /// 离线缓存的纯策略：PI-adaptor 分区、去重、读取隔离与保留上限。
@@ -139,8 +157,13 @@ public enum OfflineSessionCachePolicy {
         }
         return latestByKey.values.sorted {
             if $0.createdAt != $1.createdAt { return $0.createdAt > $1.createdAt }
-            if let lhsSequence = $0.sequence, let rhsSequence = $1.sequence, lhsSequence != rhsSequence {
-                return lhsSequence > rhsSequence
+            // Give legacy rows their own bucket so mixed comparisons are transitive.
+            if $0.sequence != $1.sequence {
+                switch ($0.sequence, $1.sequence) {
+                case (nil, _): return true
+                case (_, nil): return false
+                case let (left?, right?): return left > right
+                }
             }
             return itemKey(hostID: $0.hostID, sessionID: $0.sessionId, itemID: $0.id)
                 < itemKey(hostID: $1.hostID, sessionID: $1.sessionId, itemID: $1.id)
@@ -176,7 +199,7 @@ public enum OfflineSessionCachePolicy {
     ) -> [OfflineSessionCacheEntry] {
         guard let hostID else { return [] }
         return deduplicatedEntries(entries).filter {
-            $0.hostID == hostID && $0.sessionId == sessionID
+            $0.hostID == hostID && equalUTF8($0.sessionId, sessionID)
         }
     }
 
@@ -185,18 +208,7 @@ public enum OfflineSessionCachePolicy {
         _ entries: [OfflineSessionCacheEntry],
         hostID: UUID?
     ) -> [String] {
-        guard let hostID else { return [] }
-        var latestBySession: [String: Date] = [:]
-        for entry in deduplicatedEntries(entries) where entry.hostID == hostID {
-            latestBySession[entry.sessionId] = max(
-                latestBySession[entry.sessionId] ?? .distantPast,
-                entry.createdAt
-            )
-        }
-        return latestBySession.sorted {
-            if $0.value != $1.value { return $0.value > $1.value }
-            return $0.key < $1.key
-        }.map(\.key)
+        return OfflineSessionCacheSnapshot(entries: entries).sessionIDs(hostID: hostID)
     }
 
     /// 合并写回时先按完整复合键去重，避免重复条目进入落盘文件。
@@ -245,7 +257,12 @@ public enum OfflineSessionCachePolicy {
                 latestByKey[key] = approval
                 continue
             }
-            if approval.createdAt >= existing.createdAt {
+            if approval.revision != existing.revision {
+                if let revision = approval.revision,
+                   existing.revision.map({ revision > $0 }) ?? true {
+                    latestByKey[key] = approval
+                }
+            } else if approval.createdAt >= existing.createdAt {
                 latestByKey[key] = approval
             }
         }
@@ -420,7 +437,10 @@ public enum OfflineSessionCachePolicy {
     }
 
     private static func lengthPrefixedField(_ name: String, _ value: String) -> String {
-        let normalized = value.precomposedStringWithCanonicalMapping
-        return "\(name):\(normalized.utf8.count):\(normalized)"
+        // These strings pass through retention policies keyed by Swift String.
+        // Keep the existing ASCII format; a separate tag and ASCII encoding prevent
+        // canonical-equivalence collisions even when distinct values have equal byte lengths.
+        if value.utf8.allSatisfy({ $0 < 128 }) { return "\(name):\(value.utf8.count):\(value)" }
+        return "\(name):base64:\(Data(value.utf8).base64EncodedString())"
     }
 }

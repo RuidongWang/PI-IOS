@@ -86,7 +86,7 @@ final class SessionCacheStore: @unchecked Sendable {
     }
 
     func permit(for lease: WriteLease, draft: Bool) -> Permit? { worker.permit(source: source, lease: lease, draft: draft) }
-    func abandon(_ permit: Permit) { worker.abandon(permit) }
+    func abandon(_ permit: Permit) { worker.abandon(permit, source: source) }
     func loadSnapshot() -> Snapshot { worker.mirroredSnapshot() }
     func cachedSession(hostID: UUID?, sessionID: String) -> OfflineCachedSession? { worker.cachedSession(hostID: hostID, sessionID: sessionID) }
     func sessionIDs(hostID: UUID?) -> [String] { worker.sessionIDs(hostID: hostID) }
@@ -94,23 +94,35 @@ final class SessionCacheStore: @unchecked Sendable {
     func flush() async -> Outcome { await worker.flush() }
     func flushResult() async -> FlushResult { await worker.flushResult() }
 
-    func reconcile(hostID: UUID, authoritative: Set<String>) { worker.reconcile(hostID: hostID, authoritative: authoritative) }
-    func removeSessions(hostID: UUID, sessionIDs: Set<String>) { worker.delete(hostID: hostID, sessionIDs: sessionIDs) }
+    func reconcile(hostID: UUID, authoritative: [String]) { worker.reconcile(hostID: hostID, authoritative: authoritative) }
+    func removeSessions(hostID: UUID, sessionIDs: [String]) { worker.delete(hostID: hostID, sessionIDs: sessionIDs) }
     func removeHost(_ hostID: UUID) { worker.delete(hostID: hostID, sessionIDs: nil) }
 
     func saveSession(_ input: SessionInput, permit: Permit) async -> Outcome {
-        await withCheckedContinuation { continuation in
+        guard permit.authorizes(source: source, hostID: input.hostID, sessionID: input.sessionID, draft: false),
+              input.view.sessionId?.utf8.elementsEqual(input.sessionID.utf8) == true,
+              input.summary?.id.utf8.elementsEqual(input.sessionID.utf8) != false
+        else {
+            abandon(permit)
+            return .superseded
+        }
+        return await withCheckedContinuation { continuation in
             worker.submit(permit, mutation: { snapshot in Self.apply(input, to: &snapshot) }, completion: { continuation.resume(returning: $0) })
         }
     }
 
     func saveDraft(sessionID: String, hostID: UUID, text: String, idempotencyKey: String?, permit: Permit) {
+        guard permit.authorizes(source: source, hostID: hostID, sessionID: sessionID, draft: true) else {
+            abandon(permit)
+            return
+        }
         worker.submit(permit, mutation: { snapshot in
-            let previous = snapshot.drafts.first { $0.hostID == hostID && $0.sessionId == sessionID }
+            let previous = snapshot.drafts.first { $0.hostID == hostID && $0.sessionId.utf8.elementsEqual(sessionID.utf8) }
             let shouldKeep = !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty && idempotencyKey != nil
-            if shouldKeep, previous?.text == text, previous?.idempotencyKey == idempotencyKey { return }
+            if shouldKeep, previous?.text.utf8.elementsEqual(text.utf8) == true,
+               previous?.idempotencyKey == idempotencyKey { return }
             if !shouldKeep && previous == nil { return }
-            snapshot.drafts.removeAll { $0.hostID == hostID && $0.sessionId == sessionID }
+            snapshot.drafts.removeAll { $0.hostID == hostID && $0.sessionId.utf8.elementsEqual(sessionID.utf8) }
             if !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty, let idempotencyKey {
                 snapshot.drafts.append(Draft(hostID: hostID, sessionId: sessionID, text: text,
                                              idempotencyKey: idempotencyKey, updatedAt: Date()))
@@ -127,18 +139,18 @@ final class SessionCacheStore: @unchecked Sendable {
         let existingEntries = existing?.entries ?? []
         // Dates are anchors even when hasMoreHistory=false replaces the old rows.
         // Only the decision to merge old entries depends on hasMoreHistory.
-        let existingDates = Dictionary(existingEntries.map { ($0.id, $0.createdAt) }, uniquingKeysWith: { max($0, $1) })
-        let existingByID = Dictionary(existingEntries.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
+        let existingDates = Dictionary(existingEntries.map { (Data($0.id.utf8), $0.createdAt) }, uniquingKeysWith: { max($0, $1) })
+        let existingByID = Dictionary(existingEntries.map { (Data($0.id.utf8), $0) }, uniquingKeysWith: { first, _ in first })
         let originalDates = view.items.map { cacheCreatedAt(from: $0.payload) }
         let knownDates = view.items.enumerated().map { index, item in
-            originalDates[index] ?? existingDates[item.id]
+            originalDates[index] ?? existingDates[Data(item.id.utf8)]
         }
         let resolvedDates = resolvingDates(knownDates, now: now)
         var turnKeyer = ConversationTurnKeyer()
         let projected = view.items.enumerated().map { index, item -> (Entry, Bool) in
             let turnId = turnKeyer.key(itemID: item.id, role: item.role, turnID: item.turnId)
-            let previous = existingByID[item.id]
-            let unchanged = previous?.text == (item.text ?? "") && previous?.kind == item.kind
+            let previous = existingByID[Data(item.id.utf8)]
+            let unchanged = previous?.text.utf8.elementsEqual((item.text ?? "").utf8) == true && previous?.kind == item.kind
                 && previous?.role == item.role && previous?.toolName == item.toolName
                 && previous?.status == item.status && previous?.turnId == turnId
                 && previous?.epoch == view.cursor?.epoch
@@ -152,8 +164,8 @@ final class SessionCacheStore: @unchecked Sendable {
         }
         let entriesToMerge = view.hasMoreHistory ? existingEntries : []
         let merged = OfflineSessionCachePolicy.merged(entriesToMerge, with: projected.map { $0.0 })
-        let originalIDs = Set(projected.filter { $0.1 }.map { $0.0.id })
-        let retained = merged.filter { !originalIDs.contains($0.id) }
+        let originalIDs = Set(projected.filter { $0.1 }.map { Data($0.0.id.utf8) })
+        let retained = merged.filter { !originalIDs.contains(Data($0.id.utf8)) }
         let entries = OfflineSessionCachePolicy.merged(retained, with: projected.map { $0.0 })
         let previousMetadata = snapshot.cachedSessionMetadata(hostID: hostID, sessionID: sessionID)
         let approvals = view.pendingApprovals.map { card in
@@ -161,7 +173,7 @@ final class SessionCacheStore: @unchecked Sendable {
                      payload: CacheFieldPolicy.redactedForCache(card.payload), revision: card.revision,
                      status: card.status ?? "pending", decision: card.payload.value(at: ["decision"])?.stringValue,
                      createdAt: cacheCreatedAt(from: card.payload)
-                        ?? existing?.approvals.first(where: { $0.id == card.id })?.createdAt ?? now)
+                        ?? existing?.approvals.first(where: { $0.id.utf8.elementsEqual(card.id.utf8) })?.createdAt ?? now)
         }.sorted {
             if $0.createdAt != $1.createdAt { return $0.createdAt > $1.createdAt }
             return $0.id < $1.id
@@ -230,6 +242,7 @@ final class SessionCacheStore: @unchecked Sendable {
         for key in ["createdAt", "created_at"] {
             guard let value = payload.value(at: [key]) else { continue }
             switch value {
+            case .integer(let raw): return dateFromEpoch(Double(raw))
             case .number(let raw): return dateFromEpoch(raw)
             case .string(let raw):
                 let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)

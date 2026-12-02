@@ -14,13 +14,6 @@ public enum BootstrapArtifactTarget: String, Equatable, Hashable, Sendable, Case
         case .linuxArm64: return ["aarch64", "arm64"]
         }
     }
-
-    public var architectureLabel: String {
-        switch self {
-        case .linuxX64: return "x86_64"
-        case .linuxArm64: return "arm64"
-        }
-    }
 }
 
 /// 平台探测结论：支持则给出产物目标，不支持则给出可展示原因（**不下载任何 tarball**）。

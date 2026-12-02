@@ -24,7 +24,7 @@ final class ToolCardBodyUITests: XCTestCase {
         app.terminate()
     }
 
-    func testCompletedToolCardShowsResultBodyInsteadOfEmptyNotice() {
+    func testCompletedAndRunningToolCardsShowResultOrProgress() {
         app.buttons["sidebar.session.S1"].tap()
         XCTAssertTrue(app.buttons["sidebar.close"].waitForNonExistence(timeout: 5))
 
@@ -45,17 +45,14 @@ final class ToolCardBodyUITests: XCTestCase {
             "有正文时不得再显示空正文提示"
         )
         XCTAssertFalse(app.staticTexts[legacyEmptyBodyNotice].exists)
-    }
+        toggle.tap()
+        XCTAssertTrue(preview.waitForNonExistence(timeout: 2))
 
-    func testRunningToolCardSaysRunningInsteadOfEmptyNotice() {
-        app.buttons["sidebar.session.S1"].tap()
-        XCTAssertTrue(app.buttons["sidebar.close"].waitForNonExistence(timeout: 5))
-
-        let toggle = app.descendants(matching: .any)["toolCard.call_running.toggle"]
-        XCTAssertTrue(toggle.waitForExistence(timeout: 8))
+        let runningToggle = app.descendants(matching: .any)["toolCard.call_running.toggle"]
+        XCTAssertTrue(runningToggle.waitForExistence(timeout: 8))
         // 运行中的条目在夹具里没有 status 字段：状态标签不渲染，也不该硬编码「运行中」。
         XCTAssertEqual(app.staticTexts["toolCard.call_running.title"].label, "bash")
-        toggle.tap()
+        runningToggle.tap()
 
         let emptyBody = app.staticTexts["toolCard.call_running.emptyBody"]
         XCTAssertTrue(emptyBody.waitForExistence(timeout: 2))

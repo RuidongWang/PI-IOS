@@ -44,16 +44,37 @@ public struct SendIntent: Equatable, Sendable {
         attachmentIDs: [String],
         selectionGeneration: Int
     ) -> Bool {
-        self.hostID == hostID
-            && self.sessionID == sessionID
-            && self.bindingKey == bindingKey
-            && self.draftText == draftText
-            && self.attachmentIDs.sorted() == attachmentIDs.sorted()
+        isSameSession(hostID: hostID, sessionID: sessionID)
+            && equalUTF8(self.bindingKey, bindingKey)
+            && equalUTF8(self.draftText, draftText)
+            && Self.attachmentCounts(self.attachmentIDs) == Self.attachmentCounts(attachmentIDs)
             && self.selectionGeneration == selectionGeneration
     }
 
     /// 是否仍指向同一台服务器上的同一个会话（与草稿内容无关）。
     public func isSameSession(hostID: String, sessionID: String) -> Bool {
-        self.hostID == hostID && self.sessionID == sessionID
+        equalUTF8(self.hostID, hostID) && equalUTF8(self.sessionID, sessionID)
     }
+
+    public static func == (lhs: SendIntent, rhs: SendIntent) -> Bool {
+        lhs.isSameSession(hostID: rhs.hostID, sessionID: rhs.sessionID)
+            && equalUTF8(lhs.bindingKey, rhs.bindingKey)
+            && equalUTF8(lhs.draftText, rhs.draftText)
+            && equalOrderedUTF8(lhs.attachmentIDs, rhs.attachmentIDs)
+            && lhs.selectionGeneration == rhs.selectionGeneration
+    }
+
+    private static func attachmentCounts(_ values: [String]) -> [Data: Int] {
+        values.reduce(into: [:]) { $0[Data($1.utf8), default: 0] += 1 }
+    }
+}
+
+/// The protocol and cache store identifiers as their original UTF-8 bytes.
+func equalUTF8(_ lhs: String?, _ rhs: String?) -> Bool {
+    if let lhs, let rhs { return lhs.utf8.elementsEqual(rhs.utf8) }
+    return lhs == nil && rhs == nil
+}
+
+func equalOrderedUTF8(_ lhs: [String], _ rhs: [String]) -> Bool {
+    lhs.count == rhs.count && zip(lhs, rhs).allSatisfy { equalUTF8($0, $1) }
 }

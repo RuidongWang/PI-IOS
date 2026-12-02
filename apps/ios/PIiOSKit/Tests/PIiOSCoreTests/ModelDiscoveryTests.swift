@@ -111,29 +111,23 @@ final class ModelDiscoveryTests: XCTestCase {
         XCTAssertEqual(resolved.metadataSource, .modelsDev(provider: "deepseek"))
     }
 
-    func testExplicitEmptySupportedLevelsDoesNotFallBackToCatalog() throws {
-        let data = Data(
-            #"{"data":[{"id":"deepseek-flash","effort":{"supported_levels":[]}}]}"#.utf8
-        )
-        let models = try ModelListParser.parse(data: data)
+    func testExplicitEmptyEffortOverridesDefaultsAndMissingEffortUsesCatalog() throws {
+        let emptyEffort: [(String, String)] = [
+            ("bundled model", #"{"id":"deepseek-flash","effort":{"supported_levels":[]}}"#),
+            ("default without supported levels", #"{"id":"private","effort":{"supported_levels":[],"default_level":"high"}}"#),
+        ]
+        for (scenario, row) in emptyEffort {
+            let models = try ModelListParser.parse(data: Data(#"{"data":[\#(row)]}"#.utf8))
+            let resolved = try XCTUnwrap(ModelConfigurationResolver.resolve(models, catalog: .shared).first, scenario)
+            XCTAssertEqual(models.first?.thinkingLevels, [], scenario)
+            XCTAssertEqual(resolved.spec.thinkingLevels, [], scenario)
+            XCTAssertNil(resolved.spec.defaultThinkingLevel, scenario)
+        }
 
-        XCTAssertEqual(models.first?.thinkingLevels, [])
-        let resolved = try XCTUnwrap(
-            ModelConfigurationResolver.resolve(models, catalog: .shared).first
-        )
-        XCTAssertEqual(resolved.spec.thinkingLevels, [])
-        XCTAssertNil(resolved.spec.defaultThinkingLevel)
-    }
-
-    func testMissingEffortStillUsesCatalog() throws {
-        let data = Data(#"{"data":[{"id":"deepseek-flash"}]}"#.utf8)
-        let models = try ModelListParser.parse(data: data)
-
-        XCTAssertNil(models.first?.thinkingLevels)
-        let resolved = try XCTUnwrap(
-            ModelConfigurationResolver.resolve(models, catalog: .shared).first
-        )
-        XCTAssertFalse(resolved.spec.thinkingLevels.isEmpty)
+        let missing = try ModelListParser.parse(data: Data(#"{"data":[{"id":"deepseek-flash"}]}"#.utf8))
+        XCTAssertNil(missing.first?.thinkingLevels)
+        let inferred = try XCTUnwrap(ModelConfigurationResolver.resolve(missing, catalog: .shared).first)
+        XCTAssertFalse(inferred.spec.thinkingLevels.isEmpty)
     }
 
     func testInvalidDefaultDoesNotExtendEndpointSupportedLevels() throws {
@@ -150,26 +144,12 @@ final class ModelDiscoveryTests: XCTestCase {
         XCTAssertEqual(resolved.spec.defaultThinkingLevel, "low")
     }
 
-    func testEmptySupportedLevelsTakesPriorityOverDefaultLevel() throws {
-        let data = Data(
-            #"{"data":[{"id":"private","effort":{"supported_levels":[],"default_level":"high"}}]}"#.utf8
-        )
-        let models = try ModelListParser.parse(data: data)
-        let resolved = try XCTUnwrap(
-            ModelConfigurationResolver.resolve(models, catalog: .shared).first
-        )
-
-        XCTAssertEqual(resolved.spec.thinkingLevels, [])
-        XCTAssertNil(resolved.spec.defaultThinkingLevel)
-    }
-
     func testParserPreservesDuplicateIdsForFormDiagnostics() throws {
         let data = Data(
             #"{"data":[{"id":"dup","display_name":"First"},{"id":"dup","display_name":"Second"}]}"#.utf8
         )
         let models = try ModelListParser.parse(data: data)
 
-        XCTAssertEqual(models.count, 2)
         XCTAssertEqual(models.map(\.modelId), ["dup", "dup"])
     }
 

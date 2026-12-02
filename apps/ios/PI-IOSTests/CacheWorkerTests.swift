@@ -182,6 +182,134 @@ final class CacheWorkerTests: XCTestCase {
         XCTAssertEqual(snapshot.entries.first?.text, "committed")
     }
 
+    func testDeletingSessionWithSharedPrefixPreservesItsNeighborsWriteOrder() async throws {
+        let fileURL = root.appendingPathComponent("session-prefix.sqlite")
+        let store = SessionCacheStore(offlineCacheLimit: 200, fileURL: fileURL)
+        await store.waitUntilReady()
+        let hostID = UUID()
+        let sessionID = "S|other"
+        let lease = activateLease(in: store, hostID: hostID, sessionID: sessionID)
+        let older = try XCTUnwrap(store.permit(for: lease, draft: false))
+        let newer = try XCTUnwrap(store.permit(for: lease, draft: false))
+        assertCommitted(await store.saveSession(makeInput(hostID: hostID, sessionID: sessionID, text: "new"), permit: newer))
+
+        store.removeSessions(hostID: hostID, sessionIDs: ["S"])
+        assertSuperseded(await store.saveSession(makeInput(hostID: hostID, sessionID: sessionID, text: "old"), permit: older))
+        assertCommitted(await store.flush())
+        let disk = try OfflineSessionCacheSQLite(url: fileURL).loadSnapshot()
+        XCTAssertEqual(disk.cachedSession(hostID: hostID, sessionID: sessionID)?.entries.first?.text, "new")
+    }
+
+    func testAbandonedAndRepeatedPermitSubmissionsLeaveTheAcceptedWriteIntact() async throws {
+        let fileURL = root.appendingPathComponent("single-use.sqlite")
+        let store = SessionCacheStore(offlineCacheLimit: 200, fileURL: fileURL)
+        await store.waitUntilReady()
+        let hostID = UUID()
+        let sessionID = "S"
+        let lease = activateLease(in: store, hostID: hostID, sessionID: sessionID)
+        let abandoned = try XCTUnwrap(store.permit(for: lease, draft: true))
+        store.abandon(abandoned)
+        store.saveDraft(sessionID: sessionID, hostID: hostID, text: "abandoned", idempotencyKey: "one", permit: abandoned)
+
+        let permit = try XCTUnwrap(store.permit(for: lease, draft: false))
+        let (entered, release) = pauseBeforeCommit(in: store)
+        defer { store.worker.beforeCommitForTesting = nil; release.signal() }
+        let accepted = makeInput(hostID: hostID, sessionID: sessionID, text: "accepted")
+        let original = Task.detached { await store.saveSession(accepted, permit: permit) }
+        let reached = await Task.detached { entered.wait(timeout: .now() + 2) == .success }.value
+        guard reached else { return XCTFail("initial submission did not reach the commit fence") }
+        let duplicate = makeInput(hostID: hostID, sessionID: sessionID, text: "duplicate")
+        let retried = expectation(description: "duplicate rejected while original admission is still in flight")
+        let duplicateTask = Task {
+            let result = await store.saveSession(duplicate, permit: permit)
+            retried.fulfill()
+            return result
+        }
+        await fulfillment(of: [retried], timeout: 2)
+        store.worker.beforeCommitForTesting = nil
+        release.signal()
+        assertCommitted(await original.value)
+        assertSuperseded(await duplicateTask.value)
+        assertSuperseded(await store.saveSession(duplicate, permit: permit))
+        assertCommitted(await store.flush())
+
+        let disk = try OfflineSessionCacheSQLite(url: fileURL).loadSnapshot()
+        XCTAssertEqual(disk.entries.first?.text, "accepted")
+        XCTAssertTrue(disk.drafts.isEmpty)
+        XCTAssertFalse(store.hasPendingMutations)
+    }
+
+    func testPermitCannotBeUsedForAnotherHostSessionKindOrFacade() async throws {
+        let fileURL = root.appendingPathComponent("write-target.sqlite")
+        let store = SessionCacheStore(offlineCacheLimit: 200, fileURL: fileURL)
+        let facade = SessionCacheStore(offlineCacheLimit: 200, fileURL: fileURL)
+        await store.waitUntilReady()
+        let hostID = UUID()
+        let sessionID = "S"
+        let lease = activateLease(in: store, hostID: hostID, sessionID: sessionID)
+
+        for (targetHost, targetSession) in [(UUID(), sessionID), (hostID, "other")] {
+            let draftPermit = try XCTUnwrap(store.permit(for: lease, draft: true))
+            store.saveDraft(sessionID: targetSession, hostID: targetHost, text: "wrong target", idempotencyKey: "draft", permit: draftPermit)
+            let sessionPermit = try XCTUnwrap(store.permit(for: lease, draft: false))
+            let invalidTarget = makeInput(hostID: targetHost, sessionID: targetSession, text: "wrong target")
+            assertSuperseded(await store.saveSession(invalidTarget, permit: sessionPermit))
+        }
+
+        let session = makeInput(hostID: hostID, sessionID: sessionID, text: "wrong kind")
+        let draftAsSession = try XCTUnwrap(store.permit(for: lease, draft: true))
+        assertSuperseded(await store.saveSession(session, permit: draftAsSession))
+        let sessionAsDraft = try XCTUnwrap(store.permit(for: lease, draft: false))
+        store.saveDraft(sessionID: sessionID, hostID: hostID, text: "wrong kind", idempotencyKey: "draft", permit: sessionAsDraft)
+
+        let otherView = makeInput(hostID: hostID, sessionID: "other", text: "wrong view").view
+        let wrongView = SessionCacheStore.SessionInput(view: otherView, summary: nil, mode: "agent", permission: "ask",
+            modelID: nil, providerID: nil, hostID: hostID, sessionID: sessionID)
+        let viewPermit = try XCTUnwrap(store.permit(for: lease, draft: false))
+        assertSuperseded(await store.saveSession(wrongView, permit: viewPermit))
+
+        let ownPermit = try XCTUnwrap(store.permit(for: lease, draft: true))
+        facade.abandon(ownPermit)
+        facade.saveDraft(sessionID: sessionID, hostID: hostID, text: "wrong facade", idempotencyKey: "draft", permit: ownPermit)
+        store.saveDraft(sessionID: sessionID, hostID: hostID, text: "original facade", idempotencyKey: "draft", permit: ownPermit)
+        assertCommitted(await store.flush())
+        let disk = try OfflineSessionCacheSQLite(url: fileURL).loadSnapshot()
+        XCTAssertEqual(disk.drafts.map(\.text), ["original facade"])
+        XCTAssertTrue(disk.entries.isEmpty)
+        XCTAssertFalse(store.hasPendingMutations)
+    }
+
+    func testSessionIDsKeepTheirOriginalBytesThroughDiskMirrorAndReconciliation() async throws {
+        let fileURL = root.appendingPathComponent("session-id-bytes.sqlite")
+        let store = SessionCacheStore(offlineCacheLimit: 200, fileURL: fileURL)
+        await store.waitUntilReady()
+        let hostID = UUID()
+        let firstID = "e\u{0301}"
+        let secondID = "\u{00e9}"
+        let firstLease = activateLease(in: store, hostID: hostID, sessionID: firstID)
+        let firstPermit = try XCTUnwrap(store.permit(for: firstLease, draft: false))
+        assertCommitted(await store.saveSession(makeInput(hostID: hostID, sessionID: firstID, text: "first"), permit: firstPermit))
+        let delayed = try XCTUnwrap(store.permit(for: firstLease, draft: false))
+
+        let secondLease = activateLease(in: store, hostID: hostID, sessionID: secondID, clientID: firstLease.clientID)
+        XCTAssertNil(store.permit(for: firstLease, draft: false))
+        let secondPermit = try XCTUnwrap(store.permit(for: secondLease, draft: false))
+        assertCommitted(await store.saveSession(makeInput(hostID: hostID, sessionID: secondID, text: "second"), permit: secondPermit))
+        assertSuperseded(await store.saveSession(makeInput(hostID: hostID, sessionID: firstID, text: "stale"), permit: delayed))
+        XCTAssertEqual(store.cachedSession(hostID: hostID, sessionID: firstID)?.entries.first?.text, "first")
+        XCTAssertEqual(store.cachedSession(hostID: hostID, sessionID: secondID)?.entries.first?.text, "second")
+
+        store.reconcile(hostID: hostID, authoritative: [firstID, secondID])
+        assertCommitted(await store.flush())
+        XCTAssertEqual(store.sessionIDs(hostID: hostID).count, 2)
+        store.reconcile(hostID: hostID, authoritative: [secondID])
+        assertCommitted(await store.flush())
+        XCTAssertNil(store.cachedSession(hostID: hostID, sessionID: firstID))
+        let reopened = try OfflineSessionCacheSQLite(url: fileURL).loadSnapshot()
+        XCTAssertEqual(reopened.entries.first?.text, "second")
+        XCTAssertEqual(reopened.entries.map { Data($0.sessionId.utf8) }, [Data(secondID.utf8)])
+    }
+
     func testSameSessionIDIsIsolatedByHost() async throws {
         let fileURL = root.appendingPathComponent("host-isolation.sqlite")
         let first = SessionCacheStore(offlineCacheLimit: 200, fileURL: fileURL)

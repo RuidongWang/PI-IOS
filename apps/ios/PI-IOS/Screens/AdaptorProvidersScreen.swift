@@ -438,7 +438,7 @@ struct AdaptorProvidersScreen: View {
             if intent.apiKeyDraftIsUnchanged(apiKey) { apiKey = "" }
             if intent.name == name { name = "" }
             if intent.baseURL == baseURL { baseURL = "" }
-            if frozenModelID == self.modelID { self.modelID = "" }
+            if frozenModelID.utf8.elementsEqual(self.modelID.utf8) { self.modelID = "" }
             await reload()
         } catch {
             self.createError = ConnectionErrorText.describe(error)

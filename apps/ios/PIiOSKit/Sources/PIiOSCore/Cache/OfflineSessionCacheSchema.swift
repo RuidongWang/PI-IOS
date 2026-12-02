@@ -21,6 +21,12 @@ public struct OfflineSessionCursor: Codable, Equatable, Sendable {
         self.sequence = sequence
         self.updatedAt = updatedAt
     }
+
+    public static func == (lhs: Self, rhs: Self) -> Bool {
+        lhs.hostID == rhs.hostID && equalUTF8(lhs.sessionId, rhs.sessionId)
+            && equalUTF8(lhs.epoch, rhs.epoch) && lhs.sequence == rhs.sequence
+            && lhs.updatedAt == rhs.updatedAt
+    }
 }
 
 /// 离线展示用的待审批卡（契约 §6 `approvals`）。
@@ -57,6 +63,13 @@ public struct OfflineSessionApproval: Codable, Equatable, Sendable {
         self.createdAt = createdAt
     }
 
+    public static func == (lhs: Self, rhs: Self) -> Bool {
+        lhs.hostID == rhs.hostID && equalUTF8(lhs.sessionId, rhs.sessionId) && equalUTF8(lhs.id, rhs.id)
+            && lhs.revision == rhs.revision && lhs.createdAt == rhs.createdAt
+            && equalUTF8(lhs.status, rhs.status) && equalUTF8(lhs.decision, rhs.decision)
+            && lhs.payload == rhs.payload
+    }
+
     /// 离线缓存从不提供可提交动作；恢复在线后只能使用快照里的新卡。
     public var isActionable: Bool { false }
 
@@ -88,6 +101,12 @@ public struct OfflineSessionDraft: Codable, Equatable, Sendable {
         self.text = text
         self.idempotencyKey = idempotencyKey
         self.updatedAt = updatedAt
+    }
+
+    public static func == (lhs: Self, rhs: Self) -> Bool {
+        lhs.hostID == rhs.hostID && equalUTF8(lhs.sessionId, rhs.sessionId)
+            && lhs.updatedAt == rhs.updatedAt
+            && equalUTF8(lhs.idempotencyKey, rhs.idempotencyKey) && equalUTF8(lhs.text, rhs.text)
     }
 }
 
@@ -155,19 +174,20 @@ public struct OfflineSessionCacheSnapshot: Codable, Equatable, Sendable {
             sessionID: sessionID
         )
         let matchingCursor = cursors
-            .filter { $0.hostID == hostID && $0.sessionId == sessionID }
+            .filter { $0.hostID == hostID && equalUTF8($0.sessionId, sessionID) }
             .max { lhs, rhs in
                 if lhs.updatedAt != rhs.updatedAt { return lhs.updatedAt < rhs.updatedAt }
                 return lhs.sequence < rhs.sequence
             }
-        let matchingApprovals = approvals
-            .filter { $0.hostID == hostID && $0.sessionId == sessionID }
-            .sorted {
-                if $0.createdAt != $1.createdAt { return $0.createdAt > $1.createdAt }
-                return $0.id < $1.id
-            }
+        let matchingApprovals = OfflineSessionCachePolicy.deduplicatedApprovals(
+            approvals.filter { $0.hostID == hostID && equalUTF8($0.sessionId, sessionID) }
+        ).sorted {
+            if $0.createdAt != $1.createdAt { return $0.createdAt > $1.createdAt }
+            if $0.id != $1.id { return $0.id < $1.id }
+            return $0.id.utf8.lexicographicallyPrecedes($1.id.utf8)
+        }
         let matchingDraft = drafts
-            .filter { $0.hostID == hostID && $0.sessionId == sessionID }
+            .filter { $0.hostID == hostID && equalUTF8($0.sessionId, sessionID) }
             .max { $0.updatedAt < $1.updatedAt }
 
         guard !matchingEntries.isEmpty
@@ -187,16 +207,18 @@ public struct OfflineSessionCacheSnapshot: Codable, Equatable, Sendable {
     public func cachedSessionMetadata(hostID: UUID?, sessionID: String) -> OfflineSessionCacheSession? {
         guard let hostID else { return nil }
         return sessions
-            .filter { $0.hostID == hostID && $0.id == sessionID }
+            .filter { $0.hostID == hostID && equalUTF8($0.id, sessionID) }
             .max { $0.updatedAt < $1.updatedAt }
     }
 
     /// 某个 PI-adaptor 出现过的会话，按最近一次缓存活动排序。
     public func sessionIDs(hostID: UUID?) -> [String] {
         guard let hostID else { return [] }
-        var latestBySession: [String: Date] = [:]
+        var latestBySession: [Data: (id: String, date: Date)] = [:]
         func record(_ sessionID: String, _ date: Date) {
-            latestBySession[sessionID] = max(latestBySession[sessionID] ?? .distantPast, date)
+            let key = Data(sessionID.utf8)
+            if let existing = latestBySession[key], existing.date >= date { return }
+            latestBySession[key] = (sessionID, date)
         }
         for session in sessions where session.hostID == hostID {
             record(session.id, session.updatedAt)
@@ -214,22 +236,23 @@ public struct OfflineSessionCacheSnapshot: Codable, Equatable, Sendable {
             record(draft.sessionId, draft.updatedAt)
         }
         return latestBySession.sorted {
-            if $0.value != $1.value { return $0.value > $1.value }
-            return $0.key < $1.key
-        }.map(\.key)
+            if $0.value.date != $1.value.date { return $0.value.date > $1.value.date }
+            if $0.value.id != $1.value.id { return $0.value.id < $1.value.id }
+            return $0.key.lexicographicallyPrecedes($1.key)
+        }.map(\.value.id)
     }
 
     /// 权威快照写回前整体替换一个会话的 items/cursor/approvals，草稿由用户输入单独维护。
     public mutating func removeSession(hostID: UUID, sessionID: String) {
-        sessions.removeAll { $0.hostID == hostID && $0.id == sessionID }
-        entries.removeAll { $0.hostID == hostID && $0.sessionId == sessionID }
-        cursors.removeAll { $0.hostID == hostID && $0.sessionId == sessionID }
-        approvals.removeAll { $0.hostID == hostID && $0.sessionId == sessionID }
+        sessions.removeAll { $0.hostID == hostID && equalUTF8($0.id, sessionID) }
+        entries.removeAll { $0.hostID == hostID && equalUTF8($0.sessionId, sessionID) }
+        cursors.removeAll { $0.hostID == hostID && equalUTF8($0.sessionId, sessionID) }
+        approvals.removeAll { $0.hostID == hostID && equalUTF8($0.sessionId, sessionID) }
     }
 
     public mutating func removeSessionAndDraft(hostID: UUID, sessionID: String) {
         removeSession(hostID: hostID, sessionID: sessionID)
-        drafts.removeAll { $0.hostID == hostID && $0.sessionId == sessionID }
+        drafts.removeAll { $0.hostID == hostID && equalUTF8($0.sessionId, sessionID) }
     }
 
     public mutating func removeHost(_ hostID: UUID) {
@@ -366,10 +389,13 @@ public struct OfflineSessionCacheWriteLease: Equatable, Sendable {
         hostID: UUID?,
         sessionID: String?
     ) -> Bool {
-        self.clientID == clientID
-            && self.connectionGeneration == connectionGeneration
-            && self.hostID == hostID
-            && self.sessionID == sessionID
+        isCurrentHost(clientID: clientID, connectionGeneration: connectionGeneration, hostID: hostID)
+            && equalUTF8(self.sessionID, sessionID)
+    }
+
+    public static func == (lhs: Self, rhs: Self) -> Bool {
+        lhs.isCurrent(clientID: rhs.clientID, connectionGeneration: rhs.connectionGeneration,
+                      hostID: rhs.hostID, sessionID: rhs.sessionID)
     }
 
     /// Drafts belong to a session, but must still flush after the UI switches sessions

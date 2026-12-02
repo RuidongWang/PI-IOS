@@ -6,96 +6,49 @@ final class BackgroundNotificationPolicyTests: XCTestCase {
     private let hostA = UUID(uuidString: "AAAAAAAA-AAAA-AAAA-AAAA-AAAAAAAAAAAA")!
     private let hostB = UUID(uuidString: "BBBBBBBB-BBBB-BBBB-BBBB-BBBBBBBBBBBB")!
 
-    func testNoRevisionOrApprovalChangesDoesNotNotify() {
-        let baseline = baseline(host: hostA, revisions: ["ses_1": 3], approvals: ["apr_1"])
-        let current = snapshot(host: hostA, revisions: ["ses_1": 3], approvals: ["apr_1"])
-
-        XCTAssertEqual(
-            BackgroundNotificationPolicy.evaluate(baseline: baseline, current: current),
-            .noChanges
-        )
+    func testRevisionAndApprovalChangesDetermineNotification() {
+        let cases: [(name: String, before: BackgroundNotificationBaseline,
+                     after: BackgroundNotificationSnapshot, expected: BackgroundNotificationDecision, count: Int)] = [
+            ("unchanged revisions and approvals",
+             baseline(host: hostA, revisions: ["ses_1": 3], approvals: ["apr_1"]),
+             snapshot(host: hostA, revisions: ["ses_1": 3], approvals: ["apr_1"]),
+             .noChanges, 0),
+            ("one changed revision",
+             baseline(host: hostA, revisions: ["ses_1": 3, "ses_2": 8], approvals: []),
+             snapshot(host: hostA, revisions: ["ses_1": 4, "ses_2": 8], approvals: []),
+             .notify(updatedSessionCount: 1, newApprovalCount: 0), 1),
+            ("new session even at revision zero",
+             baseline(host: hostA, revisions: ["ses_1": 3], approvals: []),
+             snapshot(host: hostA, revisions: ["ses_1": 3, "ses_new": 0], approvals: []),
+             .notify(updatedSessionCount: 1, newApprovalCount: 0), 1),
+            ("only the new approval counts",
+             baseline(host: hostA, revisions: ["ses_1": 3], approvals: ["apr_old"]),
+             snapshot(host: hostA, revisions: ["ses_1": 3], approvals: ["apr_old", "apr_new"]),
+             .notify(updatedSessionCount: 0, newApprovalCount: 1), 1),
+            ("approval removal alone",
+             baseline(host: hostA, revisions: ["ses_1": 3], approvals: ["apr_old"]),
+             snapshot(host: hostA, revisions: ["ses_1": 3], approvals: []), .noChanges, 0),
+        ]
+        for entry in cases {
+            let decision = BackgroundNotificationPolicy.evaluate(baseline: entry.before, current: entry.after)
+            XCTAssertEqual(decision, entry.expected, entry.name)
+            XCTAssertEqual(decision.notificationCount, entry.count, entry.name)
+        }
     }
 
-    func testRevisionChangesNotifyWithChangedSessionCount() {
-        let baseline = baseline(
-            host: hostA,
-            revisions: ["ses_1": 3, "ses_2": 8],
-            approvals: []
-        )
-        let current = snapshot(
-            host: hostA,
-            revisions: ["ses_1": 4, "ses_2": 8],
-            approvals: []
-        )
-
-        let decision = BackgroundNotificationPolicy.evaluate(baseline: baseline, current: current)
+    func testChangedOrMissingHostSuppressesNotification() {
         XCTAssertEqual(
-            decision,
-            .notify(updatedSessionCount: 1, newApprovalCount: 0)
-        )
-        XCTAssertEqual(decision.notificationCount, 1)
-    }
-
-    func testNewSessionRevisionCountsAsChange() {
-        let baseline = baseline(host: hostA, revisions: ["ses_1": 3], approvals: [])
-        let current = snapshot(
-            host: hostA,
-            revisions: ["ses_1": 3, "ses_new": 0],
-            approvals: []
-        )
-
-        XCTAssertEqual(
-            BackgroundNotificationPolicy.evaluate(baseline: baseline, current: current),
-            .notify(updatedSessionCount: 1, newApprovalCount: 0)
-        )
-    }
-
-    func testOnlyNewApprovalsCountAndStillProduceOneNotification() {
-        let baseline = baseline(host: hostA, revisions: ["ses_1": 3], approvals: ["apr_old"])
-        let current = snapshot(
-            host: hostA,
-            revisions: ["ses_1": 3],
-            approvals: ["apr_old", "apr_new"]
-        )
-
-        let decision = BackgroundNotificationPolicy.evaluate(baseline: baseline, current: current)
-        XCTAssertEqual(
-            decision,
-            .notify(updatedSessionCount: 0, newApprovalCount: 1)
-        )
-        XCTAssertEqual(decision.notificationCount, 1)
-    }
-
-    func testRemovedApprovalAloneDoesNotNotify() {
-        let baseline = baseline(host: hostA, revisions: ["ses_1": 3], approvals: ["apr_old"])
-        let current = snapshot(host: hostA, revisions: ["ses_1": 3], approvals: [])
-
-        XCTAssertEqual(
-            BackgroundNotificationPolicy.evaluate(baseline: baseline, current: current),
-            .noChanges
-        )
-    }
-
-    func testHostChangeNeverCarriesChangesAcrossServers() {
-        let baseline = baseline(host: hostA, revisions: ["ses_1": 3], approvals: [])
-        let current = snapshot(
-            host: hostB,
-            revisions: ["ses_1": 4, "ses_b": 9],
-            approvals: ["apr_b"]
-        )
-
-        XCTAssertEqual(
-            BackgroundNotificationPolicy.evaluate(baseline: baseline, current: current),
+            BackgroundNotificationPolicy.evaluate(
+                baseline: baseline(host: hostA, revisions: ["ses_1": 3], approvals: []),
+                current: snapshot(host: hostB, revisions: ["ses_1": 4, "ses_b": 9], approvals: ["apr_b"])
+            ),
             .ignore(.hostChanged)
         )
-    }
-
-    func testMissingBackgroundHostDoesNotNotify() {
-        let baseline = baseline(host: nil, revisions: ["ses_1": 3], approvals: [])
-        let current = snapshot(host: hostA, revisions: ["ses_1": 4], approvals: [])
-
         XCTAssertEqual(
-            BackgroundNotificationPolicy.evaluate(baseline: baseline, current: current),
+            BackgroundNotificationPolicy.evaluate(
+                baseline: baseline(host: nil, revisions: ["ses_1": 3], approvals: []),
+                current: snapshot(host: hostA, revisions: ["ses_1": 4], approvals: [])
+            ),
             .ignore(.missingBaseline)
         )
     }
@@ -144,6 +97,25 @@ final class BackgroundNotificationPolicyTests: XCTestCase {
             ),
             .notify(updatedSessionCount: 1, newApprovalCount: 0)
         )
+    }
+
+    func testPreviouslyHandledIDCannotConsumeAnotherActiveTransition() {
+        let handled = UUID()
+        let intervening = UUID()
+        let pending = UUID()
+        let old = baseline(host: hostA, revisions: ["ses_1": 3], approvals: [])
+        let current = snapshot(host: hostA, revisions: ["ses_1": 4], approvals: [])
+        let notify = BackgroundNotificationDecision.notify(updatedSessionCount: 1, newApprovalCount: 0)
+        var tracker = ForegroundNotificationTracker()
+        for id in [handled, intervening] {
+            tracker.begin(transitionID: id, baseline: old)
+            XCTAssertEqual(tracker.resolve(transitionID: id, current: current), notify)
+        }
+        tracker.begin(transitionID: pending, baseline: old)
+        tracker.begin(transitionID: handled, baseline: old)
+        XCTAssertEqual(tracker.resolve(transitionID: handled, current: current), .alreadyHandled)
+        XCTAssertEqual(tracker.resolve(transitionID: pending, current: current), notify)
+        XCTAssertFalse(tracker.hasActiveTransition)
     }
 
     func testAuthorizationRequestPolicyDoesNotRepeatDeniedOrFailedAttempts() {

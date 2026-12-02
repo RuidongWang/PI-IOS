@@ -436,7 +436,9 @@ public enum ProviderSourceID {
 
     static func canonicalString(vendorKey: String, baseUrl: String?, modelIds: [String]) -> String {
         let base = baseUrl ?? ""
-        let sortedModels = modelIds.sorted()
+        let sortedModels = modelIds.sorted { lhs, rhs in
+            lhs == rhs ? lhs.utf8.lexicographicallyPrecedes(rhs.utf8) : lhs < rhs
+        }
         var fields: [String] = [
             "pi-source-id-v1",
             "vendorKey=\(lengthPrefixed(vendorKey))",
@@ -602,7 +604,7 @@ public enum ProviderImportValidation {
                     )
                 )
             } else if let provider = payload.providers.first(where: { $0.sourceId == defaultModel.sourceId }),
-                      !provider.input.models.contains(where: { $0.id == defaultModel.modelId }) {
+                      !provider.input.models.contains(where: { $0.id.utf8.elementsEqual(defaultModel.modelId.utf8) }) {
                 issues.append(
                     .init(
                         kind: .defaultNotInList,
@@ -808,7 +810,7 @@ public enum ProviderImportValidation {
             )
         }
 
-        var seenModelIds = Set<String>()
+        var seenModelIds = Set<Data>()
         for (offset, model) in input.models.enumerated() {
             let modelPath = "\(providerPath).models[\(offset)]"
             issues.append(contentsOf: textIssues(
@@ -816,7 +818,7 @@ public enum ProviderImportValidation {
                 path: "\(modelPath).id",
                 label: "模型 id"
             ))
-            if !model.id.isEmpty, !seenModelIds.insert(model.id).inserted {
+            if !model.id.isEmpty, !seenModelIds.insert(Data(model.id.utf8)).inserted {
                 issues.append(
                     .init(kind: .duplicateValue, path: "\(modelPath).id", message: "模型 id 在批次内重复：\(model.id)")
                 )
@@ -881,7 +883,7 @@ public enum ProviderImportValidation {
         }
 
         if let defaultModelId = input.defaultModelId,
-           !input.models.contains(where: { $0.id == defaultModelId }) {
+           !seenModelIds.contains(Data(defaultModelId.utf8)) {
             issues.append(
                 .init(
                     kind: .defaultNotInList,

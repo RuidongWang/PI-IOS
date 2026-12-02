@@ -340,7 +340,7 @@ extension ConnectionModel {
             throw RACPV2Error.server(code: "NOT_FOUND", message: "模型服务不存在")
         }
         let models = existing.models.enumerated().map { index, model in
-            let editsPrimary = index == 0 && !modelID.isEmpty && model.id != modelID
+            let editsPrimary = index == 0 && !modelID.isEmpty && !model.id.utf8.elementsEqual(modelID.utf8)
             return ProviderModelSpec(
                 id: editsPrimary ? modelID : model.id,
                 contextWindow: model.contextWindow,

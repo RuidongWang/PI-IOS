@@ -4,39 +4,24 @@ import XCTest
 final class ProviderOperationContextTests: XCTestCase {
     private let hostID = UUID()
 
-    func testMatchingHostAndGenerationsAllowReceipt() {
-        XCTAssertTrue(context().canApply(to: context()))
-    }
-
-    func testDeletedHostRejectsReceipt() {
-        XCTAssertFalse(context().canApply(to: nil))
-    }
-
-    func testSwitchedHostRejectsReceiptEvenAtSameAddress() {
-        XCTAssertFalse(context().canApply(to: context(host: UUID())))
-    }
-
-    func testSwitchAwayAndBackRejectsReceiptWithSameUUIDAndIdentity() {
-        XCTAssertFalse(context().canApply(to: context(hostGeneration: 3)))
-    }
-
-    func testReconnectOnSameHostRejectsOldReceipt() {
-        XCTAssertFalse(context().canApply(to: context(connectionGeneration: 3)))
-    }
-
-    func testIdentityChangesRejectLateImportAndDelete() {
+    func testReceiptRequiresMatchingHostIdentityAndGenerations() {
         let original = context()
-        for edited in [
-            context(address: "other.example"), context(sshPort: 2222),
-            context(username: "other"), context(hostPort: 45124),
-            context(authKind: "password"),
-        ] {
-            XCTAssertFalse(original.canApply(to: edited))
+        XCTAssertTrue(original.canApply(to: context()))
+        let changes: [(String, ProviderOperationContext?)] = [
+            ("deleted host", nil),
+            ("different host at the same address", context(host: UUID())),
+            ("switch away and back", context(hostGeneration: 3)),
+            ("reconnect", context(connectionGeneration: 3)),
+            ("restore edited identity", context(identityGeneration: 4)),
+            ("address", context(address: "other.example")),
+            ("SSH port", context(sshPort: 2222)),
+            ("username", context(username: "other")),
+            ("Host port", context(hostPort: 45124)),
+            ("authentication", context(authKind: "password")),
+        ]
+        for (change, edited) in changes {
+            XCTAssertFalse(original.canApply(to: edited), change)
         }
-    }
-
-    func testEditingIdentityThenRestoringItStillRejectsOldGeneration() {
-        XCTAssertFalse(context().canApply(to: context(identityGeneration: 4)))
     }
 
     private func context(

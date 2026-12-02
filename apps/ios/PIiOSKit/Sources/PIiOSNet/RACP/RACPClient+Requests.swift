@@ -11,7 +11,9 @@ extension RACPClient {
         sessionAttachGeneration &+= 1
         let attachGeneration = sessionAttachGeneration
         let previousSessionId = self.sessionId
-        let switchesSession = previousSessionId != nil && previousSessionId != sessionId
+        let switchesSession = previousSessionId?.utf8.elementsEqual(sessionId.utf8) == false
+        let installation = beginSnapshotInstallation(for: sessionId)
+        defer { finishSnapshotInstallation(installation) }
         // 从发起到快照落地的窗口内冻结会话事件；旧订阅的迟到事件不能污染新会话。
         sessionEventsSuspended = true
         let params = RACPSessionAttachParams(sessionId: sessionId)
@@ -64,6 +66,7 @@ extension RACPClient {
             if result.snapshot == nil, let activeTurnId = result.session.activeTurnId {
                 viewModel.recordActiveTurn(id: activeTurnId)
             }
+            finishSnapshotInstallation(installation)
 
             if subscribe {
                 try await subscribeSession(sessionId: sessionId, after: viewModel.cursor)
@@ -115,6 +118,18 @@ extension RACPClient {
             invalidateCandidateAttachment(attachGeneration: attachGeneration)
             throw error
         }
+    }
+
+    private func beginSnapshotInstallation(for sessionID: String) -> NetworkResult<Void> {
+        snapshotInstallation?.completion.succeed(())
+        let completion = NetworkResult<Void>()
+        snapshotInstallation = (sessionID, completion)
+        return completion
+    }
+
+    private func finishSnapshotInstallation(_ completion: NetworkResult<Void>) {
+        if snapshotInstallation?.completion === completion { snapshotInstallation = nil }
+        completion.succeed(())
     }
 
     /// Invalidate every visible and replay-owned piece of a failed candidate without
@@ -362,6 +377,8 @@ extension RACPClient {
             )
         }
         if result.replayComplete != true {
+            let installation = beginSnapshotInstallation(for: sessionId)
+            defer { finishSnapshotInstallation(installation) }
             isRebuildingSnapshot = true
             bufferedSessionEventsDuringAttach.removeAll()
             defer {
@@ -397,6 +414,7 @@ extension RACPClient {
             if attachResult.snapshot == nil, let activeTurnId = attachResult.session.activeTurnId {
                 viewModel.recordActiveTurn(id: activeTurnId)
             }
+            finishSnapshotInstallation(installation)
             await emit(.sessionChanged)
         }
     }
@@ -499,13 +517,24 @@ extension RACPClient {
 
     public func getSession(id: String) async throws -> RACPSessionSummary {
         let generation = sessionAttachGeneration
+        let snapshotGeneration = viewModel.historySnapshotGeneration
+        let completionGeneration = viewModel.turnCompletionGeneration
+        let activeTurnAtStart = viewModel.activeTurnId.map { Data($0.utf8) }
+        let requestSocket = socket
+        let startedDuringInstallation = snapshotInstallation != nil
         let result: RACPSessionGetResult = try await request(.sessionGet, params: RACPSessionGetParams(sessionId: id))
-        if self.sessionId == id, generation == sessionAttachGeneration,
+        if !startedDuringInstallation, snapshotInstallation == nil, socket === requestSocket,
+           self.sessionId?.utf8.elementsEqual(id.utf8) == true, generation == sessionAttachGeneration,
+           snapshotGeneration == viewModel.historySnapshotGeneration,
            result.session.revision.map({ $0 >= (attachedSession?.revision ?? 0) }) ?? true {
-            attachedSession = result.session
-            if result.session.revision.map({ $0 >= viewModel.revision }) ?? true {
+            if viewModel.canProjectTurnReceipt(since: completionGeneration),
+               activeTurnAtStart == viewModel.activeTurnId.map({ Data($0.utf8) }),
+               result.session.revision.map({ $0 >= viewModel.revision }) ?? true {
                 viewModel.recordActiveTurn(id: result.session.activeTurnId)
             }
+            var summary = result.session
+            summary.activeTurnId = viewModel.activeTurnId
+            attachedSession = summary
             await emit(.sessionChanged)
         }
         return result.session
@@ -620,12 +649,15 @@ extension RACPClient {
         isRetry: Bool = false,
         timeout: TimeInterval = 30
     ) async throws -> RACPTurnStartResult {
-        let attachGeneration = sessionAttachGeneration
-        if attachedSession?.id == sessionId, attachedSession?.mode == .plan,
+        var attachGeneration = sessionAttachGeneration
+        var snapshotGeneration = viewModel.historySnapshotGeneration
+        var completionGeneration = viewModel.turnCompletionGeneration
+        let requestSocket = socket
+        if attachedSession?.id.utf8.elementsEqual(sessionId.utf8) == true, attachedSession?.mode == .plan,
            serverInfo?.allowedSessionModes.contains(.plan) != true {
             throw RACPClientError.server(code: .capabilityUnavailable, message: "当前服务器不支持 Plan 执行，请先切回 Agent。")
         }
-        if self.sessionId == sessionId, let reason = attachedSession?.readOnlyReason {
+        if self.sessionId?.utf8.elementsEqual(sessionId.utf8) == true, let reason = attachedSession?.readOnlyReason {
             throw RACPClientError.server(code: .sessionReadOnly, message: reason)
         }
         let params = RACPTurnStartParams(
@@ -641,34 +673,65 @@ extension RACPClient {
             result = try await request(.turnStart, params: params, timeout: timeout)
         } catch let error as RACPClientError {
             if case .server(.sessionReadOnly, let reason) = error,
-               self.sessionId == sessionId, sessionAttachGeneration == attachGeneration {
+               socket === requestSocket, self.sessionId?.utf8.elementsEqual(sessionId.utf8) == true,
+               sessionAttachGeneration == attachGeneration,
+               viewModel.historySnapshotGeneration == snapshotGeneration {
                 attachedSession?.readOnlyReason = reason ?? RACPErrorCode.sessionReadOnly.rawValue
                 await emit(.sessionChanged)
             }
             throw error
         }
-        if isRetry, result.accepted, serverInfo?.serverName != "pi-host" {
-            // A replayed admission receipt can predate a restart or a terminal event.
+        guard result.accepted else { return result }
+        let hadPendingInstallation = snapshotInstallation != nil
+        if socket === requestSocket, let installation = snapshotInstallation,
+           installation.sessionID.utf8.elementsEqual(sessionId.utf8) {
+            // `session/attach` may have captured its snapshot before this turn was
+            // admitted. Wait for that snapshot's installation before revalidating.
+            do {
+                try await withNetworkDeadline(seconds: timeout, timeoutError: { RACPClientError.timedOut("session/attach") }) {
+                    try await installation.completion.wait()
+                }
+            } catch { return result }
+        }
+        let sameSession = self.sessionId?.utf8.elementsEqual(sessionId.utf8) == true
+        let projectionExpired = hadPendingInstallation || sessionAttachGeneration != attachGeneration
+            || viewModel.historySnapshotGeneration != snapshotGeneration
+            || !viewModel.canProjectTurnReceipt(since: completionGeneration)
+        let matchingAttachment = socket === requestSocket
+            && snapshotInstallation == nil
+        if isRetry || (sameSession && matchingAttachment && projectionExpired) {
+            // The old reply may describe a settled turn, or a queue admission made
+            // after the latest snapshot. The Host doesn't emit a queued event at admission.
+            guard serverInfo?.serverName != "pi-host" else { return result }
+            if sameSession && matchingAttachment { attachGeneration = sessionAttachGeneration }
+            snapshotGeneration = viewModel.historySnapshotGeneration
+            completionGeneration = viewModel.turnCompletionGeneration
             do {
                 let current: RACPTurnResult = try await request(
                     .turnGet, params: RACPTurnByIDParams(turnId: result.turn.id), timeout: timeout
                 )
-                guard current.turn.id == result.turn.id,
-                      current.turn.sessionId == nil || current.turn.sessionId == sessionId,
+                guard current.turn.id.utf8.elementsEqual(result.turn.id.utf8),
+                      current.turn.sessionId?.utf8.elementsEqual(sessionId.utf8) != false,
                       current.turn.status != nil else {
                     throw RACPClientError.malformedFrame("轮次状态与发送回执不一致")
                 }
                 result.turn = current.turn
-            } catch let error as RACPClientError {
-                switch error {
+            } catch {
+                // A first admission already succeeded. A best-effort view inquiry
+                // cannot make it fail or prevent the caller from acknowledging it.
+                guard isRetry else { return result }
+                switch error as? RACPClientError {
                 case .server(.methodNotFound, _), .server(.unknown("-32601"), _):
-                    break // Legacy servers may implement turn/start without turn/get.
+                    return result // Legacy replay receipts cannot establish the current turn state.
                 default:
                     throw error
                 }
             }
         }
-        guard self.sessionId == sessionId, sessionAttachGeneration == attachGeneration else { return result }
+        guard matchingAttachment, snapshotInstallation == nil, socket === requestSocket,
+              self.sessionId?.utf8.elementsEqual(sessionId.utf8) == true, sessionAttachGeneration == attachGeneration,
+              viewModel.historySnapshotGeneration == snapshotGeneration,
+              viewModel.canProjectTurnReceipt(since: completionGeneration) else { return result }
         let status = result.turn.status?.lowercased()
         switch status {
         case "queued":
@@ -677,16 +740,7 @@ extension RACPClient {
             viewModel.removeQueuedTurn(id: result.turn.id)
             viewModel.recordActiveTurn(id: result.turn.id)
         case "completed", "interrupted", "failed", "canceled", "cancelled", "uncertain":
-            viewModel.removeQueuedTurn(id: result.turn.id)
-            if viewModel.activeTurnId == result.turn.id {
-                viewModel.recordActiveTurn(id: nil)
-            }
-        case nil:
-            if admission == .queue {
-                viewModel.recordQueuedTurn(id: result.turn.id, text: text)
-            } else {
-                viewModel.recordActiveTurn(id: result.turn.id)
-            }
+            viewModel.recordSettledTurn(id: result.turn.id)
         default:
             if admission == .queue {
                 viewModel.recordQueuedTurn(id: result.turn.id, text: text)
@@ -811,56 +865,25 @@ extension RACPClient {
 
     /// 中止正在运行的 turn（AC-09.1）。
     public func interruptTurn(turnId: String) async throws {
+        let attachGeneration = sessionAttachGeneration
         let _: RACPTurnResult = try await request(
             .turnInterrupt,
             params: RACPTurnIDParams(turnId: turnId, context: makeContext())
         )
-        if viewModel.activeTurnId == turnId { viewModel.recordActiveTurn(id: nil) }
+        if attachGeneration == sessionAttachGeneration { viewModel.recordSettledTurn(id: turnId) }
     }
 
     /// 取消一条排队中的 turn（AC-13.2）。
     public func cancelTurn(turnId: String) async throws {
+        let attachGeneration = sessionAttachGeneration
         let _: RACPTurnResult = try await request(
             .turnCancel,
             params: RACPTurnIDParams(turnId: turnId, context: makeContext())
         )
-        viewModel.removeQueuedTurn(id: turnId)
-        if viewModel.activeTurnId == turnId { viewModel.recordActiveTurn(id: nil) }
+        if attachGeneration == sessionAttachGeneration { viewModel.recordSettledTurn(id: turnId) }
     }
 
     // MARK: - 审批与提问（AC-10 / AC-11 / AC-12）
-
-    /// 工具类审批。返回体形状未冻结，按原始 JSON 返回，由界面只读可能的 `alreadyResolved`。
-    public func respondApproval(
-        approvalId: String,
-        decision: RACPApprovalDecision,
-        permissionMode: RACPPermissionMode? = nil,
-        expectedRevision: Int?,
-        idempotencyKey: String
-    ) async throws -> JSONValue {
-        let params = RACPApprovalRespondParams(
-            approvalId: approvalId,
-            decision: decision,
-            permissionMode: permissionMode,
-            context: makeContext(idempotencyKey: idempotencyKey, expectedRevision: expectedRevision)
-        )
-        return try await request(.approvalRespond, params: params)
-    }
-
-    /// Plan / Goal 契约审批（AC-12.1）。
-    public func respondContract(
-        approvalId: String,
-        decision: RACPContractDecision,
-        expectedRevision: Int?,
-        idempotencyKey: String
-    ) async throws -> JSONValue {
-        let params = RACPApprovalRespondParams(
-            approvalId: approvalId,
-            contractDecision: decision,
-            context: makeContext(idempotencyKey: idempotencyKey, expectedRevision: expectedRevision)
-        )
-        return try await request(.approvalRespond, params: params)
-    }
 
     public func markApprovalExpired(id: String) async {
         viewModel.markApprovalExpired(id: id)

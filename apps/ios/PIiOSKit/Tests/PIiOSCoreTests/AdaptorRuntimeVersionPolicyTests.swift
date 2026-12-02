@@ -5,24 +5,6 @@ import XCTest
 final class AdaptorRuntimeVersionPolicyTests: XCTestCase {
     private let bundled = PIAdaptorRelease.releaseVersion
 
-    func testSameVersionIsCompatible() {
-        XCTAssertTrue(AdaptorRuntimeVersionPolicy.isCompatible(
-            serverName: "pi-adaptor",
-            serverVersion: bundled
-        ))
-    }
-
-    func testTagPrefixAndPrereleaseSuffixAreTolerated() {
-        XCTAssertTrue(AdaptorRuntimeVersionPolicy.isCompatible(
-            serverName: "pi-adaptor",
-            serverVersion: "v\(bundled)"
-        ))
-        XCTAssertTrue(AdaptorRuntimeVersionPolicy.isCompatible(
-            serverName: "pi-adaptor",
-            serverVersion: "\(bundled)-beta"
-        ))
-    }
-
     /// 「服务器更新不要求重装」：显式钉住内置版本，本用例只验证相对关系，
     /// 不能随包内 PI-adaptor 版本号变化而失效（曾因写死 0.0.4 在升到 0.0.5 后误报）。
     func testNewerRuntimeIsCompatibleAndDoesNotAskForReinstall() {
@@ -42,32 +24,18 @@ final class AdaptorRuntimeVersionPolicyTests: XCTestCase {
             bundledVersion: "0.1.0"
         ))
         // 真实内置版本：同版本必须兼容（不提示重装）。
-        XCTAssertTrue(AdaptorRuntimeVersionPolicy.isCompatible(
-            serverName: "pi-adaptor",
-            serverVersion: bundled
-        ))
+        for version in [bundled, "v\(bundled)", "\(bundled)-beta"] {
+            XCTAssertTrue(AdaptorRuntimeVersionPolicy.isCompatible(serverName: "pi-adaptor", serverVersion: version),
+                          version)
+        }
     }
 
-    func testOlderRuntimeIsIncompatible() {
-        XCTAssertFalse(AdaptorRuntimeVersionPolicy.isCompatible(
-            serverName: "pi-adaptor",
-            serverVersion: "0.0.2"
-        ))
-    }
-
-    func testUnparseableOrForeignServerIsIncompatible() {
-        XCTAssertFalse(AdaptorRuntimeVersionPolicy.isCompatible(
-            serverName: "pi-adaptor",
-            serverVersion: "fixture-only"
-        ))
-        XCTAssertFalse(AdaptorRuntimeVersionPolicy.isCompatible(
-            serverName: "pi-adaptor",
-            serverVersion: ""
-        ))
-        XCTAssertFalse(AdaptorRuntimeVersionPolicy.isCompatible(
-            serverName: "pi-host",
-            serverVersion: bundled
-        ))
+    func testOlderUnparseableOrForeignServerIsIncompatible() {
+        let cases = [("pi-adaptor", "0.0.2"), ("pi-adaptor", "fixture-only"), ("pi-adaptor", ""), ("pi-host", bundled)]
+        for (name, version) in cases {
+            XCTAssertFalse(AdaptorRuntimeVersionPolicy.isCompatible(serverName: name, serverVersion: version),
+                           "\(name) \(String(reflecting: version))")
+        }
     }
 
     func testComparisonIsNumericNotLexicographic() {

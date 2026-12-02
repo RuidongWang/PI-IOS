@@ -6,21 +6,17 @@ import XCTest
 /// `DirectWebSocketOpenGate` 是 101 升级成功的唯一判据，必须做到：
 /// open / 失败 / 取消 三者只有第一个生效；迟到回调、并发结算与取消都不能让等待者悬挂。
 final class DirectWebSocketOpenGateTests: XCTestCase {
-    func testOpenSettlesWithNegotiatedProtocol() async {
-        let gate = DirectWebSocketOpenGate()
-        gate.settleOpen(negotiatedProtocol: RACPWebSocket.subprotocol)
-        let outcome = await gate.wait()
-        XCTAssertEqual(outcome, .opened(negotiatedProtocol: RACPWebSocket.subprotocol))
-        XCTAssertTrue(gate.didOpen)
-    }
-
-    func testOpenWithoutNegotiatedProtocolIsStillAnObservedOpen() async {
-        // 服务端没协商子协议时 delegate 给 nil：open 本身成立，是否可接受由 connect 判 protocol。
-        let gate = DirectWebSocketOpenGate()
-        gate.settleOpen(negotiatedProtocol: nil)
-        let outcome = await gate.wait()
-        XCTAssertEqual(outcome, .opened(negotiatedProtocol: nil))
-        XCTAssertTrue(gate.didOpen)
+    func testObservedOpenPreservesNegotiatedProtocolAcrossWaits() async {
+        for negotiatedProtocol in [RACPWebSocket.subprotocol, nil] {
+            let label = negotiatedProtocol ?? "no subprotocol"
+            let gate = DirectWebSocketOpenGate()
+            gate.settleOpen(negotiatedProtocol: negotiatedProtocol)
+            let first = await gate.wait()
+            let second = await gate.wait()
+            XCTAssertEqual(first, .opened(negotiatedProtocol: negotiatedProtocol), label)
+            XCTAssertEqual(second, first, label)
+            XCTAssertTrue(gate.didOpen, label)
+        }
     }
 
     func testWaiterResumesWhenOpenArrivesLater() async throws {
@@ -110,14 +106,6 @@ final class DirectWebSocketOpenGateTests: XCTestCase {
         if case .opened = outcomes[0] {
             XCTAssertTrue(gate.didOpen)
         }
-    }
-
-    func testSecondWaitReturnsSameSettledOutcome() async {
-        let gate = DirectWebSocketOpenGate()
-        gate.settleOpen(negotiatedProtocol: RACPWebSocket.subprotocol)
-        let first = await gate.wait()
-        let second = await gate.wait()
-        XCTAssertEqual(first, second)
     }
 
     private static func describe(_ outcome: DirectWebSocketOpenGate.Outcome) -> String {

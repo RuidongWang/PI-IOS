@@ -489,8 +489,11 @@ extension ConversationScreen {
         guard let sessionID = session.attachedSessionId,
               let hostID = model.currentHost?.id
         else { return }
+        let generation = model.persistenceGeneration
         if model.renameSession(hostID: hostID, sessionID: sessionID, title: renameDraft) {
             session.clearError()
+        } else if generation != model.persistenceGeneration {
+            model.showToast(model.saveError ?? "会话标题未能保存")
         } else {
             model.showToast("会话标题不能为空")
         }

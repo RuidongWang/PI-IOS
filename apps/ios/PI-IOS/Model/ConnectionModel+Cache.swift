@@ -138,7 +138,6 @@ extension ConnectionModel {
             address: record.address
         )
         connectionBrokerID = operationID
-        connectedAccount = account
         let sshRequest = credential.map {
             SSHConnectionRequest(
                 host: record.host,
@@ -528,7 +527,6 @@ extension ConnectionModel {
         }
         connectionBrokerID = nil
         session.bind(client: nil, online: false, preserveView: preserveSessionView)
-        connectedAccount = nil
         connectionStatus = ConnectionStatus()
         state = .offline(reason: nil)
         let candidateStop = Task {
@@ -775,8 +773,8 @@ extension ConnectionModel {
               cacheHostID == hostID
         else { throw ConnectionLifecycleError.connectionChanged }
         guard result.deleted,
-              result.sessionId == sessionId,
-              result.sessionId == confirmSessionId
+              result.sessionId.utf8.elementsEqual(sessionId.utf8),
+              result.sessionId.utf8.elementsEqual(confirmSessionId.utf8)
         else { throw RACPClientError.protocolMismatch("删除回执未确认目标") }
         PILog.debug("Session", "delete receipt ok session=\(sessionId.prefix(8))")
         // Host 明确成功是唯一成功前提。缓存清理只是本机收尾：即使 flush 失败，
@@ -797,7 +795,7 @@ extension ConnectionModel {
         if self.client === client,
            connectionGeneration == connection,
            cacheHostID == hostID {
-            sessions.removeAll { $0.id == sessionId }
+            sessions.removeAll { $0.id.utf8.elementsEqual(sessionId.utf8) }
         } else {
             PILog.warn(
                 "Session",
@@ -1171,7 +1169,7 @@ extension ConnectionModel {
     /// or filtered list would purge sessions that still exist.
     func reconcileOfflineCache(with remoteSessions: [RACPSessionSummary]) {
         guard let hostID = cacheHostID else { return }
-        cacheStore.reconcile(hostID: hostID, authoritative: Set(remoteSessions.map(\.id)))
+        cacheStore.reconcile(hostID: hostID, authoritative: remoteSessions.map(\.id))
     }
 
     func removeCachedSessions(_ sessionIDs: [String], hostID explicitHostID: UUID? = nil) {
@@ -1183,7 +1181,7 @@ extension ConnectionModel {
             )
             return
         }
-        cacheStore.removeSessions(hostID: hostID, sessionIDs: Set(sessionIDs))
+        cacheStore.removeSessions(hostID: hostID, sessionIDs: sessionIDs)
         extensions.removeSessions(Set(sessionIDs), hostID: hostID)
     }
 
@@ -1214,7 +1212,7 @@ extension ConnectionModel {
               connectionGeneration == generation,
               cacheClientID == clientID,
               isCurrentCacheWrite(lease),
-              view.sessionId == sessionID
+              view.sessionId?.utf8.elementsEqual(sessionID.utf8) == true
         else {
             cacheStore.abandon(permit)
             return

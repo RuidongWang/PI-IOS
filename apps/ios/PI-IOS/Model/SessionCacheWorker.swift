@@ -29,17 +29,25 @@ final class SessionCacheWorker: @unchecked Sendable {
         var connection = UUID()
         var selection = UUID()
         var hostRevoked = false
-        var revokedSessions: Set<String> = []
+        var revokedSessions: Set<Data> = []
+    }
+
+    fileprivate struct EntityKey: Hashable, Sendable {
+        let hostID: UUID
+        let sessionID: Data
+        let draft: Bool
     }
 
     struct Permit: Sendable {
         fileprivate let source: UUID
         fileprivate let connection: UUID
         fileprivate let selection: UUID?
-        fileprivate let hostID: UUID
-        fileprivate let sessionID: String
         fileprivate let order: UInt64
-        fileprivate let key: String
+        fileprivate let key: EntityKey
+
+        func authorizes(source: UUID, hostID: UUID, sessionID: String, draft: Bool) -> Bool {
+            self.source == source && key == EntityKey(hostID: hostID, sessionID: Data(sessionID.utf8), draft: draft)
+        }
     }
 
     struct Status: Sendable {
@@ -76,17 +84,21 @@ final class SessionCacheWorker: @unchecked Sendable {
     private let lock = NSLock()
     private let fileURL: URL?
     private var grants: [UUID: Grant] = [:]
+    private struct Admission {
+        let source: UUID
+        var submitted = false
+    }
     /// Both order maps are keyed by backing entity (host + session + kind),
     /// never by facade/source. Two facades observing the same session must still
     /// share one revision order or an older permit can overwrite a newer state.
     /// Permits admitted but not yet decided; a newer live admission blocks an
     /// older permit even before it commits.
-    private var liveOrders: [String: Set<UInt64>] = [:]
+    private var liveOrders: [EntityKey: [UInt64: Admission]] = [:]
     /// Highest order that reached the apply/commit path for an entity. It is
     /// deliberately independent of live admissions so abandoning a never
     /// submitted permit cannot reopen the door for an older write to overwrite
     /// already committed state.
-    private var appliedOrders: [String: UInt64] = [:]
+    private var appliedOrders: [EntityKey: UInt64] = [:]
     private var nextOrder: UInt64 = 0
     private var pendingOperations = 0
     private var pendingMutations = 0
@@ -95,7 +107,7 @@ final class SessionCacheWorker: @unchecked Sendable {
     private var observers: [UUID: @Sendable (Status) -> Void] = [:]
     private var readyWaiters: [UUID: CheckedContinuation<Void, Never>] = [:]
     private var mirror = OfflineSessionCacheSnapshot()
-    private var sessionsByHost: [UUID: [String: OfflineCachedSession]] = [:]
+    private var sessionsByHost: [UUID: [Data: OfflineCachedSession]] = [:]
     private var idsByHost: [UUID: [String]] = [:]
     private var limit: Int
     // The following fields belong exclusively to queue.
@@ -182,7 +194,7 @@ final class SessionCacheWorker: @unchecked Sendable {
         lock.lock()
         defer { lock.unlock() }
         if var grant = grants[source], grant.context.sameConnection(as: context) {
-            if grant.context.sessionID != context.sessionID {
+            if grant.context.sessionID.map({ Data($0.utf8) }) != context.sessionID.map({ Data($0.utf8) }) {
                 grant.selection = UUID()
             }
             grant.context = context
@@ -222,7 +234,7 @@ final class SessionCacheWorker: @unchecked Sendable {
     func cachedSession(hostID: UUID?, sessionID: String) -> OfflineCachedSession? {
         lock.lock(); defer { lock.unlock() }
         guard let hostID else { return nil }
-        return sessionsByHost[hostID]?[sessionID]
+        return sessionsByHost[hostID]?[Data(sessionID.utf8)]
     }
 
     func sessionIDs(hostID: UUID?) -> [String] {
@@ -288,22 +300,26 @@ final class SessionCacheWorker: @unchecked Sendable {
 
     func permit(source: UUID, lease: OfflineSessionCacheWriteLease, draft: Bool) -> Permit? {
         lock.lock(); defer { lock.unlock() }
+        let sessionID = Data(lease.sessionID.utf8)
         guard let grant = grants[source], grant.context.active, !grant.hostRevoked,
-              !grant.revokedSessions.contains(lease.sessionID),
+              !grant.revokedSessions.contains(sessionID),
               lease.isCurrentHost(clientID: grant.context.clientID, connectionGeneration: grant.context.generation, hostID: grant.context.hostID),
-              draft || grant.context.sessionID == lease.sessionID else { return nil }
+              draft || grant.context.sessionID.map({ Data($0.utf8) }) == sessionID else { return nil }
         nextOrder &+= 1
-        let key = entityKey(hostID: lease.hostID, sessionID: lease.sessionID, draft: draft)
-        liveOrders[key, default: []].insert(nextOrder)
+        let key = EntityKey(hostID: lease.hostID, sessionID: sessionID, draft: draft)
+        liveOrders[key, default: [:]][nextOrder] = Admission(source: source)
         return Permit(source: source, connection: grant.connection, selection: draft ? nil : grant.selection,
-                      hostID: lease.hostID, sessionID: lease.sessionID, order: nextOrder, key: key)
+                      order: nextOrder, key: key)
     }
 
     /// A permit that was never submitted must not keep a later order alive and
     /// suppress an earlier accepted write. Only remove the exact live admission;
     /// the applied floor recorded by an earlier commit must stay in place.
-    func abandon(_ permit: Permit) {
+    func abandon(_ permit: Permit, source: UUID) {
         lock.lock(); defer { lock.unlock() }
+        guard permit.source == source,
+              let admission = liveOrders[permit.key]?[permit.order],
+              admission.source == source, !admission.submitted else { return }
         removeLiveOrderLocked(permit)
     }
 
@@ -316,40 +332,49 @@ final class SessionCacheWorker: @unchecked Sendable {
     private func validLocked(_ permit: Permit) -> Bool {
         guard let grant = grants[permit.source], grant.context.active, !grant.hostRevoked,
               grant.connection == permit.connection,
-              !grant.revokedSessions.contains(permit.sessionID),
+              !grant.revokedSessions.contains(permit.key.sessionID),
+              let orders = liveOrders[permit.key],
+              let admission = orders[permit.order], admission.source == permit.source, admission.submitted,
               (appliedOrders[permit.key] ?? 0) <= permit.order,
-              (liveOrders[permit.key] ?? []).allSatisfy({ $0 <= permit.order }) else { return false }
-        return permit.selection.map { $0 == grant.selection && grant.context.sessionID == permit.sessionID } ?? true
+              orders.keys.allSatisfy({ $0 <= permit.order }) else { return false }
+        return permit.selection.map { $0 == grant.selection } ?? true
     }
 
     /// Admission happens synchronously; no unstructured Task may reorder inputs.
     func submit(_ permit: Permit, mutation: @escaping @Sendable (inout OfflineSessionCacheSnapshot) -> Void,
                 completion: @escaping @Sendable (Outcome) -> Void = { _ in }) {
         let queuedAt = ContinuousClock.now
-        enqueueOperation(mutating: true) {
-            guard self.valid(permit) else {
+        lock.lock()
+        guard let admission = liveOrders[permit.key]?[permit.order],
+              admission.source == permit.source, !admission.submitted else {
+            lock.unlock()
+            completion(.superseded)
+            return
+        }
+        liveOrders[permit.key]?[permit.order]?.submitted = true
+        enqueueOperationLocked(mutating: true) {
+            let complete: (Outcome) -> Void = { outcome in
                 self.finishAdmission(permit)
-                self.endOperation()
-                completion(.superseded)
-                return
-            }
-            self.commit(permit: permit, queuedAt: queuedAt, valid: { self.valid(permit) }, mutation: mutation) { outcome in
                 self.endOperation()
                 completion(outcome)
             }
+            guard self.valid(permit) else { complete(.superseded); return }
+            self.commit(permit: permit, queuedAt: queuedAt, valid: { self.valid(permit) }, mutation: mutation, completion: complete)
         }
+        lock.unlock()
     }
 
-    func delete(hostID: UUID, sessionIDs: Set<String>?) {
+    func delete(hostID: UUID, sessionIDs: [String]?) {
         let queuedAt = ContinuousClock.now
+        let sessionKeys = sessionIDs.map { Set($0.map { Data($0.utf8) }) }
         // Revoke before queueing the deletion. Old jobs paused at the commit hook
         // fail their second fence; a commit already in progress precedes this barrier.
         lock.lock()
         for source in Array(grants.keys) where grants[source]?.context.hostID == hostID {
-            if let sessionIDs { grants[source]?.revokedSessions.formUnion(sessionIDs) }
+            if let sessionKeys { grants[source]?.revokedSessions.formUnion(sessionKeys) }
             else { grants[source]?.hostRevoked = true }
         }
-        removeLatestOrders(hostID: hostID, sessionIDs: sessionIDs)
+        removeLatestOrders(hostID: hostID, sessionIDs: sessionKeys)
         enqueueOperationLocked(mutating: true) {
             self.commit(queuedAt: queuedAt, valid: { true }, mutation: { snapshot in
                 if let sessionIDs {
@@ -360,19 +385,21 @@ final class SessionCacheWorker: @unchecked Sendable {
         lock.unlock()
     }
 
-    func reconcile(hostID: UUID, authoritative: Set<String>) {
+    func reconcile(hostID: UUID, authoritative: [String]) {
         let queuedAt = ContinuousClock.now
+        let authoritativeKeys = Set(authoritative.map { Data($0.utf8) })
         enqueueOperation(mutating: true) {
-            let removed = Set(self.snapshot.sessionIDs(hostID: hostID)).subtracting(authoritative)
+            let removed = self.snapshot.sessionIDs(hostID: hostID).filter { !authoritativeKeys.contains(Data($0.utf8)) }
             guard !removed.isEmpty else {
                 self.endOperation()
                 return
             }
+            let removedKeys = Set(removed.map { Data($0.utf8) })
             self.lock.lock()
             for source in Array(self.grants.keys) where self.grants[source]?.context.hostID == hostID {
-                self.grants[source]?.revokedSessions.formUnion(removed)
+                self.grants[source]?.revokedSessions.formUnion(removedKeys)
             }
-            self.removeLatestOrders(hostID: hostID, sessionIDs: removed)
+            self.removeLatestOrders(hostID: hostID, sessionIDs: removedKeys)
             self.lock.unlock()
             self.commit(queuedAt: queuedAt, valid: { true }, mutation: { snapshot in
                 for id in removed { snapshot.removeSessionAndDraft(hostID: hostID, sessionID: id) }
@@ -523,7 +550,6 @@ final class SessionCacheWorker: @unchecked Sendable {
             visitTestStage(.beforeCommit)
 #endif
             guard valid() else {
-                if let permit { finishAdmission(permit) }
                 completion(.superseded)
                 return
             }
@@ -536,17 +562,19 @@ final class SessionCacheWorker: @unchecked Sendable {
                 // Admission may change while the adapter is waiting for IO. Recheck
                 // at the actual write boundary, after every potentially blocking hook.
                 guard valid() else {
-                    if let permit { finishAdmission(permit) }
                     completion(.superseded)
                     return
                 }
                 let needsWrite = next != durableSnapshot
                 if let fileURL, needsWrite {
                     guard let database else { throw CocoaError(.fileWriteUnknown) }
-                    writeStatistics = try database.saveChanges(from: durableSnapshot, to: next)
-                    try? FileManager.default.removeItem(at: SessionCacheStore.legacyJSONURL(for: fileURL))
+                    let statistics = try database.saveChanges(from: durableSnapshot, to: next)
+                    writeStatistics = statistics
+                    if statistics.transactionCount > 0 {
+                        try? FileManager.default.removeItem(at: SessionCacheStore.legacyJSONURL(for: fileURL))
+                    }
                 }
-                outcome = needsWrite ? "committed" : "unchanged"
+                outcome = (writeStatistics.map { $0.transactionCount > 0 } ?? needsWrite) ? "committed" : "unchanged"
                 // Advance immediately after SQL success, even if context changes
                 // before UI publication. Future deltas must reflect actual disk.
                 durableSnapshot = next
@@ -559,7 +587,6 @@ final class SessionCacheWorker: @unchecked Sendable {
                 completion(published ? .committed : .superseded)
             } catch {
                 guard valid() else {
-                    if let permit { finishAdmission(permit) }
                     completion(.superseded)
                     return
                 }
@@ -578,7 +605,6 @@ final class SessionCacheWorker: @unchecked Sendable {
         }
         outcome = "failed"
         PILog.warn("Cache", "cache write failed op=\(operation.id) error=\(failure.localizedDescription)")
-        if let permit { finishAdmission(permit) }
         completion(.failed(failure))
     }
 
@@ -601,10 +627,6 @@ final class SessionCacheWorker: @unchecked Sendable {
         lock.lock(); failureState = error; lock.unlock()
     }
 
-    private func entityKey(hostID: UUID, sessionID: String, draft: Bool) -> String {
-        [hostID.uuidString, sessionID, draft ? "draft" : "session"].joined(separator: "|")
-    }
-
     private func finishAdmission(_ permit: Permit) {
         lock.lock(); defer { lock.unlock() }
         removeLiveOrderLocked(permit)
@@ -618,32 +640,23 @@ final class SessionCacheWorker: @unchecked Sendable {
         if permit.order > (appliedOrders[permit.key] ?? 0) {
             appliedOrders[permit.key] = permit.order
         }
-        removeLiveOrderLocked(permit)
     }
 
     /// Caller must hold `lock`.
     private func removeLiveOrderLocked(_ permit: Permit) {
-        liveOrders[permit.key]?.remove(permit.order)
+        liveOrders[permit.key]?.removeValue(forKey: permit.order)
         if liveOrders[permit.key]?.isEmpty == true {
             liveOrders.removeValue(forKey: permit.key)
         }
     }
 
     /// Caller must hold `lock`.
-    private func removeLatestOrders(hostID: UUID, sessionIDs: Set<String>?) {
-        if let sessionIDs {
-            let prefixes = sessionIDs.map { "\(hostID.uuidString)|\($0)|" }
-            liveOrders = liveOrders.filter { entry in
-                !prefixes.contains { entry.key.hasPrefix($0) }
-            }
-            appliedOrders = appliedOrders.filter { entry in
-                !prefixes.contains { entry.key.hasPrefix($0) }
-            }
-        } else {
-            let prefix = "\(hostID.uuidString)|"
-            liveOrders = liveOrders.filter { !$0.key.hasPrefix(prefix) }
-            appliedOrders = appliedOrders.filter { !$0.key.hasPrefix(prefix) }
+    private func removeLatestOrders(hostID: UUID, sessionIDs: Set<Data>?) {
+        func preserves(_ key: EntityKey) -> Bool {
+            key.hostID != hostID || sessionIDs?.contains(key.sessionID) == false
         }
+        liveOrders = liveOrders.filter { preserves($0.key) }
+        appliedOrders = appliedOrders.filter { preserves($0.key) }
     }
 
     @discardableResult
@@ -680,11 +693,13 @@ final class SessionCacheWorker: @unchecked Sendable {
         // Build lookup indexes on the worker, never while a SwiftUI getter runs.
         let hosts = Set(value.sessions.map(\.hostID) + value.entries.map(\.hostID)
             + value.cursors.map(\.hostID) + value.approvals.map(\.hostID) + value.drafts.map(\.hostID)).compactMap { $0 }
-        var indexed: [UUID: [String: OfflineCachedSession]] = [:]
+        var indexed: [UUID: [Data: OfflineCachedSession]] = [:]
         var ids: [UUID: [String]] = [:]
         for host in hosts {
             ids[host] = value.sessionIDs(hostID: host)
-            for id in ids[host] ?? [] { indexed[host, default: [:]][id] = value.cachedSession(hostID: host, sessionID: id) }
+            for id in ids[host] ?? [] {
+                indexed[host, default: [:]][Data(id.utf8)] = value.cachedSession(hostID: host, sessionID: id)
+            }
         }
 #if DEBUG
         if permit != nil { visitTestStage(.beforePublish) }

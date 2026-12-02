@@ -24,7 +24,10 @@ enum ConversationViewportGeometry {
 
     static func firstVisibleItemID(frames: [String: CGRect], viewportBottom: CGFloat) -> String? {
         frames.filter { $0.value.maxY > restoreAlignmentTolerance && $0.value.minY < viewportBottom }
-            .min { $0.value.minY < $1.value.minY }?.key
+            .min { first, second in
+                if first.value.minY != second.value.minY { return first.value.minY < second.value.minY }
+                return first.key < second.key
+            }?.key
     }
 
     static func viewportMinY(

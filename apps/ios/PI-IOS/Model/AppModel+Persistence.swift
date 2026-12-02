@@ -22,7 +22,8 @@ extension AppModel {
             lastProjectByHost: lastProjectByHost,
             collapsedProjectGroups: collapsedProjectGroups,
             projectBrowserPaths: projectBrowserPaths,
-            readingPositionsByHost: usesUITestFixture ? readingPositionsByHost : [:],
+            // Keep the legacy copy until the side file has been written successfully.
+            readingPositionsByHost: usesUITestFixture || readingPositionMigrationPending ? readingPositionsByHost : [:],
             logConfiguration: logConfiguration
         )
         state.pendingHostCredentialCleanup = pendingHostCredentialCleanup.isEmpty ? nil : pendingHostCredentialCleanup

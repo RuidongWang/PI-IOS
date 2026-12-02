@@ -13,28 +13,13 @@ final class SSHPrivateKeyParserTests: XCTestCase {
 
     // MARK: 未加密私钥
 
-    func testEd25519UnencryptedParsesAndMatchesOpenSSHPublicKey() throws {
-        try assertParses("ed25519_none.key", passphrase: nil)
-    }
-
-    func testECDSAP256UnencryptedParsesAndMatchesOpenSSHPublicKey() throws {
-        try assertParses("ecdsa256_none.key", passphrase: nil)
-    }
-
-    func testECDSAP384UnencryptedParsesAndMatchesOpenSSHPublicKey() throws {
-        try assertParses("ecdsa384_none.key", passphrase: nil)
-    }
-
-    func testECDSAP521UnencryptedParsesAndMatchesOpenSSHPublicKey() throws {
-        try assertParses("ecdsa521_none.key", passphrase: nil)
-    }
-
-    func testRSA2048UnencryptedParsesAndMatchesOpenSSHPublicKey() throws {
-        try assertParses("rsa2048_none.key", passphrase: nil)
-    }
-
-    func testRSA3072UnencryptedParsesAndMatchesOpenSSHPublicKey() throws {
-        try assertParses("rsa3072_none.key", passphrase: nil)
+    func testUnencryptedKeysMatchOpenSSHPublicKeys() {
+        for fixture in [
+            "ed25519_none.key", "ecdsa256_none.key", "ecdsa384_none.key", "ecdsa521_none.key",
+            "rsa2048_none.key", "rsa3072_none.key",
+        ] {
+            XCTAssertNoThrow(try assertParses(fixture, passphrase: nil), fixture)
+        }
     }
 
     func testTraditionalRSAPEMMatchesOpenSSHPublicKey() throws {
@@ -49,16 +34,10 @@ final class SSHPrivateKeyParserTests: XCTestCase {
 
     // MARK: 带口令私钥（bcrypt_pbkdf + AES-CTR）
 
-    func testPassphraseProtectedEd25519Decrypts() throws {
-        try assertParses("ed25519_pass.key", passphrase: passphrase)
-    }
-
-    func testPassphraseProtectedECDSADecrypts() throws {
-        try assertParses("ecdsa256_pass.key", passphrase: passphrase)
-    }
-
-    func testPassphraseProtectedRSADecrypts() throws {
-        try assertParses("rsa2048_pass.key", passphrase: passphrase)
+    func testPassphraseProtectedKeysMatchOpenSSHPublicKeys() {
+        for fixture in ["ed25519_pass.key", "ecdsa256_pass.key", "rsa2048_pass.key"] {
+            XCTAssertNoThrow(try assertParses(fixture, passphrase: passphrase), fixture)
+        }
     }
 
     func testEncryptedKeyWithoutPassphraseIsReportedAsRequiringOne() throws {
@@ -79,54 +58,44 @@ final class SSHPrivateKeyParserTests: XCTestCase {
         }
     }
 
-    func testEncryptedKeyReportsEncryptionInInfo() throws {
-        let text = try SSHFixture.text("rsa2048_pass.key")
-        let info = try SSHPrivateKeyParser.info(openSSHPrivateKey: text)
-        XCTAssertTrue(info.isEncrypted)
-        XCTAssertEqual(info.keyType, "ssh-rsa")
-        XCTAssertEqual(info.displayName, "RSA")
-        XCTAssertTrue(try SSHPrivateKeyParser.requiresPassphrase(openSSHPrivateKey: text))
-    }
-
-    func testUnencryptedKeyReportsNoEncryption() throws {
-        let text = try SSHFixture.text("ecdsa384_none.key")
-        let info = try SSHPrivateKeyParser.info(openSSHPrivateKey: text)
-        XCTAssertFalse(info.isEncrypted)
-        XCTAssertEqual(info.keyType, "ecdsa-sha2-nistp384")
-        XCTAssertEqual(info.bits, 384)
-        XCTAssertFalse(try SSHPrivateKeyParser.requiresPassphrase(openSSHPrivateKey: text))
+    func testKeyInfoDistinguishesEncryptedAndUnencryptedKeys() {
+        let cases: [(fixture: String, type: String, displayName: String?, bits: Int?, encrypted: Bool)] = [
+            ("rsa2048_pass.key", "ssh-rsa", "RSA", nil, true),
+            ("ecdsa384_none.key", "ecdsa-sha2-nistp384", nil, 384, false),
+        ]
+        for (fixture, type, displayName, bits, encrypted) in cases {
+            do {
+                let text = try SSHFixture.text(fixture)
+                let info = try SSHPrivateKeyParser.info(openSSHPrivateKey: text)
+                XCTAssertEqual(info.isEncrypted, encrypted, fixture)
+                XCTAssertEqual(info.keyType, type, fixture)
+                if let displayName { XCTAssertEqual(info.displayName, displayName, fixture) }
+                if let bits { XCTAssertEqual(info.bits, bits, fixture) }
+                XCTAssertEqual(try SSHPrivateKeyParser.requiresPassphrase(openSSHPrivateKey: text), encrypted, fixture)
+            } catch {
+                XCTFail("\(fixture): \(error)")
+            }
+        }
     }
 
     // MARK: 明确拒绝的格式（附修复命令）
 
-    func testNonOpenSSHFormatIsRejectedWithFixCommand() {
+    func testUnsupportedPrivateKeyFormatsProvideConversionHints() {
         let pem = "-----BEGIN " + "PRIVATE KEY-----\nAAAA\n-----END PRIVATE KEY-----\n"
-        XCTAssertThrowsError(try SSHPrivateKeyParser.parse(openSSHPrivateKey: pem)) { error in
-            guard case .unsupportedFormat = error as? SSHPrivateKeyError else {
-                return XCTFail("应为 unsupportedFormat，实际是 \(error)")
-            }
-            XCTAssertTrue(
-                (error as? CustomStringConvertible)?.description.contains("ssh-keygen") ?? false,
-                "不支持的格式必须给出可执行的修复命令"
-            )
-        }
-    }
-
-    func testPPKFormatIsRejectedWithConversionHint() {
         let ppk = "PuTTY-User-Key-File-3: ssh-rsa\nEncryption: none\n"
-        XCTAssertThrowsError(try SSHPrivateKeyParser.parse(openSSHPrivateKey: ppk)) { error in
-            guard case .unsupportedFormat = error as? SSHPrivateKeyError else {
-                return XCTFail("应为 unsupportedFormat，实际是 \(error)")
+        for (label, text, hint) in [("PEM", pem, "ssh-keygen"), ("PuTTY", ppk, "PPK")] {
+            XCTAssertThrowsError(try SSHPrivateKeyParser.parse(openSSHPrivateKey: text), label) { error in
+                guard let error = error as? SSHPrivateKeyError, case .unsupportedFormat = error else {
+                    return XCTFail("\(label): 应为 unsupportedFormat，实际是 \(error)")
+                }
+                XCTAssertTrue(error.description.contains(hint), label)
             }
-            XCTAssertTrue(
-                (error as? CustomStringConvertible)?.description.contains("PPK") ?? false
-            )
         }
     }
 
     func testUnsupportedCipherIsReportedWithReencryptCommand() throws {
         // 手工拼一个声明 chacha20-poly1305@openssh.com 的容器：解析必须在解密前就明确拒绝。
-        let text = try makeContainer(
+        let text = makeContainer(
             cipherName: "chacha20-poly1305@openssh.com",
             kdfName: "bcrypt",
             privateSection: Data(repeating: 7, count: 64)
@@ -161,7 +130,7 @@ final class SSHPrivateKeyParserTests: XCTestCase {
         publicBlob.appendString("ssh-ed25519")
         publicBlob.appendString(Data(key.publicKey.rawRepresentation))
 
-        let text = try makeContainer(
+        let text = makeContainer(
             cipherName: "none",
             kdfName: "none",
             keyCount: 1,
@@ -185,17 +154,19 @@ final class SSHPrivateKeyParserTests: XCTestCase {
     ) throws {
         let name = String(fixture.dropLast(".key".count))
         let text = try SSHFixture.text(fixture)
+        let expected = try SSHFixture.publicKeyLine(name)
         let parsedLine = try SSHPrivateKeyParser.publicKeyLine(
             openSSHPrivateKey: text,
             passphrase: passphrase
         )
-        XCTAssertEqual(parsedLine, try SSHFixture.publicKeyLine(name), file: file, line: line)
+        XCTAssertEqual(parsedLine, expected, fixture, file: file, line: line)
 
         // 解析出的私钥必须能给出同一个公钥（NIOSSH 侧的序列化路径）。
         let key = try SSHPrivateKeyParser.parse(openSSHPrivateKey: text, passphrase: passphrase)
         XCTAssertEqual(
             String(openSSHPublicKey: key.publicKey),
-            try SSHFixture.publicKeyLine(name),
+            expected,
+            fixture,
             file: file,
             line: line
         )
@@ -207,7 +178,7 @@ final class SSHPrivateKeyParserTests: XCTestCase {
         keyCount: UInt32 = 1,
         publicBlob: Data = Data("placeholder".utf8),
         privateSection: Data
-    ) throws -> String {
+    ) -> String {
         var outer = SSHContainerWriter()
         outer.appendRaw(Data("openssh-key-v1\u{0}".utf8))
         outer.appendString(cipherName)

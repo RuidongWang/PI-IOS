@@ -39,6 +39,20 @@ public struct ProviderUpdateComposition: Equatable, Sendable {
 }
 
 public enum ProviderUpdateComposer {
+    /// 保留仍存在的默认模型；被删除后选择剩余模型中的第一项，避免本机绑定悬空。
+    ///
+    /// 这是「请求/编辑表单」层的兜底：它把 `nil` 也补成首项，方便旧一次性模型 ID
+    /// 表单继续工作。本机默认模型记录必须用 `ProviderDefaultModelRecorder`：那里
+    /// 区分「用户明确选择」与「本机原有默认」，否则给任意服务改个名字都会把它变成
+    /// 默认模型。
+    static func resolvedDefaultModelID(
+        previous: String?,
+        models: [ProviderModelSpec]
+    ) -> String? {
+        previous.flatMap { id in models.contains(where: { $0.id.utf8.elementsEqual(id.utf8) }) ? id : nil }
+            ?? models.first?.id
+    }
+
     public static func compose(
         existing: RACPV2Provider,
         input: ProviderUpdateInput
@@ -123,20 +137,6 @@ public enum ProviderUpdateComposer {
         )
     }
 
-    /// 保留仍存在的默认模型；被删除后选择剩余模型中的第一项，避免本机绑定悬空。
-    ///
-    /// 这是「请求/编辑表单」层的兜底：它把 `nil` 也补成首项，方便旧一次性模型 ID
-    /// 表单继续工作。本机默认模型记录必须用 `ProviderDefaultModelRecorder`：那里
-    /// 区分「用户明确选择」与「本机原有默认」，否则给任意服务改个名字都会把它变成
-    /// 默认模型。
-    public static func resolvedDefaultModelID(
-        previous: String?,
-        models: [ProviderModelSpec]
-    ) -> String? {
-        previous.flatMap { id in models.contains(where: { $0.id == id }) ? id : nil }
-            ?? models.first?.id
-    }
-
     public static func modelJSON(_ model: ProviderModelSpec) -> JSONValue {
         .object([
             "id": .string(model.id),
@@ -154,7 +154,7 @@ public enum ProviderUpdateComposer {
 ///
 /// 默认模型决定设置页「默认模型」一行显示哪个服务的哪个模型。它必须是**用户
 /// 明确选择过**的值，不能在编辑服务信息、刷新模型列表这类旁路操作里被顺手改掉；
-/// 原来的实现用 `resolvedDefaultModelID(previous:models:)` 兜底成首项，导致：
+/// 原来的实现用 `ProviderUpdateComposer` 的表单兜底（缺省补成首项）写本机记录，导致：
 /// - 用户点「设为默认」时，传入的新选择被本机旧默认覆盖，界面看似切换、退出即还原；
 /// - 任何没有默认项的 provider 只要被编辑一次就会抢走全局默认。
 ///
@@ -172,9 +172,9 @@ public enum ProviderDefaultModelRecorder {
         serverDefaultSet: Bool,
         isOnlyProviderOnHost: Bool
     ) -> String? {
-        let modelIDs = Set(models.map(\.id))
-        if let explicit, modelIDs.contains(explicit) { return explicit }
-        if let previous, modelIDs.contains(previous) { return previous }
+        let modelIDs = Set(models.map { Data($0.id.utf8) })
+        if let explicit, modelIDs.contains(Data(explicit.utf8)) { return explicit }
+        if let previous, modelIDs.contains(Data(previous.utf8)) { return previous }
         if previous != nil { return models.first?.id }
         if isOnlyProviderOnHost, serverDefaultSet { return models.first?.id }
         return nil

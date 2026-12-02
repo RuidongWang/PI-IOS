@@ -93,7 +93,8 @@ extension AppModel {
         let catalogSessionIDs = connection.currentCatalogHostID == hostID
             ? connection.sessions.filter { $0.projectId == projectID }.map(\.id)
             : []
-        let removedSessionIDs = Set(boundSessionIDs + catalogSessionIDs)
+        let removedSessionIDs = boundSessionIDs + catalogSessionIDs
+        let removedSessionKeys = Set(removedSessionIDs.map { Data($0.utf8) })
         let now = Date()
         if let index = next.projectBindings.firstIndex(where: {
             $0.hostID == hostID && $0.projectID == projectID
@@ -109,36 +110,38 @@ extension AppModel {
         }
         for index in next.sessionBindings.indices where
             next.sessionBindings[index].hostID == hostID
-                && removedSessionIDs.contains(next.sessionBindings[index].sessionID) {
+                && removedSessionKeys.contains(Data(next.sessionBindings[index].sessionID.utf8)) {
             next.sessionBindings[index].markDeleted(now: now)
         }
         let hostKey = hostID.uuidString
         if next.lastProjectByHost[hostKey] == projectID {
             next.lastProjectByHost.removeValue(forKey: hostKey)
         }
-        if let lastSession = next.lastSessionByHost[hostKey], removedSessionIDs.contains(lastSession) {
+        if let lastSession = next.lastSessionByHost[hostKey], removedSessionKeys.contains(Data(lastSession.utf8)) {
             next.lastSessionByHost.removeValue(forKey: hostKey)
         }
         if currentHost?.id == hostID {
             if next.lastProjectId == projectID { next.lastProjectId = nil }
-            if let lastSession = next.lastSessionId, removedSessionIDs.contains(lastSession) {
+            if let lastSession = next.lastSessionId, removedSessionKeys.contains(Data(lastSession.utf8)) {
                 next.lastSessionId = nil
             }
+        }
+        let keptPositions = readingPositionsByHost[hostKey]?.filter { !removedSessionKeys.contains(Data($0.key.utf8)) }
+        let remainingPositions = keptPositions?.isEmpty == false ? keptPositions : nil
+        if usesUITestFixture || readingPositionMigrationPending {
+            next.readingPositionsByHost[hostKey] = remainingPositions
         }
         guard persist(next) else { return false }
 
         projectBindings = next.projectBindings
         sessionBindings = next.sessionBindings
-        for sessionID in removedSessionIDs {
-            readingPositionsByHost[hostKey]?.removeValue(forKey: sessionID)
-        }
-        if readingPositionsByHost[hostKey]?.isEmpty == true { readingPositionsByHost[hostKey] = nil }
+        readingPositionsByHost[hostKey] = remainingPositions
         persistReadingPositionsIfNeeded()
         lastProjectByHost = next.lastProjectByHost
         lastSessionByHost = next.lastSessionByHost
         lastProjectId = next.lastProjectId
         lastSessionId = next.lastSessionId
-        connection.removeCachedSessions(Array(removedSessionIDs), hostID: hostID)
+        connection.removeCachedSessions(removedSessionIDs, hostID: hostID)
         return true
     }
 
@@ -156,9 +159,11 @@ extension AppModel {
         guard let index = projectBindings.firstIndex(where: {
             $0.hostID == hostID && $0.projectID == projectID
         }) else { return false }
-        projectBindings[index].name = trimmed
-        projectBindings[index].updatedAt = Date()
-        persist()
+        var next = snapshot
+        next.projectBindings[index].name = trimmed
+        next.projectBindings[index].updatedAt = Date()
+        guard persist(next) else { return false }
+        projectBindings = next.projectBindings
         return true
     }
 
@@ -198,11 +203,11 @@ extension AppModel {
         deferredReadingPositionTask?.cancel()
         deferredReadingPositionTask = nil
         readingPositionWriteGeneration &+= 1
-        guard !usesUITestFixture, seedOnlyPositionsCheck else { return }
-        readingPositionsDirty = !ReadingPositionStore.save(readingPositionsByHost, to: readingPositionsFileURL)
+        guard !usesUITestFixture, canPersistLoadedState else { return }
+        let saved = ReadingPositionStore.save(readingPositionsByHost, to: readingPositionsFileURL)
+        readingPositionsDirty = !saved
+        if saved { readingPositionMigrationPending = false }
     }
-
-    var seedOnlyPositionsCheck: Bool { canPersistLoadedState }
 
     private func savePendingReadingPositions() async -> Bool {
         guard readingPositionsDirty, !usesUITestFixture else { return true }
@@ -210,7 +215,10 @@ extension AppModel {
         readingPositionWriteGeneration &+= 1
         let generation = readingPositionWriteGeneration
         let saved = await ReadingPositionStore.saveAsync(readingPositionsByHost, to: readingPositionsFileURL)
-        if generation == readingPositionWriteGeneration { readingPositionsDirty = !saved }
+        if generation == readingPositionWriteGeneration {
+            readingPositionsDirty = !saved
+            if saved { readingPositionMigrationPending = false }
+        }
         return saved
     }
 
@@ -397,9 +405,11 @@ extension AppModel {
         guard let index = sessionBindings.firstIndex(where: {
             $0.hostID == hostID && $0.sessionID == sessionID
         }) else { return false }
-        sessionBindings[index].titleOverride = trimmed
-        sessionBindings[index].updatedAt = Date()
-        persist()
+        var next = snapshot
+        next.sessionBindings[index].titleOverride = trimmed
+        next.sessionBindings[index].updatedAt = Date()
+        guard persist(next) else { return false }
+        sessionBindings = next.sessionBindings
         return true
     }
 
@@ -420,11 +430,13 @@ extension AppModel {
     func deleteSessionLocally(hostID: UUID, sessionID: String) {
         let hostKey = hostID.uuidString
         if let index = sessionBindings.firstIndex(where: {
-            $0.hostID == hostID && $0.sessionID == sessionID
+            $0.hostID == hostID && $0.sessionID.utf8.elementsEqual(sessionID.utf8)
         }) {
             sessionBindings[index].markDeleted()
         }
-        readingPositionsByHost[hostKey]?.removeValue(forKey: sessionID)
+        if let storedID = readingPositionsByHost[hostKey]?.keys.first(where: { $0.utf8.elementsEqual(sessionID.utf8) }) {
+            readingPositionsByHost[hostKey]?.removeValue(forKey: storedID)
+        }
         if readingPositionsByHost[hostKey]?.isEmpty == true {
             readingPositionsByHost.removeValue(forKey: hostKey)
         }
@@ -434,10 +446,10 @@ extension AppModel {
         readingPositionsDirty = true
         resumedSessionUpdates.open(hostID: hostID, sessionID: sessionID)
         foregroundResumeTracker.open(hostID: hostID, sessionID: sessionID)
-        if lastSessionByHost[hostKey] == sessionID {
+        if lastSessionByHost[hostKey]?.utf8.elementsEqual(sessionID.utf8) == true {
             lastSessionByHost.removeValue(forKey: hostKey)
         }
-        if currentHost?.id == hostID, lastSessionId == sessionID {
+        if currentHost?.id == hostID, lastSessionId?.utf8.elementsEqual(sessionID.utf8) == true {
             lastSessionId = nil
         }
         persist()
@@ -577,7 +589,7 @@ extension AppModel {
         guard let hostID = currentHost?.id else { return nil }
         for provider in currentModelProviders where provider.hostID == hostID {
             guard let modelId = provider.defaultModelId,
-                  let binding = provider.models.first(where: { $0.id == modelId })
+                  let binding = provider.models.first(where: { $0.id.utf8.elementsEqual(modelId.utf8) })
             else { continue }
             return DefaultModelSelection(
                 providerId: provider.providerId,

@@ -189,15 +189,17 @@ public enum CacheRetention {
         var kept: [String] = []
         var evicted: [String] = []
         for sessionId in orderedSessionIds(items) {
-            var groups: [String: [CacheItemRecord]] = [:]
-            for item in items where item.sessionId == sessionId {
-                groups[item.turnId ?? "item:\(item.id)", default: []].append(item)
+            var groups: [Data: (id: String, items: [CacheItemRecord])] = [:]
+            for item in items where equalUTF8(item.sessionId, sessionId) {
+                let id = item.turnId ?? "item:\(item.id)"
+                groups[Data(id.utf8), default: (id, [])].items.append(item)
             }
-            let orderedGroups = groups.map { key, value in
-                (key: key, items: value.sorted(by: newestFirst), latest: value.map(\.createdAt).max() ?? .distantPast)
+            let orderedGroups = groups.values.map { group in
+                (key: group.id, items: group.items.sorted(by: newestFirst),
+                 latest: group.items.map(\.createdAt).max() ?? .distantPast)
             }.sorted { lhs, rhs in
                 if lhs.latest != rhs.latest { return lhs.latest > rhs.latest }
-                return lhs.key < rhs.key
+                return lhs.key == rhs.key ? lhs.key.utf8.lexicographicallyPrecedes(rhs.key.utf8) : lhs.key < rhs.key
             }
             kept.append(contentsOf: orderedGroups.prefix(limit).flatMap { $0.items.map(\.id) })
             evicted.append(contentsOf: orderedGroups.dropFirst(limit).flatMap { $0.items.map(\.id) })
@@ -226,9 +228,9 @@ public enum CacheRetention {
         offlineCacheLimit: Int? = nil
     ) -> (sessions: CacheRetentionPlan, items: CacheRetentionPlan) {
         let sessionPlan = pruneSessions(sessions)
-        let keptSessions = Set(sessionPlan.kept)
-        let survivingItems = items.filter { keptSessions.contains($0.sessionId) }
-        let droppedBySession = items.filter { !keptSessions.contains($0.sessionId) }
+        let keptSessions = Set(sessionPlan.kept.map { Data($0.utf8) })
+        let survivingItems = items.filter { keptSessions.contains(Data($0.sessionId.utf8)) }
+        let droppedBySession = items.filter { !keptSessions.contains(Data($0.sessionId.utf8)) }
         let itemPlan = pruneItems(survivingItems, offlineCacheLimit: offlineCacheLimit)
         return (
             sessionPlan,
@@ -237,9 +239,9 @@ public enum CacheRetention {
     }
 
     private static func orderedSessionIds(_ items: [CacheItemRecord]) -> [String] {
-        var seen = Set<String>()
+        var seen = Set<Data>()
         var order: [String] = []
-        for item in items where seen.insert(item.sessionId).inserted {
+        for item in items where seen.insert(Data(item.sessionId.utf8)).inserted {
             order.append(item.sessionId)
         }
         return order

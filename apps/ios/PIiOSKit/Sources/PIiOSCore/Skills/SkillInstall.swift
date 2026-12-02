@@ -174,10 +174,17 @@ public struct SkillInstallMachine: Equatable, Sendable {
         phase = .failed(message: message)
     }
 
+    /// 手动重试和首次刷新共用同一进行中阶段。调用方在等待网络前先占有该阶段。
+    public mutating func beginListRefreshRetry() -> Bool {
+        guard phase.isInstalledPendingListRefresh else { return false }
+        phase = .refreshingList
+        return true
+    }
+
     /// 列表刷新成功。返回 `true` 表示「安装成功且列表已是最新」，调用方可以清空来源输入。
     @discardableResult
     public mutating func listRefreshSucceeded() -> Bool {
-        guard phase == .refreshingList || phase.isInstalledPendingListRefresh else { return false }
+        guard phase == .refreshingList else { return false }
         phase = .idle
         return true
     }

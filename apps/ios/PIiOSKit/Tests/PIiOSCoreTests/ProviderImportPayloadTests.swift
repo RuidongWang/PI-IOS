@@ -36,8 +36,6 @@ final class ProviderImportPayloadTests: XCTestCase {
         // Independent known vector (computed offline from the contract's
         // canonical string), not copied back from the implementation.
         XCTAssertEqual(sourceId, "14d53a9a2984764da07e47b92bc5e9c2")
-        XCTAssertEqual(sourceId.count, 32, "sourceId 为 sha256 前 16 字节的十六进制")
-        XCTAssertTrue(sourceId.allSatisfy { $0.isHexDigit && !$0.isUppercase })
 
         let encoded = try ProviderImportEncoder.encode(payload)
         let actual = try JSONDecoder().decode(JSONValue.self, from: encoded)
@@ -77,21 +75,7 @@ final class ProviderImportPayloadTests: XCTestCase {
         let expected = try JSONDecoder().decode(JSONValue.self, from: Data(expectedJSON.utf8))
 
         XCTAssertEqual(actual, expected, "编码结果必须与契约 §4.7 golden fixture 同形（逐字段等价）")
-        XCTAssertEqual(actual.value(at: ["providers"])?.arrayValue?.count, 1)
-        let modelKeys = actual
-            .value(at: ["providers"])?.arrayValue?.first?
-            .value(at: ["input", "models"])?.arrayValue?.first?
-            .objectValue?.keys.sorted()
-        XCTAssertEqual(
-            modelKeys,
-            ["contextWindow", "defaultThinkingLevel", "id", "maxTokens", "nativeWebSearch", "thinkingLevels", "thinkingProtocol"],
-            "models[] 不得出现契约 §4.4 之外的字段"
-        )
-    }
-
-    func testAC04_2_goldenFixtureJSONIsSingleLine() throws {
-        let payload = ProviderImportPayload.make(inputs: [Self.validInput()])
-        let text = try ProviderImportEncoder.encodeToString(payload)
+        let text = try ProviderImportEncoder.encodeToString(ProviderImportPayload.make(inputs: [Self.validInput()]))
         XCTAssertFalse(text.contains("\n"), "stdin 载荷应为单行 JSON")
         XCTAssertTrue(text.hasPrefix("{"))
     }
@@ -126,22 +110,39 @@ final class ProviderImportPayloadTests: XCTestCase {
 
     // MARK: - sourceId 确定性（AC-05.3）
 
-    func testAC05_3_sourceIdIsDeterministicForSameInput() {
+    func testAC05_3_sourceIdIsStableAndDependsOnModelSet() {
         let input = Self.validInput()
         let first = ProviderSourceID.make(vendorKey: input.vendorKey, baseUrl: input.baseUrl, modelIds: input.models.map(\.id))
         let second = ProviderSourceID.make(vendorKey: input.vendorKey, baseUrl: input.baseUrl, modelIds: input.models.map(\.id))
         XCTAssertEqual(first, second)
         XCTAssertEqual(first, input.computedSourceId)
         XCTAssertEqual(ProviderImportEntry.make(input: input).sourceId, first)
-    }
-
-    func testAC05_3_sourceIdIgnoresModelDeclarationOrderButChangesWithModelSet() {
         let a = ProviderSourceID.make(vendorKey: "custom", baseUrl: "https://models.example/v1", modelIds: ["model/a", "model/b"])
         let b = ProviderSourceID.make(vendorKey: "custom", baseUrl: "https://models.example/v1", modelIds: ["model/b", "model/a"])
         XCTAssertEqual(a, b, "模型 id 列表排序后参与哈希，声明顺序不影响 sourceId")
 
         let changed = ProviderSourceID.make(vendorKey: "custom", baseUrl: "https://models.example/v1", modelIds: ["model/a", "model/c"])
         XCTAssertNotEqual(a, changed, "改动任一 model id 必须得到不同 sourceId")
+    }
+
+    func testByteDistinctModelIDsAreValidAndKeepAStableSourceID() {
+        var input = Self.validInput()
+        let precomposed = "\u{00E9}"
+        let decomposed = "e\u{0301}"
+        input.models = [precomposed, decomposed].map {
+            ProviderModelSpec(id: $0, contextWindow: 120_000, maxTokens: 8_000, thinkingLevels: [])
+        }
+        input.defaultModelId = decomposed
+        let payload = ProviderImportPayload.make(
+            inputs: [input],
+            defaultSelection: ProviderImportDefaultSelection(providerIndex: 0, modelId: decomposed)
+        )
+        XCTAssertEqual(ProviderImportValidation.issues(in: payload), [])
+        input.models.reverse()
+        XCTAssertEqual(input.computedSourceId, payload.providers[0].sourceId)
+        input.models.removeFirst()
+        let missing = ProviderImportPayload.make(inputs: [input])
+        XCTAssertTrue(ProviderImportValidation.issues(in: missing).contains { $0.kind == .defaultNotInList })
     }
 
     func testAC05_3_sourceIdChangesWithVendorKeyOrBaseURL() {
@@ -161,23 +162,17 @@ final class ProviderImportPayloadTests: XCTestCase {
 
     // MARK: - 合法载荷通过
 
-    func testAC04_2_acceptsMinimalValidPayload() {
-        let payload = ProviderImportPayload.make(inputs: [Self.validInput()])
-        XCTAssertEqual(ProviderImportValidation.issues(in: payload), [])
-        XCTAssertNoThrow(try ProviderImportValidation.validate(payload))
-    }
-
-    func testAC04_2_acceptsModelWithNoThinkingLevels() {
-        // AC-07.7：模型可以声明空档位列表（字段仍必须存在）。
-        var input = Self.validInput()
-        input.models = [ProviderModelSpec(id: "model/plain", contextWindow: 8_000, maxTokens: 1_000, thinkingLevels: [])]
-        XCTAssertEqual(ProviderImportValidation.issues(in: ProviderImportPayload.make(inputs: [input])), [])
-    }
-
-    func testAC04_2_acceptsOmitDefaultThinkingLevel() {
-        var input = Self.validInput()
-        input.models[0].defaultThinkingLevel = ProviderVendorSchema.defaultThinkingLevelOmit
-        XCTAssertEqual(ProviderImportValidation.issues(in: ProviderImportPayload.make(inputs: [input])), [])
+    func testAC04_2_acceptsMinimalPayloadAndOptionalThinkingDefaults() {
+        let input = Self.validInput()
+        var noThinking = input
+        noThinking.models = [ProviderModelSpec(id: "model/plain", contextWindow: 8_000, maxTokens: 1_000, thinkingLevels: [])]
+        var omitDefault = input
+        omitDefault.models[0].defaultThinkingLevel = ProviderVendorSchema.defaultThinkingLevelOmit
+        for (label, value) in [("minimal", input), ("empty levels", noThinking), ("omitted default", omitDefault)] {
+            let payload = ProviderImportPayload.make(inputs: [value])
+            XCTAssertEqual(ProviderImportValidation.issues(in: payload), [], label)
+            XCTAssertNoThrow(try ProviderImportValidation.validate(payload), label)
+        }
     }
 
     // MARK: - 必填与枚举（AC-04.2）
@@ -202,20 +197,17 @@ final class ProviderImportPayloadTests: XCTestCase {
           "models":[{"id":"m","contextWindow":1,"maxTokens":1,"thinkingLevels":[]}]
         }}]}
         """
-        let missingIssues = ProviderImportValidation.issues(in: Self.rawJSON(missingName))
-        XCTAssertTrue(missingIssues.contains { $0.kind == .undecodablePayload }, "\(missingIssues)")
-    }
-
-    func testAC04_2_rejectsMissingModelRequiredFieldAtDecode() {
-        let json = """
+        let missingMaxTokens = """
         {"version":1,"providers":[{"sourceId":"x","input":{
           "name":"n","vendorKey":"custom","type":"openai_compatible","protocol":"openai_compatible",
           "authKind":"api_key","secretValue":"x",
           "models":[{"id":"m","contextWindow":1,"thinkingLevels":[]}]
         }}]}
         """
-        let issues = ProviderImportValidation.issues(in: Self.rawJSON(json))
-        XCTAssertTrue(issues.contains { $0.kind == .undecodablePayload }, "缺 maxTokens 必须解码失败：\(issues)")
+        for (field, json) in [("name", missingName), ("maxTokens", missingMaxTokens)] {
+            let issues = ProviderImportValidation.issues(in: try Self.jsonValue(json))
+            XCTAssertTrue(issues.contains { $0.kind == .undecodablePayload }, "缺 \(field) 必须解码失败：\(issues)")
+        }
     }
 
     func testAC04_2_rejectsDisallowedAuthKind() {
@@ -256,53 +248,35 @@ final class ProviderImportPayloadTests: XCTestCase {
         XCTAssertTrue(issues.contains { $0.kind == .invalidEnumValue && $0.path.hasSuffix(".protocol") })
     }
 
-    func testAC04_2_rejectsMissingSecretValue() {
+    func testAC04_2_requiresASecretWithinTheByteLimit() {
+        let cases: [(String?, ProviderImportIssue.Kind)] = [
+            (nil, .missingRequiredField),
+            (String(repeating: "k", count: ProviderVendorSchema.maxSecretBytes + 1), .tooLong),
+        ]
         var input = Self.validInput()
-        input.secretValue = nil
-        let issues = ProviderImportValidation.issues(in: ProviderImportPayload.make(inputs: [input]))
-        XCTAssertTrue(issues.contains { $0.kind == .missingRequiredField && $0.path.hasSuffix("secretValue") })
-    }
-
-    func testAC04_2_rejectsOversizedSecretValue() {
-        var input = Self.validInput()
-        input.secretValue = String(repeating: "k", count: ProviderVendorSchema.maxSecretBytes + 1)
-        let issues = ProviderImportValidation.issues(in: ProviderImportPayload.make(inputs: [input]))
-        XCTAssertTrue(issues.contains { $0.kind == .tooLong && $0.path.hasSuffix("secretValue") })
-
+        for (secret, expected) in cases {
+            input.secretValue = secret
+            let issues = ProviderImportValidation.issues(in: ProviderImportPayload.make(inputs: [input]))
+            XCTAssertTrue(issues.contains { $0.kind == expected && $0.path.hasSuffix("secretValue") }, "\(expected): \(issues)")
+        }
         input.secretValue = String(repeating: "k", count: ProviderVendorSchema.maxSecretBytes)
         XCTAssertEqual(ProviderImportValidation.issues(in: ProviderImportPayload.make(inputs: [input])), [])
     }
 
-    func testUpstreamTextRulesRejectWhitespaceAndControlCharacters() {
-        var input = Self.validInput()
-        input.secretValue = " key\n"
-        var issues = ProviderImportValidation.issues(in: ProviderImportPayload.make(inputs: [input]))
-        XCTAssertTrue(
-            issues.contains { $0.kind == .invalidTextValue && $0.path.hasSuffix("secretValue") },
-            "API Key 首尾空白/换行必须在上传前拦下：\(issues)"
-        )
-
-        input = Self.validInput()
-        input.baseUrl = "https://models.example/v1\n"
-        issues = ProviderImportValidation.issues(in: ProviderImportPayload.make(inputs: [input]))
-        XCTAssertTrue(issues.contains { $0.kind == .invalidTextValue && $0.path.hasSuffix("baseUrl") })
-
-        input = Self.validInput()
-        input.models[0].id = "model/a\tcopy"
-        issues = ProviderImportValidation.issues(in: ProviderImportPayload.make(inputs: [input]))
-        XCTAssertTrue(issues.contains { $0.kind == .invalidTextValue && $0.path.hasSuffix("models[0].id") })
-    }
-
-    func testUpstreamTextFieldAndAliasLengthLimits() {
-        var input = Self.validInput()
-        input.models[0].id = String(repeating: "m", count: ProviderVendorSchema.maxTextLength + 1)
-        var issues = ProviderImportValidation.issues(in: ProviderImportPayload.make(inputs: [input]))
-        XCTAssertTrue(issues.contains { $0.kind == .tooLong && $0.path.hasSuffix("models[0].id") })
-
-        input = Self.validInput()
-        input.models[0].alias = String(repeating: "a", count: ProviderVendorSchema.maxAliasLength + 1)
-        issues = ProviderImportValidation.issues(in: ProviderImportPayload.make(inputs: [input]))
-        XCTAssertTrue(issues.contains { $0.kind == .tooLong && $0.path.hasSuffix("models[0].alias") })
+    func testUpstreamTextRulesRejectWhitespaceControlsAndOverlongFields() {
+        let cases: [(String, ProviderImportIssue.Kind, (inout ProviderCreateInput) -> Void)] = [
+            ("secretValue", .invalidTextValue, { $0.secretValue = " key\n" }),
+            ("baseUrl", .invalidTextValue, { $0.baseUrl = "https://models.example/v1\n" }),
+            ("models[0].id", .invalidTextValue, { $0.models[0].id = "model/a\tcopy" }),
+            ("models[0].id", .tooLong, { $0.models[0].id = String(repeating: "m", count: ProviderVendorSchema.maxTextLength + 1) }),
+            ("models[0].alias", .tooLong, { $0.models[0].alias = String(repeating: "a", count: ProviderVendorSchema.maxAliasLength + 1) }),
+        ]
+        for (field, expected, modify) in cases {
+            var input = Self.validInput()
+            modify(&input)
+            let issues = ProviderImportValidation.issues(in: ProviderImportPayload.make(inputs: [input]))
+            XCTAssertTrue(issues.contains { $0.kind == expected && $0.path.hasSuffix(field) }, "\(field): \(expected) in \(issues)")
+        }
     }
 
     func testUpstreamThinkingProtocolEnumIsEnforced() {
@@ -395,40 +369,33 @@ final class ProviderImportPayloadTests: XCTestCase {
         )
     }
 
-    func testAC04_7_rejectsDuplicateModelIdInBatch() {
+    func testAC04_7_rejectsDuplicateAndBlankModelIDs() {
         var input = Self.validInput()
         input.models = [
             ProviderModelSpec(id: "model/dup", contextWindow: 1, maxTokens: 1, thinkingLevels: []),
             ProviderModelSpec(id: "model/dup", contextWindow: 2, maxTokens: 2, thinkingLevels: []),
         ]
-        let issues = ProviderImportValidation.issues(in: ProviderImportPayload.make(inputs: [input]))
+        var issues = ProviderImportValidation.issues(in: ProviderImportPayload.make(inputs: [input]))
         XCTAssertTrue(issues.contains { $0.kind == .duplicateValue && $0.path.contains("models[1].id") }, "\(issues)")
-    }
-
-    func testAC04_7_rejectsEmptyModelId() {
-        var input = Self.validInput()
+        input = Self.validInput()
         input.models[0].id = "   "
-        let issues = ProviderImportValidation.issues(in: ProviderImportPayload.make(inputs: [input]))
+        issues = ProviderImportValidation.issues(in: ProviderImportPayload.make(inputs: [input]))
         XCTAssertTrue(issues.contains { $0.kind == .emptyField && $0.path.contains("models[0].id") })
     }
 
-    func testAC04_7_rejectsInvalidAndDuplicateThinkingLevels() {
-        var input = Self.validInput()
-        input.models[0].thinkingLevels = ["off", "off"]
-        var issues = ProviderImportValidation.issues(in: ProviderImportPayload.make(inputs: [input]))
-        XCTAssertTrue(issues.contains { $0.kind == .duplicateValue && $0.path.hasSuffix("thinkingLevels") })
-
-        input.models[0].thinkingLevels = ["off", "extreme"]
-        issues = ProviderImportValidation.issues(in: ProviderImportPayload.make(inputs: [input]))
-        XCTAssertTrue(issues.contains { $0.kind == .invalidEnumValue && $0.path.contains("thinkingLevels[1]") })
-    }
-
-    func testAC04_7_rejectsDefaultThinkingLevelOutsideModelLevels() {
-        var input = Self.validInput()
-        input.models[0].thinkingLevels = ["low", "medium"]
-        input.models[0].defaultThinkingLevel = "max"
-        let issues = ProviderImportValidation.issues(in: ProviderImportPayload.make(inputs: [input]))
-        XCTAssertTrue(issues.contains { $0.kind == .defaultNotInList && $0.path.hasSuffix("defaultThinkingLevel") })
+    func testAC04_7_rejectsInvalidThinkingLevelsAndDefaults() {
+        let cases: [([String], String, ProviderImportIssue.Kind, String)] = [
+            (["off", "off"], "high", .duplicateValue, "thinkingLevels"),
+            (["off", "extreme"], "high", .invalidEnumValue, "thinkingLevels[1]"),
+            (["low", "medium"], "max", .defaultNotInList, "defaultThinkingLevel"),
+        ]
+        for (levels, defaultLevel, expected, field) in cases {
+            var input = Self.validInput()
+            input.models[0].thinkingLevels = levels
+            input.models[0].defaultThinkingLevel = defaultLevel
+            let issues = ProviderImportValidation.issues(in: ProviderImportPayload.make(inputs: [input]))
+            XCTAssertTrue(issues.contains { $0.kind == expected && $0.path.hasSuffix(field) }, "\(levels) / \(defaultLevel): \(issues)")
+        }
     }
 
     func testAC04_7_rejectsNegativeAndUnsafeIntegers() {
@@ -492,13 +459,9 @@ final class ProviderImportPayloadTests: XCTestCase {
             2,
             "保留名必须覆盖上游完整集合并忽略大小写：\(issues)"
         )
-    }
-
-    func testHeadersRejectDuplicateNamesIgnoringCase() {
-        var input = Self.validInput()
         input.headers = ["X-Test": "a", "x-test": "b"]
-        let issues = ProviderImportValidation.issues(in: ProviderImportPayload.make(inputs: [input]))
-        XCTAssertTrue(issues.contains { $0.kind == .duplicateValue && $0.path.contains("headers") })
+        let duplicates = ProviderImportValidation.issues(in: ProviderImportPayload.make(inputs: [input]))
+        XCTAssertTrue(duplicates.contains { $0.kind == .duplicateValue && $0.path.contains("headers") })
     }
 
     func testHeaderCountAndCompleteReservedNameSet() {
@@ -527,7 +490,7 @@ final class ProviderImportPayloadTests: XCTestCase {
         )
     }
 
-    func testHeaderValuesFollowUpstreamByteStringRules() {
+    func testHeaderValuesFollowUpstreamByteStringRulesAndUTF8Limit() {
         var input = Self.validInput()
         input.headers = [
             "X-Tab": "\tvalue",
@@ -546,15 +509,11 @@ final class ProviderImportPayloadTests: XCTestCase {
 
         input.headers = ["X-Test": "café"]
         XCTAssertEqual(ProviderImportValidation.issues(in: ProviderImportPayload.make(inputs: [input])), [])
-    }
-
-    func testHeaderValueUsesUTF8ByteLimit() {
-        var input = Self.validInput()
         input.headers = ["X-Test": String(repeating: "a", count: ProviderVendorSchema.maxHeaderValueBytes)]
         XCTAssertEqual(ProviderImportValidation.issues(in: ProviderImportPayload.make(inputs: [input])), [])
 
         input.headers = ["X-Test": String(repeating: "a", count: ProviderVendorSchema.maxHeaderValueBytes + 1)]
-        let issues = ProviderImportValidation.issues(in: ProviderImportPayload.make(inputs: [input]))
+        issues = ProviderImportValidation.issues(in: ProviderImportPayload.make(inputs: [input]))
         XCTAssertTrue(issues.contains { $0.kind == .tooLong && $0.path.contains("X-Test") })
     }
 
@@ -571,21 +530,15 @@ final class ProviderImportPayloadTests: XCTestCase {
         XCTAssertTrue(issues.contains { $0.kind == .undecodablePayload }, "\(issues)")
     }
 
-    func testAC04_5_validationAcceptsLoopbackEndpoint() {
-        // 回环地址是默认的本机模型网关（服务名/Base URL 默认 localhost），
-        // provider-import 由服务器上的 PI-adaptor 发起，回环只指向服务器自身。
-        var input = Self.validInput()
-        input.baseUrl = "http://127.0.0.1:11434/v1"
-        let issues = ProviderImportValidation.issues(in: ProviderImportPayload.make(inputs: [input]))
-        XCTAssertFalse(issues.contains { $0.kind == .endpointRejected }, "\(issues)")
-    }
-
-    func testAC04_5_validationRejectsExcludedVendorKey() {
-        var input = Self.validInput()
-        input.vendorKey = "ollama"
-        input.baseUrl = "http://192.168.1.9:11434/v1"
-        let issues = ProviderImportValidation.issues(in: ProviderImportPayload.make(inputs: [input]))
-        XCTAssertTrue(issues.contains { $0.kind == .endpointRejected })
+    func testAC04_5_validationAllowsLoopbackAndRejectsExcludedVendor() {
+        let cases = [("custom", "http://127.0.0.1:11434/v1", false), ("ollama", "http://192.168.1.9:11434/v1", true)]
+        for (vendor, baseURL, rejected) in cases {
+            var input = Self.validInput()
+            input.vendorKey = vendor
+            input.baseUrl = baseURL
+            let issues = ProviderImportValidation.issues(in: ProviderImportPayload.make(inputs: [input]))
+            XCTAssertEqual(issues.contains { $0.kind == .endpointRejected }, rejected, "\(vendor) \(baseURL): \(issues)")
+        }
     }
 
     func testAC04_2_validateThrowsWithAggregatedIssues() {
@@ -620,7 +573,7 @@ final class ProviderImportPayloadTests: XCTestCase {
         XCTAssertEqual(body.outcome(forSourceId: "ffff"), .missing)
     }
 
-    func testAC04_6_parsesEachFailureCode() {
+    func testAC04_6_parsesKnownAndUnknownFailureCodes() {
         let expected: [(String, ProviderImportFailureCode)] = [
             ("INVALID_REQUEST", .invalidRequest),
             ("PAYLOAD_TOO_LARGE", .payloadTooLarge),
@@ -629,25 +582,21 @@ final class ProviderImportPayloadTests: XCTestCase {
             ("TIMEOUT", .timeout),
             ("IMPORT_FAILED", .importFailed),
             ("CONFLICT", .conflict),
+            ("SOMETHING_NEW", .unknown("SOMETHING_NEW")),
         ]
         for (raw, code) in expected {
             let receipt = ProviderImportReceiptParser.parse(stdout: "PI_HOST_FAILED {\"code\":\"\(raw)\"}", exitCode: 1)
             guard case let .failure(failure) = receipt else {
-                return XCTFail("应解析为失败回执：\(raw)")
+                XCTFail("应解析为失败回执：\(raw)")
+                continue
             }
-            XCTAssertEqual(failure.code, code)
-            XCTAssertEqual(failure.rawCode, raw)
-            XCTAssertFalse(failure.displayMessage.isEmpty)
+            XCTAssertEqual(failure.code, code, raw)
+            XCTAssertEqual(failure.rawCode, raw, raw)
+            XCTAssertFalse(failure.displayMessage.isEmpty, raw)
+            if case .unknown = code {
+                XCTAssertTrue(failure.displayMessage.contains(raw), "未知码必须原样展示")
+            }
         }
-    }
-
-    func testAC04_6_preservesUnknownFailureCode() {
-        guard case let .failure(failure) = ProviderImportReceiptParser.parse(stdout: "PI_HOST_FAILED {\"code\":\"SOMETHING_NEW\"}", exitCode: 1) else {
-            return XCTFail("应解析为失败回执")
-        }
-        XCTAssertEqual(failure.code, .unknown("SOMETHING_NEW"))
-        XCTAssertEqual(failure.rawCode, "SOMETHING_NEW")
-        XCTAssertTrue(failure.displayMessage.contains("SOMETHING_NEW"), "未知码必须原样展示")
     }
 
     func testAdminUnavailableGuidanceUsesPIAdaptorUnit() {

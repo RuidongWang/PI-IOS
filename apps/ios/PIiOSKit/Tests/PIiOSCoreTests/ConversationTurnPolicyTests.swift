@@ -2,7 +2,7 @@ import XCTest
 @testable import PIiOSCore
 
 final class ConversationTurnPolicyTests: XCTestCase {
-    func testTaskBoundaryRequiresUserInEarliestTurn() {
+    func testTaskBoundaryRequiresUserInTheEarliestReliableTurn() {
         XCTAssertFalse(ConversationTurnPolicy.hasTaskBoundary([]))
         XCTAssertTrue(ConversationTurnPolicy.hasTaskBoundary([
             item("u", role: "user"),
@@ -12,9 +12,6 @@ final class ConversationTurnPolicyTests: XCTestCase {
             item("a", role: "assistant"),
             item("u", role: "user"),
         ]), "A nil-turn prefix cannot be guessed into the following task")
-    }
-
-    func testTaskBoundaryAcceptsUserInsideFirstReliableTurnSegmentOnly() {
         XCTAssertTrue(ConversationTurnPolicy.hasTaskBoundary([
             item("a1", role: "assistant", turnID: "turn-1"),
             item("u1", role: "user", turnID: "turn-1"),

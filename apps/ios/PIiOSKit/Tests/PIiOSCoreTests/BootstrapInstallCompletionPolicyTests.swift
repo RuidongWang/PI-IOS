@@ -3,7 +3,7 @@ import XCTest
 @testable import PIiOSCore
 
 final class BootstrapInstallCompletionPolicyTests: XCTestCase {
-    func testPersistenceFailureIsNeverSuccess() {
+    func testPersistenceDeterminesInstallCompletion() {
         XCTAssertEqual(
             BootstrapInstallCompletionPolicy.disposition(
                 persisted: false,
@@ -18,9 +18,6 @@ final class BootstrapInstallCompletionPolicyTests: XCTestCase {
             ),
             .failed(reason: "无法保存服务器记录。")
         )
-    }
-
-    func testPersistedInstallIsSuccess() {
         XCTAssertEqual(
             BootstrapInstallCompletionPolicy.disposition(
                 persisted: true,

@@ -99,6 +99,21 @@ final class PILoggerTests: XCTestCase {
             }
             logger.clear()
         }
+        let logger = makeLogger(configuration: PILogConfiguration(level: .warn))
+        let probe = WriteObserverProbe()
+        logger.setWriteObserverForTesting { probe.record($0) }
+
+        logger.log(level: .debug, category: "Filtered", message: "debug")
+        logger.log(level: .info, category: "Filtered", message: "info")
+        logger.flushSync()
+
+        XCTAssertTrue(probe.capturedLines.isEmpty, "等级过滤必须在入队/写盘前发生")
+        XCTAssertEqual(logger.storedRecordCount(), 0)
+
+        logger.log(level: .warn, category: "Filtered", message: "warn")
+        logger.flushSync()
+        XCTAssertEqual(probe.capturedLines.count, 1)
+        logger.setWriteObserverForTesting(nil)
     }
 
     func testDisabledLoggingDropsNewRecordsButKeepsExistingOnes() {
@@ -116,24 +131,6 @@ final class PILoggerTests: XCTestCase {
         let export = logger.exportText(metadata: makeMetadata(configuration: epochConfiguration()))
         XCTAssertTrue(export.contains("关闭前"), "关闭日志后已有记录必须保留且可导出")
         XCTAssertFalse(export.contains("关闭后"), "关闭日志后不得产生新记录")
-    }
-
-    func testFilteredRecordsNeverReachWriteObserver() {
-        let logger = makeLogger(configuration: PILogConfiguration(level: .warn))
-        let probe = WriteObserverProbe()
-        logger.setWriteObserverForTesting { probe.record($0) }
-
-        logger.log(level: .debug, category: "Filtered", message: "debug")
-        logger.log(level: .info, category: "Filtered", message: "info")
-        logger.flushSync()
-
-        XCTAssertTrue(probe.capturedLines.isEmpty, "等级过滤必须在入队/写盘前发生")
-        XCTAssertEqual(logger.storedRecordCount(), 0)
-
-        logger.log(level: .warn, category: "Filtered", message: "warn")
-        logger.flushSync()
-        XCTAssertEqual(probe.capturedLines.count, 1)
-        logger.setWriteObserverForTesting(nil)
     }
 
     func testConfigureKeepsPendingBatchOnDisk() throws {
@@ -275,14 +272,10 @@ final class PILoggerTests: XCTestCase {
 
     // MARK: - AC-L5 导出格式
 
-    func testEmptyExportContainsFrozenHeaderAndPlaceholder() {
+    func testExportUsesFrozenHeaderAndRendersEmptyAndStoredContents() {
         let logger = makeLogger()
-        let export = logger.exportText(
-            metadata: makeMetadata(
-                configuration: PILogConfiguration(isEnabled: true, level: .warn, timeFormat: .epochMillis)
-            )
-        )
-        let expected = [
+        let metadata = makeMetadata(configuration: epochConfiguration(level: .warn))
+        let header = [
             "PI-IOS 运行日志",
             "导出时间：1794231992123",
             "应用版本：2.0.0 (99)",
@@ -290,40 +283,25 @@ final class PILoggerTests: XCTestCase {
             "设备：iPhone15,2",
             "日志等级：WARN",
             "时间格式：毫秒时间戳",
-            "记录条数：0",
-            "---",
-            "（暂无日志）",
-        ].joined(separator: "\n") + "\n"
+        ]
+        let empty = logger.exportText(metadata: metadata)
+        XCTAssertEqual(empty, (header + ["记录条数：0", "---", "（暂无日志）", ""]).joined(separator: "\n"))
+        XCTAssertFalse(empty.contains("\r\n"), "导出固定使用 \\n 行尾")
 
-        XCTAssertEqual(export, expected)
-        XCTAssertFalse(export.contains("\r\n"), "导出固定使用 \\n 行尾")
-    }
-
-    func testExportHeaderCountAndLineFormatForStoredRecords() {
-        let logger = makeLogger()
         logger.log(level: .info, category: "Export", message: "first")
         logger.log(level: .warn, category: "Export", message: "second")
         logger.log(level: .debug, category: "Export", message: "filtered")
         logger.flushSync()
 
-        let export = logger.exportText(
-            metadata: makeMetadata(configuration: epochConfiguration(level: .warn))
-        )
-        let expected = [
-            "PI-IOS 运行日志",
-            "导出时间：1794231992123",
-            "应用版本：2.0.0 (99)",
-            "系统版本：iOS 17.4",
-            "设备：iPhone15,2",
-            "日志等级：WARN",
-            "时间格式：毫秒时间戳",
+        let expected = (header + [
             "记录条数：2",
             "---",
             "1794231992123 [INFO] [Export] first",
             "1794231992123 [WARN] [Export] second",
-        ].joined(separator: "\n") + "\n"
+            "",
+        ]).joined(separator: "\n")
 
-        XCTAssertEqual(export, expected)
+        XCTAssertEqual(logger.exportText(metadata: metadata), expected)
     }
 
     func testExportBeyondFiveHundredIncludesFirstAndLastRecords() throws {
@@ -797,6 +775,13 @@ final class PILoggerTests: XCTestCase {
         )
         XCTAssertEqual(merged.map(\.timestamp), merged.map(\.timestamp).sorted(), "合并结果按时间升序")
         XCTAssertEqual(Set(merged.map(\.id)).count, merged.count, "合并结果用于 ForEach，id 必须唯一")
+
+        let disabledHistory = [
+            makeRecord(sequence: 1, milliseconds: 1_000, message: "关闭前 1"),
+            makeRecord(sequence: 2, milliseconds: 2_000, message: "关闭前 2"),
+        ]
+        let diskOnly = PILogRecordMerge.merge(stored: disabledHistory, recent: [], limit: 50)
+        XCTAssertEqual(diskOnly.map(\.message), ["关闭前 1", "关闭前 2"], "关闭日志后已有记录必须继续显示")
     }
 
     func testMergeDefaultReturnsEveryRecordBeyondFiveHundred() {
@@ -819,19 +804,6 @@ final class PILoggerTests: XCTestCase {
         XCTAssertEqual(merged.count, 560)
         XCTAssertEqual(merged.first?.message, "merged-0001")
         XCTAssertEqual(merged.last?.message, "merged-0560")
-    }
-
-    /// 日志关闭场景：内存为空、磁盘有历史。只读内存会让页面变「暂无日志」，合并后必须继续显示历史。
-    func testMergeKeepsStoredHistoryWhenMemoryIsEmptyAfterDisable() {
-        let stored = [
-            makeRecord(sequence: 1, milliseconds: 1_000, message: "关闭前 1"),
-            makeRecord(sequence: 2, milliseconds: 2_000, message: "关闭前 2"),
-        ]
-
-        let merged = PILogRecordMerge.merge(stored: stored, recent: [], limit: 50)
-
-        XCTAssertEqual(merged.map(\.message), ["关闭前 1", "关闭前 2"], "关闭日志后已有记录必须继续显示")
-        XCTAssertEqual(merged.count, 2)
     }
 
     /// 重叠去重：同一条记录既已落盘、又还在内存记录里时只能出现一次；

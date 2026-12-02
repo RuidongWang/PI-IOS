@@ -409,7 +409,7 @@ extension ConversationScreen {
               let modelID = session.selectedModelId
         else { return false }
         for group in model.currentModelGroups where group.providerId == providerID {
-            if let record = group.models.first(where: { $0.modelId == modelID }) {
+            if let record = group.models.first(where: { $0.modelId.utf8.elementsEqual(modelID.utf8) }) {
                 return !record.thinkingLevels.isEmpty
             }
         }

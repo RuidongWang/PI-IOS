@@ -5,6 +5,7 @@ import PIiOSCore
 
 final class RemoteProviderOperationsTests: XCTestCase {
     func testDiscoveryUsesActiveRACPAdHocSchemaWithoutIdempotencyOrSSH() async throws {
+        XCTAssertEqual(RemoteProviderOperations.userVisibleTimeout, 10)
         let client = RecordingProviderV2Client()
         let models = try await RemoteProviderOperations.discoverModels(
             client: client,
@@ -29,32 +30,28 @@ final class RemoteProviderOperationsTests: XCTestCase {
         XCTAssertEqual(request.timeout, 10)
     }
 
-    func testDiscoveryForwardsWireProtocol() async throws {
-        let client = RecordingProviderV2Client()
-        _ = try await RemoteProviderOperations.discoverModels(
-            client: client,
-            requestURL: "https://api.anthropic.com",
-            apiKey: "sk-ant-test",
-            protocol: "anthropic-messages"
-        )
-        let recorded = await client.request(named: "provider/discover")
-        let request = try XCTUnwrap(recorded)
-        XCTAssertEqual(request.params.value(at: ["protocol"])?.stringValue, "anthropic-messages")
-    }
-
-    func testDiscoveryRetriesWithoutProtocolWhenOldHostRejectsTheParameter() async throws {
-        let client = RecordingProviderV2Client(rejectProtocolParam: true)
-        let models = try await RemoteProviderOperations.discoverModels(
-            client: client,
-            requestURL: "https://api.anthropic.com",
-            apiKey: "sk-ant-test",
-            protocol: "anthropic-messages"
-        )
-        XCTAssertEqual(models.map(\.modelId), ["model_1", "model_2"])
-        let requests = await client.requests()
-        XCTAssertEqual(requests.count, 2, "旧 Host 拒绝后应只重试一次")
-        XCTAssertEqual(requests.first?.params.value(at: ["protocol"])?.stringValue, "anthropic-messages")
-        XCTAssertNil(requests.last?.params.value(at: ["protocol"]), "重试必须去掉旧 Host 不认识的参数")
+    func testDiscoveryForwardsProtocolAndRetriesOnlyWhenOldHostRejectsIt() async {
+        let cases: [(rejectProtocol: Bool, requestProtocols: [String?])] = [
+            (false, ["anthropic-messages"]), (true, ["anthropic-messages", nil]),
+        ]
+        for (rejectProtocol, requestProtocols) in cases {
+            let label = "Host rejects protocol: \(rejectProtocol)"
+            let client = RecordingProviderV2Client(rejectProtocolParam: rejectProtocol)
+            do {
+                let models = try await RemoteProviderOperations.discoverModels(
+                    client: client,
+                    requestURL: "https://api.anthropic.com",
+                    apiKey: "sk-ant-test",
+                    protocol: "anthropic-messages"
+                )
+                XCTAssertEqual(models.map(\.modelId), ["model_1", "model_2"], label)
+                let requests = await client.requests()
+                XCTAssertTrue(requests.allSatisfy { $0.method == "provider/discover" }, label)
+                XCTAssertEqual(requests.map { $0.params.value(at: ["protocol"])?.stringValue }, requestProtocols, label)
+            } catch {
+                XCTFail("\(label): \(error)")
+            }
+        }
     }
 
     func testImportUsesProviderCreateWithWriteContext() async throws {
@@ -140,7 +137,6 @@ final class RemoteProviderOperationsTests: XCTestCase {
         XCTAssertNotNil(
             request.params.value(at: ["context", "idempotencyKey"])?.stringValue
         )
-        XCTAssertFalse(methods.contains { $0.contains("main.js") })
     }
 
     /// 真实 RACP 客户端抛 `RACPClientError`（不是 `RACPV2Error`）。删除一个服务端

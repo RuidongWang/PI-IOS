@@ -20,31 +20,31 @@ final class RACPCommandWireTests: XCTestCase {
             await socket.close()
         }
     }
-    func testContractApprovalGoldenUsesTheResolvedActionModeAndCardRevision() throws {
+    func testContractDecisionWireUsesTheActionModeAndCardRevision() {
         let card = RACPApprovalRequest(id: "contract_1", payload: .object([
             "revision": .number(7), "allowedPermissionModes": .array([.string("ask"), .string("auto")]),
         ]))
-        for (current, expected) in [(RACPPermissionMode.auto, "auto"), (.acceptEdits, "ask")] {
-            let action = try DecisionPolicy.contractAction(for: card, decision: .approve, currentMode: current)
-            let params = try RACPApprovalRespondParams(approvalId: card.id, action: action, context: RACPContext(requestId: "request_1", idempotencyKey: "key_1", expectedRevision: card.revision))
-            let actual = try JSONSerialization.data(withJSONObject: encodedObject(.approvalRespond, params: params), options: [.sortedKeys])
-            let golden = Data(#"{"id":1,"jsonrpc":"2.0","method":"approval/respond","params":{"approvalId":"contract_1","context":{"expectedRevision":7,"idempotencyKey":"key_1","requestId":"request_1"},"decision":"approve","permissionMode":"\#(expected)"}}"#.utf8)
-            XCTAssertEqual(try JSONDecoder().decode(JSONValue.self, from: actual), try JSONDecoder().decode(JSONValue.self, from: golden))
+        let context = RACPContext(requestId: "request_1", idempotencyKey: "key_1", expectedRevision: card.revision)
+        func assertWire(_ action: @autoclosure () throws -> SessionRequestAction, decision: String, mode: String) {
+            let label = "\(decision) with resolved mode \(mode)"
+            do {
+                let params = try RACPApprovalRespondParams(approvalId: card.id, action: action(), context: context)
+                let request = RACPRequest(id: .number(1), method: .approvalRespond, params: params)
+                let actual = try JSONEncoder().encode(request)
+                let golden = Data(#"{"id":1,"jsonrpc":"2.0","method":"approval/respond","params":{"approvalId":"contract_1","context":{"expectedRevision":7,"idempotencyKey":"key_1","requestId":"request_1"},"decision":"\#(decision)","permissionMode":"\#(mode)"}}"#.utf8)
+                XCTAssertEqual(try JSONDecoder().decode(JSONValue.self, from: actual), try JSONDecoder().decode(JSONValue.self, from: golden), label)
+            } catch {
+                XCTFail("\(label): \(error)")
+            }
         }
-    }
-
-    func testContractDecisionAlwaysCarriesPermissionMode() throws {
-        let context = RACPContext(requestId: "request_1", idempotencyKey: "key_1", expectedRevision: 7)
-        let rejection = try RACPApprovalRespondParams(
-            approvalId: "contract_1",
-            action: .contract(decision: .reject, permissionMode: .ask),
-            context: context
-        )
-        let actual = try JSONSerialization.data(withJSONObject: encodedObject(.approvalRespond, params: rejection))
-        let golden = Data(#"{"id":1,"jsonrpc":"2.0","method":"approval/respond","params":{"approvalId":"contract_1","context":{"expectedRevision":7,"idempotencyKey":"key_1","requestId":"request_1"},"decision":"reject","permissionMode":"ask"}}"#.utf8)
-        XCTAssertEqual(try JSONDecoder().decode(JSONValue.self, from: actual), try JSONDecoder().decode(JSONValue.self, from: golden))
-        XCTAssertThrowsError(try RACPApprovalRespondParams(approvalId: "contract_1", action: .contract(decision: .approve), context: context))
-        XCTAssertThrowsError(try RACPApprovalRespondParams(approvalId: "contract_1", action: .contract(decision: .reject), context: context))
+        for (current, expected) in [(RACPPermissionMode.auto, "auto"), (.acceptEdits, "ask")] {
+            assertWire(try DecisionPolicy.contractAction(for: card, decision: .approve, currentMode: current),
+                       decision: "approve", mode: expected)
+        }
+        assertWire(.contract(decision: .reject, permissionMode: .ask), decision: "reject", mode: "ask")
+        for decision in [RACPContractDecision.approve, .reject] {
+            XCTAssertThrowsError(try RACPApprovalRespondParams(approvalId: card.id, action: .contract(decision: decision), context: context), decision.rawValue)
+        }
     }
 
     private func encodedObject<P: Encodable>(_ method: RACPMethod, params: P) throws -> [String: Any] {
@@ -154,37 +154,28 @@ final class RACPCommandWireTests: XCTestCase {
         }
     }
 
-    func testSessionConfigureSendsModelThinkingAndPermissionMode() throws {
-        let params = RACPSessionConfigureParams(
-            sessionId: "ses_1",
-            providerId: "prv_1",
-            modelId: "model_a",
-            thinkingLevel: .high,
-            permissionMode: .acceptEdits
-        )
-        let object = try encodedObject(.sessionConfigure, params: params)
-        XCTAssertEqual(object["method"] as? String, "session/configure")
-        let payload = try XCTUnwrap(object["params"] as? [String: Any])
-        XCTAssertEqual(payload["sessionId"] as? String, "ses_1")
-        XCTAssertEqual(payload["providerId"] as? String, "prv_1")
-        XCTAssertEqual(payload["modelId"] as? String, "model_a")
-        XCTAssertEqual(payload["thinkingLevel"] as? String, "high")
-        XCTAssertEqual(payload["permissionMode"] as? String, "accept-edits")
-    }
-
-    func testSessionConfigureOmitsThinkingForModelWithoutLevels() throws {
-        let params = RACPSessionConfigureParams(
-            sessionId: "ses_1",
-            providerId: "prv_1",
-            modelId: "model_b"
-        )
-        let object = try encodedObject(.sessionConfigure, params: params)
-        let payload = try XCTUnwrap(object["params"] as? [String: Any])
-        XCTAssertNil(payload["thinkingLevel"])
-    }
-
-    func testProviderOperationsUseTenSecondUserVisibleBudget() {
-        XCTAssertEqual(RemoteProviderOperations.userVisibleTimeout, 10)
+    func testSessionConfigureCarriesOnlyProvidedModelOptions() {
+        let cases: [(model: String, thinking: RACPThinkingLevel?, permission: RACPPermissionMode?, expected: [String: String])] = [
+            ("model_a", .high, .acceptEdits, ["thinkingLevel": "high", "permissionMode": "accept-edits"]),
+            ("model_b", nil, nil, [:]),
+        ]
+        for (model, thinking, permission, expectedOptions) in cases {
+            let params = RACPSessionConfigureParams(
+                sessionId: "ses_1", providerId: "prv_1", modelId: model,
+                thinkingLevel: thinking, permissionMode: permission
+            )
+            var expected = expectedOptions
+            expected["sessionId"] = "ses_1"
+            expected["providerId"] = "prv_1"
+            expected["modelId"] = model
+            do {
+                let object = try encodedObject(.sessionConfigure, params: params)
+                XCTAssertEqual(object["method"] as? String, "session/configure", model)
+                XCTAssertEqual(object["params"] as? [String: String], expected, model)
+            } catch {
+                XCTFail("\(model): \(error)")
+            }
+        }
     }
 }
 

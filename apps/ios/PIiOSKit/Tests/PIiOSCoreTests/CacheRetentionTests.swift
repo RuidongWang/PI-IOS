@@ -17,30 +17,22 @@ final class CacheRetentionTests: XCTestCase {
         XCTAssertEqual(CacheRetention.maxSessions, 20)
     }
 
-    func testAC15_1_keepsNewestTwoHundredItemsPerSession() {
-        let items = (0..<250).map { index in
-            CacheItemRecord(id: "itm_\(index)", sessionId: "ses_1", createdAt: base.addingTimeInterval(Double(index)))
+    func testAC15_1_keepsNewestItemsRegardlessOfInputOrder() {
+        let counts = [(250, 50), (205, 5), (10, 0)]
+        for (count, evictedCount) in counts {
+            let items = (0..<count).map { index in
+                CacheItemRecord(id: "itm_\(index)", sessionId: "ses_1", createdAt: base.addingTimeInterval(Double(index)))
+            }
+            var input = items
+            // 非单调输入保证首尾方向不足以推断时间顺序。
+            if count == 205 { input.swapAt(0, count - 1) }
+            let plan = CacheRetention.pruneItems(input)
+            let label = "\(count) items"
+            XCTAssertEqual(plan.kept.count, count - evictedCount, label)
+            XCTAssertEqual(plan.evicted.count, evictedCount, label)
+            XCTAssertEqual(Set(plan.evicted), Set(items.prefix(evictedCount).map(\.id)), label)
+            XCTAssertEqual(Set(plan.kept), Set(items.dropFirst(evictedCount).map(\.id)), label)
         }
-        let plan = CacheRetention.pruneItems(items)
-
-        XCTAssertEqual(plan.kept.count, 200)
-        XCTAssertEqual(plan.evicted.count, 50)
-        XCTAssertEqual(Set(plan.kept).union(plan.evicted).count, 250)
-        // 保留的是最新 200 条：最早 50 条被淘汰
-        XCTAssertEqual(Set(plan.evicted), Set((0..<50).map { "itm_\($0)" }))
-        XCTAssertTrue(plan.kept.contains("itm_249"))
-        XCTAssertFalse(plan.kept.contains("itm_0"))
-    }
-
-    func testAC15_1_evictsByCreatedAtNotInsertionOrder() {
-        // 输入顺序打乱：淘汰必须按 created_at，而不是数组顺序。
-        var items = (0..<205).map { index in
-            CacheItemRecord(id: "itm_\(index)", sessionId: "ses_1", createdAt: base.addingTimeInterval(Double(index)))
-        }
-        items.shuffle()
-        let plan = CacheRetention.pruneItems(items)
-        XCTAssertEqual(plan.kept.count, 200)
-        XCTAssertEqual(Set(plan.evicted), Set((0..<5).map { "itm_\($0)" }))
     }
 
     func testAC15_1_prunesEachSessionIndependently() {
@@ -67,6 +59,8 @@ final class CacheRetentionTests: XCTestCase {
         XCTAssertEqual(Set(plan.evicted), Set((0..<5).map { "ses_\($0)" }), "按 created_at 淘汰最旧的 5 个会话")
         XCTAssertTrue(plan.kept.contains("ses_24"))
         XCTAssertFalse(plan.kept.contains("ses_0"))
+
+        XCTAssertEqual(CacheRetention.pruneSessions([CacheSessionRecord(id: "ses_1", createdAt: base)]).evicted, [])
     }
 
     func testAC15_1_pruneCombinesSessionAndItemLimits() {
@@ -93,15 +87,6 @@ final class CacheRetentionTests: XCTestCase {
         XCTAssertEqual(plan.items.kept.count, 20 * 200)
         XCTAssertFalse(plan.items.kept.contains { $0.hasPrefix("ses0_") }, "被淘汰会话的记录不得保留")
         XCTAssertTrue(plan.items.kept.allSatisfy { $0.contains("_itm") })
-    }
-
-    func testAC15_1_noEvictionBelowLimits() {
-        let items = (0..<10).map { index in
-            CacheItemRecord(id: "itm_\(index)", sessionId: "ses_1", createdAt: base.addingTimeInterval(Double(index)))
-        }
-        let sessions = [CacheSessionRecord(id: "ses_1", createdAt: base)]
-        XCTAssertEqual(CacheRetention.pruneItems(items).evicted, [])
-        XCTAssertEqual(CacheRetention.pruneSessions(sessions).evicted, [])
     }
 
     // MARK: - 设置里的上限（审查 fix 18）
@@ -165,9 +150,13 @@ final class CacheRetentionTests: XCTestCase {
 
         let tied = [
             CacheItemRecord(id: "b", sessionId: "ses_1", createdAt: base, turnId: "turn:b"),
-            CacheItemRecord(id: "a", sessionId: "ses_1", createdAt: base, turnId: "turn:a"),
+            CacheItemRecord(id: "a", sessionId: "ses_1", createdAt: base, turnId: "turn:aaaaaa"),
         ]
         XCTAssertEqual(CacheRetention.pruneItems(tied, limit: 1).kept, ["a"])
+
+        let composed = CacheItemRecord(id: "old", sessionId: "ses_1", createdAt: base, turnId: "\u{00e9}")
+        let decomposed = CacheItemRecord(id: "new", sessionId: "ses_1", createdAt: base.addingTimeInterval(1), turnId: "e\u{0301}")
+        XCTAssertEqual(CacheRetention.pruneItems([composed, decomposed], limit: 1), .init(kept: ["new"], evicted: ["old"]))
     }
 
     func testTurnRetentionIsIndependentPerSessionAndNilTurnsStaySeparate() {

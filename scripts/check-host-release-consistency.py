@@ -168,7 +168,7 @@ def app_marketing_versions(pbxproj: str) -> set[str]:
 
 
 def app_build_versions(pbxproj: str) -> set[str]:
-    return set(re.findall(r"CURRENT_PROJECT_VERSION = ([^;]+);", pbxproj))
+    return set(re.findall(r"(?m)^\s*CURRENT_PROJECT_VERSION\s*=\s*([^;]+);", pbxproj))
 
 
 def validate_app_bundle_version(pbxproj: str, version: str) -> None:
@@ -188,9 +188,20 @@ def validate_app_bundle_version(pbxproj: str, version: str) -> None:
             f"({','.join(sorted(marketing))}) != PI-adaptor release version({version})"
             "：App 版本与内置 PI-adaptor 发布坐标漂移"
         )
-    for value in app_build_versions(pbxproj):
-        if not value.strip().isdigit() or int(value.strip()) <= 0:
-            fail(f"iOS App CURRENT_PROJECT_VERSION({value.strip()}) must be a positive integer")
+    # Check the app target blocks separately: UI test settings cannot supply an app build number.
+    config_blocks = re.findall(r"(?ms)^\s*buildSettings\s*=\s*\{(.*?)\n\s*\};", pbxproj)
+    app_blocks = [block for block in config_blocks
+                  if re.search(r'(?m)^\s*PRODUCT_BUNDLE_IDENTIFIER\s*=\s*"?dev\.piios\.PI-IOS"?\s*;', block)]
+    if not app_blocks:
+        fail("apps/ios/PI-IOS.xcodeproj/project.pbxproj is missing PI-IOS app build settings")
+    for block in app_blocks:
+        versions = app_build_versions(block)
+        if not versions:
+            fail("PI-IOS app build configuration is missing CURRENT_PROJECT_VERSION")
+        for value in versions:
+            number = value.strip().strip('"')
+            if not re.fullmatch(r"[0-9]+", number) or not number.lstrip("0"):
+                fail(f"iOS App CURRENT_PROJECT_VERSION({number}) must be a positive integer")
 
 
 def validate_local_artifacts(

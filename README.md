@@ -239,6 +239,12 @@ bash scripts/pi-test.sh PI-IOSUITests
 # 全量离线验证（L1 + L2 + L2b + L3）
 bash scripts/pi-verify-all.sh
 
+# 历史 Bug 随机回归，每次生成新种子并打印完整重放命令
+python3 scripts/test-historical-regressions.py
+
+# 固定输入重放，可选 --suite host、kit、simulator 或 tooling
+python3 scripts/test-historical-regressions.py --seed 17 --cases 128 --ui-cases 3 --install-cases 2
+
 # 构建未签名 Release IPA（输出至 apps/ios/build/ipa/PI-IOS.ipa）
 zsh apps/ios/scripts/build-unsigned-ipa.sh
 
@@ -255,33 +261,21 @@ bash scripts/check-secrets.sh
 
 ### 连接与设置
 
-| 添加服务器 | 安装 PI-adaptor |
-|---|---|
-| <img src="assets/demo/server-setup.png" alt="添加服务器" width="360"> | <img src="assets/demo/host-install.png" alt="安装 PI-adaptor" width="360"> |
-
-| 切换 Host | 设置 |
-|---|---|
-| <img src="assets/demo/host-switcher.png" alt="切换 Host" width="360"> | <img src="assets/demo/settings.png" alt="设置" width="360"> |
+| 添加服务器 | 安装 PI-adaptor | 切换 Host | 设置 |
+|---|---|---|---|
+| <img src="assets/demo/server-setup.png" alt="添加服务器" width="180"> | <img src="assets/demo/host-install.png" alt="安装 PI-adaptor" width="180"> | <img src="assets/demo/host-switcher.png" alt="切换 Host" width="180"> | <img src="assets/demo/settings.png" alt="设置" width="180"> |
 
 ### 项目与会话交互
 
-| 项目与会话 | 项目详情 |
-|---|---|
-| <img src="assets/demo/projects.png" alt="项目与会话" width="360"> | <img src="assets/demo/project-detail.png" alt="项目详情" width="360"> |
-
-| Markdown 回复 | 工具调用展开 |
-|---|---|
-| <img src="assets/demo/markdown-reply.png" alt="Markdown 回复" width="360"> | <img src="assets/demo/tools-expanded.png" alt="工具调用展开" width="360"> |
+| 项目与会话 | 项目详情 | Markdown 回复 | 工具调用展开 |
+|---|---|---|---|
+| <img src="assets/demo/projects.png" alt="项目与会话" width="180"> | <img src="assets/demo/project-detail.png" alt="项目详情" width="180"> | <img src="assets/demo/markdown-reply.png" alt="Markdown 回复" width="180"> | <img src="assets/demo/tools-expanded.png" alt="工具调用展开" width="180"> |
 
 ### 审批、模型与 Skill
 
-| 审批工具调用 | 全局 Skill |
-|---|---|
-| <img src="assets/demo/tool-approval.png" alt="审批工具调用" width="360"> | <img src="assets/demo/skills.png" alt="全局 Skill" width="360"> |
-
-| 模型服务 | 模型服务详情 |
-|---|---|
-| <img src="assets/demo/model-services.png" alt="模型服务" width="360"> | <img src="assets/demo/model-provider-detail.png" alt="模型服务详情" width="360"> |
+| 审批工具调用 | 全局 Skill | 模型服务 | 模型服务详情 |
+|---|---|---|---|
+| <img src="assets/demo/tool-approval.png" alt="审批工具调用" width="180"> | <img src="assets/demo/skills.png" alt="全局 Skill" width="180"> | <img src="assets/demo/model-services.png" alt="模型服务" width="180"> | <img src="assets/demo/model-provider-detail.png" alt="模型服务详情" width="180"> |
 
 ---
 

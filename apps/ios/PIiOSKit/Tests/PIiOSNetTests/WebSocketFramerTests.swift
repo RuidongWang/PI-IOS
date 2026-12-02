@@ -5,32 +5,23 @@ import XCTest
 final class WebSocketFramerTests: XCTestCase {
     private let mask = Data([0x01, 0x02, 0x03, 0x04])
 
-    func testEncodedClientFrameIsMaskedAndRoundTrips() throws {
-        let payload = Data("{\"jsonrpc\":\"2.0\"}".utf8)
-        let encoded = try WebSocketFrameEncoder.encode(
-            WebSocketFrame(opcode: .text, payload: payload),
-            maskKey: mask
-        )
-        // 客户端帧的 MASK 位必须是 1（RFC 6455 §5.3）。
-        XCTAssertEqual(encoded[1] & 0x80, 0x80)
-        var decoder = WebSocketFrameDecoder()
-        decoder.append(encoded)
-        let frames = try decoder.drainFrames()
-        XCTAssertEqual(frames.count, 1)
-        XCTAssertEqual(frames.first?.opcode, .text)
-        XCTAssertEqual(frames.first?.payload, payload)
-    }
-
-    func testExtendedLengthPayloadUses126Marker() throws {
-        let payload = Data(repeating: 0x7A, count: 300)
-        let encoded = try WebSocketFrameEncoder.encode(
-            WebSocketFrame(opcode: .text, payload: payload),
-            maskKey: mask
-        )
-        XCTAssertEqual(encoded[1] & 0x7F, 126)
-        var decoder = WebSocketFrameDecoder()
-        decoder.append(encoded)
-        XCTAssertEqual(try decoder.drainFrames().first?.payload.count, 300)
+    func testEncodedClientFramesRoundTripWithMaskAndLengthMarker() {
+        let short = Data("{\"jsonrpc\":\"2.0\"}".utf8)
+        let cases = [(short, UInt8(short.count)), (Data(repeating: 0x7A, count: 300), 126)]
+        for (payload, marker) in cases {
+            let label = "\(payload.count)-byte text frame"
+            let frame = WebSocketFrame(opcode: .text, payload: payload)
+            do {
+                let encoded = try WebSocketFrameEncoder.encode(frame, maskKey: mask)
+                // RFC 6455 §5.3: the length marker is sent with the MASK bit set.
+                XCTAssertEqual(encoded.dropFirst().first, 0x80 | marker, label)
+                var decoder = WebSocketFrameDecoder()
+                decoder.append(encoded)
+                XCTAssertEqual(try decoder.drainFrames(), [frame], label)
+            } catch {
+                XCTFail("\(label): \(error)")
+            }
+        }
     }
 
     func testPartialFrameWaitsForMoreBytes() throws {
@@ -76,18 +67,18 @@ final class WebSocketFramerTests: XCTestCase {
         XCTAssertEqual(encoded[0] & 0x80, 0)
     }
 
-    func testOversizedLengthIsRejectedFromHeaderAlone() {
-        var decoder = WebSocketFrameDecoder()
-        decoder.append(Data([0x81, 127, 0, 0, 0, 0, 0, 0x40, 0, 1]))
-        XCTAssertThrowsError(try decoder.drainFrames()) { error in
-            XCTAssertEqual(error as? WebSocketFramingError, .payloadTooLarge(4 * 1024 * 1024 + 1))
+    func testOversizedAndUnrepresentableLengthsAreRejectedFromHeaderAlone() {
+        let cases: [(bytes: [UInt8], length: Int)] = [
+            ([0x81, 127, 0, 0, 0, 0, 0, 0x40, 0, 1], 4 * 1024 * 1024 + 1),
+            ([0x81, 127, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff], .max),
+        ]
+        for (bytes, length) in cases {
+            var decoder = WebSocketFrameDecoder()
+            decoder.append(Data(bytes))
+            XCTAssertThrowsError(try decoder.drainFrames(), "header \(bytes)") { error in
+                XCTAssertEqual(error as? WebSocketFramingError, .payloadTooLarge(length), "header \(bytes)")
+            }
         }
-    }
-
-    func testUnrepresentableLengthIsRejected() {
-        var decoder = WebSocketFrameDecoder()
-        decoder.append(Data([0x81, 127, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff]))
-        XCTAssertThrowsError(try decoder.drainFrames())
     }
 
     func testFragmentedMessageCannotExceedLimit() throws {

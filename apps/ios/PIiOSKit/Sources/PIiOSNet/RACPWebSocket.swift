@@ -338,7 +338,7 @@ public final class RACPWebSocket: RACPSocket, @unchecked Sendable {
         // captured while the loop was alive, so joining it submits no NIO work.
         // stopBestEffort/closeBounded can still stop waiting while this owned
         // cleanup task remains joinable until physical channel closure.
-        _ = try? await socketClosed.wait()
+        _ = try? await socketClosed.wait(cancellable: false)
         reader?.cancel()
         await reader?.value
         lock.withLock { self.reader = nil }

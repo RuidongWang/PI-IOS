@@ -3,20 +3,15 @@ import XCTest
 @testable import PIiOSCore
 
 final class BootstrapBundleVersionPolicyTests: XCTestCase {
-    func testNoWarningWhenAppVersionMatchesBundledRelease() {
-        XCTAssertNil(
-            BootstrapBundleVersionPolicy.fallbackWarning(
-                appVersion: "0.0.3",
-                bundledReleaseVersion: "0.0.3"
-            )
-        )
-        XCTAssertNil(
-            BootstrapBundleVersionPolicy.fallbackWarning(
-                appVersion: "v0.0.3",
-                bundledReleaseVersion: "0.0.3"
-            ),
-            "App 版本允许一个 v 前缀"
-        )
+    func testNoWarningWhenVersionMatchesOrCannotBeParsed() {
+        let cases: [(String?, String)] = [
+            ("0.0.3", "0.0.3"), ("v0.0.3", "0.0.3"),
+            (nil, "0.0.3"), ("  ", "0.0.3"), ("0.0.3 beta", "0.0.2"),
+        ]
+        for (app, bundled) in cases {
+            XCTAssertNil(BootstrapBundleVersionPolicy.fallbackWarning(appVersion: app, bundledReleaseVersion: bundled),
+                         "App=\(String(reflecting: app)), bundled=\(bundled)")
+        }
     }
 
     func testWarningWhenBundledReleaseLagsAppVersion() throws {
@@ -31,25 +26,4 @@ final class BootstrapBundleVersionPolicyTests: XCTestCase {
         XCTAssertTrue(warning.contains("内置"), warning)
     }
 
-    func testNoWarningWithoutUsableAppVersion() {
-        XCTAssertNil(
-            BootstrapBundleVersionPolicy.fallbackWarning(
-                appVersion: nil,
-                bundledReleaseVersion: "0.0.3"
-            )
-        )
-        XCTAssertNil(
-            BootstrapBundleVersionPolicy.fallbackWarning(
-                appVersion: "  ",
-                bundledReleaseVersion: "0.0.3"
-            )
-        )
-        XCTAssertNil(
-            BootstrapBundleVersionPolicy.fallbackWarning(
-                appVersion: "0.0.3 beta",
-                bundledReleaseVersion: "0.0.2"
-            ),
-            "无法安全解析的版本不展示提示"
-        )
-    }
 }

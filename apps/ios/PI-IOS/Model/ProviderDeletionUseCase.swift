@@ -25,7 +25,6 @@ struct ProviderDeletionTarget {
 /// 两个删除入口共用的删除用例结果。
 struct ProviderDeletionReport: Equatable {
     let presentation: ProviderDeletionPresentation
-    let localRecordRemoved: Bool
 
     var tone: ProviderDeletionTone { presentation.tone }
     var message: String { presentation.message }
@@ -134,8 +133,7 @@ struct ProviderDeletionUseCase {
                 outcome: outcome,
                 stages: stages,
                 providerName: name
-            ),
-            localRecordRemoved: stages.localRecordRemoved
+            )
         )
     }
 
@@ -150,8 +148,7 @@ struct ProviderDeletionUseCase {
                 tone: .failure,
                 headline: nil,
                 message: "\(ConnectionErrorText.describe(error))\n本机映射与密钥线索已保留，处理后可回到原入口重试。"
-            ),
-            localRecordRemoved: stages.localRecordRemoved
+            )
         )
     }
 }

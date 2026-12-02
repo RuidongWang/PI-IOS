@@ -62,6 +62,67 @@ final class OfflineSessionCacheIncrementalTests: XCTestCase {
         XCTAssertEqual(loaded.approvals, next.approvals)
     }
 
+    func testSQLiteRoundTripAndDeletePreserveEmbeddedNulBytes() throws {
+        let session = "a\u{0000}b"
+        let original = OfflineSessionCacheSnapshot(
+            entries: [.init(id: "item\u{0000}suffix", sessionId: session, hostID: host,
+                            text: "body", createdAt: date, toolName: "name\u{0000}suffix")],
+            cursors: [.init(hostID: host, sessionId: session, epoch: "epoch\u{0000}suffix", sequence: 1, updatedAt: date)]
+        )
+        let database = try OfflineSessionCacheSQLite(url: url)
+        try database.save(original)
+        let reopened = try OfflineSessionCacheSQLite(url: url)
+        let loaded = try reopened.loadSnapshot()
+        XCTAssertEqual(loaded, original)
+        XCTAssertEqual(loaded.cursors.first.map { Array($0.sessionId.utf8) }, [97, 0, 98])
+        XCTAssertEqual(try query("SELECT hex(session_id) FROM cursors"), ["610062"])
+        var removed = loaded
+        removed.removeSessionAndDraft(hostID: host, sessionID: session)
+        XCTAssertEqual(try reopened.saveChanges(from: loaded, to: removed).deletedRows, 2)
+        XCTAssertEqual(try database.loadSnapshot(), .init())
+    }
+
+    func testLegacyUnicodeStorageKeysSurviveByteDistinctReplacementPruningAndDeletion() throws {
+        let decomposed = "e\u{0301}"
+        let composed = "\u{00e9}"
+        let database = try OfflineSessionCacheSQLite(url: url)
+        // Seed the exact bytes a prior version wrote with sqlite3_bind_text.
+        try execute("""
+            INSERT INTO cursors (host_id, session_id, epoch, sequence, updated_at)
+            VALUES ('\(host.uuidString)', CAST(X'65CC81' AS TEXT), 'epoch', 1, 1700000000)
+            """)
+        let old = try database.loadSnapshot()
+        XCTAssertEqual(old.cachedSession(hostID: host, sessionID: decomposed)?.cursor?.sequence, 1)
+        XCTAssertNil(old.cachedSession(hostID: host, sessionID: composed))
+
+        let replacement = OfflineSessionCacheSnapshot(
+            cursors: [.init(hostID: host, sessionId: composed, epoch: "epoch", sequence: 1, updatedAt: date)]
+        )
+        XCTAssertNotEqual(old, replacement)
+        let changed = try database.saveChanges(from: old, to: replacement)
+        XCTAssertEqual(changed.deletedRows, 1)
+        XCTAssertEqual(changed.insertedRows, 1)
+        XCTAssertEqual(try query("SELECT hex(session_id) FROM cursors"), ["C3A9"])
+
+        let together = OfflineSessionCachePolicy.prunedSnapshot(.init(
+            entries: [entry("id", session: decomposed, host: host), entry("id", session: composed, host: host),
+                      entry(decomposed, session: "same", host: host), entry(composed, session: "same", host: host)],
+            cursors: old.cursors + replacement.cursors
+        ), offlineCacheLimit: nil)
+        XCTAssertEqual(together.entries.count, 4)
+        XCTAssertEqual(together.cursors.count, 2)
+        XCTAssertEqual(together.sessionIDs(hostID: host).count, 3)
+        _ = try database.saveChanges(from: replacement, to: together)
+        var removed = try database.loadSnapshot()
+        let durable = removed
+        removed.removeSessionAndDraft(hostID: host, sessionID: decomposed)
+        XCTAssertEqual(try database.saveChanges(from: durable, to: removed).deletedRows, 2)
+        XCTAssertEqual(try query("SELECT hex(session_id) FROM cursors"), ["C3A9"])
+        XCTAssertEqual(try database.saveChanges(from: removed, to: .init()).deletedRows, 4)
+        XCTAssertEqual(try database.loadSnapshot(), .init())
+    }
+
+
     func testAllTablesRollbackTogetherThenRetryFromDurableBaseline() throws {
         let database = try OfflineSessionCacheSQLite(url: url)
         let old = OfflineSessionCacheSnapshot(

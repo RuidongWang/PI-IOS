@@ -88,31 +88,13 @@ final class LogConfigurationPersistenceTests: XCTestCase {
         )
     }
 
-    func testUnknownOrMistypedLogConfigurationFieldsFallBackIndividually() throws {
-        // isEnabled 类型不符 → 默认 true；level 是未知枚举 → 默认 info；timeFormat 合法 → 保留。
-        let legacy = """
-        {
-          "version": 1,
-          "logConfiguration": {
-            "isEnabled": "yes",
-            "level": "trace",
-            "timeFormat": "iso8601"
-          }
-        }
-        """
-        try Data(legacy.utf8).write(to: stateURL)
-
-        let outcome = StateFile.load(from: stateURL)
-        XCTAssertNil(outcome.warning)
-        XCTAssertEqual(
-            outcome.state.logConfiguration,
-            PILogConfiguration(isEnabled: true, level: .info, timeFormat: .iso8601)
-        )
-    }
-
-    /// 顶层形状被手改成非对象时只回落默认值，整份状态文件不能被判为损坏（否则丢 hosts）。
-    func testNonObjectLogConfigurationFallsBackWithoutLosingOtherState() throws {
-        for raw in ["\"on\"", "1", "[]"] {
+    func testInvalidLogConfigurationFallsBackWithoutLosingOtherState() throws {
+        let cases: [(String, PILogConfiguration)] = [
+            (#"{"isEnabled":"yes","level":"trace","timeFormat":"iso8601"}"#,
+             .init(isEnabled: true, level: .info, timeFormat: .iso8601)),
+            ("\"on\"", .default), ("1", .default), ("[]", .default),
+        ]
+        for (raw, expected) in cases {
             let legacy = """
             {"version":1,"hosts":[],"offlineCacheLimit":321,"logConfiguration":\(raw)}
             """
@@ -121,7 +103,7 @@ final class LogConfigurationPersistenceTests: XCTestCase {
             let outcome = StateFile.load(from: stateURL)
             XCTAssertNil(outcome.warning, "logConfiguration=\(raw) 不应导致状态文件读取失败")
             XCTAssertTrue(outcome.canSave)
-            XCTAssertEqual(outcome.state.logConfiguration, .default, "logConfiguration=\(raw) 回落默认")
+            XCTAssertEqual(outcome.state.logConfiguration, expected, "logConfiguration=\(raw) 回落默认")
             XCTAssertEqual(outcome.state.offlineCacheLimit, 321, "其它字段必须保留")
         }
     }

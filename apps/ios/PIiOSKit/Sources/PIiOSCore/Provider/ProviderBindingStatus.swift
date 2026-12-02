@@ -139,7 +139,7 @@ public enum ProviderBindingReceiptParser {
     public static let failurePrefix = "PI_HOST_FAILED"
 
     public static func parse(stdout: String, exitCode: Int32? = nil) -> ProviderBindingReceipt {
-        let lines = stdout.split(whereSeparator: { $0 == "\n" || $0 == "\r" })
+        let lines = stdout.split(whereSeparator: { $0 == "\n" || $0 == "\r" || $0 == "\r\n" })
         for line in lines {
             let text = line.trimmingCharacters(in: .whitespaces)
             if text.hasPrefix(failurePrefix) {

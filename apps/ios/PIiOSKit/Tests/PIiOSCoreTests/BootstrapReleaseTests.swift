@@ -35,7 +35,7 @@ final class BootstrapReleaseTests: XCTestCase {
         XCTAssertEqual(arm64.artifactName, "pi-adaptor-2.0.1-linux-arm64.tar.gz")
     }
 
-    func testReleaseRejectsUnsafeVersionAndRepository() {
+    func testReleaseInitializersRejectUnsafeCoordinatesAndChecksums() {
         XCTAssertNil(PIAdaptorRelease(version: "", target: .linuxX64))
         XCTAssertNil(PIAdaptorRelease(version: "v", target: .linuxX64))
         XCTAssertNil(PIAdaptorRelease(version: "2.0.1/other", target: .linuxX64))
@@ -43,31 +43,6 @@ final class BootstrapReleaseTests: XCTestCase {
         XCTAssertNil(PIAdaptorRelease(version: "2.0.1", target: .linuxX64, repository: "vastsa"))
         XCTAssertNil(PIAdaptorRelease(version: "2.0.1", target: .linuxX64, repository: "a/b/c"))
         XCTAssertNil(PIAdaptorRelease(version: "2.0.1", target: .linuxX64, repository: "owner/repo?x=1"))
-    }
-
-    func testSelfHostedPatchedReleasePinsBothArchitectureChecksums() throws {
-        XCTAssertEqual(
-            PIAdaptorRelease.defaultPatchedBaseURL,
-            "https://github.com/RuidongWang/PI-adaptor/releases/download/\(PIAdaptorRelease.patchedReleaseTag)"
-        )
-        let arm64 = try XCTUnwrap(PIAdaptorRelease.patched(target: .linuxArm64))
-        XCTAssertEqual(arm64.version, PIAdaptorRelease.patchedReleaseVersion)
-        XCTAssertEqual(arm64.pinnedChecksum, PIAdaptorRelease.patchedChecksums[.linuxArm64])
-        XCTAssertEqual(
-            arm64.artifactURL,
-            "\(PIAdaptorRelease.defaultPatchedBaseURL)/pi-adaptor-\(PIAdaptorRelease.patchedReleaseVersion)-linux-arm64.tar.gz"
-        )
-        XCTAssertEqual(
-            arm64.checksumURL,
-            arm64.artifactURL + ".sha256"
-        )
-
-        let x64 = try XCTUnwrap(PIAdaptorRelease.patched(target: .linuxX64))
-        XCTAssertEqual(x64.pinnedChecksum, PIAdaptorRelease.patchedChecksums[.linuxX64])
-        XCTAssertEqual(x64.target, .linuxX64)
-    }
-
-    func testSelfHostedReleaseRejectsUnsafeBaseURLAndChecksum() {
         XCTAssertNil(
             PIAdaptorRelease(
                 version: PIAdaptorRelease.patchedReleaseVersion,
@@ -92,6 +67,24 @@ final class BootstrapReleaseTests: XCTestCase {
                 pinnedChecksum: "not-a-digest"
             )
         )
+    }
+
+    func testSelfHostedPatchedReleasePinsBothArchitectureChecksums() throws {
+        XCTAssertEqual(
+            PIAdaptorRelease.defaultPatchedBaseURL,
+            "https://github.com/RuidongWang/PI-adaptor/releases/download/\(PIAdaptorRelease.patchedReleaseTag)"
+        )
+        let arm64 = try XCTUnwrap(PIAdaptorRelease.patched(target: .linuxArm64))
+        XCTAssertEqual(arm64.version, PIAdaptorRelease.patchedReleaseVersion)
+        XCTAssertEqual(arm64.pinnedChecksum, PIAdaptorRelease.patchedChecksums[.linuxArm64])
+        XCTAssertEqual(
+            arm64.artifactURL,
+            "\(PIAdaptorRelease.defaultPatchedBaseURL)/pi-adaptor-\(PIAdaptorRelease.patchedReleaseVersion)-linux-arm64.tar.gz"
+        )
+        XCTAssertEqual(arm64.checksumURL, arm64.artifactURL + ".sha256")
+        let x64 = try XCTUnwrap(PIAdaptorRelease.patched(target: .linuxX64))
+        XCTAssertEqual(x64.pinnedChecksum, PIAdaptorRelease.patchedChecksums[.linuxX64])
+        XCTAssertEqual(x64.target, .linuxX64)
     }
 
     func testChecksumNormalizationAcceptsOnlyFullSha256() {
@@ -138,116 +131,5 @@ final class BootstrapReleaseTests: XCTestCase {
         XCTAssertFalse(PIAdaptorRelease.versionsMatch("2.0.0", "2.0.1"))
         XCTAssertFalse(PIAdaptorRelease.versionsMatch("", ""))
         XCTAssertFalse(PIAdaptorRelease.versionsMatch("v", ""))
-    }
-
-    func testBootstrapOutputReadsStagesReadyPairingAndFailureCode() throws {
-        let stdout = [
-            "Warning: Permanently added host to known hosts.",
-            "PI_HOST_BOOTSTRAP download",
-            "PI_HOST_BOOTSTRAP   verify  ",
-            #"PI_HOST_READY {"hostId":"host_x","host":"127.0.0.1","port":41234,"version":"0.21.0"}"#,
-            #"PI_HOST_PAIRING_TOKEN {"token":"ppt1.test-only","expiresAt":123,"host":"127.0.0.1","port":41234}"#,
-            "PI_HOST_BOOTSTRAP ok",
-        ].joined(separator: "\n")
-
-        let output = PiHostBootstrapOutputParser.parse(stdout)
-        XCTAssertEqual(
-            output.ready,
-            PiHostReadyLine(hostId: "host_x", host: "127.0.0.1", port: 41_234, version: "0.21.0")
-        )
-        XCTAssertEqual(output.pairing, PiHostPairingLine(token: "ppt1.test-only", expiresAt: 123))
-        XCTAssertEqual(output.stages, [.download, .verify, .ok])
-        XCTAssertNil(output.failure)
-    }
-
-    func testBootstrapOutputPreservesFirstFailureAndUnknownCodes() {
-        let first = PiHostBootstrapOutputParser.parse(
-            [
-                "PI_HOST_BOOTSTRAP_FAILED checksum-mismatch",
-                "PI_HOST_BOOTSTRAP_FAILED download-failed",
-            ].joined(separator: "\n")
-        )
-        XCTAssertEqual(first.failure, .checksumMismatch)
-
-        let structured = PiHostBootstrapOutputParser.parse(
-            #"PI_HOST_FAILED {"code":"HOST_BOOTSTRAP_FAILED","step":"future-code"}"#
-        )
-        XCTAssertEqual(structured.failure, .unknown("future-code"))
-        XCTAssertEqual(structured.failure?.rawValue, "future-code")
-    }
-
-    func testBootstrapOutputRejectsMalformedOrNonLoopbackReadyLines() {
-        let invalidPayloads = [
-            #"{"hostId":"host_x","host":"127.0.0.1","port":0,"version":"0.21.0"}"#,
-            #"{"hostId":"host_x","host":"127.0.0.1","port":65536,"version":"0.21.0"}"#,
-            #"{"hostId":"host_x","host":"127.0.0.1","port":41234.5,"version":"0.21.0"}"#,
-            #"{"hostId":"","host":"127.0.0.1","port":41234,"version":"0.21.0"}"#,
-            #"{"hostId":"host_x","host":"0.0.0.0","port":41234,"version":"0.21.0"}"#,
-            #"{"hostId":"host_x","host":"example.com","port":41234,"version":"0.21.0"}"#,
-        ]
-        for payload in invalidPayloads {
-            XCTAssertNil(
-                PiHostBootstrapOutputParser.parse("PI_HOST_READY \(payload)").ready,
-                payload
-            )
-        }
-        XCTAssertNil(PiHostBootstrapOutputParser.parse("PI_HOST_READY {not json").ready)
-        XCTAssertNil(
-            PiHostBootstrapOutputParser.parse(
-                #"PI_HOST_FAILED {"code":"OTHER","step":"x"}"#
-            ).failure
-        )
-        XCTAssertNil(PiHostBootstrapOutputParser.parse("PI_HOST_FAILED {not json").failure)
-    }
-
-    func testPairingLineRequiresTokenNumericExpiryAndLoopbackEndpoint() {
-        XCTAssertNil(
-            PiHostBootstrapOutputParser.parse(
-                #"PI_HOST_PAIRING_TOKEN {"token":"ppt1.test-only","expiresAt":123}"#
-            ).pairing
-        )
-        XCTAssertNil(
-            PiHostBootstrapOutputParser.parse(
-                #"PI_HOST_PAIRING_TOKEN {"token":"ppt1.test-only","host":"127.0.0.1","port":41234}"#
-            ).pairing
-        )
-        XCTAssertEqual(
-            PiHostBootstrapOutputParser.parse(
-                #"PI_HOST_PAIRING_TOKEN {"token":"ppt1.test-only","expiresAt":123,"host":"127.0.0.1","port":41234}"#
-            ).pairing,
-            PiHostPairingLine(token: "ppt1.test-only", expiresAt: 123)
-        )
-    }
-
-    func testBootstrapOutputRedactsPairingTokenBeforeLogging() {
-        let token = "ppt1.test-only"
-        let stdout = [
-            #"PI_HOST_PAIRING_TOKEN {"token":"\#(token)","expiresAt":123}"#,
-            "PI_HOST_BOOTSTRAP ok",
-        ].joined(separator: "\n")
-
-        let redacted = PiHostBootstrapOutputParser.redact(stdout)
-        XCTAssertFalse(redacted.contains(token))
-        XCTAssertTrue(redacted.contains("PI_HOST_PAIRING_TOKEN <redacted>"))
-        XCTAssertTrue(redacted.contains("PI_HOST_BOOTSTRAP ok"))
-    }
-
-    func testBootstrapRedactionHandlesIndentedCRLFAndSSHNoiseLines() {
-        let firstToken = "ppt1.test-only"
-        let secondToken = "{{SECRET_second}}"
-        let stdout = [
-            #"  PI_HOST_PAIRING_TOKEN {"token":"\#(firstToken)","expiresAt":123}"# + "\r",
-            #"debug1: remote output PI_HOST_PAIRING_TOKEN {"token":"\#(secondToken)"}"# + "\r",
-            #"PI_HOST_BOOTSTRAP ready"#,
-        ].joined(separator: "\r\n")
-
-        let redacted = PiHostBootstrapOutputParser.redact(stdout)
-        XCTAssertFalse(redacted.contains(firstToken))
-        XCTAssertFalse(redacted.contains(secondToken))
-        XCTAssertEqual(
-            redacted.components(separatedBy: "PI_HOST_PAIRING_TOKEN <redacted>").count - 1,
-            2
-        )
-        XCTAssertTrue(redacted.contains("PI_HOST_BOOTSTRAP ready"))
     }
 }

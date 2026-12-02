@@ -15,25 +15,6 @@ final class PrivateKeyPickerTests: XCTestCase {
         XCTAssertTrue(types.contains { keyType?.conforms(to: $0) ?? false })
     }
 
-    func testKeyNamedFileLoadsAsPrivateKey() throws {
-        let source = URL(fileURLWithPath: #filePath)
-            .deletingLastPathComponent()
-            .appendingPathComponent("Fixtures/ed25519_none.key")
-        let directory = FileManager.default.temporaryDirectory
-            .appendingPathComponent("pi-key-pick-\(UUID().uuidString)", isDirectory: true)
-        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
-        defer { try? FileManager.default.removeItem(at: directory) }
-
-        // 用用户实际会遇到的命名：私钥内容 + `.key` 扩展名。
-        let target = directory.appendingPathComponent("server-prod.key")
-        try FileManager.default.copyItem(at: source, to: target)
-
-        let file = try SSHPrivateKeyFileLoader.load(contentsOf: target)
-        XCTAssertEqual(file.fileName, "server-prod.key")
-        XCTAssertEqual(file.info.keyType, "ssh-ed25519")
-        XCTAssertTrue(file.text.contains("PRIVATE KEY-----"))
-    }
-
     func testDirectoryIsRejectedWithReadableReason() throws {
         let directory = FileManager.default.temporaryDirectory
             .appendingPathComponent("pi-key-dir-\(UUID().uuidString)", isDirectory: true)

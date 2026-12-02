@@ -15,19 +15,25 @@ public struct ToolResultPresentation: Equatable, Sendable {
         maxPreviewUTF8Bytes: Int = 32 * 1024
     ) {
         let cap = max(0, maxPreviewUTF8Bytes)
+        let prefix = Self.prefix(text, withinUTF8Bytes: cap)
+        preview = String(prefix.text)
+        previewUTF8Bytes = prefix.bytes
+        originalUTF8Bytes = text.utf8.count
+        self.maxPreviewUTF8Bytes = cap
+    }
+
+    private static func prefix(_ text: String, withinUTF8Bytes cap: Int) -> (text: Substring, bytes: Int) {
         var used = 0
         var end = text.startIndex
         for index in text.indices {
             let next = text.index(after: index)
             let byteCount = text[index..<next].utf8.count
-            guard used + byteCount <= cap else { break }
+            guard byteCount <= cap - used else { break }
             used += byteCount
             end = next
+            if used == cap { break }
         }
-        preview = String(text[..<end])
-        previewUTF8Bytes = used
-        originalUTF8Bytes = text.utf8.count
-        self.maxPreviewUTF8Bytes = cap
+        return (text[..<end], used)
     }
 
     public var truncationNotice: String? {
@@ -37,21 +43,27 @@ public struct ToolResultPresentation: Equatable, Sendable {
 
     /// 折叠态一行摘要：取正文第一段有意义的行（跳过空行与代码围栏），
     /// 超过 `maxCharacters` 个字符时截断并补省略号。
-    /// 只看前 4 KiB，避免为了折叠态摘要去扫描整段大结果。
+    /// 摘要限于前 4 KiB，额外读取至多一个 UTF-8 标量的字节来判断边界。
     public func summary(maxCharacters: Int = 80) -> String? {
         guard maxCharacters > 0 else { return nil }
-        let window = preview.prefix(4 * 1024)
+        let budget = 4 * 1024
+        // A lookahead scalar tells the grapheme iterator whether the cutoff
+        // lies inside a cluster without scanning a potentially huge suffix.
+        let boundedPreview = String(decoding: preview.utf8.prefix(budget + 4), as: UTF8.self)
+        let window = Self.prefix(boundedPreview, withinUTF8Bytes: budget).text
         let line = window
             .split(whereSeparator: \.isNewline)
             .lazy
             .map { String($0).trimmingCharacters(in: .whitespaces) }
             .first { !$0.isEmpty && !$0.hasPrefix("```") }
-        guard var summary = line, !summary.isEmpty else { return nil }
-        if summary.count > maxCharacters {
-            summary = String(summary.prefix(maxCharacters))
-                .trimmingCharacters(in: .whitespaces) + "…"
+        guard let line else { return nil }
+        if line.count > maxCharacters {
+            let ellipsis = "…"
+            let shortened = String(line.prefix(maxCharacters))
+            return Self.prefix(shortened, withinUTF8Bytes: budget - ellipsis.utf8.count).text
+                .trimmingCharacters(in: .whitespaces) + ellipsis
         }
-        return summary
+        return line
     }
 
     private static func byteCount(_ value: Int) -> String {

@@ -22,7 +22,7 @@ final class RACPHostSubscriptionTests: XCTestCase {
         XCTAssertEqual(after["sequence"] as? Int, 41)
     }
 
-    func testHostAndSessionEventsRouteIndependently() {
+    func testScopedAndLegacyEventsRouteOnlyToTheirAudience() throws {
         let host = event(
             sequence: 7,
             scope: "host",
@@ -43,16 +43,23 @@ final class RACPHostSubscriptionTests: XCTestCase {
             sessionId: "ses_other"
         )
 
+        let item = try RACPItem(
+            payload: .object([
+                "id": .string("itm_1"),
+                "itemType": .string("assistant_message"),
+                "status": .string("completed"),
+                "text": .string("hello"),
+            ])
+        )
+        let legacy = RACPEvent(sequence: 3, epoch: "ep_1", item: item)
+        let unknown = RACPEvent(sequence: 4, epoch: "ep_1")
+
         XCTAssertEqual(RACPEventRouter.route(host, currentSessionID: "ses_current"), .host(host))
-        XCTAssertEqual(
-            RACPEventRouter.route(currentSession, currentSessionID: "ses_current"),
-            .session(currentSession)
-        )
-        XCTAssertEqual(
-            RACPEventRouter.route(otherSession, currentSessionID: "ses_current"),
-            .ignored
-        )
+        XCTAssertEqual(RACPEventRouter.route(currentSession, currentSessionID: "ses_current"), .session(currentSession))
+        XCTAssertEqual(RACPEventRouter.route(otherSession, currentSessionID: "ses_current"), .ignored)
         XCTAssertEqual(RACPEventRouter.route(currentSession, currentSessionID: nil), .ignored)
+        XCTAssertEqual(RACPEventRouter.route(legacy, currentSessionID: "ses_1"), .session(legacy))
+        XCTAssertEqual(RACPEventRouter.route(unknown, currentSessionID: "ses_1"), .ignored)
     }
 
     func testCursorRecoveryOnlyAcceptsExplicitRecoveryCodes() {
@@ -66,25 +73,6 @@ final class RACPHostSubscriptionTests: XCTestCase {
             RACPClientError.server(code: .unauthorized, message: "no")
         ))
         XCTAssertFalse(RACPClient.requiresCursorReset(RACPClientError.notConnected))
-    }
-
-    func testLegacyScopeLessEventOnlyRoutesWhenItHasAnItem() throws {
-        let item = try RACPItem(
-            payload: .object([
-                "id": .string("itm_1"),
-                "itemType": .string("assistant_message"),
-                "status": .string("completed"),
-                "text": .string("hello"),
-            ])
-        )
-        let legacy = RACPEvent(sequence: 3, epoch: "ep_1", item: item)
-        let unknown = RACPEvent(sequence: 4, epoch: "ep_1")
-
-        XCTAssertEqual(
-            RACPEventRouter.route(legacy, currentSessionID: "ses_1"),
-            .session(legacy)
-        )
-        XCTAssertEqual(RACPEventRouter.route(unknown, currentSessionID: "ses_1"), .ignored)
     }
 
     func testHostTrackerEmitsCatalogChangeAndSuppressesDuplicate() throws {

@@ -7,6 +7,20 @@ import XCTest
 final class ConnectionDiagnosticsTests: XCTestCase {
     func testRingBufferKeepsOnlyLatestEvents() {
         let diagnostics = ConnectionDiagnostics(capacity: 2)
+        let failure = ConnectionDiagnosticEvent(
+            kind: .failure,
+            intent: "1234abcd",
+            route: .direct,
+            phase: "handshaking.direct",
+            elapsedMs: 812,
+            category: .connectTimeout,
+            httpStatus: 504,
+            closeCode: 1006,
+            budgetSeconds: 8,
+            detail: "budget-expired"
+        )
+        diagnostics.record(failure)
+        XCTAssertEqual(diagnostics.snapshot(), [failure])
         for detail in ["a", "b", "c"] {
             diagnostics.record(kind: .phase, detail: detail)
         }
@@ -18,7 +32,6 @@ final class ConnectionDiagnosticsTests: XCTestCase {
     func testShortIDIsAShortNonSecretPrefix() {
         let uuid = UUID(uuidString: "12345678-9ABC-DEF0-1234-567890ABCDEF")!
         XCTAssertEqual(ConnectionDiagnostics.shortID(uuid), "12345678")
-        XCTAssertEqual(ConnectionDiagnostics.shortID(uuid).count, 8)
     }
 
     func testPhaseNamesAreStableNonSecretStrings() {
@@ -34,21 +47,4 @@ final class ConnectionDiagnosticsTests: XCTestCase {
         XCTAssertEqual(ConnectionPhase.online(.direct).diagnosticRoute, .direct)
     }
 
-    func testEventRoundTripsAllAllowedFields() {
-        let event = ConnectionDiagnosticEvent(
-            kind: .failure,
-            intent: "1234abcd",
-            route: .direct,
-            phase: "handshaking.direct",
-            elapsedMs: 812,
-            category: .connectTimeout,
-            httpStatus: 504,
-            closeCode: 1006,
-            budgetSeconds: 8,
-            detail: "budget-expired"
-        )
-        let diagnostics = ConnectionDiagnostics(capacity: 4)
-        diagnostics.record(event)
-        XCTAssertEqual(diagnostics.snapshot(), [event])
-    }
 }

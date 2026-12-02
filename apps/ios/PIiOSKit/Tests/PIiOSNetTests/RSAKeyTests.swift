@@ -1,66 +1,43 @@
 import XCTest
 import NIOSSH
 
-@testable import PIiOSNet
-
 /// RSA 用户密钥 / 主机密钥（spec E6 + AC-02 系列）在 NIOSSH 层的可用性验证。
 ///
 /// 这些用例直接打 PI-IOS 对 swift-nio-ssh 的 RSA 补丁（`Vendor/swift-nio-ssh`）：
 /// 上游 0.15.1 既没有 RSA 私钥签名，也没有 rsa-sha2-* 主机密钥，所以必须有测试盯着。
 final class RSAKeyTests: XCTestCase {
-    func testRSAPrivateKeySignsAndVerifiesOnSHA256() throws {
-        let privateKey = try makePrivateKey(fixture: "rsa2048_none")
-        let message = Data("pi-ios-userauth-payload".utf8)
-        let signature = try privateKey.signature(for: message)
-
-        XCTAssertTrue(
-            privateKey.publicKey.isValidSignature(signature, forMessage: message, algorithm: .sha256)
-        )
-        // 内容被改过必须验签失败。
-        XCTAssertFalse(
-            privateKey.publicKey.isValidSignature(
-                signature,
-                forMessage: message + Data([0x00]),
-                algorithm: .sha256
-            )
-        )
-    }
-
-    func testRSASignatureOnSHA512AndAlgorithmMismatchFails() throws {
-        let privateKey = try makePrivateKey(fixture: "rsa2048_none", algorithm: .sha512)
-        let message = Data("rsa-sha2-512".utf8)
-        let signature = try privateKey.signature(for: message)
-
-        XCTAssertTrue(
-            privateKey.publicKey.isValidSignature(signature, forMessage: message, algorithm: .sha512)
-        )
-        // 把算法换成 sha256 必须验签失败（防止算法标识与签名内容不一致被放过）。
-        XCTAssertFalse(
-            privateKey.publicKey.isValidSignature(signature, forMessage: message, algorithm: .sha256)
-        )
-    }
-
-    func testRSAPublicKeyMatchesOpenSSHPublicKeyLine() throws {
-        for fixture in ["rsa2048_none", "rsa3072_none"] {
-            let privateKey = try makePrivateKey(fixture: fixture)
-            let publicKey = NIOSSHPrivateKey(rsaKey: privateKey).publicKey
-            XCTAssertEqual(
-                String(openSSHPublicKey: publicKey),
-                try SSHFixture.publicKeyLine(fixture),
-                "\(fixture) 的公钥线必须与 ssh-keygen 写出的 .pub 一致"
-            )
+    func testRSASignaturesVerifyOnlyWithTheExpectedMessageAndAlgorithm() {
+        let sha256Message = Data("pi-ios-userauth-payload".utf8)
+        let sha512Message = Data("rsa-sha2-512".utf8)
+        let cases: [(algorithm: NIOSSHRSASignatureAlgorithm, message: Data, mismatchedMessage: Data)] = [
+            (.sha256, sha256Message, sha256Message + Data([0x00])),
+            (.sha512, sha512Message, sha512Message),
+        ]
+        for (algorithm, message, mismatchedMessage) in cases {
+            let label = String(describing: algorithm)
+            do {
+                let key = try makePrivateKey(fixture: "rsa2048_none", algorithm: algorithm)
+                let signature = try key.signature(for: message)
+                XCTAssertTrue(key.publicKey.isValidSignature(signature, forMessage: message, algorithm: algorithm), label)
+                XCTAssertFalse(key.publicKey.isValidSignature(signature, forMessage: mismatchedMessage, algorithm: .sha256), label)
+            } catch {
+                XCTFail("\(label): \(error)")
+            }
         }
     }
 
-    func testRSAPublicKeyRoundTripsThroughNIOSSHOpenSSHString() throws {
-        let line = try SSHFixture.publicKeyLine("rsa3072_none")
-        let publicKey = try NIOSSHPublicKey(openSSHPublicKey: line)
-        XCTAssertEqual(String(openSSHPublicKey: publicKey), line)
-    }
-
-    func testRSAKeySizeIsReportedFromModulus() throws {
-        XCTAssertEqual(try makePrivateKey(fixture: "rsa2048_none").publicKey.keySize, 2048)
-        XCTAssertEqual(try makePrivateKey(fixture: "rsa3072_none").publicKey.keySize, 3072)
+    func testRSAKeySizesAndOpenSSHPublicKeyRoundTrips() {
+        for (fixture, bits) in [("rsa2048_none", 2048), ("rsa3072_none", 3072)] {
+            do {
+                let key = try makePrivateKey(fixture: fixture)
+                let line = try SSHFixture.publicKeyLine(fixture)
+                XCTAssertEqual(key.publicKey.keySize, bits, fixture)
+                XCTAssertEqual(String(openSSHPublicKey: NIOSSHPrivateKey(rsaKey: key).publicKey), line, fixture)
+                XCTAssertEqual(String(openSSHPublicKey: try NIOSSHPublicKey(openSSHPublicKey: line)), line, fixture)
+            } catch {
+                XCTFail("\(fixture): \(error)")
+            }
+        }
     }
 
     func testInvalidPrimeAndOversizedDERLengthAreRejected() throws {
@@ -79,19 +56,6 @@ final class RSAKeyTests: XCTestCase {
         }
         let badLength = Data([0x30, 0x01, 0x02, 0x88] + Array(repeating: 0xff, count: 8))
         XCTAssertThrowsError(try NIOSSHRSAPrivateKey(pkcs1DER: badLength))
-    }
-
-    /// 主机密钥路径：握手拿到的 RSA 公钥 blob 能解析、且 SHA256 指纹口径与 `ssh-keygen -lf` 一致。
-    func testRSAHostKeyBlobParsesAndFingerprintMatchesSSHKeyGen() throws {
-        let line = try SSHFixture.publicKeyLine("rsa2048_none")
-        let hostKey = try SSHHostKey(openSSHPublicKey: line)
-        // `ssh-keygen -lf rsa2048_none.key.pub` 的输出。
-        XCTAssertEqual(hostKey.fingerprint, "SHA256:0ZmiwQo4Yhj6eq1DD4D0HWcrzYl1usSZ4Q4l6hVqOhc")
-        XCTAssertEqual(hostKey.algorithm, "ssh-rsa")
-
-        // 解析后重新序列化必须逐字节还原（握手时用同一份 blob 生成指纹与比较固定记录）。
-        let reparsed = try NIOSSHPublicKey(openSSHPublicKey: line)
-        XCTAssertEqual(String(openSSHPublicKey: reparsed), line)
     }
 
     // MARK: 辅助

@@ -33,6 +33,12 @@ final class AdaptorReleaseCatalogTests: XCTestCase {
         XCTAssertEqual(resolution.release.pinnedChecksum, digest)
         let requested = await http.requestedURLs.map(\.absoluteString)
         XCTAssertEqual(Set(requested), [listURL, arm64ChecksumURL])
+
+        let cached = await catalog.resolve(target: .linuxArm64)
+        XCTAssertEqual(cached?.release.pinnedChecksum, digest)
+        let repeated = await http.requestedURLs.map(\.absoluteString)
+        XCTAssertEqual(repeated.filter { $0 == listURL }.count, 1, "10 分钟内不应重复请求发布列表")
+        XCTAssertEqual(repeated.filter { $0 == arm64ChecksumURL }.count, 2)
     }
 
     func testAPIAssetDigestSkipsChecksumDownload() async throws {
@@ -52,28 +58,23 @@ final class AdaptorReleaseCatalogTests: XCTestCase {
 
     // MARK: - 网络与状态码回退
 
-    func testNetworkFailureFallsBackToCompiledRelease() async throws {
-        let http = StubReleaseHTTP(replies: [listURL: .failure(.network)])
-        let resolution = try await resolve(http: http)
-        try assertFallback(resolution, reason: "无法连接 GitHub")
-    }
-
-    func testTimeoutFallsBackWithFixedReason() async throws {
-        let http = StubReleaseHTTP(replies: [listURL: .failure(.timedOut)])
-        let resolution = try await resolve(http: http)
-        try assertFallback(resolution, reason: "查询 GitHub 超时")
-    }
-
-    func testNonOKStatusFallsBackWithStatusReason() async throws {
-        let http = StubReleaseHTTP(replies: [listURL: .ok(Data(), 500)])
-        let resolution = try await resolve(http: http)
-        try assertFallback(resolution, reason: "GitHub 返回状态 500")
-    }
-
-    func testRateLimitFallsBack() async throws {
-        let http = StubReleaseHTTP(replies: [listURL: .ok(Data(), 403)])
-        let resolution = try await resolve(http: http)
-        try assertFallback(resolution, reason: "GitHub 请求次数受限")
+    func testReleaseListRequestFailuresFallBackWithSpecificReason() async {
+        let failures: [(reply: StubReleaseHTTP.Reply, reason: String)] = [
+            (.failure(.network), "无法连接 GitHub"),
+            (.failure(.timedOut), "查询 GitHub 超时"),
+            (.ok(Data(), 500), "GitHub 返回状态 500"),
+            (.ok(Data(), 403), "GitHub 请求次数受限"),
+            (.ok(Data("<html>rate limited</html>".utf8), 200), "GitHub 返回的信息无法识别"),
+        ]
+        for (reply, reason) in failures {
+            let http = StubReleaseHTTP(replies: [listURL: reply])
+            do {
+                let resolution = try await resolve(http: http, message: reason)
+                try assertFallback(resolution, reason: reason, message: reason)
+            } catch {
+                XCTFail("\(reason): \(error)")
+            }
+        }
     }
 
     func testNewerFallbackIsUnavailableToOlderClient() async {
@@ -146,42 +147,50 @@ final class AdaptorReleaseCatalogTests: XCTestCase {
         XCTAssertNil(stale)
     }
 
-    func testMalformedListFallsBack() async throws {
-        let http = StubReleaseHTTP(replies: [listURL: .ok(Data("<html>rate limited</html>".utf8), 200)])
-        let resolution = try await resolve(http: http)
-        try assertFallback(resolution, reason: "GitHub 返回的信息无法识别")
+    func testLateChecksumCannotReturnAnInstallDisallowedByTheNewerList() async throws {
+        let (started, signal) = AsyncStream<Void>.makeStream(bufferingPolicy: .bufferingNewest(1))
+        let newerList = Self.listJSON.replacingOccurrences(
+            of: "\"tag_name\": \"pi-adaptor-v1.4.2\",",
+            with: "\"tag_name\": \"pi-adaptor-v1.4.2\", \"body\": \"<!-- pi-ios-min-version: 2.0.0 -->\","
+        )
+        let http = OverlappingReleaseHTTP(
+            newest: Data(newerList.utf8), started: signal, delayedURL: arm64ChecksumURL,
+            initialList: Data(Self.listJSON.utf8)
+        )
+        let catalog = AdaptorReleaseCatalog(http: http, clientVersion: "1.4.2", listCacheLifetime: 0)
+        let slow = Task { await catalog.resolve(target: .linuxArm64) }
+        var requests = started.makeAsyncIterator()
+        _ = await requests.next()
+        let newer = await catalog.resolve(target: .linuxArm64)
+        await http.finishFirstRequest(with: Data("\(digest)  pi-adaptor-1.4.2-linux-arm64.tar.gz\n".utf8))
+        let late = await slow.value
+        XCTAssertEqual(newer?.source, .fallback(reason: "没有与当前 PI-IOS 兼容的发布"))
+        XCTAssertEqual(late?.source, .fallback(reason: "发布列表已更新，请重新查询"))
+        XCTAssertEqual(late?.release.version, PIAdaptorRelease.releaseVersion)
     }
 
     // MARK: - 资产与摘要
 
-    func testMissingStableReleaseFallsBack() async throws {
-        let json = """
-        [{"tag_name":"ios-v1.0.0","draft":false,"prerelease":false,"assets":[]}]
-        """
-        let http = StubReleaseHTTP(replies: [listURL: .ok(Data(json.utf8), 200)])
-        let resolution = try await resolve(http: http)
-        try assertFallback(resolution, reason: "没有找到可用的稳定发布")
-    }
-
-    func testMissingArtifactFallsBack() async throws {
-        let json = """
-        [{"tag_name":"pi-adaptor-v1.4.2","draft":false,"prerelease":false,
-          "assets":[{"name":"pi-adaptor-1.4.2-linux-x64.tar.gz"},
-                    {"name":"pi-adaptor-1.4.2-linux-x64.tar.gz.sha256"}]}]
-        """
-        let http = StubReleaseHTTP(replies: [listURL: .ok(Data(json.utf8), 200)])
-        let resolution = try await resolve(http: http)
-        try assertFallback(resolution, reason: "发布缺少目标架构的安装包")
-    }
-
-    func testMissingChecksumAssetFallsBack() async throws {
-        let json = """
-        [{"tag_name":"pi-adaptor-v1.4.2","draft":false,"prerelease":false,
-          "assets":[{"name":"pi-adaptor-1.4.2-linux-arm64.tar.gz"}]}]
-        """
-        let http = StubReleaseHTTP(replies: [listURL: .ok(Data(json.utf8), 200)])
-        let resolution = try await resolve(http: http)
-        try assertFallback(resolution, reason: "发布缺少校验文件")
+    func testReleaseListMissingRequiredAssetsFallsBackWithSpecificReason() async {
+        let x64 = "pi-adaptor-1.4.2-linux-x64.tar.gz"
+        let cases: [(tag: String, assets: [String], reason: String)] = [
+            ("ios-v1.0.0", [], "没有找到可用的稳定发布"),
+            ("pi-adaptor-v1.4.2", [x64, x64 + ".sha256"], "发布缺少目标架构的安装包"),
+            ("pi-adaptor-v1.4.2", ["pi-adaptor-1.4.2-linux-arm64.tar.gz"], "发布缺少校验文件"),
+        ]
+        for (tag, assets, reason) in cases {
+            do {
+                let json = try JSONSerialization.data(withJSONObject: [[
+                    "tag_name": tag, "draft": false, "prerelease": false,
+                    "assets": assets.map { ["name": $0] },
+                ]])
+                let http = StubReleaseHTTP(replies: [listURL: .ok(json, 200)])
+                let resolution = try await resolve(http: http, message: reason)
+                try assertFallback(resolution, reason: reason, message: reason)
+            } catch {
+                XCTFail("\(reason): \(error)")
+            }
+        }
     }
 
     func testInvalidChecksumResponsesFallBack() async throws {
@@ -202,23 +211,6 @@ final class AdaptorReleaseCatalogTests: XCTestCase {
             let resolution = try await resolve(http: http, message: name)
             try assertFallback(resolution, reason: "校验摘要无效", message: name)
         }
-    }
-
-    // MARK: - 缓存
-
-    func testReleaseListIsCachedBetweenResolves() async throws {
-        let http = StubReleaseHTTP(replies: [
-            listURL: .ok(Data(Self.listJSON.utf8), 200),
-            arm64ChecksumURL: .ok(Data("\(digest)  pi-adaptor-1.4.2-linux-arm64.tar.gz\n".utf8), 200),
-        ])
-        let catalog = AdaptorReleaseCatalog(http: http, clientVersion: "1.4.2")
-
-        _ = await catalog.resolve(target: .linuxArm64)
-        _ = await catalog.resolve(target: .linuxArm64)
-
-        let requested = await http.requestedURLs.map(\.absoluteString)
-        XCTAssertEqual(requested.filter { $0 == listURL }.count, 1, "10 分钟内不应重复请求发布列表")
-        XCTAssertEqual(requested.filter { $0 == arm64ChecksumURL }.count, 2)
     }
 
     // MARK: - 工具
@@ -339,14 +331,23 @@ private actor StubReleaseHTTP: AdaptorReleaseHTTP {
 private actor OverlappingReleaseHTTP: AdaptorReleaseHTTP {
     let newest: Data
     let started: AsyncStream<Void>.Continuation
+    let delayedURL: String?
+    private var initialList: Data?
     private var firstRequest: CheckedContinuation<Data, Never>?
 
-    init(newest: Data, started: AsyncStream<Void>.Continuation) {
+    init(newest: Data, started: AsyncStream<Void>.Continuation, delayedURL: String? = nil, initialList: Data? = nil) {
         self.newest = newest
         self.started = started
+        self.delayedURL = delayedURL
+        self.initialList = initialList
     }
 
     func data(for url: URL) async throws -> (Data, Int) {
+        if let delayedURL, delayedURL != url.absoluteString {
+            let reply = initialList ?? newest
+            initialList = nil
+            return (reply, 200)
+        }
         if firstRequest != nil { return (newest, 200) }
         let reply = await withCheckedContinuation { continuation in
             firstRequest = continuation

@@ -100,21 +100,6 @@ final class AttachmentImageLoaderTests: XCTestCase {
         }
     }
 
-    func testEmptyChunkBeforeEOFFails() async throws {
-        let data = Data([0x01, 0x02, 0x03, 0x04])
-        let metadata = Self.makeAttachment(data: data)
-        let loader = AttachmentImageLoader()
-
-        do {
-            _ = try await loader.original(attachment: metadata) { _, _ in
-                RACPV2AttachmentReadResult(attachment: metadata, dataBase64: "", eof: false)
-            }
-            XCTFail("非 EOF 的空块必须失败，不能无进展重试")
-        } catch let error as AttachmentImageError {
-            XCTAssertEqual(error, .invalidChunk)
-        }
-    }
-
     func testPositiveShortReadBeforeEOFContinues() async throws {
         let data = Data((0..<10).map { UInt8($0) })
         let metadata = Self.makeAttachment(data: data)
@@ -221,62 +206,27 @@ final class AttachmentImageLoaderTests: XCTestCase {
         XCTAssertEqual(metrics.active, 0)
     }
 
-    func testFullChunkWithoutEOFFails() async throws {
-        let data = Data([0x01, 0x02, 0x03, 0x04])
-        let metadata = Self.makeAttachment(data: data)
-        let loader = AttachmentImageLoader()
-
-        do {
-            _ = try await loader.original(attachment: metadata) { _, _ in
-                RACPV2AttachmentReadResult(
-                    attachment: metadata,
-                    dataBase64: data.base64EncodedString(),
-                    eof: false
-                )
+    func testInvalidChunksFailInsteadOfCompletingOrRetrying() async throws {
+        let full = Data([0x01, 0x02, 0x03, 0x04])
+        let larger = full + Data([0x05, 0x06, 0x07, 0x08])
+        let cases = [
+            ("empty before EOF", full, "", false),
+            ("full length without EOF", full, full.base64EncodedString(), false),
+            ("premature EOF", larger, full.base64EncodedString(), true),
+            ("chunk longer than requested", full, (full + Data([0x05])).base64EncodedString(), true),
+            ("invalid Base64", full, "!!!!!!!!", false),
+        ]
+        for (scenario, data, encoded, eof) in cases {
+            let metadata = Self.makeAttachment(data: data)
+            let loader = AttachmentImageLoader()
+            do {
+                _ = try await loader.original(attachment: metadata) { _, _ in
+                    RACPV2AttachmentReadResult(attachment: metadata, dataBase64: encoded, eof: eof)
+                }
+                XCTFail("\(scenario) must fail")
+            } catch let error as AttachmentImageError {
+                XCTAssertEqual(error, .invalidChunk, scenario)
             }
-            XCTFail("累计长度已耗尽仍返回非 EOF 必须失败")
-        } catch let error as AttachmentImageError {
-            XCTAssertEqual(error, .invalidChunk)
-        }
-    }
-
-    func testPrematureEOFFails() async throws {
-        let data = Data([0x01, 0x02, 0x03, 0x04, 0x05, 0x06, 0x07, 0x08])
-        let metadata = Self.makeAttachment(data: data)
-        let loader = AttachmentImageLoader()
-
-        do {
-            _ = try await loader.original(attachment: metadata) { offset, length in
-                Self.chunkResponse(
-                    data: data.prefix(4),
-                    attachment: metadata,
-                    offset: offset,
-                    length: min(length, 4),
-                    eof: true
-                )
-            }
-            XCTFail("EOF 时累计长度不足必须失败")
-        } catch let error as AttachmentImageError {
-            XCTAssertEqual(error, .invalidChunk)
-        }
-    }
-
-    func testChunkOverrunFails() async throws {
-        let data = Data([0x01, 0x02, 0x03, 0x04])
-        let metadata = Self.makeAttachment(data: data)
-        let loader = AttachmentImageLoader()
-
-        do {
-            _ = try await loader.original(attachment: metadata) { _, _ in
-                RACPV2AttachmentReadResult(
-                    attachment: metadata,
-                    dataBase64: Data([0x01, 0x02, 0x03, 0x04, 0x05]).base64EncodedString(),
-                    eof: true
-                )
-            }
-            XCTFail("单块实际字节数超过请求长度必须失败")
-        } catch let error as AttachmentImageError {
-            XCTAssertEqual(error, .invalidChunk)
         }
     }
 
@@ -285,24 +235,19 @@ final class AttachmentImageLoaderTests: XCTestCase {
         let metadata = Self.makeAttachment(id: "target", data: data)
         let loader = AttachmentImageLoader()
 
-        for field in ["id", "sessionId", "byteLength", "sha256", "state"] {
+        let changes: [(String, (inout RACPV2Attachment) -> Void)] = [
+            ("id", { $0.id = "other" }),
+            ("sessionId", { $0.sessionId = "other-session" }),
+            ("byteLength", { $0.byteLength += 1 }),
+            ("sha256", { $0.sha256 = String(repeating: "a", count: 64) }),
+            ("state", { $0.state = "uploading" }),
+        ]
+        for (field, change) in changes {
             var returned = metadata
-            switch field {
-            case "id": returned.id = "other"
-            case "sessionId": returned.sessionId = "other-session"
-            case "byteLength": returned.byteLength += 1
-            case "sha256": returned.sha256 = String(repeating: "a", count: 64)
-            case "state": returned.state = "uploading"
-            default: break
-            }
+            change(&returned)
+            let response = RACPV2AttachmentReadResult(attachment: returned, dataBase64: data.base64EncodedString(), eof: true)
             do {
-                _ = try await loader.original(attachment: metadata) { _, _ in
-                    RACPV2AttachmentReadResult(
-                        attachment: returned,
-                        dataBase64: data.base64EncodedString(),
-                        eof: true
-                    )
-                }
+                _ = try await loader.original(attachment: metadata) { _, _ in response }
                 XCTFail("\(field) 不一致必须失败")
             } catch let error as AttachmentImageError {
                 XCTAssertEqual(error, .invalidMetadata, field)
@@ -365,21 +310,6 @@ final class AttachmentImageLoaderTests: XCTestCase {
         }
 
         XCTAssertEqual(output, data)
-    }
-
-    func testInvalidBase64Fails() async throws {
-        let data = Data([0x01, 0x02, 0x03, 0x04])
-        let metadata = Self.makeAttachment(data: data)
-        let loader = AttachmentImageLoader()
-
-        do {
-            _ = try await loader.original(attachment: metadata) { _, _ in
-                RACPV2AttachmentReadResult(attachment: metadata, dataBase64: "!!!!!!!!", eof: false)
-            }
-            XCTFail("非法 Base64 必须失败")
-        } catch let error as AttachmentImageError {
-            XCTAssertEqual(error, .invalidChunk)
-        }
     }
 
     func testDigestMismatchFails() async throws {
@@ -989,8 +919,7 @@ final class AttachmentImageLoaderTests: XCTestCase {
         data: Data,
         attachment: RACPV2Attachment,
         offset: Int,
-        length: Int,
-        eof: Bool? = nil
+        length: Int
     ) -> RACPV2AttachmentReadResult {
         let safeOffset = min(max(0, offset), data.count)
         let available = max(0, data.count - safeOffset)
@@ -999,7 +928,7 @@ final class AttachmentImageLoaderTests: XCTestCase {
         return RACPV2AttachmentReadResult(
             attachment: attachment,
             dataBase64: chunk.base64EncodedString(),
-            eof: eof ?? (safeOffset + chunk.count >= data.count)
+            eof: safeOffset + chunk.count >= data.count
         )
     }
 

@@ -51,10 +51,6 @@ final class SkillInstallPhaseTests: XCTestCase {
         XCTAssertNil(payload.value(at: ["ref"]), "目录来源没有 ref 概念")
     }
 
-    func testEmptySourceIsNotValid() {
-        XCTAssertFalse(SkillInstallRequest(sourceType: "git", location: "   ").isValid)
-    }
-
     func testPinnedCommitRequestCarriesTheReferenceType() {
         let commit = String(repeating: "0123456789", count: 4)
         let request = SkillInstallRequest(
@@ -92,7 +88,7 @@ final class SkillInstallPhaseTests: XCTestCase {
         XCTAssertNil(machine.phase.statusMessage)
     }
 
-    func testDuplicateBeginWhileInstallingIsIgnored() {
+    func testDuplicateBeginIsIgnoredWhileInstallingOrRefreshing() {
         var machine = SkillInstallMachine()
         let first = gitRequest(subdir: "skills/a")
         XCTAssertTrue(machine.begin(first))
@@ -101,19 +97,17 @@ final class SkillInstallPhaseTests: XCTestCase {
         let second = gitRequest(subdir: "skills/b", replace: true)
         XCTAssertFalse(machine.begin(second))
         XCTAssertEqual(machine.phase, .installing(first), "在途请求不能被后来的点击替换")
-    }
-
-    func testDuplicateBeginDuringListRefreshIsIgnored() {
-        var machine = SkillInstallMachine()
-        XCTAssertTrue(machine.begin(gitRequest()))
-        machine.installSucceeded()
-        XCTAssertEqual(machine.phase, .refreshingList)
-        XCTAssertTrue(machine.phase.isSubmitting, "安装成功但列表还没刷新完，仍不能再次提交")
-        XCTAssertFalse(machine.begin(gitRequest(subdir: "other")))
-        XCTAssertEqual(machine.phase, .refreshingList)
+        var refreshing = SkillInstallMachine()
+        XCTAssertTrue(refreshing.begin(gitRequest()))
+        refreshing.installSucceeded()
+        XCTAssertEqual(refreshing.phase, .refreshingList)
+        XCTAssertTrue(refreshing.phase.isSubmitting, "安装成功但列表还没刷新完，仍不能再次提交")
+        XCTAssertFalse(refreshing.begin(gitRequest(subdir: "other")))
+        XCTAssertEqual(refreshing.phase, .refreshingList)
     }
 
     func testBeginRejectsInvalidSource() {
+        XCTAssertFalse(SkillInstallRequest(sourceType: "git", location: "   ").isValid)
         var machine = SkillInstallMachine()
         XCTAssertFalse(machine.begin(SkillInstallRequest(sourceType: "git", location: "  ")))
         XCTAssertEqual(machine.phase, .idle)
@@ -167,7 +161,14 @@ final class SkillInstallPhaseTests: XCTestCase {
             "已安装成功时按钮不能写成「重新安装」，避免引导重复安装"
         )
 
-        // 用户点「重新读取列表」后成功：这时才清空来源。
+        // 只有受理手动刷新之后，当前请求才能消费刷新回执。
+        XCTAssertFalse(machine.listRefreshSucceeded())
+        XCTAssertTrue(machine.beginListRefreshRetry())
+        XCTAssertFalse(machine.beginListRefreshRetry())
+        XCTAssertFalse(machine.begin(gitRequest(subdir: "another-skill")))
+        machine.listRefreshFailed("未连接")
+        XCTAssertEqual(machine.phase, .installedListStale(message: "未连接"))
+        XCTAssertTrue(machine.beginListRefreshRetry())
         XCTAssertTrue(machine.listRefreshSucceeded())
         XCTAssertEqual(machine.phase, .idle)
     }

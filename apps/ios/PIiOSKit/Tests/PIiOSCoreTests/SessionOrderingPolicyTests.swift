@@ -18,34 +18,21 @@ final class SessionOrderingPolicyTests: XCTestCase {
         XCTAssertEqual(result, ["d", "a", "b", "c"])
     }
 
-    func testMovePinnedOnlyChangesPinOrder() {
+    func testMovingPinnedSessionsUsesRemovalIndexAndKeepsSelfDropsIntact() {
         let orders = ["a": 0, "b": 1, "c": 2]
-        let moved = SessionOrderingPolicy.movePinned(
-            ["a", "b", "c"],
-            pinnedOrders: orders,
-            sourceID: "c",
-            before: "a"
-        )
-        XCTAssertEqual(moved, ["c": 0, "a": 1, "b": 2])
-        XCTAssertEqual(
-            SessionOrderingPolicy.movePinned(
+        let cases = [
+            ("c", "a", ["c": 0, "a": 1, "b": 2]),
+            ("a", "a", orders),
+            ("a", "c", ["b": 0, "a": 1, "c": 2]),
+        ]
+        for (source, destination, expected) in cases {
+            let moved = SessionOrderingPolicy.movePinned(
                 ["a", "b", "c"],
                 pinnedOrders: orders,
-                sourceID: "a",
-                before: "a"
-            ),
-            orders
-        )
-    }
-
-    func testMovePinnedForwardUsesIndexAfterRemoval() {
-        let moved = SessionOrderingPolicy.movePinned(
-            ["a", "b", "c"],
-            pinnedOrders: ["a": 0, "b": 1, "c": 2],
-            sourceID: "a",
-            before: "c"
-        )
-
-        XCTAssertEqual(moved, ["b": 0, "a": 1, "c": 2])
+                sourceID: source,
+                before: destination
+            )
+            XCTAssertEqual(moved, expected, "move \(source) before \(destination)")
+        }
     }
 }

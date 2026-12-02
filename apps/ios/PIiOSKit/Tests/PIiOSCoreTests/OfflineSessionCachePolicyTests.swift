@@ -43,7 +43,7 @@ final class OfflineSessionCachePolicyTests: XCTestCase {
         XCTAssertEqual(ToolCallGroupingPolicy.rows(for: [entry.conversationItem]).count, 1)
     }
 
-    func testHostPartitionKeepsSameSessionAndItemIDsSeparate() {
+    func testHostPartitionSeparatesIdenticalIDsAndRequiresExplicitHost() {
         let entries = [
             entry("itm_1", session: "ses_1", host: hostA, offset: 0, text: "A"),
             entry("itm_1", session: "ses_1", host: hostB, offset: 1, text: "B"),
@@ -63,16 +63,12 @@ final class OfflineSessionCachePolicyTests: XCTestCase {
             OfflineSessionCachePolicy.cachedEntries(entries, hostID: hostB, sessionID: "ses_1").map(\.text),
             ["B"]
         )
-    }
-
-    func testEmptyHostNeverReturnsEntriesFromOtherHosts() {
-        let entries = [entry("itm_1", session: "ses_1", host: hostA, offset: 0)]
-
+        let entriesFromOneHost = [entry("itm_1", session: "ses_1", host: hostA, offset: 0)]
         XCTAssertEqual(
-            OfflineSessionCachePolicy.cachedEntries(entries, hostID: nil, sessionID: "ses_1"),
+            OfflineSessionCachePolicy.cachedEntries(entriesFromOneHost, hostID: nil, sessionID: "ses_1"),
             []
         )
-        XCTAssertEqual(OfflineSessionCachePolicy.sessionIDs(entries, hostID: nil), [])
+        XCTAssertEqual(OfflineSessionCachePolicy.sessionIDs(entriesFromOneHost, hostID: nil), [])
     }
 
     func testPrunesToTwentySessionsAndTwoHundredItemsPerSession() {
@@ -134,9 +130,28 @@ final class OfflineSessionCachePolicyTests: XCTestCase {
         XCTAssertEqual(
             OfflineSessionCachePolicy.deduplicatedEntries(missingSequence).map(\.id),
             ["a", "z"],
-            "任一 sequence 缺失时保持 itemKey tie-break"
+            "缺少 sequence 的旧记录在相同时间的已排序组之前"
         )
     }
+
+    func testMixedSequenceSortIsTransitiveForEveryPermutation() {
+        let entries = [
+            entry("a", session: "ses_1", host: hostA, offset: 0, sequence: 1),
+            entry("b", session: "ses_1", host: hostA, offset: 0),
+            entry("c", session: "ses_1", host: hostA, offset: 0, sequence: 2),
+            entry("d", session: "ses_1", host: hostA, offset: 0, sequence: .min),
+        ]
+        for first in entries.indices {
+            for second in entries.indices where second != first {
+                for third in entries.indices where third != first && third != second {
+                    let fourth = entries.indices.first { ![first, second, third].contains($0) }!
+                    let order = [first, second, third, fourth].map { entries[$0] }
+                    XCTAssertEqual(OfflineSessionCachePolicy.deduplicatedEntries(order).map(\.id), ["b", "c", "a", "d"])
+                }
+            }
+        }
+    }
+
 
     func testCompositeKeysDoNotCollideForColonContainingIdentifiers() {
         let firstSession = "a:b"

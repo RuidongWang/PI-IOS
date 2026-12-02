@@ -6,8 +6,6 @@ deepseek.seed.json
 
 # Local scratch / test credentials
 *.local.md
-tmp-e2e/shots/
-tmp-e2e/sim-now.png
 
 # 本地运行/凭据文件（绝不入库）
 .env

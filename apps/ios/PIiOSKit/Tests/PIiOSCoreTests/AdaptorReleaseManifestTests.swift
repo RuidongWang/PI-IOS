@@ -17,7 +17,7 @@ final class AdaptorReleaseManifestTests: XCTestCase {
         return try XCTUnwrap(object as? [String: Any], "host-release.json 顶层必须是对象")
     }
 
-    func testManifestVersionAndTagMatchAppConstants() throws {
+    func testManifestVersionAndTagMatchAppAndPackageConstants() throws {
         let manifest = try Self.manifest()
         let version = try XCTUnwrap(manifest["version"] as? String)
         let tag = try XCTUnwrap(manifest["releaseTag"] as? String)
@@ -40,6 +40,18 @@ final class AdaptorReleaseManifestTests: XCTestCase {
         XCTAssertEqual(install["minimumNodeVersion"] as? String, PIAdaptorRelease.minimumNodeVersion)
         let runtime = try XCTUnwrap(manifest["runtime"] as? [String: Any])
         XCTAssertEqual(runtime["serverName"] as? String, PIAdaptorRelease.runtimeServerName)
+
+        XCTAssertEqual(version, version.trimmingCharacters(in: .whitespacesAndNewlines))
+        XCTAssertNotNil(PIAdaptorRelease.canonicalVersion(version), "版本必须能安全出现在资产名与 URL 里")
+
+        var url = URL(fileURLWithPath: #filePath)
+        for _ in 0..<6 { url.deleteLastPathComponent() }
+        url.appendPathComponent("apps/pi-adaptor/package.json")
+        let package = try XCTUnwrap(
+            try JSONSerialization.jsonObject(with: Data(contentsOf: url)) as? [String: Any]
+        )
+        XCTAssertEqual(version, package["version"] as? String)
+        XCTAssertEqual(package["name"] as? String, "@pi-ios/pi-adaptor")
     }
 
     func testManifestArtifactsMatchPinnedChecksumsAndNames() throws {
@@ -63,22 +75,6 @@ final class AdaptorReleaseManifestTests: XCTestCase {
             XCTAssertEqual(release.pinnedChecksum, sha)
             XCTAssertEqual(release.artifactURL, "\(PIAdaptorRelease.defaultPatchedBaseURL)/\(file)")
         }
-    }
-
-    func testManifestVersionHasNoStrayWhitespaceAndPackageVersionMatches() throws {
-        let manifest = try Self.manifest()
-        let version = try XCTUnwrap(manifest["version"] as? String)
-        XCTAssertEqual(version, version.trimmingCharacters(in: .whitespacesAndNewlines))
-        XCTAssertNotNil(PIAdaptorRelease.canonicalVersion(version), "版本必须能安全出现在资产名与 URL 里")
-
-        var url = URL(fileURLWithPath: #filePath)
-        for _ in 0..<6 { url.deleteLastPathComponent() }
-        url.appendPathComponent("apps/pi-adaptor/package.json")
-        let package = try XCTUnwrap(
-            try JSONSerialization.jsonObject(with: Data(contentsOf: url)) as? [String: Any]
-        )
-        XCTAssertEqual(version, package["version"] as? String)
-        XCTAssertEqual(package["name"] as? String, "@pi-ios/pi-adaptor")
     }
 
     /// App 版本与内置 PI-adaptor 发布坐标必须同步：发布用的 IPA 里 App 显示 0.0.3、

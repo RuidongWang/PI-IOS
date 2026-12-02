@@ -42,8 +42,6 @@ final class ConnectionModel: ObservableObject {
     @Published var hasLoadedCatalog = false
     @Published var isRefreshingCatalog = false
     @Published var catalogError: String?
-    /// 「保存并测试连接」的结果文案；nil 表示没有测过。
-    @Published var testResult: String?
     @Published var isTesting = false
     @Published var hostKeyPrompt: HostKeyPrompt?
 
@@ -74,7 +72,6 @@ final class ConnectionModel: ObservableObject {
     var hostCatalogRefreshPending = false
     var brokers: [UUID: HostKeyPromptBroker] = [:]
     var connectionBrokerID: UUID?
-    var connectedAccount: String?
     var connectionGeneration = 0 { didSet { updateCacheContext() } }
     /// 连接代次只读快照。异步回调用它在完成时确认「发起时的连接仍是当前连接」，
     /// 生产代码不得修改代次；测试用访问器见 `#if DEBUG` 的 `connectionGenerationForTesting`。

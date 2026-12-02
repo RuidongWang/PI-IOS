@@ -108,28 +108,6 @@ public struct RACPNotification<Params: Encodable & Sendable>: Encodable, Sendabl
     }
 }
 
-/// 入站帧：响应（带 `id`）或通知/事件（带 `method`）。
-public struct RACPIncomingFrame: Decodable, Sendable {
-    public let id: RACPIdentifier?
-    public let method: String?
-    public let result: JSONValue?
-    public let error: RACPErrorBody?
-
-    public var isResponse: Bool { id != nil && method == nil }
-
-    /// 响应成功时取 `result`；缺 `result` 视为协议异常。
-    public func decodeResult<T: Decodable>(as type: T.Type) throws -> T {
-        guard let result else {
-            throw RACPWireError.missingResult(method: method)
-        }
-        return try T.decoded(from: result)
-    }
-}
-
-public enum RACPWireError: Error, Equatable {
-    case missingResult(method: String?)
-}
-
 // MARK: - 错误模型
 
 /// JSON-RPC 错误体。`code` 上游可能给字符串（契约 §7 的枚举）或数字，这里都保留原值。
@@ -262,53 +240,6 @@ public enum RACPErrorCode: Equatable, Sendable {
             return false
         }
     }
-
-    public var action: RACPClientAction {
-        switch self {
-        case .unauthorized: return .clearTokenAndRepair
-        case .forbidden: return .surfacePermissionDenied
-        case .protocolMismatch: return .stopConnecting
-        case .invalidArgument: return .showFieldErrors
-        case .notFound: return .refreshListsAndDropOrphans
-        case .methodNotFound: return .treatAsMissingCapability
-        case .agentUnavailable: return .backoffReconnect
-        case .agentBusy: return .queueOrReportQueueFull
-        case .conflict: return .refetchThenRetryOnce
-        case .idempotencyConflict: return .requireManualConfirmation
-        case .cursorExpired: return .rebuildFromSnapshot
-        case .clientTooSlow: return .resubscribeThenRebuild
-        case .approvalExpired, .approvalStale: return .markApprovalStale
-        case .payloadTooLarge: return .askToShortenInput
-        case .rateLimited: return .retryAfterBackoff
-        case .pairingFailed, .pairingTokenExpired: return .restartHostForNewToken
-        case .capabilityUnavailable, .sessionReadOnly: return .hideOrDisableEntry
-        case .serverInternal: return .recordTraceAndRetryOnce
-        case .unknown: return .displayVerbatim
-        }
-    }
-}
-
-/// 契约 §7「客户端行为」列的可执行枚举，交给上层（连接层/界面）决策。
-public enum RACPClientAction: Equatable, Sendable {
-    case clearTokenAndRepair
-    case surfacePermissionDenied
-    case stopConnecting
-    case showFieldErrors
-    case refreshListsAndDropOrphans
-    case treatAsMissingCapability
-    case backoffReconnect
-    case queueOrReportQueueFull
-    case refetchThenRetryOnce
-    case requireManualConfirmation
-    case rebuildFromSnapshot
-    case resubscribeThenRebuild
-    case markApprovalStale
-    case askToShortenInput
-    case retryAfterBackoff
-    case restartHostForNewToken
-    case hideOrDisableEntry
-    case recordTraceAndRetryOnce
-    case displayVerbatim
 }
 
 // MARK: - 公共结构

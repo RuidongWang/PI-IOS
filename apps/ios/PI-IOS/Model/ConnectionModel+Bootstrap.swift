@@ -185,11 +185,9 @@ extension ConnectionModel {
                 message = "SSH 已连接，但远端命令返回退出码 \(result.exitStatus)："
                     + ConnectionDiagnosticRedactor.redact(result.stderrText)
             }
-            testResult = message
             return message
         } catch {
             let message = ConnectionErrorText.describe(error)
-            testResult = message
             return message
         }
     }

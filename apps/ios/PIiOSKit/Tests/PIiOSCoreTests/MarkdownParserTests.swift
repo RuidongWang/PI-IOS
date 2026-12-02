@@ -22,7 +22,7 @@ final class MarkdownParserTests: XCTestCase {
         ])
     }
 
-    func testPipeTableKeepsHeaderAndRows() {
+    func testPipeTableKeepsHeadersAndPadsShortRows() {
         let blocks = MarkdownParser.blocks(from: """
         | 文件系统 | 大小 | 使用率 |
         |----------|------|--------|
@@ -36,16 +36,13 @@ final class MarkdownParserTests: XCTestCase {
                 rows: [["/dev/sda1", "194G", "23%"], ["/dev/sda15", "98M", "7%"]]
             ),
         ])
-    }
-
-    func testTableRowIsPaddedToHeaderWidth() {
-        let blocks = MarkdownParser.blocks(from: """
+        let shortRow = MarkdownParser.blocks(from: """
         | a | b | c |
         | - | - | - |
         | 1 |
         """)
 
-        XCTAssertEqual(blocks, [
+        XCTAssertEqual(shortRow, [
             .table(header: ["a", "b", "c"], rows: [["1", "", ""]]),
         ])
     }
@@ -71,7 +68,7 @@ final class MarkdownParserTests: XCTestCase {
         ])
     }
 
-    func testFencedCodeBlockKeepsRawTextAndLanguage() {
+    func testFencedCodeBlockKeepsRawTextAndLanguageThroughEOF() {
         let blocks = MarkdownParser.blocks(from: """
         前文
 
@@ -88,12 +85,8 @@ final class MarkdownParserTests: XCTestCase {
             .codeBlock(language: "bash", code: "df -h\n| not | a | table |"),
             .paragraph(text: "后文"),
         ])
-    }
-
-    func testUnclosedFenceStillRendersRemainingTextAsCode() {
-        let blocks = MarkdownParser.blocks(from: "```\nls -la\n")
-
-        XCTAssertEqual(blocks, [.codeBlock(language: nil, code: "ls -la")])
+        let unclosed = MarkdownParser.blocks(from: "```\nls -la\n")
+        XCTAssertEqual(unclosed, [.codeBlock(language: nil, code: "ls -la")])
     }
 
     func testQuoteAndLooseList() {

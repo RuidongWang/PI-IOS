@@ -3,89 +3,32 @@ import XCTest
 @testable import PIiOSCore
 
 final class ProviderSecretDisplayTests: XCTestCase {
-    // MARK: - 状态推导
-
-    func testNoAuthProviderDoesNotNeedAKey() {
-        let status = ProviderSecretDisplay.status(
-            authKind: "none",
-            hasApiKey: false,
-            apiKeyMask: nil,
-            keyStorage: nil,
-            hasLocalKey: false
-        )
-        XCTAssertEqual(status, .notRequired)
-        XCTAssertEqual(ProviderSecretDisplay.text(status), "无需密钥")
-    }
-
-    func testClientKeyStorageIsLocalOnlyEvenWhenServerSaysHasApiKey() {
-        // 服务端新语义：authKind == "api_key" 时 hasApiKey=true、apiKeyMask=null、keyStorage="client"。
-        let withKey = ProviderSecretDisplay.status(
-            authKind: "api_key",
-            hasApiKey: true,
-            apiKeyMask: nil,
-            keyStorage: "client",
-            hasLocalKey: true
-        )
-        XCTAssertEqual(withKey, .localOnly(hasLocalKey: true))
-        XCTAssertEqual(ProviderSecretDisplay.text(withKey), "本机有密钥")
-
-        let withoutKey = ProviderSecretDisplay.status(
-            authKind: "api_key",
-            hasApiKey: true,
-            apiKeyMask: nil,
-            keyStorage: "client",
-            hasLocalKey: false
-        )
-        XCTAssertEqual(ProviderSecretDisplay.text(withoutKey), "本机缺密钥")
-    }
-
-    func testApiKeyMaskNilIsNeverRenderedAsNoSecret() {
-        // 兼容没有 keyStorage 字段的新服务端 / 旧客户端缓存：hasApiKey=true + mask=nil 仍按本机判定。
-        for hasLocalKey in [true, false] {
-            let text = ProviderSecretDisplay.text(
-                authKind: "api_key",
-                hasApiKey: true,
-                apiKeyMask: nil,
-                keyStorage: nil,
-                hasLocalKey: hasLocalKey
-            )
-            XCTAssertNotEqual(text, "无密钥")
-            XCTAssertTrue(text == "本机有密钥" || text == "本机缺密钥")
+    func testServerManagedMissingAndUnauthenticatedSecretsHaveDistinctLabels() {
+        let cases: [(String, Bool, String?, ProviderSecretStatus, String)] = [
+            ("none", false, nil, .notRequired, "无需密钥"),
+            ("api_key", true, "sk-…1234", .serverManaged(mask: "sk-…1234"), "密钥 sk-…1234"),
+            ("api_key", false, nil, .missing, "无密钥"),
+        ]
+        for (authKind, hasApiKey, mask, expected, label) in cases {
+            let status = ProviderSecretDisplay.status(authKind: authKind, hasApiKey: hasApiKey,
+                                                      apiKeyMask: mask, keyStorage: nil, hasLocalKey: false)
+            XCTAssertEqual(status, expected, label)
+            XCTAssertEqual(ProviderSecretDisplay.text(status), label)
         }
     }
 
-    func testLegacyServerMaskStillShowsServerManaged() {
-        let status = ProviderSecretDisplay.status(
-            authKind: "api_key",
-            hasApiKey: true,
-            apiKeyMask: "sk-…1234",
-            keyStorage: nil,
-            hasLocalKey: false
-        )
-        XCTAssertEqual(status, .serverManaged(mask: "sk-…1234"))
-        XCTAssertEqual(ProviderSecretDisplay.text(status), "密钥 sk-…1234")
+    func testClientKeyDisplayFollowsKeychainWithOrWithoutStorageField() {
+        for (hasLocalKey, label) in [(true, "本机有密钥"), (false, "本机缺密钥")] {
+            let status = ProviderSecretDisplay.status(authKind: "api_key", hasApiKey: true,
+                                                      apiKeyMask: nil, keyStorage: "client", hasLocalKey: hasLocalKey)
+            XCTAssertEqual(status, .localOnly(hasLocalKey: hasLocalKey), label)
+            XCTAssertEqual(ProviderSecretDisplay.text(status), label)
+            XCTAssertEqual(ProviderSecretDisplay.localText(hasLocalKey: hasLocalKey), label)
+            XCTAssertEqual(ProviderSecretDisplay.text(authKind: "api_key", hasApiKey: true, apiKeyMask: nil,
+                                                      keyStorage: nil, hasLocalKey: hasLocalKey), label,
+                           "旧记录缺 keyStorage 时仍应区分本机密钥有无")
+        }
     }
-
-    func testOldServerWithoutKeyIsReportedMissing() {
-        let status = ProviderSecretDisplay.status(
-            authKind: "api_key",
-            hasApiKey: false,
-            apiKeyMask: nil,
-            keyStorage: nil,
-            hasLocalKey: false
-        )
-        XCTAssertEqual(status, .missing)
-        XCTAssertEqual(ProviderSecretDisplay.text(status), "无密钥")
-    }
-
-    // MARK: - 本机记录（无服务端 authKind）
-
-    func testLocalRecordTextOnlyDependsOnKeychain() {
-        XCTAssertEqual(ProviderSecretDisplay.localText(hasLocalKey: true), "本机有密钥")
-        XCTAssertEqual(ProviderSecretDisplay.localText(hasLocalKey: false), "本机缺密钥")
-    }
-
-    // MARK: - 缺失密钥时的下一步
 
     func testMissingKeyGuidanceOnlyAppliesToLocalMissingCase() {
         XCTAssertNil(ProviderSecretDisplay.missingKeyGuidance(.notRequired))
@@ -119,8 +62,7 @@ final class RACPV2ProviderKeyStorageTests: XCTestCase {
     """
 
     func testDecodesOptionalKeyStorage() throws {
-        var json = baseJSON
-        json = json.replacingOccurrences(
+        let json = baseJSON.replacingOccurrences(
             of: "\"apiKeyMask\": null,",
             with: "\"apiKeyMask\": null,\n  \"keyStorage\": \"client\","
         )
@@ -128,10 +70,7 @@ final class RACPV2ProviderKeyStorageTests: XCTestCase {
         XCTAssertEqual(provider.keyStorage, "client")
         XCTAssertTrue(provider.hasApiKey)
         XCTAssertNil(provider.apiKeyMask)
-    }
-
-    func testOlderServerWithoutKeyStorageStillDecodes() throws {
-        let provider = try JSONDecoder().decode(RACPV2Provider.self, from: Data(baseJSON.utf8))
-        XCTAssertNil(provider.keyStorage)
+        let olderProvider = try JSONDecoder().decode(RACPV2Provider.self, from: Data(baseJSON.utf8))
+        XCTAssertNil(olderProvider.keyStorage)
     }
 }

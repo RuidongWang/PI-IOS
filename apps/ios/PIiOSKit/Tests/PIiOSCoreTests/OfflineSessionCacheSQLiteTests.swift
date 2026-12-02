@@ -1,4 +1,5 @@
 import Foundation
+import PIHistoryTestSupport
 import SQLite3
 import XCTest
 
@@ -206,6 +207,34 @@ final class OfflineSessionCacheSQLiteTests: XCTestCase {
         XCTAssertEqual(try Data(contentsOf: databaseURL), original)
         XCTAssertEqual(try userVersion(), 3)
         XCTAssertTrue(FileManager.default.fileExists(atPath: legacy.path))
+    }
+
+    func testHistoricalFutureSchemaAndLegacyFileSurviveEveryOpenAttempt() throws {
+        for trial in try HistoryStressRun().trials {
+            var random = trial.random
+            let version = random.pick([3, 255, 65_535, Int(Int32.max), random.int(in: 3...1_000_000)])
+            let location = directory.appendingPathComponent("future-\(trial.index)")
+            try FileManager.default.createDirectory(at: location, withIntermediateDirectories: true)
+            let database = location.appendingPathComponent("cache.sqlite")
+            let legacy = location.appendingPathComponent("cache.json")
+            var handle: OpaquePointer?
+            XCTAssertEqual(sqlite3_open(database.path, &handle), SQLITE_OK, trial.label)
+            let opened = try XCTUnwrap(handle, trial.label)
+            do {
+                defer { sqlite3_close(opened) }
+                try execute("CREATE TABLE future(value INTEGER)", on: opened)
+                try execute("INSERT INTO future VALUES (\(trial.index))", on: opened)
+                try execute("PRAGMA user_version=\(version)", on: opened)
+            }
+            let original = try Data(contentsOf: database)
+            let legacyData = Data("{\"futureProperty\":\(trial.index)}".utf8)
+            try legacyData.write(to: legacy)
+            let evidence = "\(trial.label) future schema=\(version)"
+            XCTAssertThrowsError(try OfflineSessionCacheSQLite(url: database), evidence)
+            XCTAssertThrowsError(try OfflineSessionCacheSQLite.migrateLegacyJSON(from: legacy, to: database), evidence)
+            XCTAssertEqual(try Data(contentsOf: database), original, evidence)
+            XCTAssertEqual(try Data(contentsOf: legacy), legacyData, evidence)
+        }
     }
 
     func testCorruptDatabaseIsRejectedAndNotOverwritten() throws {
