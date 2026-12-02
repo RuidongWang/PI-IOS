@@ -121,8 +121,8 @@ final class GitHubReleaseListTests: XCTestCase {
             )
         }
         let entries = [
-            release("0.0.11", body: "<!-- pi-ios-min-version: invalid -->"),
-            release("0.0.10", body: "说明\n<!-- pi-ios-min-version: 0.0.6 -->"),
+            release("3.0.0", body: "<!-- pi-ios-min-version: invalid -->"),
+            release("2.0.0", body: "说明\n<!-- pi-ios-min-version: 0.0.6 -->"),
             release(PIAdaptorRelease.releaseVersion, body: "<!-- pi-ios-min-version: 0.0.5 -->"),
             release("0.0.5"),
         ]
@@ -131,7 +131,7 @@ final class GitHubReleaseListTests: XCTestCase {
         )?.version, "0.0.5")
         XCTAssertEqual(AdaptorReleaseSelection.latest(
             from: entries, target: .linuxArm64, clientVersion: "0.0.6"
-        )?.version, "0.0.10")
+        )?.version, "2.0.0")
         XCTAssertNil(AdaptorReleaseSelection.latest(from: [release("0.0.5")], target: .linuxArm64))
     }
 
