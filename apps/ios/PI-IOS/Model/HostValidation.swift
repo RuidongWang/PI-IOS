@@ -1,4 +1,5 @@
 import Foundation
+import PIiOSCore
 import PIiOSNet
 
 extension String {
@@ -22,7 +23,7 @@ struct HostDraft: Equatable {
     /// 用户选择的私钥文件名（只用于回显；内容在 `secret` 里，随凭证进 Keychain）。
     var keyFileName: String?
     var connectionPreference: ConnectionPreference = .sshOnly
-    /// 手工 wss endpoint；保存它本身不会启用 directPreferred。
+    /// 可编辑的 WSS 地址。连接偏好须经证书授权和验证后才能启用。
     var directEndpoint: String = ""
 
     init() {}
@@ -105,6 +106,18 @@ enum HostValidator {
         return validated.absoluteString
     }
 
+    static func initialDirectListenerPort(endpoint: String, host: HostRecord) -> Int? {
+        guard let canonical = canonicalDirectEndpoint(endpoint), let url = URL(string: canonical) else { return nil }
+        if let savedPort = host.installReceipt?.directListenerPortOverride { return savedPort }
+        guard url.port == nil,
+              let savedEndpoint = host.directEndpoint,
+              canonicalDirectEndpoint(savedEndpoint) == canonical,
+              let receipt = host.installReceipt,
+              !AdaptorReleaseSelection.meetsMinimum(version: receipt.version, minimum: "0.0.11") else { return nil }
+        // Older installs used 9443 even when the public WSS address implied 443.
+        return 9443
+    }
+
     static func directConfigurationChanged(_ record: HostRecord, _ draft: HostDraft) -> Bool {
         record.directEndpoint != canonicalDirectEndpoint(draft.directEndpoint)
             || record.connectionPreference != draft.connectionPreference
@@ -142,7 +155,10 @@ enum HostValidator {
         if text.isEmpty { return "请填写服务器地址" }
         if text.contains("://") { return "只填主机名或 IP，不要包含协议前缀" }
         if text.contains("@") { return "地址不要包含 @，用户名请填在「用户名」字段" }
-        if text.contains(":") { return "地址不要带端口，端口请填在「端口」字段" }
+        if text.contains(":") {
+            return BootstrapDirectConfiguration.canonicalDirectName(text) == nil
+                ? "IPv6 地址请直接填写，端口请填在「端口」字段" : nil
+        }
         if text.contains("/") { return "地址只填主机名或 IP，不要带路径" }
         if text.contains(where: { $0.isWhitespace }) { return "地址不能包含空格" }
         let allowed = CharacterSet(charactersIn: "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789-._")

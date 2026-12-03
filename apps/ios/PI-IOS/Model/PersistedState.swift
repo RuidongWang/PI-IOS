@@ -32,6 +32,7 @@ struct AdaptorInstallReceipt: Codable, Equatable, Hashable {
     var attemptId: String
     var completedAt: Date
     var releaseSource: AdaptorInstallReleaseSource? = nil
+    var directListenerPortOverride: Int? = nil
 }
 
 /// 一台服务器的**本机记录**。

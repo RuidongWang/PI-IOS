@@ -15,33 +15,29 @@ final class ConnectionModel: ObservableObject {
     nonisolated static let defaultAdaptorInstallReleaseBaseURL = PIAdaptorRelease.defaultPatchedBaseURL
 
     @Published var state: RACPTunnelState = .offline(reason: nil) {
-        didSet {
-            syncExtensionContext()
-            notifyOnlineWaitersIfNeeded()
-        }
+        didSet { notifyOnlineWaitersIfNeeded() }
     }
     var onlineWaiters: [UUID: CheckedContinuation<Bool, Never>] = [:]
     @Published var connectionStatus = ConnectionStatus()
     @Published var projects: [RACPProjectSummary] = []
     @Published var sessions: [RACPSessionSummary] = []
-    @Published var info: RACPServerInfo? {
-        didSet {
-            extensionInfoHostID = cacheHostID
-            syncExtensionContext()
-        }
-    }
-    var extensionInfoHostID: UUID?
+    @Published var info: RACPServerInfo?
     @Published var lastError: String?
     /// Invoked when the loopback PI-adaptor port is discovered over SSH so the owner
     /// (AppModel) can persist it onto the host record.
     var onResolvedHostPort: ((UUID, Int) -> Void)?
-    var onDirectVerified: ((UUID, String, String) -> Void)?
+    var onDirectVerified: ((UUID, String, String) -> Bool)?
     var onBootstrapPairingCommit: ((BootstrapPairingCommit) -> BootstrapPairingCommitResult)?
     var onPrepareHostConnection: ((UUID) -> HostRecord?)?
     var activeAdaptorInstalls: Set<UUID> = []
+    var directPreferenceRevisions: [UUID: Int] = [:]
     @Published var hasLoadedCatalog = false
-    @Published var isRefreshingCatalog = false
+    @Published var catalogLoadStage: RACPCatalogLoadStage?
     @Published var catalogError: String?
+    var isRefreshingCatalog: Bool { catalogLoadStage != nil }
+    var catalogRefreshTask: Task<Bool, Never>?
+    var catalogSnapshotDuringRestore = false
+    var catalogRefreshedAt: ContinuousClock.Instant?
     @Published var isTesting = false
     @Published var hostKeyPrompt: HostKeyPrompt?
 
@@ -72,7 +68,13 @@ final class ConnectionModel: ObservableObject {
     var hostCatalogRefreshPending = false
     var brokers: [UUID: HostKeyPromptBroker] = [:]
     var connectionBrokerID: UUID?
-    var connectionGeneration = 0 { didSet { updateCacheContext() } }
+    var connectionGeneration = 0 {
+        didSet {
+            updateCacheContext()
+            invalidateCatalogLoads()
+            cancelHostCatalogRefresh()
+        }
+    }
     /// 连接代次只读快照。异步回调用它在完成时确认「发起时的连接仍是当前连接」，
     /// 生产代码不得修改代次；测试用访问器见 `#if DEBUG` 的 `connectionGenerationForTesting`。
     var currentConnectionGeneration: Int { connectionGeneration }
@@ -115,8 +117,6 @@ final class ConnectionModel: ObservableObject {
     @Published var uiTestTerminalTurn: RACPTurnRef?
 #endif
     let requestKeys: SessionRequestKeyStore
-    let extensions = ExtensionCatalogModel()
-    var extensionSnapshotGeneration: UInt64?
     var fixtureState = ConnectionFixtureState()
     /// 安装时解析最新稳定版；UI 测试夹具不访问网络。
     let releaseCatalog: any AdaptorReleaseResolving
@@ -180,10 +180,6 @@ final class ConnectionModel: ObservableObject {
             guard let self else { return }
             self.cacheStore.updateContext(clientID: self.cacheClientID, generation: self.connectionGeneration,
                                           hostID: self.cacheHostID, sessionID: sessionID, active: self.client != nil)
-            Task { @MainActor [weak self] in
-                guard let self, self.session.attachedSessionId == sessionID, let sessionID else { return }
-                await self.refreshSessionExtensions(sessionID)
-            }
         }
         updateCacheContext()
         session.onDraftChanged = { [weak self] sessionID, text, idempotencyKey in

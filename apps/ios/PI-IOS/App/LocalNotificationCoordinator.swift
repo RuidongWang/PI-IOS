@@ -11,6 +11,10 @@ final class LocalNotificationCoordinator: NSObject, UNUserNotificationCenterDele
     private var didAttemptAuthorization = false
     private var foregroundTracker = ForegroundNotificationTracker()
 
+    private nonisolated static var updatesPreference: Bool? {
+        UserDefaults.standard.object(forKey: NotificationPromptPolicy.userEnabledDefaultsKey) as? Bool
+    }
+
     func bootstrap() {
         guard !didBootstrap else { return }
         didBootstrap = true
@@ -31,7 +35,8 @@ final class LocalNotificationCoordinator: NSObject, UNUserNotificationCenterDele
     @discardableResult
     func requestAuthorization() async -> Bool {
         let status = await authorizationStatus()
-        guard LocalNotificationAuthorizationPolicy.shouldRequest(
+        guard Self.updatesPreference == true,
+              LocalNotificationAuthorizationPolicy.shouldRequest(
             status: status,
             alreadyAttempted: didAttemptAuthorization
         ) else {
@@ -41,6 +46,10 @@ final class LocalNotificationCoordinator: NSObject, UNUserNotificationCenterDele
         return (try? await UNUserNotificationCenter.current().requestAuthorization(
             options: [.alert, .sound]
         )) ?? false
+    }
+
+    func cancelPendingUpdates() {
+        UNUserNotificationCenter.current().removeAllPendingNotificationRequests()
     }
 
     /// AppModel 的旧通知路径在自己刷新完基线时会调用这里；只要 AppRootView 已建立
@@ -75,9 +84,10 @@ final class LocalNotificationCoordinator: NSObject, UNUserNotificationCenterDele
     private func deliver(count: Int, identifier: String) async {
         guard count > 0 else { return }
         bootstrap()
-        let settings = await UNUserNotificationCenter.current().notificationSettings()
+        let status = await authorizationStatus()
         guard LocalNotificationAuthorizationPolicy.canDeliver(
-            status: Self.authorizationStatus(settings.authorizationStatus)
+            status: status,
+            userEnabled: Self.updatesPreference
         ) else { return }
 
         let content = UNMutableNotificationContent()
@@ -89,7 +99,11 @@ final class LocalNotificationCoordinator: NSObject, UNUserNotificationCenterDele
             content: content,
             trigger: UNTimeIntervalNotificationTrigger(timeInterval: 1, repeats: false)
         )
-        try? await UNUserNotificationCenter.current().add(request)
+        let center = UNUserNotificationCenter.current()
+        try? await center.add(request)
+        if Self.updatesPreference == false {
+            center.removePendingNotificationRequests(withIdentifiers: [identifier])
+        }
     }
 
     private static func authorizationStatus(
@@ -116,6 +130,6 @@ final class LocalNotificationCoordinator: NSObject, UNUserNotificationCenterDele
         willPresent notification: UNNotification,
         withCompletionHandler completionHandler: @escaping (UNNotificationPresentationOptions) -> Void
     ) {
-        completionHandler([.banner, .sound, .list])
+        completionHandler(Self.updatesPreference == false ? [] : [.banner, .sound, .list])
     }
 }

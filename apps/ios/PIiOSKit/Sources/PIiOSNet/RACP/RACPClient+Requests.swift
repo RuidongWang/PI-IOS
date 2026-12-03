@@ -480,8 +480,9 @@ extension RACPClient {
                     ))
                     // initialize/订阅建立不等于可用：目录快照必须先成功取得并交付，
                     // runLoop 才能在下一步发布 online；读取失败会留在 restoring/failed。
-                    let projects = try await listProjects()
-                    let sessions = try await listSessions()
+                    let (projects, sessions) = try await loadHostCatalog { stage in
+                        await self.emit(.hostCatalogLoading(stage))
+                    }
                     await emit(.hostSnapshot(projects: projects, sessions: sessions))
                 }
                 return
@@ -547,6 +548,38 @@ extension RACPClient {
             timeout: timeout
         )
         return result.projects
+    }
+
+    public func loadHostCatalog(
+        timeout: TimeInterval = 30,
+        onStage: @Sendable (RACPCatalogLoadStage) async -> Void
+    ) async throws -> ([RACPProjectSummary], [RACPSessionSummary]) {
+        var stage = RACPCatalogLoadStage.projects
+        var operation = PILogOperation("Catalog", stage.rawValue)
+        let deadline = ContinuousClock.now + .seconds(timeout)
+        do {
+            await onStage(stage)
+            try Task.checkCancellation()
+            let projects = try await listProjects(timeout: min(20, timeout))
+            PILog.info("Catalog", "\(stage.rawValue) success elapsedMs=\(operation.elapsedMilliseconds)")
+
+            stage = .sessions
+            operation = PILogOperation("Catalog", stage.rawValue)
+            await onStage(stage)
+            try Task.checkCancellation()
+            let duration = ContinuousClock.now.duration(to: deadline).components
+            let remaining = Double(duration.seconds) + Double(duration.attoseconds) / 1e18
+            guard remaining > 0 else { throw RACPClientError.timedOut(stage.rawValue) }
+            let sessions = try await listSessions(timeout: remaining)
+            PILog.info("Catalog", "\(stage.rawValue) success elapsedMs=\(operation.elapsedMilliseconds)")
+            return (projects, sessions)
+        } catch {
+            if !Task.isCancelled {
+                let category = ConnectionFailureClassifier.classify(message: Self.describe(error))
+                PILog.warn("Catalog", "\(stage.rawValue) failed category=\(category.rawValue) elapsedMs=\(operation.elapsedMilliseconds)")
+            }
+            throw error
+        }
     }
 
     /// 认证往返探测。默认沿用普通请求预算；前台恢复的存活检查会传更短的预算。
@@ -739,7 +772,11 @@ extension RACPClient {
         case "running", "waiting_approval", "waiting_input", "in_progress":
             viewModel.removeQueuedTurn(id: result.turn.id)
             viewModel.recordActiveTurn(id: result.turn.id)
-        case "completed", "interrupted", "failed", "canceled", "cancelled", "uncertain":
+        case "failed":
+            viewModel.recordSettledTurn(id: result.turn.id, failure: SessionViewModel.turnFailure(
+                id: result.turn.id, reason: result.turn.settledReason
+            ))
+        case "completed", "interrupted", "canceled", "cancelled", "uncertain":
             viewModel.recordSettledTurn(id: result.turn.id)
         default:
             if admission == .queue {
@@ -991,9 +1028,6 @@ extension RACPClient {
         return result.revoked
     }
 
-    /// Lets additive projections re-query after attach/rebuild without polling on every delta.
-    public func sessionSnapshotGeneration() -> UInt64 { viewModel.historySnapshotGeneration }
-
     public func sessionView() -> RACPSessionView {
         RACPSessionView(
             sessionId: sessionId,
@@ -1008,7 +1042,7 @@ extension RACPClient {
             replayComplete: viewModel.lastReplayComplete,
             hasMoreHistory: viewModel.hasMoreHistory,
             runningTurnId: viewModel.activeTurnId,
-            failedQueueStartID: viewModel.failedQueueStartID
+            lastTurnFailure: viewModel.lastTurnFailure
         )
     }
 

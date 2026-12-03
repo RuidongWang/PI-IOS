@@ -51,12 +51,17 @@ struct AdaptorProvidersScreen: View {
                         }
                     }
                     PIFormRow {
-                        PIFormField(label: "Base URL") {
-                            TextField("https://api.example.com/v1", text: $baseURL)
-                                .textInputAutocapitalization(.never)
-                                .autocorrectionDisabled()
-                                .disabled(isCreating)
-                                .accessibilityIdentifier("providers.createBaseURL")
+                        VStack(alignment: .leading, spacing: PISpacing.s8) {
+                            PIFormField(label: "Base URL") {
+                                TextField("https://api.example.com/v1", text: $baseURL)
+                                    .textInputAutocapitalization(.never)
+                                    .autocorrectionDisabled()
+                                    .disabled(isCreating)
+                                    .accessibilityIdentifier("providers.createBaseURL")
+                            }
+                            if let warning = EndpointPolicy.hostCompatibilityWarning(baseUrl: baseURL) {
+                                PIInlineMessage(kind: .warning, text: warning)
+                            }
                         }
                     }
                     PIFormRow {
@@ -183,6 +188,9 @@ struct AdaptorProvidersScreen: View {
                                         .textInputAutocapitalization(.never)
                                         .autocorrectionDisabled()
                                         .accessibilityIdentifier("providers.editBaseURL")
+                                }
+                                if let warning = EndpointPolicy.hostCompatibilityWarning(baseUrl: editBaseURL) {
+                                    PIInlineMessage(kind: .warning, text: warning)
                                 }
                                 PIFormField(label: "新 API Key") {
                                     SecureField("留空保持不变", text: $editApiKey)

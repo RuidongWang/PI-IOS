@@ -42,13 +42,12 @@ struct UITestFixture {
     /// 夹具没有真实 RACP 连接；SET-04 需要覆盖「服务器确认后取消配对」的 UI 路径，
     /// 因此由夹具显式声明撤销会成功，而不是让 `revokeThisDevice` 因缺 client 报离线。
     var supportsFixtureRevoke = false
+    var supportsFixtureSessionCreation = false
+    var exercisesCatalogRetry = false
     /// 仅用于模型更新 UI 的内存 Provider；不代表真实 PI-adaptor 已响应。
     var updatableProviders: [RACPV2Provider] = []
     var directTrustPin: DirectTLSTrustPin? = nil
     var connectionStatus: ConnectionStatus? = nil
-    var extensionInventory: RACPExtensionInventory? = nil
-    var sessionExtensions: [String: RACPSessionExtensions] = [:]
-    var extensionReadFailure = false
 
     /// Delays/failures are available only in the opt-in synthetic UI scenario.
     var sessionOpenBehavior: (delayMilliseconds: Int, failingSessionID: String?)? = nil
@@ -74,12 +73,6 @@ struct UITestFixture {
 #if DEBUG
         let scenario = ProcessInfo.processInfo.environment["PI_IOS_UI_FIXTURE_SCENARIO"]
         switch scenario {
-        case let scenario? where scenario.hasPrefix("extensions-"):
-            let allowed = ["extensions-loaded", "extensions-offline", "extensions-unsupported", "extensions-never-run", "extensions-empty", "extensions-error"]
-            guard allowed.contains(scenario) else { return nil }
-            var fixture = onlineModelConfig()
-            ExtensionUITestData.configure(&fixture, scenario: scenario)
-            return fixture
         case "offline-two-hosts": return offlineTwoHosts()
         case "empty-state": return emptyState()
         case "logs-empty", "logs-export":
@@ -143,7 +136,14 @@ struct UITestFixture {
         case "online-interleaved-tool-turn": return onlineInterleavedToolTurn()
         case "online-markdown-message": return onlineMarkdownMessage()
         case "online-long-history-pending-approval": return onlineLongHistoryPendingApproval()
-        case "online-project-lifecycle": return onlineProjectLifecycle()
+        case "online-project-lifecycle":
+            var fixture = onlineProjectLifecycle()
+            fixture.supportsFixtureSessionCreation = true
+            return fixture
+        case "online-project-catalog-retry":
+            var fixture = onlineProjectLifecycle()
+            fixture.exercisesCatalogRetry = true
+            return fixture
         case "online-upstream-import": return onlineUpstreamImport()
         case "online-model-config": return onlineModelConfig()
         case "online-model-update": return onlineModelUpdate()

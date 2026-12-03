@@ -412,6 +412,11 @@ public enum SessionRebuildReason: Equatable, Sendable, CustomStringConvertible {
 
 // MARK: - 会话视图
 
+public enum RACPTurnFailure: Equatable, Sendable {
+    case execution(turnID: String)
+    case queuedStart(turnID: String)
+}
+
 /// 单会话视图归约器（契约 §3.2、§6；spec AC-14.1 / AC-14.2 / AC-14.5 / AC-14.6）。
 ///
 /// 三条硬规则：
@@ -428,7 +433,7 @@ public final class SessionViewModel {
     private var terminalTurnGenerations: [Data: UInt64] = [:]
     public private(set) var turnCompletionGeneration: UInt64 = 0
     public private(set) var queuedTurns: [JSONValue] = []
-    public private(set) var failedQueueStartID: String?
+    public private(set) var lastTurnFailure: RACPTurnFailure?
     private var queuedTurnIDs: Set<Data> = []
     public private(set) var pendingApprovals: [RACPApprovalRequest] = []
     public private(set) var hasMoreHistory: Bool = false
@@ -478,7 +483,7 @@ public final class SessionViewModel {
         turnCompletionGeneration &+= Self.terminalTurnLimit + 1
         queuedTurns = []
         queuedTurnIDs = []
-        failedQueueStartID = nil
+        lastTurnFailure = nil
         pendingApprovals = []
         hasMoreHistory = false
         draft = nil
@@ -766,11 +771,10 @@ public final class SessionViewModel {
             activeTurnId = turnId
             removeQueuedTurn(id: turnId)
         case "turn.completed", "turn.interrupted", "turn.failed", "turn.canceled":
-            if kind == "turn.failed",
-               event.payload.value(at: ["payload", "turn", "settledReason"])?.stringValue == "queue_start_failed" {
-                failedQueueStartID = turnId
-            }
-            recordSettledTurn(id: turnId)
+            let reason = event.payload.value(at: ["payload", "turn", "settledReason"])?.stringValue
+            let failure: RACPTurnFailure? = kind == "turn.failed"
+                ? Self.turnFailure(id: turnId, reason: reason) : nil
+            recordSettledTurn(id: turnId, failure: failure)
             // Legacy events may omit the turn id from active rows.
             if activeTurnId == nil { activeItems.removeAll { $0.turnId == nil } }
         default:
@@ -784,10 +788,15 @@ public final class SessionViewModel {
         turnCompletionGeneration &- generation <= Self.terminalTurnLimit
     }
 
-    public func recordSettledTurn(id: String) {
+    public static func turnFailure(id: String, reason: String?) -> RACPTurnFailure {
+        reason == "queue_start_failed" ? .queuedStart(turnID: id) : .execution(turnID: id)
+    }
+
+    public func recordSettledTurn(id: String, failure: RACPTurnFailure? = nil) {
         guard let id = Self.validTurnId(id) else { return }
         let key = Data(id.utf8)
         if terminalTurnGenerations[key] == nil {
+            if let failure { lastTurnFailure = failure }
             turnCompletionGeneration &+= 1
             terminalTurnGenerations[key] = turnCompletionGeneration
             if terminalTurnGenerations.count > Int(Self.terminalTurnLimit),

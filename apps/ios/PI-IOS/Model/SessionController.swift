@@ -33,6 +33,8 @@ enum SessionModelAvailability: Equatable {
 /// - 提交审批用快照里该卡自己的 `revision`；卡片已不在快照里就不可提交（AC-14.5 / AC-14.6）。
 @MainActor
 final class SessionController: ObservableObject {
+    private static let turnExecutionFailure = "消息已提交，但这轮未能完成。请检查模型服务后重试。"
+
     /// A message accepted by `turn/start` may be absent from the server
     /// snapshot until the reply arrives. Keep a local bubble and replace it
     /// once the authoritative user item appears.
@@ -344,8 +346,15 @@ final class SessionController: ObservableObject {
             into: latest.items,
             sessionID: latest.sessionId ?? attachedSessionId
         )
-        if let failedID = next.failedQueueStartID, failedID != view.failedQueueStartID {
-            lastError = "排队消息未能启动，请检查模型服务后重新发送"
+        if let failure = next.lastTurnFailure, failure != view.lastTurnFailure {
+            switch failure {
+            case .queuedStart(let turnID):
+                lastError = "排队消息未能启动，请检查模型服务后重新发送"
+                PILog.warn("Session", "turn failed turn=\(turnID.prefix(8)) reason=queue_start_failed")
+            case .execution(let turnID):
+                lastError = Self.turnExecutionFailure
+                PILog.warn("Session", "turn failed turn=\(turnID.prefix(8)) reason=execution_failed")
+            }
         }
         if view != next { view = next }
         if runningTurnId != latest.runningTurnId { runningTurnId = latest.runningTurnId }
@@ -467,7 +476,6 @@ final class SessionController: ObservableObject {
             await refreshView(source: "attach")
             guard isCurrent(client, generation: generation, selection: selection) else { return }
             prepareDraft(for: sessionId)
-            lastError = nil
             openingSessionID = nil
             attachedBindGeneration = generation
             outcome = "success"
@@ -670,6 +678,7 @@ final class SessionController: ObservableObject {
         let selection = sessionSelectionGeneration
         let busy = beginBusy()
         defer { endBusy(busy) }
+        lastError = nil
         await refreshView()
         guard isCurrent(client, generation: generation, selection: selection),
               trimmedDraft.utf8.elementsEqual(text.utf8),
@@ -705,9 +714,9 @@ final class SessionController: ObservableObject {
             // 密钥只从本机 Keychain 取一次并随这次请求透传；不缓存、不写日志。
             // 排查「key 是否同步」时只记录有无（present/absent），绝不记录明文。
             let apiKey = credential?.value
-            PILog.debug(
-                "Model",
-                "turn/start provider=\(String((selectedProviderId ?? "-").prefix(8)))"
+            PILog.info(
+                "Session",
+                "turn/start session=\(sessionId.prefix(8)) retry=\(isRetry)"
                     + " apiKey=\(apiKey == nil ? "absent" : "present")"
             )
             let baselineItems = view.items
@@ -721,18 +730,20 @@ final class SessionController: ObservableObject {
                 providerBinding: providerBinding,
                 isRetry: isRetry
             )
-            PILog.debug(
-                "Model",
-                "turn/start ok turn=\(result.turn.id.prefix(8)) status=\(result.turn.status ?? "-")"
-            )
             try requestKeys.acknowledge(attempt)
             guard isCurrent(client, generation: generation, selection: selection) else { return }
+            guard result.accepted else {
+                PILog.warn("Session", "turn/start rejected session=\(sessionId.prefix(8))")
+                lastError = "服务器未接收这条消息。草稿已保留，请重试。"
+                return
+            }
+            PILog.info("Session", "turn/start accepted turn=\(result.turn.id.prefix(8))")
 #if DEBUG
-            if Self.observesUITestTurnOutcome, result.accepted { uiTestSubmittedTurnID = result.turn.id }
+            if Self.observesUITestTurnOutcome { uiTestSubmittedTurnID = result.turn.id }
 #endif
             let status = result.turn.status?.lowercased()
             let queued = status == "queued" || (status == nil && attempt.admission == .queue)
-            if result.accepted, Self.shouldEchoSend(status: status, queued: queued, isRetry: isRetry) {
+            if Self.shouldEchoSend(status: status, queued: queued, isRetry: isRetry) {
                 let echo = PendingUserEcho(
                     id: "local-user-\(result.turn.id)",
                     sessionID: sessionId,
@@ -776,12 +787,15 @@ final class SessionController: ObservableObject {
                 }
                 notice = confirmedQueued ? "已排队：当前 turn 结束后自动开始（\(result.turn.id)）" : nil
             }
-            lastError = nil
+            if status == "failed", lastError == nil { lastError = Self.turnExecutionFailure }
             await refreshView()
         } catch {
             // 保留草稿与幂等键：重试必须复用同一个键，否则服务器会当成第二条指令。
             guard isCurrent(client, generation: generation, selection: selection) else { return }
-            lastError = ConnectionErrorText.describe(error)
+            let message = ConnectionErrorText.describe(error)
+            let category = ConnectionFailureClassifier.classify(message: message).rawValue
+            PILog.warn("Session", "turn/start error session=\(sessionId.prefix(8)) category=\(category)")
+            lastError = message
             modelAvailabilityCheck = nil
         }
     }

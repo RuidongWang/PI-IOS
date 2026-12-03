@@ -52,6 +52,20 @@ extension RACPClient {
         statusContinuation.yield(status)
     }
 
+    public func adoptSSHFallback(from sshClient: RACPClient, generation: UUID) async -> ConnectionStatus? {
+        guard let source = await sshClient.onlineSSHConfiguration(generation: generation),
+              status.phase == .online(.direct),
+              configuration.deviceToken == source.deviceToken else { return nil }
+        configuration.ssh = source.ssh
+        configuration.hostPort = source.hostPort
+        return status
+    }
+
+    private func onlineSSHConfiguration(generation: UUID) -> RACPConfiguration? {
+        guard status.phase == .online(.ssh), status.activeGeneration == generation else { return nil }
+        return configuration
+    }
+
     /// 使用一次性配对令牌完成单次交换。调用者必须持久化结果，随后用设备令牌重建连接。
     /// 此方法不会重试：超时可能意味着令牌已被消费，不能盲目再次交换。
     public func pairOnce(deviceLabel: String? = nil) async throws -> RACPPairResult {

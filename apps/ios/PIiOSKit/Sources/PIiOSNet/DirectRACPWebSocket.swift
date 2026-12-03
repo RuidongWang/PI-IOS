@@ -1,5 +1,6 @@
 import CryptoKit
 import Foundation
+import PIiOSCore
 import Security
 
 // MARK: - 实际叶证书固定 + anchor-only SecTrust
@@ -322,6 +323,19 @@ public final class DirectRACPWebSocket: RACPSocket, @unchecked Sendable {
     private var receiveTask: Task<Void, Never>?
     private var closed = false
 
+    public static func suggestedEndpoint(sshHost: String) -> URL? {
+        let address = sshHost.trimmingCharacters(in: .whitespacesAndNewlines)
+        let name = address.hasPrefix("[") && address.hasSuffix("]") && address.contains(":")
+            ? String(address.dropFirst().dropLast()) : address
+        guard let host = BootstrapDirectConfiguration.canonicalDirectName(name) else { return nil }
+        var components = URLComponents()
+        components.scheme = "wss"
+        components.host = host.contains(":") ? "[\(host)]" : host
+        components.port = 9443
+        components.path = RACPWebSocket.path
+        return components.url
+    }
+
     public static func validatedEndpoint(_ endpoint: URL) throws -> URL {
         guard endpoint.scheme == "wss",
               let host = endpoint.host,
@@ -358,7 +372,10 @@ public final class DirectRACPWebSocket: RACPSocket, @unchecked Sendable {
         certificateSHA256: String
     ) async throws -> DirectRACPWebSocket {
         let request = try authorizedRequest(endpoint: endpoint, bearerToken: bearerToken)
-        guard let host = request.url?.host else { throw RACPConnectionError(category: .endpoint) }
+        guard let address = request.url?.host(percentEncoded: false) else {
+            throw RACPConnectionError(category: .endpoint)
+        }
+        let host = address.hasPrefix("[") && address.hasSuffix("]") ? String(address.dropFirst().dropLast()) : address
 
         let state = DirectRACPSessionState()
         let gate = DirectWebSocketOpenGate()

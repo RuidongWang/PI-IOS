@@ -73,38 +73,6 @@ extension ConnectionModel {
 
     // MARK: - PI-adaptor v2 additive features
 
-    func syncExtensionContext() {
-        let identityMatches = cacheHostID != nil && extensionInfoHostID == cacheHostID
-        extensions.setContext(.init(
-            hostID: cacheHostID, generation: connectionGeneration,
-            remoteHostID: identityMatches ? info?.hostId : nil,
-            online: state.isOnline && identityMatches,
-            inventorySupported: identityMatches && info?.capabilities?.value(at: ["extensionInventory"])?.boolValue == true,
-            sessionSupported: identityMatches && info?.capabilities?.value(at: ["sessionExtensions"])?.boolValue == true
-        ))
-    }
-
-    func refreshExtensionInventory() async {
-        syncExtensionContext()
-        if await fixtureRefreshExtensionInventoryIfApplicable() { return }
-        guard let client else { return }
-        await extensions.refreshInventory {
-            try await client.request(.extensionList, params: .object([:]))
-        }
-    }
-
-    func refreshSessionExtensions(_ sessionID: String) async {
-        syncExtensionContext()
-        if await fixtureRefreshSessionExtensionsIfApplicable(sessionID) { return }
-        guard let client else { return }
-        await extensions.refreshSession(sessionID) {
-            try await client.request(
-                .sessionExtensions,
-                params: .object(["sessionId": .string(sessionID)])
-            )
-        }
-    }
-
     struct AdaptorV2SkillList: Decodable {
         var skills: [RACPV2Skill]
     }
@@ -425,8 +393,12 @@ extension ConnectionModel {
         account: String,
         address: String
     ) -> (UUID, HostKeyPromptBroker) {
-        for broker in brokers.values {
-            broker.cancel()
+        for (id, broker) in brokers {
+            if id == connectionBrokerID {
+                broker.respond(.reject)
+            } else {
+                broker.cancel()
+            }
         }
         hostKeyPrompt = nil
         let operationID = UUID()

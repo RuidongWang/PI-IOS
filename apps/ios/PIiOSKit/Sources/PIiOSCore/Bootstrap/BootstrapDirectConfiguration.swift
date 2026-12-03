@@ -14,6 +14,14 @@ public struct BootstrapDirectConfiguration: Equatable, Sendable {
         self.directPort = directPort
     }
 
+    public init(endpoint: URL, loopbackPort: Int, listenerPort: Int? = nil) throws {
+        guard endpoint.scheme == "wss", let host = endpoint.host(percentEncoded: false) else {
+            throw BootstrapScriptError.invalidDirectConfiguration
+        }
+        let name = host.hasPrefix("[") && host.hasSuffix("]") ? String(host.dropFirst().dropLast()) : host
+        try self.init(directName: name, directPort: listenerPort ?? endpoint.port ?? 443, loopbackPort: loopbackPort)
+    }
+
     public var sanExpression: String {
         if directName.contains(":") { return "IP:\(directName)" }
         let labels = directName.split(separator: ".", omittingEmptySubsequences: false)
@@ -23,7 +31,7 @@ public struct BootstrapDirectConfiguration: Equatable, Sendable {
         return "DNS:\(directName)"
     }
 
-    private static func canonicalDirectName(_ raw: String) -> String? {
+    public static func canonicalDirectName(_ raw: String) -> String? {
         let value = raw.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !value.isEmpty,
               !value.contains("://"), !value.contains("/"), !value.contains("@"),

@@ -6,7 +6,7 @@
 
 > **手机是遥控器，服务器是工作台。**
 
-PI-IOS 是一个 iOS 原生客户端（iOS 17+，当前版本 `0.0.10`），用来遥控运行在自己 Linux 服务器上的 **PI-adaptor** Agent Host。
+PI-IOS 是一个 iOS 原生客户端（iOS 17+，当前版本 `0.0.11`），用来遥控运行在自己 Linux 服务器上的 **PI-adaptor** Agent Host。
 
 模型请求、工具执行与文件读写都发生在服务器侧；手机只负责「看」「批」「发消息」「配置」。
 SSH 凭证、主机指纹、设备令牌、直连证书指纹、模型 API Key 与离线缓存密钥只存本机 Keychain（`ThisDeviceOnly`，不参与 iCloud 同步）。
@@ -21,19 +21,19 @@ SSH 凭证、主机指纹、设备令牌、直连证书指纹、模型 API Key �
 - 多 Host 管理与侧边栏快速切换，设置页提供高级诊断（`systemd` 服务状态、最近错误、运行版本一致性检查）及当前服务返回的 Pi 版本展示。
 - SSH 密码或 OpenSSH 私钥认证（支持 `ssh-ed25519`、`ecdsa-sha2-nistp256/384/521`、`ssh-rsa` 及带口令私钥），支持通过系统「文件」选择器或直接粘贴导入；主机指纹首次信任（TOFU），指纹变化时拒绝建连并弹窗核对。
 - 「保存并测试连接」会真实登录一次服务器，失败原因原样显示；支持使用一次性 `ppt2.` 令牌配对，令牌失效或设备被撤销时提供就地重新配对入口。
-- 可选直连：手工填写 `wss://.../v1/racp/ws` endpoint，经可信 SSH 确认并固定自签证书 SHA-256 指纹与 `hostId`；启用直连优先后日常使用不再建立 SSH。
+- 可选直连：选择「直连优先」时，自动用 SSH 主机名或 IP 填写可编辑的 `wss://...:9443/v1/racp/ws` 地址。经可信 SSH 授权、证书固定与 `hostId` 核对后优先使用 WSS，遇到可回退的传输故障时使用 SSH。
 
 ### 安装与升级
 
 - 从手机把 PI-adaptor 安装到空服务器：按服务端 `uname -m` 选择 `linux-x64` / `linux-arm64` 发布包、校验 SHA-256、解包并原子切换 `~/.pi-adaptor/current`。
-- 引导安装选择与当前 PI-IOS 兼容的最新稳定版。PI-adaptor 发布说明可用独立一行 `<!-- pi-ios-min-version: 0.0.10 -->` 声明最低 App 版本。没有声明时，最低 App 版本与 Host 版本相同。无法拉取线上发布清单时，回退到客户端内嵌摘要校验的 `0.0.10` 版本。
+- 引导安装选择与当前 PI-IOS 兼容的最新稳定版。PI-adaptor 发布说明可用独立一行 `<!-- pi-ios-min-version: 0.0.11 -->` 声明最低 App 版本。没有声明时，最低 App 版本与 Host 版本相同。无法拉取线上发布清单时，回退到客户端内嵌摘要校验的 `0.0.11` 版本。
 - 安装时可一并配置直连参数；自动生成并启动 `pi-adaptor.service`（systemd user unit），服务器端使用 `setsid`、`nohup` 与 `flock`。支持失败重试、重新授权 sudo、强制重装以及查看 `.bootstrap` 安装日志。
 - 安装前检查磁盘版本和 systemd 服务的运行版本（通过当前服务实例的启动日志核实，无法确认版本时会提示并暂停安装）。
 
 ### 项目与会话
 
-- 浏览服务器目录、注册 / 归档 / 恢复项目；侧边栏支持会话搜索、置顶与拖拽排序、归档及删除。
-- 新建会话后由 AI 根据首条指令自动生成标题，也支持手动重命名。
+- 浏览服务器目录、注册 / 归档 / 恢复项目，项目和会话目录分阶段显示加载进度。侧边栏支持搜索、置顶和拖拽排序，长按会话可归档或删除。
+- 侧边栏的「新建会话」在当前聚焦会话所属项目中直接创建。首条指令发送后可自动生成标题，也支持手动重命名。
 - 会话内流式运行 turn，支持 Markdown 富文本渲染、图片附件（从相册选择最多 10 张 JPEG / PNG / WebP）、排队发送与取消、运行中中断。
 - 会话与权限选项按 Host 握手声明展示。当前 Host 支持 `agent`、`ask` / `auto`；不支持 Plan 执行，历史 Plan 会话须先切回 Agent。模型与思考档位可独立切换。
 - 固定在滚动区上方的审批卡片：工具权限审批（允许一次 / 本会话允许 / 拒绝，超大参数可分片读取审阅完整参数后再放行）与 Plan / Goal 契约审批（批准 / 驳回）。
@@ -41,21 +41,20 @@ SSH 凭证、主机指纹、设备令牌、直连证书指纹、模型 API Key �
 
 ### 模型服务
 
-- 支持 4 种线路协议预设：`OpenAI Chat Completions`（`openai-completions`）、`OpenAI Responses`（`openai-responses`）、`Anthropic Messages`（`anthropic-messages`）、`Google Generative AI`（`google-generative-ai`），默认预填本机网关 `http://localhost:8080`。
+- 支持 4 种线路协议预设：`OpenAI Chat Completions`（`openai-completions`）、`OpenAI Responses`（`openai-responses`）、`Anthropic Messages`（`anthropic-messages`）、`Google Generative AI`（`google-generative-ai`）。`http://localhost:8080` 指运行 PI-adaptor 的服务器本机，非回环地址需要 HTTPS。
 - 从服务器探测可用模型，显示并可编辑 context、最大输出与思考档位；支持导入 / 删除 Host v2 provider 与管理默认模型。
 - provider API Key 只存本机 Keychain，导入、发送与探测时随请求一次性传给 Host，服务端不落盘。
 
-### 能力与扩展
+### 能力
 
 - **全局 Skill**：查看 PI-adaptor 已安装的全局 Skill，支持从 Git 或本地路径安装，以及删除服务端安装副本。
-- **扩展（Extensions）**：查看服务端用户扩展配置清单（加载开关、入口文件状态与 headless 兼容性）以及单次会话的扩展运行时加载结果与失败详情。
 
 ### 离线、通知、日志与本机
 
 - **加密离线缓存**：使用 AES-GCM 逐列加密会话正文、草稿、审批参数与标题后写入本机 SQLite（密钥存 Keychain）；可在设置中配置每会话缓存上限（100 / 200 / 500 / 1000 轮），离线时明确标注只读状态。
 - **断线恢复**：重连期间保留当前实时会话视图；连接断开后按 1s/2s/4s/8s 退避重连（上限 30s）。直连优先时，仅传输故障会自动回退 SSH 一次，回退后保持 SSH 直到新的连接意图或手动重试直连。
 - **本地运行日志**：支持开启 / 关闭日志、切换日志等级与时间格式、合并预览磁盘与内存日志、导出分享及清空本机记录。
-- **更新提醒与本机设置**：App 回到前台发现离开期间有会话更新或新增审批时可触发本地通知（不依赖后台推送，默认不主动弹窗索取权限，由用户在设置页按需启用）；支持外观模式（跟随系统 / 浅色 / 深色）与撤销本机配对。
+- **更新提醒与本机设置**：App 回到前台发现离开期间有会话更新或新增审批时可触发本地通知。可在设置中开启或关闭更新提醒。支持外观模式（跟随系统 / 浅色 / 深色）与撤销本机配对。
 
 ---
 
@@ -64,7 +63,7 @@ SSH 凭证、主机指纹、设备令牌、直连证书指纹、模型 API Key �
 ```mermaid
 flowchart LR
     subgraph Phone["iPhone · PI-IOS"]
-        UI["SwiftUI<br/>服务器 / 项目 / 会话 / 扩展 / 日志 / 设置"]
+        UI["SwiftUI<br/>服务器 / 项目 / 会话 / 日志 / 设置"]
         Core["PIiOSCore<br/>RACP 2.0 报文 · 会话归约<br/>加密缓存 · bootstrap"]
         Net["PIiOSNet<br/>直连 WSS · 证书固定<br/>SSH 隧道 · 双通路回退"]
         Cache[("离线缓存<br/>SQLite + AES-GCM")]
@@ -104,13 +103,13 @@ flowchart LR
 
 | 层 | 职责 |
 |---|---|
-| `PI-IOS`（SwiftUI） | 根页与抽屉导航、服务器 / 直连 / 安装配置、项目与会话流、审批与媒体附件、模型 / Skill / 扩展 / 日志与本机设置 |
+| `PI-IOS`（SwiftUI） | 根页与抽屉导航、服务器 / 直连 / 安装配置、项目与会话流、审批与媒体附件、模型 / Skill / 日志与本机设置 |
 | `PIiOSNet` | 直连 WSS（TLS 指纹固定、`Bearer` 设备令牌）、SSH 传输与 `direct-tcpip`（基于本地 vendored `swift-nio-ssh`，补充 RSA 密钥支持）、双通路选择与一次回退、重连退避、bootstrap 安装 |
 | `PIiOSCore` | RACP 2.0 报文、会话与工具卡归约、AES-GCM + SQLite 离线缓存、bootstrap 状态机、provider 与模型分组、日志与本地通知策略 |
 
 ### Host
 
-PI-adaptor（`0.0.10`）是 Node 22 + TypeScript 的单进程 Host，基于 `@earendil-works/pi-coding-agent@1.6.0` 执行模型调用与工具。
+PI-adaptor 是 Node 22 + TypeScript 的 Host。`0.0.11` 安装包使用 `@earendil-works/pi-coding-agent@1.7.0` 执行模型调用与工具。
 进程内只有一套 `HostService`：RACP 2.0 方法、会话与轮次、审批门禁、事件游标、幂等、媒体附件、Skill 与扩展目录、设备与权限。
 对外有两个监听：
 

@@ -154,14 +154,9 @@ fixture_markers=(
   online-reading-two-sessions
   online-large-tool-result
   online-project-lifecycle
+  online-project-catalog-retry
   online-upstream-import
   online-model-config
-  extensions-loaded
-  extensions-offline
-  extensions-unsupported
-  extensions-never-run
-  extensions-empty
-  extensions-error
   download-twice
   pair-expired
   sudo-failure

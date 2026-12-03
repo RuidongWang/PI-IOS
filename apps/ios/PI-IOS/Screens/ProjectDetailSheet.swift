@@ -175,6 +175,7 @@ struct ProjectDetailSheet: View {
     private var canCreateSession: Bool {
         connection.state.isOnline
             && !isArchived
+            && !connection.sessionActionInFlight
     }
 
     var body: some View {

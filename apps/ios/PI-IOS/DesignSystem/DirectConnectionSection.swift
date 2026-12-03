@@ -15,6 +15,8 @@ struct DirectConnectionSection: View {
     private let trustPin: DirectTLSTrustPin?
     private let isTrustAuthorized: Bool
     private let endpointError: String?
+    private let suggestedEndpoint: String?
+    private let statusMessage: String?
     private let isBusy: Bool
     private let canAuthorize: Bool
     private let authorizationDisabledReason: String?
@@ -32,6 +34,8 @@ struct DirectConnectionSection: View {
         trustPin: DirectTLSTrustPin? = nil,
         isTrustAuthorized: Bool = false,
         endpointError: String? = nil,
+        suggestedEndpoint: String? = nil,
+        statusMessage: String? = nil,
         isBusy: Bool = false,
         canAuthorize: Bool = true,
         authorizationDisabledReason: String? = nil,
@@ -48,6 +52,8 @@ struct DirectConnectionSection: View {
         self.trustPin = trustPin
         self.isTrustAuthorized = isTrustAuthorized
         self.endpointError = endpointError
+        self.suggestedEndpoint = suggestedEndpoint
+        self.statusMessage = statusMessage
         self.isBusy = isBusy
         self.canAuthorize = canAuthorize
         self.authorizationDisabledReason = authorizationDisabledReason
@@ -88,6 +94,12 @@ struct DirectConnectionSection: View {
                         .submitLabel(.done)
                         .accessibilityIdentifier("directConnection.endpoint")
                 }
+                if let suggestedEndpoint, suggestedEndpoint != endpoint {
+                    Button("使用服务器地址") { endpoint = suggestedEndpoint }
+                        .font(PIFont.captionStrong)
+                        .foregroundStyle(PIColor.accent)
+                        .accessibilityIdentifier("directConnection.autofill")
+                }
             }
             .padding(.horizontal, PISpacing.s16)
             .padding(.vertical, PISpacing.s12)
@@ -112,6 +124,13 @@ struct DirectConnectionSection: View {
                 .pickerStyle(.segmented)
                 .disabled(isBusy)
                 .accessibilityIdentifier("directConnection.preference")
+                if let statusMessage {
+                    Text(statusMessage)
+                        .font(PIFont.caption)
+                        .foregroundStyle(PIColor.text2)
+                        .fixedSize(horizontal: false, vertical: true)
+                        .accessibilityIdentifier("directConnection.message")
+                }
             }
             .padding(.horizontal, PISpacing.s16)
             .padding(.vertical, PISpacing.s12)
@@ -355,7 +374,7 @@ struct DirectConnectionSection: View {
                         ProgressView()
                             .controlSize(.small)
                             .tint(PIColor.text2)
-                        Text("正在等待调用方完成操作…")
+                        Text("正在处理连接操作…")
                             .font(PIFont.caption)
                             .foregroundStyle(PIColor.text2)
                     }

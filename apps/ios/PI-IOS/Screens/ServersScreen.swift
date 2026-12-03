@@ -27,6 +27,8 @@ struct ServersScreen: View {
     @State private var isSaving = false
     @State private var isPairing = false
     @State private var isDeleting = false
+    @State private var isRetryingDirect = false
+    @State private var directMessage: String?
     @State private var pairingToken = ""
     @State private var pairingMessage: String?
     /// 已有设备令牌时，是否展开「使用新的一次性令牌重新配对」表单（U17）。
@@ -82,6 +84,15 @@ struct ServersScreen: View {
         .piPageBackground()
         .piDetailNavBar("服务器")
         .onAppear(perform: loadHostIfNeeded)
+        .onChange(of: existingHost?.directEndpoint) { _, endpoint in
+            draft.directEndpoint = endpoint ?? ""
+        }
+        .onChange(of: existingHost?.connectionPreference) { _, preference in
+            if let preference { draft.connectionPreference = preference }
+        }
+        .onChange(of: draft.directEndpoint) { _, _ in
+            errors.directEndpoint = nil
+        }
         // 指纹核对浮层统一由 AppRootView 呈现（DEF-R4-004）：指纹变化可能在后台重连时
         // 触发，不能只在服务器页可见时才有入口。
         // 用就地打开的选择器而不是 `.fileImporter`：复制型选择器会把系统判定为 package 的
@@ -402,54 +413,94 @@ struct ServersScreen: View {
         connection.currentCatalogHostID == host.id ? connection.connectionStatus : ConnectionStatus()
     }
 
-    private func canRetryDirect(_ host: HostRecord) -> Bool {
-        directStatus(for: host).activeRoute == .ssh
-            && connection.state.isOnline
-            && directPin(for: host) != nil
-            && host.adaptorHostId != nil
-            && HostValidator.canonicalDirectEndpoint(host.directEndpoint ?? "") != nil
+    private func hasAuthorizedDirect(_ host: HostRecord) -> Bool {
+        guard host.pairedAt != nil,
+              let endpoint = host.directEndpoint,
+              HostValidator.canonicalDirectEndpoint(draft.directEndpoint) == endpoint,
+              let hostID = host.adaptorHostId,
+              directPin(for: host)?.hostId == hostID
+        else { return false }
+        return UITestFixture.current?.directTrustPin != nil
+            || KeychainStore.loadDeviceToken(hostID: host.id)?.hasPrefix("pdt2.") == true
     }
 
     private func directSection(for host: HostRecord) -> some View {
-        DirectConnectionSection(
+        let sameEndpoint = HostValidator.canonicalDirectEndpoint(draft.directEndpoint) == host.directEndpoint
+        let pin = sameEndpoint ? directPin(for: host) : nil
+        return DirectConnectionSection(
             endpoint: $draft.directEndpoint,
             preference: draft.connectionPreference,
             status: directStatus(for: host),
             adaptorHostId: host.adaptorHostId,
-            trustPin: directPin(for: host),
-            isTrustAuthorized: directPin(for: host) != nil,
+            trustPin: pin,
+            isTrustAuthorized: pin != nil,
             endpointError: errors.directEndpoint,
-            isBusy: isSaving || isPairing,
-            canAuthorize: host.pairedAt != nil,
-            authorizationDisabledReason: host.pairedAt == nil ? "请先完成可信 SSH 配对" : nil,
-            canRetryDirect: canRetryDirect(host),
-            retryDisabledReason: "仅当 SSH 在线且 endpoint、pin、hostId 已验证时可重试",
+            suggestedEndpoint: DirectRACPWebSocket.suggestedEndpoint(sshHost: host.host)?.absoluteString,
+            statusMessage: directMessage,
+            isBusy: isSaving || isPairing || isDeleting || isRetryingDirect,
+            canRetryDirect: hasAuthorizedDirect(host) && directStatus(for: host).phase == .online(.ssh),
+            retryDisabledReason: "服务器经 SSH 在线且直连证书已授权时可重试",
             onPreferenceChange: changeDirectPreference,
-            onAuthorize: { push(.installAdaptor(host.id)) },
-            onRetryDirect: {
-                Task { await connection.retryDirect(record: host) }
-            }
+            onAuthorize: { openDirectSetup(for: host) },
+            onRetryDirect: { retryDirect(host) }
         )
     }
 
     private func changeDirectPreference(_ preference: ConnectionPreference) {
         guard let host = existingHost else { return }
+        directMessage = nil
         switch preference {
         case .sshOnly:
-            draft.connectionPreference = .sshOnly
-            model.setConnectionPreference(id: host.id, preference: .sshOnly)
-            Task { await model.setCurrentHost(id: host.id) }
-        case .directPreferred:
-            if directStatus(for: host).activeRoute == .direct {
-                draft.connectionPreference = .directPreferred
+            guard model.setSSHOnly(id: host.id) else {
+                directMessage = model.saveError ?? "无法保存连接模式"
                 return
             }
-            guard canRetryDirect(host) else {
-                pairingMessage = "请先保存合法 endpoint，并经可信 SSH 授权 pin 与 hostId"
+            draft.connectionPreference = .sshOnly
+            if model.currentHost?.id == host.id {
+                Task { await model.setCurrentHost(id: host.id) }
+            }
+        case .directPreferred:
+            guard hasAuthorizedDirect(host), let endpoint = host.directEndpoint, let hostID = host.adaptorHostId else {
+                openDirectSetup(for: host)
+                return
+            }
+            if directStatus(for: host).phase == .online(.ssh) {
+                retryDirect(host)
+                return
+            }
+            guard model.markDirectVerified(id: host.id, endpoint: endpoint, adaptorHostId: hostID) else {
+                directMessage = model.saveError ?? "直连授权已变化，请重新授权"
                 return
             }
             draft.connectionPreference = .directPreferred
-            Task { await connection.retryDirect(record: host) }
+            if model.currentHost?.id == host.id, directStatus(for: host).activeRoute != .direct {
+                Task { await model.setCurrentHost(id: host.id) }
+            }
+        }
+    }
+
+    private func openDirectSetup(for host: HostRecord) {
+        guard draft.host.piTrimmed == host.host, Int(draft.port.piTrimmed) == host.port,
+              draft.username.piTrimmed == host.username, draft.authKind == host.authKind else {
+            directMessage = "请先保存 SSH 连接设置"
+            return
+        }
+        if draft.directEndpoint.piTrimmed.isEmpty {
+            draft.directEndpoint = DirectRACPWebSocket.suggestedEndpoint(sshHost: host.host)?.absoluteString ?? ""
+        }
+        directMessage = nil
+        push(.installAdaptor(host.id, directEndpoint: draft.directEndpoint))
+    }
+
+    private func retryDirect(_ host: HostRecord) {
+        directMessage = nil
+        isRetryingDirect = true
+        Task {
+            defer { isRetryingDirect = false }
+            await connection.retryDirect(record: host)
+            if directStatus(for: host).activeRoute != .direct {
+                directMessage = connection.lastError ?? "暂时无法直连"
+            }
         }
     }
 

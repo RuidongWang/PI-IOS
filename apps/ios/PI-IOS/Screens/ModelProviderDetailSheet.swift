@@ -574,6 +574,9 @@ private struct ProviderServiceEditSheet: View {
                                     .autocorrectionDisabled()
                                     .accessibilityIdentifier("models.provider.editBaseURL")
                             }
+                            if let warning = EndpointPolicy.hostCompatibilityWarning(baseUrl: baseURL) {
+                                PIInlineMessage(kind: .warning, text: warning)
+                            }
                             PIFormField(label: "新 API Key") {
                                 SecureField(hasStoredKey ? "留空保持不变" : "sk-…", text: $apiKey)
                                     .textInputAutocapitalization(.never)

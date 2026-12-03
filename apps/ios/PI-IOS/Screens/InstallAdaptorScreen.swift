@@ -8,6 +8,7 @@ import PIiOSNet
 /// 文案口径见 `apps/ios/design/quiet-v2.md`：不要 footer、不要解释实现。
 struct InstallAdaptorScreen: View {
     let hostID: UUID
+    let initialDirectEndpoint: String?
     @EnvironmentObject private var model: AppModel
     @EnvironmentObject private var connection: ConnectionModel
     @Environment(\.dismiss) private var dismiss
@@ -20,8 +21,8 @@ struct InstallAdaptorScreen: View {
     /// 强制重装：忽略已存在的 PI-adaptor install receipt，重新下载并执行验证。
     @State private var forceReinstall = false
     @State private var directEndpoint = ""
-    @State private var directName = ""
-    @State private var directPortText = "9443"
+    @State private var directListenerPortText = ""
+    @State private var showsDirectAdvanced = false
     @FocusState private var portFocused: Bool
 
     private var host: HostRecord? {
@@ -37,7 +38,7 @@ struct InstallAdaptorScreen: View {
     }
 
     private var wantsDirect: Bool {
-        !directEndpoint.piTrimmed.isEmpty || !directName.piTrimmed.isEmpty
+        initialDirectEndpoint != nil || !directEndpoint.piTrimmed.isEmpty
     }
 
     /// 本机 App 版本（发布门禁要求它等于内置 PI-adaptor 版本）。
@@ -57,14 +58,32 @@ struct InstallAdaptorScreen: View {
         wantsDirect ? HostValidator.canonicalDirectEndpoint(directEndpoint) : nil
     }
 
+    private var directURL: URL? {
+        canonicalDirectEndpoint.flatMap(URL.init(string:))
+    }
+
+    private var directListenerPortError: String? {
+        guard let directURL else { return nil }
+        let text = directListenerPortText.piTrimmed
+        if !text.isEmpty, HostValidator.hostPortError(text) != nil {
+            return "监听端口需为 1–65535 之间的整数。"
+        }
+        if (Int(text) ?? directURL.port ?? 443) == Int(portText.piTrimmed) {
+            return "监听端口必须与 PI-adaptor 回环端口不同。"
+        }
+        return nil
+    }
+
     private var directConfiguration: BootstrapDirectConfiguration? {
-        guard wantsDirect, let port = Int(portText.piTrimmed), let directPort = Int(directPortText.piTrimmed) else {
+        guard let directURL,
+              directListenerPortError == nil,
+              let port = Int(portText.piTrimmed) else {
             return nil
         }
         return try? BootstrapDirectConfiguration(
-            directName: directName.piTrimmed,
-            directPort: directPort,
-            loopbackPort: port
+            endpoint: directURL,
+            loopbackPort: port,
+            listenerPort: Int(directListenerPortText.piTrimmed)
         )
     }
 
@@ -73,8 +92,8 @@ struct InstallAdaptorScreen: View {
         if canonicalDirectEndpoint == nil {
             return "直连地址需是完整的 wss URL（路径 /v1/racp/ws）。"
         }
-        if directConfiguration == nil {
-            return "直连主机填 DNS 或 IP；直连端口需与本地端口不同。"
+        if portError == nil, directListenerPortError == nil, directConfiguration == nil {
+            return "直连地址需使用有效的主机名或 IP。"
         }
         return nil
     }
@@ -97,7 +116,8 @@ struct InstallAdaptorScreen: View {
     }
 
     private var canStart: Bool {
-        host != nil && portError == nil && directConfigurationError == nil && !coordinator.isRunning
+        host != nil && portError == nil && directConfigurationError == nil && directListenerPortError == nil
+            && !coordinator.isRunning
     }
 
     var body: some View {
@@ -125,6 +145,9 @@ struct InstallAdaptorScreen: View {
         .piPageBackground()
         .piDetailNavBar("安装 PI-adaptor")
         .onAppear(perform: seedPort)
+        .onChange(of: directListenerPortError) { _, error in
+            if error != nil { showsDirectAdvanced = true }
+        }
         .onDisappear { coordinator.leavePage(hostID: hostID, connection: connection) }
         // 指纹核对浮层统一由 AppRootView 呈现（DEF-R4-004）。
         .sheet(isPresented: $showingLog) {
@@ -314,33 +337,51 @@ struct InstallAdaptorScreen: View {
                         .accessibilityIdentifier("installHost.port")
                 }
             }
-            PIFormRow {
-                PIFormField(
-                    label: "直连地址",
-                    error: directConfigurationError
-                ) {
-                    TextField("wss://host:9443/v1/racp/ws", text: $directEndpoint)
-                        .keyboardType(.URL)
-                        .textInputAutocapitalization(.never)
-                        .autocorrectionDisabled()
-                        .accessibilityIdentifier("installHost.directEndpoint")
-                }
-            }
-            PIFormRow {
-                PIFormField(label: "直连主机") {
-                    TextField("host.example 或 100.64.0.10", text: $directName)
-                        .textInputAutocapitalization(.never)
-                        .autocorrectionDisabled()
-                        .accessibilityIdentifier("installHost.directName")
-                }
-            }
             PIFormRow(showsDivider: coordinator.resolvedRelease != nil) {
-                PIFormField(label: "直连端口") {
-                    TextField("9443", text: $directPortText)
-                        .keyboardType(.numberPad)
-                        .accessibilityIdentifier("installHost.directPort")
+                VStack(alignment: .leading, spacing: PISpacing.s8) {
+                    PIFormField(
+                        label: initialDirectEndpoint == nil ? "直连地址（可选）" : "直连地址",
+                        error: directConfigurationError
+                    ) {
+                        TextField("wss://host:9443/v1/racp/ws", text: $directEndpoint)
+                            .keyboardType(.URL)
+                            .textInputAutocapitalization(.never)
+                            .autocorrectionDisabled()
+                            .accessibilityIdentifier("installHost.directEndpoint")
+                    }
+                    if let directConfiguration, directConfiguration.directPort < 1024 {
+                        Text("服务器若限制低端口，当前账户需要监听 \(directConfiguration.directPort) 的权限。可改用 9443。")
+                            .font(PIFont.caption)
+                            .foregroundStyle(PIColor.warning)
+                            .fixedSize(horizontal: false, vertical: true)
+                            .accessibilityIdentifier("installHost.directPortWarning")
+                    }
+                    if let host,
+                       let suggestion = DirectRACPWebSocket.suggestedEndpoint(sshHost: host.host)?.absoluteString,
+                       directEndpoint != suggestion {
+                        Button("使用服务器地址") { directEndpoint = suggestion }
+                            .font(PIFont.captionStrong)
+                            .foregroundStyle(PIColor.accent)
+                            .accessibilityIdentifier("installHost.directAutofill")
+                    }
+                    if let directURL {
+                        DisclosureGroup("直连高级设置", isExpanded: $showsDirectAdvanced) {
+                            PIFormField(label: "服务器监听端口（可选）", error: directListenerPortError) {
+                                TextField(String(directURL.port ?? 443), text: $directListenerPortText)
+                                    .keyboardType(.numberPad)
+                                    .accessibilityIdentifier("installHost.directPort")
+                            }
+                            .padding(.top, PISpacing.s8)
+                            Text("留空时使用 WSS 地址的端口。经端口转发时，可填服务器实际监听端口。")
+                                .font(PIFont.caption)
+                                .foregroundStyle(PIColor.text2)
+                        }
+                        .font(PIFont.captionStrong)
+                        .accessibilityIdentifier("installHost.directAdvanced")
+                    }
                 }
             }
+            .disabled(coordinator.isRunning)
             if let resolution = coordinator.resolvedRelease {
                 PIFormRow(showsDivider: false) {
                     Text("PI-adaptor \(resolution.release.version) · \(resolution.source.displayName)")
@@ -544,7 +585,7 @@ struct InstallAdaptorScreen: View {
         case .success:
             return "重新运行安装"
         case .idle:
-            return "开始安装"
+            return initialDirectEndpoint == nil ? "开始安装" : "配置直连并验证"
         }
     }
 
@@ -574,10 +615,10 @@ struct InstallAdaptorScreen: View {
         } else {
             portText = "44271"
         }
-        directEndpoint = host?.directEndpoint ?? ""
-        if let endpoint = host?.directEndpoint.flatMap(URL.init(string:)) {
-            directName = endpoint.host ?? ""
-            directPortText = endpoint.port.map(String.init) ?? "9443"
+        directEndpoint = initialDirectEndpoint ?? host?.directEndpoint ?? ""
+        if let host, let listenerPort = HostValidator.initialDirectListenerPort(endpoint: directEndpoint, host: host) {
+            directListenerPortText = String(listenerPort)
+            showsDirectAdvanced = true
         }
     }
 }

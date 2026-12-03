@@ -11,6 +11,7 @@ enum ConnectionPairingError: LocalizedError {
     case missingHostPort
     case invalidToken
     case keychainWriteFailed
+    case directPreferenceWriteFailed
 
     var errorDescription: String? {
         switch self {
@@ -22,6 +23,8 @@ enum ConnectionPairingError: LocalizedError {
             return "配对令牌格式不正确：应以 ppt2. 开头，且不能包含空白字符"
         case .keychainWriteFailed:
             return "配对成功，但设备令牌未能写入 Keychain；请检查应用签名后重试"
+        case .directPreferenceWriteFailed:
+            return "无法保存直连模式，请重试。"
         }
     }
 }
@@ -92,6 +95,7 @@ struct BootstrapPairingCommit: Codable {
     let attemptId: String
     let releaseSource: AdaptorInstallReleaseSource?
     let directEndpoint: String?
+    var directListenerPortOverride: Int? = nil
 
     var hostID: UUID { target.hostID }
 }
@@ -264,6 +268,9 @@ enum ConnectionErrorText {
         if let error = error as? RACPClientError {
             return describeRACP(error)
         }
+        if let error = error as? RACPConnectionError {
+            return describeConnection(error)
+        }
         if let error = error as? RACPWebSocketError {
             return describeWebSocket(error)
         }
@@ -274,6 +281,21 @@ enum ConnectionErrorText {
             return describeV2(error)
         }
         return ConnectionDiagnosticRedactor.redact(error.localizedDescription)
+    }
+
+    private static func describeConnection(_ error: RACPConnectionError) -> String {
+        switch error.category {
+        case .dns: return ConnectionFailureKind.dns.userMessage
+        case .tlsTrust: return "直连证书校验失败，请经 SSH 重新核对并授权。"
+        case .tcp, .socketInterrupted, .heartbeatFailed: return ConnectionFailureKind.remoteUnavailable.userMessage
+        case .connectTimeout: return ConnectionFailureKind.timeout.userMessage
+        case .authentication, .deviceRevoked: return ConnectionFailureKind.authentication.userMessage
+        case .hostIdentity: return "直连服务器身份与 SSH 配对记录不一致，请重新核对。"
+        case .offline: return ConnectionFailureKind.offline.userMessage
+        case .protocol: return ConnectionFailureKind.protocolViolation.userMessage
+        case .endpoint: return "服务器未接受直连，请检查 WSS 地址和端口。"
+        default: return ConnectionFailureKind.unknown.userMessage
+        }
     }
 
     private static func describeSSH(_ error: SSHTransportError) -> String {

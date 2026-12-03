@@ -1,5 +1,6 @@
 import SwiftUI
 import UIKit
+import Combine
 import PIiOSCore
 
 /// 三个根页 + 左上 ≡ 抽屉侧边栏（information-architecture.md §2/§3，不做底部标签栏）。
@@ -10,9 +11,8 @@ struct AppRootView: View {
     @Environment(\.scenePhase) private var scenePhase
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
 
-    /// U10：用户是否明确选择过「启用提醒」，以及是否已经解释过一次。
     @AppStorage(NotificationPromptPolicy.userEnabledDefaultsKey)
-    private var notificationsEnabled = false
+    private var notificationsEnabled: Bool?
     @AppStorage(NotificationPromptPolicy.explainedDefaultsKey)
     private var notificationsExplained = false
     @State private var notificationStatus: LocalNotificationAuthorizationStatus = .notDetermined
@@ -72,10 +72,8 @@ struct AppRootView: View {
             }
             model.dismissToast()
         }
-        .task {
-            guard !model.usesUITestFixture else { return }
-            // U10：启动只建立通知代理，**不**在这里请求系统授权。
-            // 权限在「有可继续的会话」且用户看过解释并主动启用后才请求。
+        .task(id: scenePhase) {
+            guard scenePhase == .active, !model.usesUITestFixture else { return }
             LocalNotificationCoordinator.shared.bootstrap()
             await refreshNotificationStatus()
         }
@@ -83,6 +81,8 @@ struct AppRootView: View {
             // 首次有可继续的会话时，才是解释「离开期间更新提醒」的合适时机。
             evaluateNotificationPrompt()
         }
+        .onChange(of: notificationsEnabled) { _, _ in evaluateNotificationPrompt() }
+        .onChange(of: notificationsExplained) { _, _ in evaluateNotificationPrompt() }
         .onChange(of: scenePhase) { _, phase in
             // 卡顿监测只在真正可见时运行；前后台切换各记一条，便于对齐日志时间轴。
             model.updateLogSceneActive(phase == .active)
@@ -203,7 +203,9 @@ struct AppRootView: View {
     }
 
     private func refreshNotificationStatus() async {
-        notificationStatus = await LocalNotificationCoordinator.shared.authorizationStatus()
+        let status = await LocalNotificationCoordinator.shared.authorizationStatus()
+        guard !Task.isCancelled else { return }
+        notificationStatus = status
         evaluateNotificationPrompt()
     }
 
@@ -215,7 +217,7 @@ struct AppRootView: View {
         let decision = NotificationPromptPolicy.decision(
             NotificationPromptPolicy.Context(
                 status: notificationStatus,
-                userEnabled: notificationsEnabled,
+                userEnabled: notificationsEnabled == true,
                 explained: notificationsExplained,
                 hasResumableWork: model.lastSessionId != nil
             )

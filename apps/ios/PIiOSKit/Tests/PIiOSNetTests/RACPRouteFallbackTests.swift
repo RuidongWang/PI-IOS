@@ -188,14 +188,25 @@ final class RACPRouteFallbackTests: XCTestCase {
         socket.hostReplayComplete = false
         let factory = ScriptedFactory(results: [.success(RACPConnection(socket: socket, route: .direct))])
         let client = makeClient(factory: factory)
-        await client.start()
+        let updates = await client.start()
         _ = try await waitForStatus(client) { $0.phase == .online(.direct) }
+        await client.stop()
+
+        var catalogUpdates: [String] = []
+        for await update in updates {
+            switch update {
+            case .hostCatalogLoading(let stage): catalogUpdates.append(stage.rawValue)
+            case .hostSnapshot: catalogUpdates.append("snapshot")
+            case .state(.online): catalogUpdates.append("online")
+            default: break
+            }
+        }
+        XCTAssertEqual(catalogUpdates, ["project/list", "session/list", "snapshot", "online"])
         let subscribeIndex = try XCTUnwrap(socket.methods.firstIndex(of: "events/subscribe"))
         let projectsIndex = try XCTUnwrap(socket.methods.firstIndex(of: "project/list"))
         let sessionsIndex = try XCTUnwrap(socket.methods.firstIndex(of: "session/list"))
         XCTAssertLessThan(subscribeIndex, projectsIndex)
         XCTAssertLessThan(projectsIndex, sessionsIndex)
-        await client.stop()
     }
 
     func testDirectSuccessRestoresBeforeOnlineAndNeverCallsSSHFactory() async throws {
@@ -500,6 +511,43 @@ final class RACPRouteFallbackTests: XCTestCase {
         _ = try await waitForStatus(client) { $0.phase == .online(.direct) }
         XCTAssertEqual(factory.routes(), [.direct])
         await client.stop()
+    }
+
+    func testPromotedDirectCandidateInheritsSSHConfigurationForFallback() async throws {
+        let sshSource = makeClient(
+            factory: ScriptedFactory(results: [.success(RACPConnection(socket: ScriptedSocket(), route: .ssh))]),
+            preference: .sshOnly
+        )
+        await sshSource.start()
+        let sourceStatus = try await waitForStatus(sshSource) { $0.phase == .online(.ssh) }
+        let sourceGeneration = try XCTUnwrap(sourceStatus.activeGeneration)
+
+        let direct = ScriptedSocket()
+        let fallback = ScriptedSocket()
+        let factory = ScriptedFactory(results: [
+            .success(RACPConnection(socket: direct, route: .direct)),
+            .success(RACPConnection(socket: fallback, route: .ssh)),
+        ])
+        let candidate = makeClient(factory: factory, includeSSH: false)
+        await candidate.start()
+        _ = try await waitForStatus(candidate) { $0.phase == .online(.direct) }
+        let wrongGeneration = await candidate.adoptSSHFallback(from: sshSource, generation: UUID())
+        XCTAssertNil(wrongGeneration)
+        let before = await candidate.configuration
+        XCTAssertNil(before.ssh)
+        XCTAssertNil(before.hostPort)
+        let promoted = await candidate.adoptSSHFallback(from: sshSource, generation: sourceGeneration)
+        XCTAssertEqual(promoted?.activeRoute, .direct)
+        let after = await candidate.configuration
+        XCTAssertEqual(after.ssh?.host, "unused.invalid")
+        XCTAssertEqual(after.hostPort, 1)
+        await sshSource.stop()
+
+        direct.terminate(closeCode: 1006, reason: "")
+        let recovered = try await waitForStatus(candidate) { $0.phase == .online(.ssh) }
+        XCTAssertEqual(recovered.activeRoute, .ssh)
+        XCTAssertEqual(factory.routes(), [.direct, .ssh])
+        await candidate.stop()
     }
 
     func testFallbackWithoutSSHConfigurationKeepsExplicitSSHFailure() async throws {

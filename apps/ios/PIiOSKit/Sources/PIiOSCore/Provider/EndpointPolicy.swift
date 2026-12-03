@@ -27,20 +27,22 @@ public enum EndpointPolicy {
         public var displayReason: String? { rejection?.message }
     }
 
-    /// 非阻断的一致性提示：默认 PI-adaptor 只接受回环 HTTP，并拒绝私网
-    /// 地址；客户端仍允许这些输入（例如用户明确配置 allowPrivateHosts），
-    /// 但应在提交前提示可能被 Host 拒绝，避免“本地通过、服务器失败”。
+    /// 在请求前解释 PI-adaptor 的上游地址限制。
     public static func hostCompatibilityWarning(baseUrl: String?) -> String? {
-        guard let baseUrl, !baseUrl.trimmingCharacters(in: .whitespaces).isEmpty,
-              let url = URL(string: baseUrl), let host = url.host?.lowercased() else { return nil }
-        if url.scheme?.lowercased() == "http", host != "localhost", !host.hasSuffix(".localhost"),
-           host != "127.0.0.1", host != "::1" {
-            return "该地址使用明文 HTTP；默认 PI-adaptor 仅允许回环 HTTP，提交可能被拒绝。"
+        guard let baseUrl,
+              let url = URLComponents(string: baseUrl.trimmingCharacters(in: .whitespacesAndNewlines)),
+              let hostname = url.host?.lowercased(), !hostname.isEmpty else { return nil }
+        let host = normalize(host: hostname)
+        let octets = ipv4Octets(host)
+        if url.scheme?.lowercased() == "http" {
+            let isLoopback = host == "localhost" || host.hasSuffix(".localhost")
+                || octets == [127, 0, 0, 1] || ipv6Groups(host) == [0, 0, 0, 0, 0, 0, 0, 1]
+            return isLoopback ? nil : "PI-adaptor 只允许服务器本机的回环地址使用 HTTP。此地址需要 HTTPS。"
         }
-        if let octets = ipv4Octets(host), octets[0] == 10
+        if let octets, octets[0] == 10
             || (octets[0] == 172 && (16...31).contains(octets[1]))
             || (octets[0] == 192 && octets[1] == 168) {
-            return "该地址是私网 IP；默认 PI-adaptor 会拒绝私网端点，提交可能被拒绝。"
+            return "该地址是私网 IP。PI-adaptor 默认限制访问私网端点。"
         }
         return nil
     }

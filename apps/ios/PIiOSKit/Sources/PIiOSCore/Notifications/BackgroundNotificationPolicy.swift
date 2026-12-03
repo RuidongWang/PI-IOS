@@ -149,7 +149,11 @@ public enum LocalNotificationAuthorizationPolicy {
         status == .notDetermined && !alreadyAttempted
     }
 
-    public static func canDeliver(status: LocalNotificationAuthorizationStatus) -> Bool {
+    public static func canDeliver(
+        status: LocalNotificationAuthorizationStatus,
+        userEnabled: Bool? = nil
+    ) -> Bool {
+        guard userEnabled != false else { return false }
         switch status {
         case .authorized, .provisional, .ephemeral:
             return true

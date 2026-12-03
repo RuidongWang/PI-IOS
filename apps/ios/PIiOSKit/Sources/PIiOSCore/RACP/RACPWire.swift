@@ -675,6 +675,7 @@ public struct RACPTurnRef: Codable, Equatable, Sendable {
     public var id: String
     public var sessionId: String?
     public var status: String?
+    public var settledReason: String? = nil
 }
 
 public struct RACPTurnStartResult: Codable, Equatable, Sendable {

@@ -52,6 +52,18 @@ final class EndpointPolicyTests: XCTestCase {
         }
     }
 
+    func testHostWarningExplainsHTTPBoundaryWithoutWarningForLoopback() {
+        for address in ["http://example.org/v1", "http://192.168.1.20/v1", "http://[::ffff:127.0.0.1]/v1"] {
+            let warning = EndpointPolicy.hostCompatibilityWarning(baseUrl: address)
+            XCTAssertTrue(warning?.contains("服务器本机的回环地址") == true, address)
+            XCTAssertTrue(warning?.contains("HTTPS") == true, address)
+        }
+        for address in ["http://localhost:8080", "http://127.1/v1", "http://[0:0:0:0:0:0:0:1]/v1", "https://example.org/v1"] {
+            XCTAssertNil(EndpointPolicy.hostCompatibilityWarning(baseUrl: address), address)
+        }
+        XCTAssertTrue(EndpointPolicy.hostCompatibilityWarning(baseUrl: "https://192.168.1.20/v1")?.contains("私网 IP") == true)
+    }
+
     // MARK: 统一要求：任何拒绝都有中文原因与稳定 code
 
     func testAC04_5_everyRejectionCarriesChineseReasonAndStableCode() {

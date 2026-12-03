@@ -30,7 +30,9 @@ extension ConnectionModel {
             record: record,
             endpoint: record.directEndpoint ?? "",
             adaptorHostId: record.adaptorHostId ?? "",
-            brokerID: UUID(),
+            token: KeychainStore.loadDeviceToken(hostID: record.id),
+            pin: KeychainStore.loadDirectTLSTrustPin(hostID: record.id),
+            preferenceRevision: directPreferenceRevisions[record.id, default: 0],
             intent: connectionIntentGeneration,
             expectedGeneration: connectionGeneration
         )
@@ -125,12 +127,27 @@ extension ConnectionModel {
            let hostPort, let adaptorHostId = record.adaptorHostId {
             await recoverReplacedPairings(record: record, port: hostPort, adaptorHostId: adaptorHostId)
         }
-        guard intent == connectionIntentGeneration, cacheHostID == record.id,
-              KeychainStore.loadDeviceToken(hostID: record.id) == token else {
+        guard intent == connectionIntentGeneration, cacheHostID == record.id else {
             PILog.debug(
                 "Connection",
                 "connect cancelled host=\(hostLabel) elapsedMs=\(Int(Date().timeIntervalSince(logStartedAt) * 1000))"
             )
+            return
+        }
+        if let directConfiguration {
+            guard let current = prepareHostConnection(record),
+                  current.connectionPreference == .directPreferred,
+                  current.directEndpoint == record.directEndpoint,
+                  current.adaptorHostId == directConfiguration.adaptorHostId,
+                  let currentPin = KeychainStore.loadDirectTLSTrustPin(hostID: record.id),
+                  currentPin.hostId == directConfiguration.adaptorHostId,
+                  currentPin.certificateSHA256 == directConfiguration.certificateSHA256 else {
+                state = .offline(reason: "直连配置已变化，请重新连接。")
+                return
+            }
+        }
+        guard KeychainStore.loadDeviceToken(hostID: record.id) == token else {
+            state = .offline(reason: "设备配对已变化，请重新连接。")
             return
         }
         let (operationID, promptBroker) = makeHostKeyBroker(
@@ -206,7 +223,9 @@ extension ConnectionModel {
         // 日志：直连候选属于重连尝试，只记 debug。
         PILog.debug("Connection", "direct retry start host=\(record.id.uuidString.prefix(8))")
         guard client != nil, state.isOnline, connectionStatus.activeRoute == .ssh,
+              !activeAdaptorInstalls.contains(record.id),
               candidateClient == nil, cacheHostID == record.id,
+              let brokerID = connectionBrokerID, let promptBroker = brokers[brokerID],
               let token = KeychainStore.loadDeviceToken(hostID: record.id), token.hasPrefix("pdt2."),
               let endpointText = record.directEndpoint,
               let endpoint = URL(string: endpointText),
@@ -218,10 +237,7 @@ extension ConnectionModel {
             lastError = "direct candidate 缺少已验证 endpoint、pin、hostId 或活动 SSH 连接"
             return
         }
-        let (operationID, promptBroker) = makeHostKeyBroker(
-            account: KeychainStore.account(username: record.username, host: record.host, port: record.port),
-            address: record.address
-        )
+        lastError = nil
         let candidate = RACPClient(
             configuration: RACPConfiguration(
                 ssh: nil,
@@ -238,6 +254,7 @@ extension ConnectionModel {
         )
         let candidateIntent = connectionIntentGeneration
         let expectedGeneration = connectionGeneration
+        let preferenceRevision = directPreferenceRevisions[record.id, default: 0]
         candidateClient = candidate
         let stream = await candidate.start()
         guard connectionIntentGeneration == candidateIntent,
@@ -245,21 +262,24 @@ extension ConnectionModel {
               candidateClient === candidate
         else {
             _ = await candidate.stopBestEffort(timeout: 1)
-            releaseHostKeyBroker(operationID)
             return
         }
-        candidateTask = Task { [weak self] in
+        let task = Task<Void, Never> { [weak self] in
             await self?.runDirectCandidate(
                 candidate,
                 stream: stream,
                 record: record,
                 endpoint: endpointText,
                 adaptorHostId: adaptorHostId,
-                brokerID: operationID,
+                token: token,
+                pin: pin,
+                preferenceRevision: preferenceRevision,
                 intent: candidateIntent,
                 expectedGeneration: expectedGeneration
             )
         }
+        candidateTask = task
+        await task.value
     }
 
     func portForConnection(hostID: UUID, intent: Int, probe: () async -> Int?) async -> Int? {
@@ -283,13 +303,14 @@ extension ConnectionModel {
         record: HostRecord,
         endpoint: String,
         adaptorHostId: String,
-        brokerID: UUID,
+        token: String?,
+        pin: DirectTLSTrustPin?,
+        preferenceRevision: Int,
         intent: Int,
         expectedGeneration: Int
     ) async {
         guard let oldClient = client else {
             _ = await candidate.stopBestEffort(timeout: 1)
-            releaseHostKeyBroker(brokerID)
             return
         }
         let oldGeneration = expectedGeneration
@@ -303,7 +324,11 @@ extension ConnectionModel {
                     break
                 }
                 if case .state(.offline(let reason)) = update {
-                    throw RACPClientError.protocolMismatch(reason ?? "direct candidate 未能上线")
+                    let status = await candidate.connectionStatus()
+                    if let failure = status.directFailure {
+                        throw RACPConnectionError(category: failure.category)
+                    }
+                    throw RACPClientError.protocolMismatch(reason ?? "直连未能上线")
                 }
                 if case .state(.updateBacklog) = update { throw RACPClientError.notConnected }
             }
@@ -342,8 +367,6 @@ extension ConnectionModel {
                       cacheHostID == record.id
                 else { throw ConnectionLifecycleError.connectionChanged }
             }
-            let candidateStatus = await candidate.connectionStatus()
-            try assertCandidateContext()
             let candidateInfo = await candidate.info()
             try assertCandidateContext()
             let candidateStatusStream = await candidate.statusStream()
@@ -351,12 +374,21 @@ extension ConnectionModel {
 #if DEBUG
             await beforeOldStatusCheckForTesting?()
 #endif
-            let oldStatus = await oldClient.connectionStatus()
-            try assertCandidateContext()
-            guard oldStatus.activeGeneration == oldActiveGeneration,
-                  oldStatus.activeRoute == .ssh,
-                  oldStatus.phase == .online(.ssh)
+            guard let oldActiveGeneration,
+                  let candidateStatus = await candidate.adoptSSHFallback(from: oldClient, generation: oldActiveGeneration)
             else { throw ConnectionLifecycleError.connectionChanged }
+            try assertCandidateContext()
+            guard !activeAdaptorInstalls.contains(record.id),
+                  directPreferenceRevisions[record.id, default: 0] == preferenceRevision,
+                  let current = prepareHostConnection(record),
+                  current.directEndpoint == endpoint, current.adaptorHostId == adaptorHostId,
+                  KeychainStore.loadDeviceToken(hostID: record.id) == token,
+                  KeychainStore.loadDirectTLSTrustPin(hostID: record.id) == pin else {
+                throw ConnectionLifecycleError.connectionChanged
+            }
+            guard onDirectVerified?(record.id, endpoint, adaptorHostId) != false else {
+                throw ConnectionPairingError.directPreferenceWriteFailed
+            }
 
             // Atomic pointer exchange: no old-view mutation happened above.
             connectionGeneration &+= 1
@@ -373,7 +405,6 @@ extension ConnectionModel {
             state = .online
             // 日志：直连候选切换成功，属于重连尝试结果，只记 debug。
             PILog.debug("Connection", "direct retry promoted host=\(record.id.uuidString.prefix(8))")
-            connectionBrokerID = brokerID
 #if DEBUG
             if candidatePostPromotionDelayForTesting > 0 {
                 try? await Task.sleep(for: .milliseconds(Int(candidatePostPromotionDelayForTesting * 1000)))
@@ -390,7 +421,6 @@ extension ConnectionModel {
                   connectionGeneration == generation,
                   connectionIntentGeneration == intent
             else { throw ConnectionLifecycleError.connectionChanged }
-            onDirectVerified?(record.id, endpoint, adaptorHostId)
             updateTask = Task { [weak self] in
                 await candidate.enableSessionChangeCoalescing()
                 guard !Task.isCancelled else { return }
@@ -406,6 +436,7 @@ extension ConnectionModel {
                     self.connectionStatus = next
                 }
             }
+            scheduleHostCatalogRefresh(client: candidate, generation: generation)
             candidateTask = nil
         } catch {
             await oldClient.setPromotionFenced(false)
@@ -430,7 +461,7 @@ extension ConnectionModel {
                         state = .offline(reason: error.localizedDescription)
                         session.bind(client: oldClient, online: false)
                     }
-                    lastError = error.localizedDescription
+                    lastError = ConnectionErrorText.describe(error)
                 }
             } else {
                 _ = await oldClient.stopBestEffort(timeout: 1)
@@ -440,7 +471,6 @@ extension ConnectionModel {
                 candidateClient = nil
                 candidateTask = nil
             }
-            releaseHostKeyBroker(brokerID)
         }
     }
 
@@ -509,7 +539,6 @@ extension ConnectionModel {
         let invalidatedGeneration = connectionGeneration
         cacheClientID = UUID()
         invalidateCatalogLoads()
-        cancelHostCatalogRefresh()
         updateTask?.cancel()
         updateTask = nil
         statusTask?.cancel()
@@ -607,26 +636,60 @@ extension ConnectionModel {
 
     /// 重新拉取项目与会话列表（只在在线时可用）。
     @discardableResult
-    func refreshRemote(timeout: TimeInterval = 30) async -> Bool {
-        guard let client else { return false }
-        let connection = connectionGeneration
-        catalogGeneration &+= 1
-        let generation = catalogGeneration
-        isRefreshingCatalog = true
-        defer {
-            if catalogGeneration == generation {
-                isRefreshingCatalog = false
-            }
+    func refreshRemote(timeout: TimeInterval? = nil, freshSince: ContinuousClock.Instant? = nil) async -> Bool {
+        guard state.isOnline, !Task.isCancelled else { return false }
+        if let freshSince, hasCurrentCatalog(since: freshSince) { return true }
+        let task = startCatalogRefresh()
+        let result: Bool
+        if let timeout {
+            result = await boundedAsyncValue(seconds: timeout) { await task.value } ?? false
+        } else {
+            result = await task.value
         }
+        guard result else { return false }
+        return freshSince.map { hasCurrentCatalog(since: $0) } ?? true
+    }
+
+    func hasCurrentCatalog(since startedAt: ContinuousClock.Instant) -> Bool {
+        guard state.isOnline, hasLoadedCatalog, catalogError == nil,
+              !hostCatalogRefreshPending, let catalogRefreshedAt else { return false }
+        return catalogRefreshedAt >= startedAt
+    }
+
+    @discardableResult
+    private func startCatalogRefresh() -> Task<Bool, Never> {
+        if let pending = catalogRefreshTask { return pending }
+        let connection = connectionGeneration
+        let generation = catalogGeneration
+        catalogLoadStage = .projects
+        let task = Task { @MainActor [weak self] in
+            guard let self else { return false }
+            defer {
+                if self.catalogGeneration == generation {
+                    self.catalogRefreshTask = nil
+                    self.catalogLoadStage = nil
+                }
+            }
+            return await self.performCatalogRefresh(connection: connection, generation: generation)
+        }
+        catalogRefreshTask = task
+        return task
+    }
+
+    private func performCatalogRefresh(connection: Int, generation: Int) async -> Bool {
+        guard !Task.isCancelled else { return false }
+        if let result = await fixtureRefreshCatalogIfApplicable(generation: generation) { return result }
+        guard let client else { return false }
         do {
-            // Split the caller's total budget across the two sequential catalog calls.
-            let perRequestTimeout = max(0.1, timeout / 2)
-            let remoteProjects = try await client.listProjects(timeout: perRequestTimeout)
-            let remoteSessions = try await client.listSessions(timeout: perRequestTimeout)
+            let (remoteProjects, remoteSessions) = try await client.loadHostCatalog { [weak self] stage in
+                await self?.updateCatalogStage(stage, connection: connection, generation: generation)
+            }
             guard self.client === client,
                   connectionGeneration == connection,
-                  catalogGeneration == generation
+                  catalogGeneration == generation,
+                  state.isOnline
             else { return false }
+            catalogRefreshedAt = .now
             projects = remoteProjects
             sessions = remoteSessions
             hasLoadedCatalog = true
@@ -642,7 +705,8 @@ extension ConnectionModel {
                   catalogGeneration == generation
             else { return false }
             let message = ConnectionErrorText.describe(error)
-            catalogError = message
+            let phase = catalogLoadStage == .sessions ? "会话目录" : "服务器项目"
+            catalogError = "读取\(phase)失败。\(message)"
             // 目录刷新失败常见于「旧 socket 正被替换」的竞态（请求在 teardown 后发出，
             // 得到 notConnected/channelClosed）。此时隧道可能已经重新在线；把这种
             // 瞬时失败写进「最近一次错误」会表现为「在线 + 当前离线错误」，和真正的
@@ -652,6 +716,11 @@ extension ConnectionModel {
             }
             return false
         }
+    }
+
+    private func updateCatalogStage(_ stage: RACPCatalogLoadStage, connection: Int, generation: Int) {
+        guard connectionGeneration == connection, catalogGeneration == generation else { return }
+        catalogLoadStage = stage
     }
 
     /// `project/browse`：逐级浏览服务器目录（AC-08.4）。
@@ -681,7 +750,11 @@ extension ConnectionModel {
 
     func invalidateCatalogLoads() {
         catalogGeneration &+= 1
-        isRefreshingCatalog = false
+        catalogRefreshTask?.cancel()
+        catalogRefreshTask = nil
+        catalogLoadStage = nil
+        catalogSnapshotDuringRestore = false
+        catalogRefreshedAt = nil
     }
 
     /// `session/create`：在项目中新建会话（AC-08.2）。
@@ -695,6 +768,9 @@ extension ConnectionModel {
         modelId: String? = nil,
         thinkingLevel: String? = nil
     ) async throws -> RACPSessionSummary {
+        if let created = try fixtureCreateSessionIfApplicable(title: title, projectID: projectId) {
+            return created
+        }
         guard let client, let hostID = cacheHostID, state.isOnline else { throw RACPClientError.notConnected }
         let connection = connectionGeneration
         let params = RACPSessionCreateParams(
@@ -709,11 +785,21 @@ extension ConnectionModel {
             sessionID: projectId ?? "no-project",
             action: .sessionCreate(params)
         ))
-        let created = try await client.createSession(params, idempotencyKey: attempt.idempotencyKey)
+        var created = try await client.createSession(params, idempotencyKey: attempt.idempotencyKey)
         guard self.client === client, connectionGeneration == connection, cacheHostID == hostID else {
             throw ConnectionLifecycleError.connectionChanged
         }
         try requestKeys.acknowledge(attempt)
+        if created.projectId == nil { created.projectId = projectId }
+        if catalogRefreshTask != nil {
+            invalidateCatalogLoads()
+            scheduleHostCatalogRefresh(client: client, generation: connection)
+        }
+        if let index = sessions.firstIndex(where: { $0.id.utf8.elementsEqual(created.id.utf8) }) {
+            sessions[index] = created
+        } else {
+            sessions.append(created)
+        }
         return created
     }
 
@@ -871,6 +957,8 @@ extension ConnectionModel {
         switch update {
         case .state(let newState):
             let sanitizedState = Self.sanitizedForDisplay(newState)
+            let needsCatalog = sanitizedState.isOnline && !catalogSnapshotDuringRestore
+            if needsCatalog { startCatalogRefresh() }
             state = sanitizedState
             session.setOnline(sanitizedState.isOnline)
             // 日志：连接时间轴。成功/失败带耗时与稳定分类；重连尝试只记 debug，避免刷屏。
@@ -910,87 +998,61 @@ extension ConnectionModel {
                 // 不能再挂在「最近一次错误」里，否则界面显示在线却同时报离线，用户会以为
                 // 连接建立后立刻断开。真正的失败会在后续 refresh 或下一次状态变化时重新写入。
                 lastError = nil
-                await refreshRemote()
+                catalogSnapshotDuringRestore = false
                 await session.refreshView(source: "connectionOnline")
-                scheduleExtensionInventoryRefresh(client: client, generation: generation)
-                if let id = session.attachedSessionId {
-                    scheduleSessionExtensionRefresh(id, client: client, generation: generation)
-                }
                 scheduleCacheSessionState()
             } else {
                 cancelHostCatalogRefresh()
+                if let stage = catalogLoadStage {
+                    let phase = stage == .projects ? "服务器项目" : "会话目录"
+                    let detail = sanitizedState.detail ?? "连接已中断，请重试。"
+                    catalogError = "读取\(phase)失败。\(detail)"
+                }
+                invalidateCatalogLoads()
             }
         case .ready(let serverInfo):
             info = serverInfo
+        case .hostCatalogLoading(let stage):
+            if !state.isOnline { catalogLoadStage = stage }
         case .hostSnapshot(let remoteProjects, let remoteSessions):
+            catalogRefreshedAt = .now
             projects = remoteProjects
             sessions = remoteSessions
             hasLoadedCatalog = true
             catalogError = nil
+            if !state.isOnline {
+                catalogLoadStage = nil
+                catalogSnapshotDuringRestore = true
+            }
             reconcileOfflineCache(with: remoteSessions)
-        case .hostChanged:
-            scheduleHostCatalogRefresh(client: client, generation: generation)
+        case .hostChanged(let change):
+            if state.isOnline {
+                catalogRefreshedAt = nil
+                scheduleHostCatalogRefresh(client: client, generation: generation)
+            } else if change.reason != .replayIncomplete {
+                catalogSnapshotDuringRestore = false
+                catalogRefreshedAt = nil
+            }
         case .sessionChanged:
             guard let receipt = await client.beginSessionChangeConsumption() else { return }
             await session.refreshView(source: "sessionEvent")
             scheduleCacheSessionState()
-            let snapshotGeneration = await client.sessionSnapshotGeneration()
-            if extensionSnapshotGeneration != snapshotGeneration {
-                extensionSnapshotGeneration = snapshotGeneration
-                if let id = session.attachedSessionId {
-                    scheduleSessionExtensionRefresh(id, client: client, generation: generation)
-                }
-            }
             await client.finishSessionChangeConsumption(receipt)
-        case .event(let event):
-            if event.kind == "session.extensions.updated" {
-                let snapshot = await Task.detached { event.extensionSnapshot }.value
-                guard self.client === client, connectionGeneration == generation else { return }
-                if let snapshot, snapshot.sessionId == session.attachedSessionId,
-                   extensions.observe(snapshot, epoch: event.epoch, sequence: event.durableSequence) {
-                    scheduleSessionExtensionRefresh(snapshot.sessionId, client: client, generation: generation)
-                }
-            } else if event.kind == "turn.completed" || event.kind == "turn.failed"
-                        || event.kind == "turn.interrupted" || event.kind == "turn.canceled" {
 #if DEBUG
-                if SessionController.observesUITestTurnOutcome,
-                   let turn = event.payload.value(at: ["payload", "turn"]),
-                   let outcome = try? RACPTurnRef.decoded(from: turn),
-                   outcome.sessionId == session.attachedSessionId {
-                    uiTestTerminalTurn = outcome
-                }
-#endif
-                if let id = session.attachedSessionId {
-                    scheduleSessionExtensionRefresh(id, client: client, generation: generation)
-                }
+        case .event(let event):
+            if SessionController.observesUITestTurnOutcome,
+               ["turn.completed", "turn.failed", "turn.interrupted", "turn.canceled"].contains(event.kind),
+               let turn = event.payload.value(at: ["payload", "turn"]),
+               let outcome = try? RACPTurnRef.decoded(from: turn),
+               outcome.sessionId == session.attachedSessionId {
+                uiTestTerminalTurn = outcome
             }
+#else
+        case .event:
+            break
+#endif
         case .error(let code, _):
             lastError = ConnectionFailureClassifier.userMessage(forRACPCode: code)
-        }
-    }
-
-    private func scheduleExtensionInventoryRefresh(
-        client: RACPClient,
-        generation: Int
-    ) {
-        Task { @MainActor [weak self] in
-            guard let self, self.client === client, self.connectionGeneration == generation else { return }
-            await self.refreshExtensionInventory()
-        }
-    }
-
-    private func scheduleSessionExtensionRefresh(
-        _ sessionID: String,
-        client: RACPClient,
-        generation: Int
-    ) {
-        Task { @MainActor [weak self] in
-            guard let self,
-                  self.client === client,
-                  self.connectionGeneration == generation,
-                  self.session.attachedSessionId == sessionID
-            else { return }
-            await self.refreshSessionExtensions(sessionID)
         }
     }
 
@@ -1034,6 +1096,11 @@ extension ConnectionModel {
             else { return }
 
             while self.hostCatalogRefreshPending {
+                if let runningRefresh = self.catalogRefreshTask {
+                    _ = await runningRefresh.value
+                    guard !Task.isCancelled, self.hostCatalogRefreshToken == token,
+                          self.client === client, self.connectionGeneration == generation else { break }
+                }
                 self.hostCatalogRefreshPending = false
                 await self.refreshRemote()
 
@@ -1182,12 +1249,10 @@ extension ConnectionModel {
             return
         }
         cacheStore.removeSessions(hostID: hostID, sessionIDs: sessionIDs)
-        extensions.removeSessions(Set(sessionIDs), hostID: hostID)
     }
 
     func removeCachedHost(_ hostID: UUID) {
         cacheStore.removeHost(hostID)
-        extensions.removeHost(hostID)
     }
 
     /// 把权威会话快照写进离线缓存：items、cursor、pending approvals 一起替换；
@@ -1391,7 +1456,6 @@ extension ConnectionModel {
     func updateCacheContext() {
         cacheStore.updateContext(clientID: cacheClientID, generation: connectionGeneration,
                                  hostID: cacheHostID, sessionID: session.attachedSessionId, active: client != nil)
-        syncExtensionContext()
     }
 
     func currentCacheWriteLease(

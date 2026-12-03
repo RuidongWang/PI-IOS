@@ -10,7 +10,6 @@ struct ProjectsScreen: View {
     @EnvironmentObject private var model: AppModel
     @EnvironmentObject private var connection: ConnectionModel
 
-    @State private var isRefreshing = false
     @State private var showingBrowser = false
     @State private var actionError: String?
     @State private var currentProjectId: String?
@@ -41,9 +40,10 @@ struct ProjectsScreen: View {
                 .accessibilityIdentifier("projects.add")
                 .disabled(!canOpenProjectBrowser)
             }
-            .task {
+            .refreshable {
                 if connection.state.isOnline { await refresh() }
             }
+            .task { await connection.startFixtureCatalogRefreshIfApplicable() }
             .onChange(of: model.currentHost?.id) { _, _ in
                 currentProjectId = nil
                 selectedProject = nil
@@ -67,12 +67,8 @@ struct ProjectsScreen: View {
                             Task { await open(session) }
                         },
                         onNewSession: {
-                            currentProjectId = project.id
-                            model.rememberProject(project.id)
                             selectedProject = nil
-                            // 新建会话不再先弹标题表单：直接创建并进入会话页，
-                            // 标题由首条指令交给 AI 生成。
-                            Task { await createSession(title: nil) }
+                            Task { await createSession(projectID: project.id, hostID: hostID) }
                         },
                         onArchive: {
                             archive(project)
@@ -147,24 +143,34 @@ struct ProjectsScreen: View {
 
     @ViewBuilder
     private var content: some View {
-        if connection.state.isOnline {
-            if !connection.hasLoadedCatalog, connection.catalogError == nil {
-                PIStatusBanner(kind: .info, text: "正在加载")
-            } else if !connection.hasLoadedCatalog, let catalogError = connection.catalogError {
-                PIStatusBanner(
-                    kind: .danger,
-                    text: "项目未加载",
-                    detail: catalogError,
-                    actionTitle: "重试",
-                    action: { Task { await refresh() } }
-                )
-            } else {
-                projectsSection
-                if activeProjectId != nil {
-                    sessionsSection
-                }
+        if let stage = connection.catalogLoadStage {
+            ProgressView(value: stage == .projects ? 0 : 1, total: 2) {
+                Text(stage == .projects ? "正在加载服务器项目" : "正在加载会话")
+                    .font(PIFont.captionStrong)
+                    .foregroundStyle(PIColor.text)
             }
-        } else {
+            .progressViewStyle(.linear)
+            .tint(PIColor.accent)
+            .accessibilityIdentifier(stage == .projects ? "projects.catalog.projects" : "projects.catalog.sessions")
+        } else if let error = connection.catalogError {
+            VStack(alignment: .leading, spacing: PISpacing.s8) {
+                PIStatusBanner(
+                    kind: connection.hasLoadedCatalog ? .warning : .danger,
+                    text: connection.hasLoadedCatalog ? "项目和会话可能不是最新" : "项目未加载",
+                    detail: error
+                )
+                let canRetry = canRetryCatalog
+                PISecondaryButton(title: canRetry ? "重试" : connection.state.displayText, isEnabled: canRetry) {
+                    Task { await retryCatalog() }
+                }
+                .accessibilityIdentifier("projects.catalog.retry")
+            }
+        }
+
+        if connection.hasLoadedCatalog, connection.state.isOnline || connection.isRefreshingCatalog || connection.catalogError != nil {
+            projectsSection
+            if activeProjectId != nil { sessionsSection }
+        } else if !connection.state.isOnline, !connection.isRefreshingCatalog, connection.catalogError == nil {
             // R5：空态只留状态 + 一个动作，不再解释隧道。
             PIEmptyState(
                 title: connection.state.displayText,
@@ -363,10 +369,13 @@ struct ProjectsScreen: View {
             title: "新建会话",
             icon: "plus.circle",
             iconTint: PIColor.accent,
-            isEnabled: connection.state.isOnline && activeProjectId != nil,
+            isEnabled: connection.state.isOnline && activeProjectId != nil && !connection.sessionActionInFlight,
             showsChevron: true,
             showsDivider: false,
-            action: { Task { await createSession(title: nil) } }
+            action: {
+                guard let projectID = activeProjectId, let hostID = model.currentHost?.id else { return }
+                Task { await createSession(projectID: projectID, hostID: hostID) }
+            }
         )
         .accessibilityIdentifier("projects.newSession")
     }
@@ -394,9 +403,29 @@ struct ProjectsScreen: View {
     // MARK: - 动作
 
     private func refresh() async {
-        isRefreshing = true
-        defer { isRefreshing = false }
         await connection.refreshRemote()
+    }
+
+    private func retryCatalog() async {
+        if connection.state.isOnline {
+            await refresh()
+            return
+        }
+        switch connection.state {
+        case .offline, .updateBacklog:
+            if let hostID = model.currentHost?.id {
+                await model.setCurrentHost(id: hostID)
+            }
+        default:
+            break
+        }
+    }
+
+    private var canRetryCatalog: Bool {
+        switch connection.state {
+        case .online, .offline, .updateBacklog: return model.currentHost != nil
+        default: return false
+        }
     }
 
     private func openProjectBrowser() {
@@ -495,8 +524,6 @@ struct ProjectsScreen: View {
         let previous = model.projectBinding(hostID: hostID, path: normalizedPath)
         let listedProjectIDs = Set(connection.projects.map(\.id))
         let registrationTargets = projectRegistrationTargets
-        isRefreshing = true
-        defer { isRefreshing = false }
         do {
             let project = try await connection.registerProject(path: normalizedPath)
             let wasAlreadyListed = listedProjectIDs.contains(project.id)
@@ -548,45 +575,16 @@ struct ProjectsScreen: View {
         }
     }
 
-    private func createSession(title: String?) async {
-        guard let hostID = model.currentHost?.id else {
-            actionError = "没有当前服务器"
-            return
-        }
-        let projectID = activeProjectId
-        isRefreshing = true
-        defer { isRefreshing = false }
+    private func createSession(projectID: String, hostID: UUID) async {
         do {
-            // AC-08.2：新会话应直接进入可发送状态。把本机默认模型作为初始绑定
-            // 传给服务器；没有默认模型时保持原行为，不让创建失败。
-            let defaultModel = model.defaultModelSelectionForNewSession
-            let created = try await connection.createSession(
-                title: title,
-                projectId: projectID,
-                providerId: defaultModel?.providerId,
-                modelId: defaultModel?.modelId,
-                thinkingLevel: defaultModel?.thinkingLevel
-            )
-            model.recordCreatedSession(
-                hostID: hostID,
-                sessionID: created.id,
-                projectID: created.projectId ?? projectID,
-                title: created.title
-            )
-            await connection.refreshRemote()
-            guard model.currentHost?.id == hostID else {
-                model.showToast("会话已在原服务器创建；切换回该服务器后可继续")
-                return
-            }
-            model.rememberSession(created.id)
-            await connection.session.attach(sessionId: created.id)
-            model.switchRoot(.conversation)
+            try await model.createAndOpenSession(projectID: projectID, hostID: hostID)
         } catch {
             actionError = ConnectionErrorText.describe(error)
         }
     }
 
     private func open(_ summary: RACPSessionSummary) async {
+        guard connection.state.isOnline, !connection.sessionActionInFlight else { return }
         if let projectID = summary.projectId {
             currentProjectId = projectID
             model.rememberProject(projectID)

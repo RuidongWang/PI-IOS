@@ -79,8 +79,11 @@ extension ConnectionModel {
         guard let pending = pendingBootstrapTransports[record.id], pending.attemptId == attemptId,
               let old = installOutcomes[record.id], old.attemptId == attemptId,
               let endpoint = old.directEndpoint,
-              let adaptorHostId = old.adaptorHostId
+              let adaptorHostId = old.adaptorHostId,
+              activeAdaptorInstalls.insert(record.id).inserted
         else { return nil }
+        defer { activeAdaptorInstalls.remove(record.id) }
+        let preferenceRevision = directPreferenceRevisions[record.id, default: 0]
         let verification: (verified: Bool, error: String?)
 #if DEBUG
         if let retryBootstrapDirectHandlerForTesting {
@@ -91,6 +94,7 @@ extension ConnectionModel {
                 endpoint: endpoint,
                 trust: pending.trust,
                 expectedHostId: adaptorHostId,
+                preferenceRevision: preferenceRevision,
                 retryAttemptId: attemptId
             )
         }
@@ -100,10 +104,12 @@ extension ConnectionModel {
             endpoint: endpoint,
             trust: pending.trust,
             expectedHostId: adaptorHostId,
+            preferenceRevision: preferenceRevision,
             retryAttemptId: attemptId
         )
 #endif
-        guard pendingBootstrapTransports[record.id]?.attemptId == attemptId else { return nil }
+        guard pendingBootstrapTransports[record.id]?.attemptId == attemptId,
+              directPreferenceRevisions[record.id, default: 0] == preferenceRevision else { return nil }
         let requiresConfirmation = !verification.verified && verification.error != nil
         let outcome = AdaptorInstallRunOutcome(
             result: old.result,
@@ -118,7 +124,6 @@ extension ConnectionModel {
         )
         installOutcomes[record.id] = outcome
         if verification.verified {
-            onDirectVerified?(record.id, endpoint, adaptorHostId)
             await discardBootstrapDirect(hostID: record.id, attemptId: attemptId)
         }
         return outcome
@@ -136,7 +141,8 @@ extension ConnectionModel {
             record: record,
             endpoint: endpoint,
             trust: trust,
-            expectedHostId: expectedHostId
+            expectedHostId: expectedHostId,
+            preferenceRevision: directPreferenceRevisions[record.id, default: 0]
         )
     }
 
@@ -271,6 +277,7 @@ extension ConnectionModel {
         let direct = request.direct
         let directEndpoint = request.directEndpoint
         let authorizeDirectPin = request.authorizeDirectPin
+        let preferenceRevision = directPreferenceRevisions[record.id, default: 0]
         guard (1...65_535).contains(port) else {
             throw BootstrapScriptError.invalidPort
         }
@@ -457,6 +464,7 @@ extension ConnectionModel {
             let canonicalEndpoint = directEndpoint.flatMap {
                 HostValidator.canonicalDirectEndpoint($0)
             }
+            let endpointPort = canonicalEndpoint.flatMap(URL.init(string:))?.port ?? 443
             let commit = BootstrapPairingCommit(
                 target: request.target,
                 adaptorHostId: adaptorHostId,
@@ -464,7 +472,8 @@ extension ConnectionModel {
                 version: release.version,
                 attemptId: attemptId,
                 releaseSource: resolution.usedFallback ? .fallback : .latest,
-                directEndpoint: canonicalEndpoint
+                directEndpoint: canonicalEndpoint,
+                directListenerPortOverride: direct.flatMap { $0.directPort != endpointPort ? $0.directPort : nil }
             )
             let commitResult: BootstrapPairingCommitResult
             if let onBootstrapPairingCommit {
@@ -510,6 +519,7 @@ extension ConnectionModel {
         if case .succeeded = result { installSucceeded = true } else { installSucceeded = false }
         let wantsDirect = installSucceeded && !Task.isCancelled && canonicalEndpoint != nil
             && (authorizeDirectPin || directTrustAuthorizer != nil)
+            && directPreferenceRevisions[record.id, default: 0] == preferenceRevision
         var directAuthorized = authorizeDirectPin
         if wantsDirect, let trust = identityState.trust, let directTrustAuthorizer {
             directAuthorized = await directTrustAuthorizer(trust)
@@ -517,26 +527,23 @@ extension ConnectionModel {
             if didRejectDirect { directError = nil }
         }
         if wantsDirect, identityState.trust == nil, !didRejectDirect {
-            directError = "DIRECT_TRUST_INVALID"
+            directError = "服务器未提供可验证的直连证书。请检查 PI-adaptor 安装日志与直连端口。"
         }
         let shouldAttemptDirect = wantsDirect && !Task.isCancelled && directAuthorized && identityState.trust != nil
+            && directPreferenceRevisions[record.id, default: 0] == preferenceRevision
         if shouldAttemptDirect, let canonicalEndpoint {
             let verification = await attemptBootstrapDirect(
                 record: record,
                 endpoint: canonicalEndpoint,
                 trust: identityState.trust,
-                expectedHostId: identityState.hostId
+                expectedHostId: identityState.hostId,
+                preferenceRevision: preferenceRevision
             )
             directVerified = verification.verified
             directError = verification.error
-            if verification.verified, let adaptorHostId = identityState.hostId, !adaptorHostId.isEmpty {
-                // v0.0.2 parity: a successful first direct verification promotes the
-                // record to directPreferred. The staged token was promoted above, and
-                // `attemptBootstrapDirect` already saved the matching pin.
-                onDirectVerified?(record.id, canonicalEndpoint, adaptorHostId)
-            }
         }
         let requiresConfirmation = wantsDirect && !Task.isCancelled && !didRejectDirect && directError != nil
+            && directPreferenceRevisions[record.id, default: 0] == preferenceRevision
         if requiresConfirmation {
             pendingBootstrapTransports[record.id] = (attemptId, transport, identityState.trust)
             preserveBootstrapTransport = true
@@ -567,6 +574,7 @@ extension ConnectionModel {
         endpoint: String,
         trust: BootstrapDirectTrust?,
         expectedHostId: String?,
+        preferenceRevision: Int,
         retryAttemptId: String? = nil
     ) async -> (verified: Bool, error: String?) {
         guard let trust else { return (false, "DIRECT_TRUST_INVALID") }
@@ -586,8 +594,11 @@ extension ConnectionModel {
             certificateSHA256: trust.certificateSHA256,
             authorizedAt: now
         )
+        let previousPin = KeychainStore.loadDirectTLSTrustPin(hostID: record.id)
         func savePin() -> String? {
             guard !Task.isCancelled, KeychainStore.loadDeviceToken(hostID: record.id) == token,
+                  directPreferenceRevisions[record.id, default: 0] == preferenceRevision,
+                  KeychainStore.loadDirectTLSTrustPin(hostID: record.id) == previousPin,
                   retryAttemptId == nil || pendingBootstrapTransports[record.id]?.attemptId == retryAttemptId else {
                 return "直连验证已结束或服务器配对已变化"
             }
@@ -599,7 +610,18 @@ extension ConnectionModel {
                     return "直连配置已变化，请重新验证"
                 }
             }
-            return KeychainStore.saveDirectTLSTrustPin(pin, hostID: record.id) ? nil : "direct pin 未能写入 Keychain"
+            guard KeychainStore.saveDirectTLSTrustPin(pin, hostID: record.id) else {
+                return "无法保存直连证书授权，请重试。"
+            }
+            guard onDirectVerified?(record.id, endpoint, expectedHostId) != false else {
+                if let previousPin {
+                    KeychainStore.saveDirectTLSTrustPin(previousPin, hostID: record.id)
+                } else {
+                    KeychainStore.deleteDirectTLSTrustPin(hostID: record.id)
+                }
+                return ConnectionPairingError.directPreferenceWriteFailed.localizedDescription
+            }
+            return nil
         }
 #if DEBUG
         if let bootstrapDirectValidationHandlerForTesting {
@@ -637,13 +659,17 @@ extension ConnectionModel {
                     return (true, nil)
                 }
                 if case .state(.offline(let reason)) = update {
+                    let status = await client.connectionStatus()
+                    if let failure = status.directFailure {
+                        throw RACPConnectionError(category: failure.category)
+                    }
                     throw RACPClientError.protocolMismatch(reason ?? "direct 首验失败")
                 }
             }
             throw RACPClientError.notConnected
         } catch {
             _ = await client.stopBestEffort(timeout: 1)
-            return (false, error.localizedDescription)
+            return (false, ConnectionErrorText.describe(error))
         }
     }
 

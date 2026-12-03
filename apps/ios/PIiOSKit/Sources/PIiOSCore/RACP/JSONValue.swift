@@ -68,16 +68,31 @@ public enum JSONValue: Equatable, Sendable {
         case let (.integer(lhs), .integer(rhs)): return lhs == rhs
         case let (.number(number), .integer(integer)), let (.integer(integer), .number(number)):
             return Int64(exactly: number) == integer
-        case let (.string(lhs), .string(rhs)): return lhs.utf8.elementsEqual(rhs.utf8)
+        case let (.string(lhs), .string(rhs)): return equalUTF8(lhs, rhs)
         case let (.array(lhs), .array(rhs)): return lhs == rhs
         case let (.object(lhs), .object(rhs)):
             // Dictionary uses canonical-equivalent keys. Inspect stored spellings
             // so comparing two JSON objects does not erase a change on the wire.
             return lhs.count == rhs.count && lhs.allSatisfy { key, value in
                 guard let index = rhs.index(forKey: key) else { return false }
-                return key.utf8.elementsEqual(rhs[index].key.utf8) && value == rhs[index].value
+                return equalUTF8(key, rhs[index].key) && value == rhs[index].value
             }
         default: return false
+        }
+    }
+
+    private static func equalUTF8(_ lhs: String, _ rhs: String) -> Bool {
+        // Preserve wire spelling and reuse shared storage for large payloads.
+        var lhs = lhs
+        var rhs = rhs
+        return lhs.withUTF8 { left in
+            rhs.withUTF8 { right in
+                guard left.count == right.count else { return false }
+                guard let leftStart = left.baseAddress, let rightStart = right.baseAddress else {
+                    return left.isEmpty
+                }
+                return leftStart == rightStart || memcmp(leftStart, rightStart, left.count) == 0
+            }
         }
     }
 }

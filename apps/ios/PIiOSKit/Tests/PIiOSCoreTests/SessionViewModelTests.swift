@@ -447,6 +447,24 @@ final class SessionViewModelTests: XCTestCase {
         XCTAssertNil(viewModel.activeTurnId, "快照游标已经越过终态，不得用陈旧的 activeTurn 复活轮次")
     }
 
+    func testTurnFailuresFollowTheAcceptedEventAndResetWithSession() {
+        let viewModel = SessionViewModel()
+        let event = RACPEvent(sequence: 3, epoch: "ep_failure", payload: .object([
+            "kind": .string("turn.failed"),
+            "payload": .object(["turn": .object([
+                "id": .string("turn_queue"),
+                "settledReason": .string("queue_start_failed"),
+            ])]),
+        ]))
+        viewModel.applyEvents([event])
+        XCTAssertEqual(viewModel.lastTurnFailure, .queuedStart(turnID: "turn_queue"))
+        viewModel.recordSettledTurn(id: "turn_live", failure: .execution(turnID: "turn_live"))
+        viewModel.applyEvents([event])
+        XCTAssertEqual(viewModel.lastTurnFailure, .execution(turnID: "turn_live"))
+        viewModel.resetForSession()
+        XCTAssertNil(viewModel.lastTurnFailure)
+    }
+
     func testCompletedTurnStaysSettledAfterNewIdleSnapshotAndLateReceipts() {
         let model = SessionViewModel()
         let turnID = "turn-fast"

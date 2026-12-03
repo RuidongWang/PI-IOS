@@ -5,7 +5,7 @@ public actor RACPClient {
     /// Upper bound for events buffered while an attach snapshot is rebuilt.
     static let maxBufferedSessionEventsDuringAttach = 10_000
 
-    let configuration: RACPConfiguration
+    var configuration: RACPConfiguration
     let confirmer: any HostKeyConfirming
     let backoff: ReconnectBackoff
     let budgets: RACPConnectionBudgets
@@ -185,10 +185,10 @@ public actor RACPClient {
         return try await authenticatedDeviceIdentity()
     }
 
-    public func setOnlineForTesting() {
+    public func setOnlineForTesting(route: ConnectionRoute = .ssh) {
         state = .online
-        status.phase = .online(.ssh)
-        status.activeRoute = .ssh
+        status.phase = .online(route)
+        status.activeRoute = route
         status.activeGeneration = UUID()
         statusContinuation.yield(status)
     }

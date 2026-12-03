@@ -175,6 +175,29 @@ final class RACPTurnLifecycleTests: XCTestCase {
         pump.cancel()
     }
 
+    func testFailedTurnStaysVisibleWhenRunningReceiptArrivesLate() async throws {
+        let socket = DeferredTurnSocket()
+        let client = RACPClient(testingSocket: socket, subscriptionId: "sub_1", subscribedSessionId: "session_1")
+        let pump = Task {
+            for await data in socket.inbound { await client.receiveForTesting(data) }
+        }
+        defer { pump.cancel() }
+        let start = Task {
+            try await client.startTurn(sessionId: "session_1", text: "draft", admission: nil, idempotencyKey: "draft")
+        }
+        await fulfillment(of: [socket.startReceived], timeout: 2)
+        let failure = Self.event(sequence: 1, kind: "turn.failed", turn: #"{"id":"turn_fast","status":"failed"}"#)
+        await client.receiveForTesting(failure)
+        socket.finishTurn(status: "running")
+        _ = try await start.value
+
+        let view = await client.sessionView()
+        XCTAssertEqual(view.lastTurnFailure, .execution(turnID: "turn_fast"))
+        XCTAssertEqual(view.cursor?.sequence, 1)
+        XCTAssertNil(view.runningTurnId)
+        await socket.close()
+    }
+
     func testSameSessionSnapshotSupersedesPendingTurnReceipts() async throws {
         for status in ["running", "queued"] {
             let socket = DeferredTurnSocket(statusForGet: "completed", snapshotActiveTurnID: "turn_new")

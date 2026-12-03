@@ -62,39 +62,10 @@ public enum NotificationPromptPolicy {
         }
     }
 
-    /// 设置页「通知」分组里那一行可执行的动作。
-    public enum SettingsAction: Equatable, Sendable {
-        case requestAuthorization
-        case openSystemSettings
-        case none
-    }
-
-    public static func settingsAction(
+    public static func settingsEnabled(
+        preference: Bool?,
         status: LocalNotificationAuthorizationStatus
-    ) -> SettingsAction {
-        switch status {
-        case .notDetermined:
-            return .requestAuthorization
-        case .denied:
-            // 被拒绝后 App 内不能再弹系统框，只能引导去系统设置。
-            return .openSystemSettings
-        case .authorized, .provisional, .ephemeral:
-            return .none
-        }
-    }
-
-    public static func statusText(_ status: LocalNotificationAuthorizationStatus) -> String {
-        switch status {
-        case .notDetermined:
-            return "未询问"
-        case .denied:
-            return "已拒绝"
-        case .authorized:
-            return "已允许"
-        case .provisional:
-            return "临时允许"
-        case .ephemeral:
-            return "仅本次允许"
-        }
+    ) -> Bool {
+        preference ?? LocalNotificationAuthorizationPolicy.canDeliver(status: status)
     }
 }

@@ -102,6 +102,8 @@ TRANSACTION_TLS_BACKUP="$WORK/transaction.tls.previous"
 TRANSACTION_TLS_ABSENT="$WORK/transaction.tls.absent"
 ROLLBACK_SCRIPT="$WORK/install.sh"
 DIRECT_ACTIVE=0
+DIRECT_BIND_HOST=0.0.0.0
+case "$DIRECT_NAME" in *:*) DIRECT_BIND_HOST=:: ;; esac
 DIRECT_TLS="$BASE/tls"
 DIRECT_TRUST="$ATTEMPT/direct-trust.json"
 
@@ -1010,14 +1012,31 @@ installed_version=$(node -e '
 
 # Optional direct TLS. Failure leaves the complete loopback/SSH pairing path available.
 if [ "$DIRECT_REQUESTED" = 1 ]; then
+  direct_certificate_matches_name() {
+    case "$DIRECT_SAN" in
+      IP:*)
+        openssl x509 -in "$1" -noout -checkip "$DIRECT_NAME" 2>/dev/null |
+          LC_ALL=C grep -Fxq -- "IP $DIRECT_NAME does match certificate"
+        ;;
+      DNS:*)
+        dns_sans=$(openssl x509 -in "$1" -noout -ext subjectAltName 2>/dev/null) || return 1
+        printf '%s\n' "$dns_sans" | sed '1d;s/^[[:space:]]*//;s/[[:space:]]*$//' |
+          LC_ALL=C grep -iFxq -- "$DIRECT_SAN" || return 1
+        openssl x509 -in "$1" -noout -checkhost "$DIRECT_NAME" 2>/dev/null |
+          LC_ALL=C grep -Fxiq -- "Hostname $DIRECT_NAME does match certificate"
+        ;;
+      *) return 1 ;;
+    esac
+  }
   if [ ! -d "$DIRECT_TLS" ] || chmod 700 "$DIRECT_TLS"; then
     previous_name=$(cat "$DIRECT_TLS/direct-name" 2>/dev/null || true)
     reuse_ok=0
     if [ "$previous_name" = "$DIRECT_NAME" ] && [ -f "$DIRECT_TLS/direct-cert.pem" ] && [ -f "$DIRECT_TLS/direct-key.pem" ] && \
        openssl x509 -in "$DIRECT_TLS/direct-cert.pem" -noout -checkend 2592000 >/dev/null 2>&1 && \
        openssl x509 -in "$DIRECT_TLS/direct-cert.pem" -noout -text 2>/dev/null | grep -q 'CA:FALSE' && \
-       openssl x509 -in "$DIRECT_TLS/direct-cert.pem" -noout -ext subjectAltName 2>/dev/null | grep -Fq "$DIRECT_SAN" && \
-       [ "$(openssl x509 -in "$DIRECT_TLS/direct-cert.pem" -noout -pubkey 2>/dev/null)" = "$(openssl pkey -in "$DIRECT_TLS/direct-key.pem" -pubout 2>/dev/null)" ] && \
+       direct_certificate_matches_name "$DIRECT_TLS/direct-cert.pem" && \
+       cert_key=$(openssl x509 -in "$DIRECT_TLS/direct-cert.pem" -noout -pubkey 2>/dev/null) && [ -n "$cert_key" ] && \
+       private_key=$(openssl pkey -in "$DIRECT_TLS/direct-key.pem" -pubout 2>/dev/null) && [ "$cert_key" = "$private_key" ] && \
        [ "$(stat -c '%a' "$DIRECT_TLS/direct-key.pem" 2>/dev/null || printf '600')" = "600" ]; then
       reuse_ok=1
     fi
@@ -1079,7 +1098,7 @@ unit_tmp="$unit_dir/.$UNIT_NAME.$$"
   printf 'Environment="PI_ADAPTOR_HOST_ID=pi-adaptor-%s"\n' "$HOST_ARCH"
   printf 'Environment="PI_ADAPTOR_DIRECT_ENABLED=%s"\n' "$DIRECT_ACTIVE"
   if [ "$DIRECT_ACTIVE" = 1 ]; then
-    printf 'Environment="PI_ADAPTOR_DIRECT_HOST=0.0.0.0"\n'
+    printf 'Environment="PI_ADAPTOR_DIRECT_HOST=%s"\n' "$DIRECT_BIND_HOST"
     printf 'Environment="PI_ADAPTOR_DIRECT_PORT=%s"\n' "$DIRECT_PORT"
     printf 'Environment="PI_ADAPTOR_DIRECT_CERTIFICATE_FILE=%s"\n' "$DIRECT_TLS/direct-cert.pem"
     printf 'Environment="PI_ADAPTOR_DIRECT_PRIVATE_KEY_FILE=%s"\n' "$DIRECT_TLS/direct-key.pem"
@@ -1173,7 +1192,7 @@ chmod 600 "$ATTEMPT/pair.err" 2>/dev/null || die "bootstrap-permissions"
 # The manual and systemd processes must use the same isolated root.
 rm -f "$DIRECT_TRUST"
 if [ "$DIRECT_ACTIVE" = 1 ]; then
-  PI_ADAPTOR_DIRECT_HOST="0.0.0.0"
+  PI_ADAPTOR_DIRECT_HOST="$DIRECT_BIND_HOST"
   PI_ADAPTOR_DIRECT_PORT="$DIRECT_PORT"
   PI_ADAPTOR_DIRECT_CERTIFICATE_FILE="$DIRECT_TLS/direct-cert.pem"
   PI_ADAPTOR_DIRECT_PRIVATE_KEY_FILE="$DIRECT_TLS/direct-key.pem"

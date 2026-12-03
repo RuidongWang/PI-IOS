@@ -8,12 +8,11 @@ struct ConnectionFixtureState {
     var providerBindingStatuses: [String: ProviderBindingStatus] = [:]
     var adaptorUnitSnapshot: AdaptorUnitSnapshot?
     var updatableProviders: [RACPV2Provider] = []
-    var extensionInventory: RACPExtensionInventory?
-    var sessionExtensions: [String: RACPSessionExtensions] = [:]
-    var extensionReadFailure = false
     var catalogs: [UUID: UITestFixture.Catalog] = [:]
     var connectionState: RACPTunnelState?
     var supportsRevoke = false
+    var supportsSessionCreation = false
+    var catalogRefreshAttempts: Int?
 }
 
 /// 测试夹具里不访问网络：直接回退内置版本，并给出可展示的原因。
@@ -79,15 +78,15 @@ extension ConnectionModel {
             providerBindingStatuses: fixture.providerBindingStatuses,
             adaptorUnitSnapshot: fixture.adaptorUnitSnapshot,
             updatableProviders: fixture.updatableProviders,
-            extensionInventory: fixture.extensionInventory,
-            sessionExtensions: fixture.sessionExtensions,
-            extensionReadFailure: fixture.extensionReadFailure,
             catalogs: fixture.catalogs,
             connectionState: fixture.connectionState,
-            supportsRevoke: fixture.supportsFixtureRevoke
+            supportsRevoke: fixture.supportsFixtureRevoke,
+            supportsSessionCreation: fixture.supportsFixtureSessionCreation,
+            catalogRefreshAttempts: fixture.exercisesCatalogRetry ? 0 : nil
         )
         session.configureUITestSnapshots(fixture.sessionSnapshots)
         if let catalog = fixture.catalog {
+            catalogRefreshedAt = .now
             projects = catalog.projects
             sessions = catalog.sessions
             info = catalog.info
@@ -112,17 +111,13 @@ extension ConnectionModel {
         if let hostID, let catalog = fixtureState.catalogs[hostID] {
             applyFixtureCatalog(catalog)
         }
-        if fixtureState.isActive, !state.isOnline, let hostID,
-           let inventory = fixtureState.extensionInventory,
-           info?.hostId == inventory.hostId {
-            extensions.seedForFixture(hostID: hostID, inventory: inventory, results: fixtureState.sessionExtensions)
-        }
 #endif
     }
 
     func applyFixtureCatalog(_ catalog: UITestFixture.Catalog?) {
 #if DEBUG
         guard let catalog else { return }
+        catalogRefreshedAt = .now
         projects = catalog.projects
         sessions = catalog.sessions
         info = catalog.info
@@ -138,36 +133,6 @@ extension ConnectionModel {
         return fixtureState.providerBindingStatuses[sessionId]
 #else
         nil
-#endif
-    }
-
-    func fixtureRefreshExtensionInventoryIfApplicable() async -> Bool {
-#if DEBUG
-        guard fixtureState.isActive, let inventory = fixtureState.extensionInventory else {
-            return false
-        }
-        await extensions.refreshInventory {
-            if self.fixtureState.extensionReadFailure { throw CancellationError() }
-            return inventory
-        }
-        return true
-#else
-        false
-#endif
-    }
-
-    func fixtureRefreshSessionExtensionsIfApplicable(_ sessionID: String) async -> Bool {
-#if DEBUG
-        guard fixtureState.isActive, let result = fixtureState.sessionExtensions[sessionID] else {
-            return false
-        }
-        await extensions.refreshSession(sessionID) {
-            if self.fixtureState.extensionReadFailure { throw CancellationError() }
-            return result
-        }
-        return true
-#else
-        false
 #endif
     }
 
@@ -233,6 +198,58 @@ extension ConnectionModel {
 #if DEBUG
         guard fixtureState.isActive else { return nil }
         return state.isOnline
+#else
+        nil
+#endif
+    }
+
+    func fixtureRefreshCatalogIfApplicable(generation: Int) async -> Bool? {
+#if DEBUG
+        guard fixtureState.isActive else { return nil }
+        guard let attempts = fixtureState.catalogRefreshAttempts else {
+            if hasLoadedCatalog { catalogRefreshedAt = .now }
+            return hasLoadedCatalog
+        }
+        do {
+            try await Task.sleep(for: .seconds(2))
+            guard catalogGeneration == generation else { return false }
+            catalogLoadStage = .sessions
+            try await Task.sleep(for: .seconds(2))
+            guard catalogGeneration == generation else { return false }
+        } catch {
+            return false
+        }
+        fixtureState.catalogRefreshAttempts = attempts + 1
+        catalogError = attempts == 0 ? ConnectionErrorText.describe(RACPClientError.timedOut("session/list")) : nil
+        if attempts > 0 { catalogRefreshedAt = .now }
+        return attempts > 0
+#else
+        nil
+#endif
+    }
+
+    func startFixtureCatalogRefreshIfApplicable() async {
+#if DEBUG
+        guard fixtureState.catalogRefreshAttempts == 0 else { return }
+        await refreshRemote()
+#endif
+    }
+
+    func fixtureCreateSessionIfApplicable(title: String?, projectID: String?) throws -> RACPSessionSummary? {
+#if DEBUG
+        guard fixtureState.supportsSessionCreation else { return nil }
+        guard state.isOnline, let projectID else { throw RACPClientError.notConnected }
+        let id = UUID().uuidString
+        let summary = try RACPSessionSummary.decoded(from: .object([
+            "id": .string(id), "title": .string(title ?? "新会话"), "projectId": .string(projectID),
+            "status": .string("idle"), "revision": .number(1)
+        ]))
+        var snapshot = RACPSessionView.empty
+        snapshot.sessionId = id
+        snapshot.summary = summary
+        session.configureUITestSnapshots([id: snapshot])
+        sessions.append(summary)
+        return summary
 #else
         nil
 #endif

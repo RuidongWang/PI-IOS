@@ -42,17 +42,17 @@ final class NotificationPromptPolicyTests: XCTestCase {
 
     // MARK: - 设置页动作
 
-    func testSettingsActionAndLabelFollowSystemStatus() {
-        let states: [(LocalNotificationAuthorizationStatus, NotificationPromptPolicy.SettingsAction, String)] = [
-            (.notDetermined, .requestAuthorization, "未询问"),
-            (.denied, .openSystemSettings, "已拒绝"),
-            (.authorized, .none, "已允许"),
-            (.provisional, .none, "临时允许"),
-            (.ephemeral, .none, "仅本次允许"),
-        ]
-        for (status, action, title) in states {
-            XCTAssertEqual(NotificationPromptPolicy.settingsAction(status: status), action, "\(status)")
-            XCTAssertEqual(NotificationPromptPolicy.statusText(status), title, "\(status)")
+    func testSettingsAndDeliveryRespectExplicitOptOutAfterSystemAuthorization() {
+        for status: LocalNotificationAuthorizationStatus in [.authorized, .provisional, .ephemeral] {
+            XCTAssertTrue(NotificationPromptPolicy.settingsEnabled(preference: nil, status: status))
+            XCTAssertFalse(NotificationPromptPolicy.settingsEnabled(preference: false, status: status))
+            XCTAssertFalse(LocalNotificationAuthorizationPolicy.canDeliver(status: status, userEnabled: false))
+            XCTAssertTrue(LocalNotificationAuthorizationPolicy.canDeliver(status: status, userEnabled: true))
+        }
+        for status: LocalNotificationAuthorizationStatus in [.notDetermined, .denied] {
+            XCTAssertFalse(NotificationPromptPolicy.settingsEnabled(preference: nil, status: status))
+            XCTAssertTrue(NotificationPromptPolicy.settingsEnabled(preference: true, status: status))
+            XCTAssertFalse(LocalNotificationAuthorizationPolicy.canDeliver(status: status, userEnabled: true))
         }
     }
 

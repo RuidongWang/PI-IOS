@@ -33,7 +33,6 @@ struct SessionConfigSheet: View {
     @ObservedObject var session: SessionController
     let groups: [ProviderModelGroup]
     let diagnostics: [ModelGroupingDiagnostic]
-    let extensionSessionID: String?
     @Environment(\.dismiss) private var dismiss
     @EnvironmentObject private var model: AppModel
 
@@ -58,9 +57,6 @@ struct SessionConfigSheet: View {
                         PIInlineMessage(kind: .warning, text: "当前轮次仍在运行：本轮结束后可切换。")
                     } else if !session.isOnline {
                         PIInlineMessage(kind: .warning, text: "服务器离线，恢复连接后才能提交。")
-                    }
-                    if let sessionID = extensionSessionID {
-                        SessionExtensionsLink(catalog: model.connection.extensions, sessionID: sessionID)
                     }
                     // quiet-v2 §6.3：配置组不再用 footer 解释协议名。单选控件用勾选表达状态，
                     // 选择即提交，用户从行本身就能读懂。

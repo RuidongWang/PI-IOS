@@ -294,6 +294,10 @@ struct ModelsScreen: View {
                         .autocorrectionDisabled()
                         .accessibilityIdentifier("models.baseURL")
                 }
+                if let warning = EndpointPolicy.hostCompatibilityWarning(baseUrl: baseURL) {
+                    PIInlineMessage(kind: .warning, text: warning)
+                        .accessibilityIdentifier("models.baseURLWarning")
+                }
                 PIFormField(label: "API Key", isPill: false) {
                     VStack(alignment: .leading, spacing: PISpacing.s4) {
                         SecureField("sk-…", text: $apiKey)
@@ -544,13 +548,11 @@ struct ModelsScreen: View {
             errorMessage = validation.displayReason
             return
         }
-        let compatibilityWarning = EndpointPolicy.hostCompatibilityWarning(baseUrl: normalizedBaseURL)
         let normalizedAPIKey = ECMAScriptString.trim(apiKey)
         guard !normalizedAPIKey.isEmpty else {
             errorMessage = "请填写 API Key"
             return
         }
-        if let compatibilityWarning { statusMessage = compatibilityWarning }
         invalidateDiscovery()
         let requestID = UUID()
         let fingerprint = configurationFingerprint

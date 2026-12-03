@@ -25,8 +25,6 @@ final class DirectConnectionUITests: XCTestCase {
     func testInstallShowsDirectParametersAndCompleteTrustBeforeSSHOnlyChoice() {
         openInstall(scenario: "online-direct-ssh", directFixture: "confirm")
         XCTAssertEqual(anyElement("installHost.directEndpoint").value as? String, "wss://host.example:9443/v1/racp/ws")
-        XCTAssertEqual(anyElement("installHost.directName").value as? String, "host.example")
-        XCTAssertEqual(anyElement("installHost.directPort").value as? String, "9443")
         let trustPin = anyElement("installHost.directTrustPin")
         XCTAssertTrue(trustPin.waitForExistence(timeout: 5))
         XCTAssertEqual(trustPin.label, String(repeating: "a", count: 64))
@@ -34,6 +32,18 @@ final class DirectConnectionUITests: XCTestCase {
         XCTAssertTrue(anyElement("installHost.directAuthorize").exists)
         anyElement("installHost.directSSHOnly").tap()
         XCTAssertTrue(anyElement("installHost.directTrustPin").waitForNonExistence(timeout: 3))
+    }
+
+    func testSelectingDirectPreferredFillsTheSavedSSHServerAddress() {
+        openHost(scenario: "online-project-lifecycle")
+        let mode = app.buttons["直连优先"].firstMatch
+        for _ in 0..<6 where !mode.isHittable { app.swipeUp() }
+        XCTAssertTrue(mode.isHittable)
+        mode.tap()
+        XCTAssertTrue(app.navigationBars["安装 PI-adaptor"].waitForExistence(timeout: 5))
+        let endpoint = anyElement("installHost.directEndpoint")
+        XCTAssertTrue(endpoint.waitForExistence(timeout: 5))
+        XCTAssertEqual(endpoint.value as? String, "wss://fixture-lifecycle.invalid:9443/v1/racp/ws")
     }
 
     func testDirectFailureRequiresExplicitSSHOnlyCompletionAndKeepsDiagnostic() {

@@ -31,6 +31,32 @@ final class ConnectionLifecycleTests: XCTestCase {
         XCTAssertNotEqual(remote.detail, "private upstream detail")
         XCTAssertNotEqual(remote.detail, local.detail)
     }
+
+    func testForegroundCatalogReusesFreshRestoreSnapshotAndRejectsStaleGenerations() async {
+        let model = ConnectionModel()
+        let host = makeHost()
+        let client = makeDisconnectedClient()
+        model.installConnectionPiecesForTesting(oldClient: client, hostID: host.id)
+        let generation = model.currentConnectionGeneration
+        let resumeStartedAt = ContinuousClock.now
+
+        await model.apply(.state(.handshaking), client: client, generation: generation)
+        await model.apply(.hostSnapshot(projects: [], sessions: []), client: client, generation: generation)
+        await model.apply(.state(.online), client: client, generation: generation)
+        XCTAssertNil(model.catalogRefreshTask)
+        let reusedSnapshot = await model.refreshRemote(timeout: 0.1, freshSince: resumeStartedAt)
+        XCTAssertTrue(reusedSnapshot)
+
+        let laterResume = ContinuousClock.now
+        let staleSnapshot = await model.refreshRemote(timeout: 0.1, freshSince: laterResume)
+        XCTAssertFalse(staleSnapshot)
+        XCTAssertTrue(model.hasLoadedCatalog)
+
+        model.connectionGeneration += 1
+        await model.apply(.hostSnapshot(projects: [], sessions: []), client: client, generation: generation)
+        XCTAssertFalse(model.hasCurrentCatalog(since: resumeStartedAt))
+    }
+
     func testDisconnectInvalidatesActiveAndCandidateBeforeDelayedFlush() async throws {
         let model = ConnectionModel()
         let host = makeHost()
@@ -82,6 +108,7 @@ final class ConnectionLifecycleTests: XCTestCase {
         let oldClient = makeDisconnectedClient()
         let candidate = makeDisconnectedClient()
         await oldClient.setOnlineForTesting()
+        await candidate.setOnlineForTesting(route: .direct)
         model.installConnectionPiecesForTesting(oldClient: oldClient, candidate: candidate, hostID: host.id)
         model.skipCandidateRestoreForTesting = true
         model.candidatePostPromotionDelayForTesting = 0.2
@@ -106,6 +133,7 @@ final class ConnectionLifecycleTests: XCTestCase {
         let oldClient = makeDisconnectedClient()
         let candidate = makeDisconnectedClient()
         await oldClient.setOnlineForTesting()
+        await candidate.setOnlineForTesting(route: .direct)
         model.installConnectionPiecesForTesting(oldClient: oldClient, candidate: candidate, hostID: host.id)
         model.skipCandidateRestoreForTesting = true
         model.beforeOldStatusCheckForTesting = {
@@ -119,6 +147,100 @@ final class ConnectionLifecycleTests: XCTestCase {
         XCTAssertFalse(model.state.isOnline)
         await oldClient.stop()
         await candidate.stop()
+    }
+
+    func testPromotingDirectReplacesPendingSSHCatalogRefresh() async throws {
+        let model = ConnectionModel()
+        let host = makeHost()
+        let ssh = makeDisconnectedClient()
+        let candidate = makeDisconnectedClient()
+        await ssh.setOnlineForTesting()
+        await candidate.setOnlineForTesting(route: .direct)
+        model.installConnectionPiecesForTesting(oldClient: ssh, candidate: candidate, hostID: host.id)
+        model.skipCandidateRestoreForTesting = true
+
+        var oldRefresh: Task<Void, Never>?
+        model.onDirectVerified = { [weak model] _, _, _ in
+            guard let model else { return false }
+            model.scheduleHostCatalogRefresh(client: ssh, generation: model.currentConnectionGeneration)
+            oldRefresh = model.hostCatalogRefreshTask
+            return true
+        }
+
+        await model.runDirectCandidateForTesting(candidate: candidate, stream: onlineStream(), record: host)
+        XCTAssertTrue(model.activeClient === candidate)
+        let previousTask = try XCTUnwrap(oldRefresh)
+        XCTAssertTrue(previousTask.isCancelled)
+        let directRefresh = try XCTUnwrap(model.hostCatalogRefreshTask)
+        await directRefresh.value
+        // The test client has no socket, so the attempted refresh reports an error and drains its queue.
+        XCTAssertNotNil(model.catalogError)
+        XCTAssertNil(model.hostCatalogRefreshTask)
+        XCTAssertFalse(model.hostCatalogRefreshPending)
+        await model.disconnect()
+    }
+
+    func testChangingDirectPinDuringRetryKeepsSSH() async throws {
+        let host = makeHost()
+        let model = ConnectionModel()
+        let ssh = makeDisconnectedClient()
+        let candidate = makeDisconnectedClient()
+        let pin = DirectTLSTrustPin(
+            hostId: "host_1",
+            certificateSHA256: String(repeating: "a", count: 64),
+            authorizedAt: Date()
+        )
+        defer { KeychainStore.deleteDirectTLSTrustPin(hostID: host.id) }
+        guard KeychainStore.saveDirectTLSTrustPin(pin, hostID: host.id) else {
+            throw XCTSkip("模拟器 Keychain 不可写")
+        }
+        await ssh.setOnlineForTesting()
+        await candidate.setOnlineForTesting(route: .direct)
+        model.installConnectionPiecesForTesting(oldClient: ssh, candidate: candidate, hostID: host.id)
+        model.skipCandidateRestoreForTesting = true
+        model.beforeOldStatusCheckForTesting = {
+            XCTAssertTrue(KeychainStore.deleteDirectTLSTrustPin(hostID: host.id))
+        }
+        model.onDirectVerified = { _, _, _ in
+            XCTFail("已失效的直连证书不得启用直连")
+            return true
+        }
+
+        await model.runDirectCandidateForTesting(candidate: candidate, stream: onlineStream(), record: host)
+        XCTAssertTrue(model.activeClient === ssh)
+        XCTAssertEqual(model.connectionStatus.phase, .online(.ssh))
+        XCTAssertNil(model.candidateClientForTesting)
+        await model.disconnect()
+    }
+
+    func testSSHOnlySelectionDuringBootstrapVerificationKeepsOldDirectPin() async throws {
+        let host = makeHost()
+        let model = ConnectionModel()
+        let original = DirectTLSTrustPin(
+            hostId: "host_1",
+            certificateSHA256: String(repeating: "a", count: 64),
+            authorizedAt: Date()
+        )
+        defer {
+            KeychainStore.deleteDirectTLSTrustPin(hostID: host.id)
+            KeychainStore.deleteDeviceToken(hostID: host.id, legacyAccount: "", deleteLegacy: false)
+        }
+        guard KeychainStore.saveDirectTLSTrustPin(original, hostID: host.id),
+              KeychainStore.savePairing(deviceId: "device_1", deviceToken: "pdt" + "2.lifecycle-test", hostID: host.id) else {
+            throw XCTSkip("模拟器 Keychain 不可写")
+        }
+        model.bootstrapDirectValidationHandlerForTesting = {
+            model.directPreferenceRevisions[host.id, default: 0] += 1
+            return (true, nil)
+        }
+        let result = await model.attemptBootstrapDirectForTesting(
+            record: host,
+            endpoint: try XCTUnwrap(host.directEndpoint),
+            trust: try makeTrust(hostId: "host_1", pin: String(repeating: "b", count: 64)),
+            expectedHostId: "host_1"
+        )
+        XCTAssertFalse(result.verified)
+        XCTAssertEqual(KeychainStore.loadDirectTLSTrustPin(hostID: host.id), original)
     }
 
     func testRetryBootstrapDirectDoesNotRunInstallOrPair() async throws {

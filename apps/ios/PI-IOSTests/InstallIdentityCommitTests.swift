@@ -288,7 +288,8 @@ final class AppModelInstallCommitTests: XCTestCase {
             version: "0.0.2",
             attemptId: "attempt-a",
             releaseSource: nil,
-            directEndpoint: endpoint
+            directEndpoint: endpoint,
+            directListenerPortOverride: 9444
         )
         XCTAssertEqual(model.completeAdaptorInstallation(commit, promoteStaged: { true }), .committed)
 
@@ -301,6 +302,61 @@ final class AppModelInstallCommitTests: XCTestCase {
         ))
         XCTAssertEqual(model.hosts[0].connectionPreference, .sshOnly)
         XCTAssertEqual(model.hosts[0].directEndpoint, endpoint)
+        let persisted = try JSONEncoder().encode(model.hosts[0])
+        let reloaded = try JSONDecoder().decode(HostRecord.self, from: persisted)
+        XCTAssertEqual(reloaded.installReceipt?.directListenerPortOverride, 9444)
+    }
+
+    func testInstallFormKeepsLegacyListenerForSavedPortlessEndpoint() throws {
+        var host = makeHost()
+        let endpoint = "wss://pi.example/v1/racp/ws"
+        host.directEndpoint = endpoint
+        XCTAssertNil(HostValidator.initialDirectListenerPort(endpoint: endpoint, host: host))
+        host.installReceipt = try JSONDecoder().decode(AdaptorInstallReceipt.self, from: Data("""
+            {"version":"0.0.10","hostPort":44271,"attemptId":"legacy","completedAt":0}
+            """.utf8))
+        XCTAssertEqual(HostValidator.initialDirectListenerPort(endpoint: endpoint, host: host), 9443)
+        XCTAssertNil(HostValidator.initialDirectListenerPort(endpoint: "wss://other.example/v1/racp/ws", host: host))
+        host.directEndpoint = "wss://pi.example:8443/v1/racp/ws"
+        XCTAssertNil(HostValidator.initialDirectListenerPort(endpoint: try XCTUnwrap(host.directEndpoint), host: host))
+
+        host.directEndpoint = endpoint
+        host.installReceipt?.version = "0.0.11"
+        XCTAssertNil(HostValidator.initialDirectListenerPort(endpoint: endpoint, host: host))
+        host.installReceipt?.directListenerPortOverride = 9444
+        XCTAssertEqual(HostValidator.initialDirectListenerPort(endpoint: endpoint, host: host), 9444)
+    }
+
+    func testChangingDirectEndpointInvalidatesPinOnlyWhenSaved() throws {
+        var host = makeHost()
+        host.directEndpoint = "wss://pi.example:9443/v1/racp/ws"
+        host.adaptorHostId = "host_pinned"
+        host.pairedAt = Date()
+        host.connectionPreference = .directPreferred
+        let pin = DirectTLSTrustPin(
+            hostId: "host_pinned",
+            certificateSHA256: String(repeating: "a", count: 64),
+            authorizedAt: Date()
+        )
+        defer { KeychainStore.deleteDirectTLSTrustPin(hostID: host.id) }
+        guard KeychainStore.saveDirectTLSTrustPin(pin, hostID: host.id) else {
+            throw XCTSkip("模拟器 Keychain 不可写")
+        }
+        let model = AppModel(seed: PersistedState(hosts: [host]))
+        var draft = HostDraft(record: host)
+        draft.directEndpoint = "wss://pi.example:7443/v1/racp/ws"
+
+        model.persistenceOverrideForTesting = { false }
+        XCTAssertFalse(model.updateHost(id: host.id, with: draft))
+        XCTAssertEqual(model.hosts[0].directEndpoint, host.directEndpoint)
+        XCTAssertEqual(KeychainStore.loadDirectTLSTrustPin(hostID: host.id), pin)
+
+        model.persistenceOverrideForTesting = { true }
+        XCTAssertTrue(model.updateHost(id: host.id, with: draft))
+        XCTAssertEqual(model.hosts[0].directEndpoint, draft.directEndpoint)
+        XCTAssertEqual(model.hosts[0].connectionPreference, .sshOnly)
+        XCTAssertEqual(model.hosts[0].adaptorHostId, host.adaptorHostId)
+        XCTAssertNil(KeychainStore.loadDirectTLSTrustPin(hostID: host.id))
     }
 
     func testReceiptPersistenceFailureReturnsFailureWithoutCommittingDirectPreference() throws {

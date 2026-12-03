@@ -107,6 +107,11 @@ public struct RACPRecoveryContext: Equatable, Sendable {
     }
 }
 
+public enum RACPCatalogLoadStage: String, Sendable {
+    case projects = "project/list"
+    case sessions = "session/list"
+}
+
 public enum RACPClientUpdate: Sendable {
     case state(RACPTunnelState)
     case ready(RACPServerInfo)
@@ -114,6 +119,7 @@ public enum RACPClientUpdate: Sendable {
     case sessionChanged
     /// PI-adaptor 级事件表明会话目录或某个会话的 revision 已变化，需要刷新列表。
     case hostChanged(RACPHostChange)
+    case hostCatalogLoading(RACPCatalogLoadStage)
     /// replayComplete=false 后取得的完整目录；必须先于 online 应用。
     case hostSnapshot(projects: [RACPProjectSummary], sessions: [RACPSessionSummary])
     /// 收到一条事件（已按契约 §3.2 归约）。
@@ -378,7 +384,7 @@ public struct RACPSessionView: Equatable, Sendable {
     public var activeItems: [RACPItem]
     /// 排队中的补充指令（AC-13.1）；元素形状未冻结，只解析出可用于取消的 id。
     public var queuedTurns: [QueuedTurn]
-    public var failedQueueStartID: String?
+    public var lastTurnFailure: RACPTurnFailure?
     public var pendingApprovals: [RACPApprovalRequest]
     /// 曾出现、但已不在快照里的审批卡（AC-14.5：显示为失效且不可点击）。
     public var expiredApprovalIds: Set<String>
@@ -402,14 +408,14 @@ public struct RACPSessionView: Equatable, Sendable {
         replayComplete: Bool,
         hasMoreHistory: Bool,
         runningTurnId: String?,
-        failedQueueStartID: String? = nil
+        lastTurnFailure: RACPTurnFailure? = nil
     ) {
         self.sessionId = sessionId
         self.summary = summary
         self.items = items
         self.activeItems = activeItems
         self.queuedTurns = queuedTurns
-        self.failedQueueStartID = failedQueueStartID
+        self.lastTurnFailure = lastTurnFailure
         self.pendingApprovals = pendingApprovals
         self.expiredApprovalIds = expiredApprovalIds
         self.cursor = cursor

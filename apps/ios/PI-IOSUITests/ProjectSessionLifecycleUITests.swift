@@ -40,6 +40,33 @@ final class ProjectSessionLifecycleUITests: XCTestCase {
         XCTAssertFalse(p1.label.contains("当前项目"))
     }
 
+    func testSidebarCreatesInFocusedSessionProjectEvenAfterBrowsingAnotherProject() {
+        app.buttons["sidebar.session.S3"].tap()
+        XCTAssertTrue(app.navigationBars["Beta One"].waitForExistence(timeout: 5))
+        app.buttons["打开侧边栏"].tap()
+        app.buttons["sidebar.root.projects"].tap()
+        let otherProject = app.buttons["projects.row.P1"]
+        XCTAssertTrue(otherProject.waitForExistence(timeout: 5))
+        otherProject.tap()
+        app.buttons["完成"].firstMatch.tap()
+        app.buttons["打开侧边栏"].tap()
+        XCTAssertTrue(app.buttons["sidebar.project.P1"].label.contains("当前项目"))
+
+        app.buttons["sidebar.newSession"].tap()
+        XCTAssertTrue(app.navigationBars["新会话"].waitForExistence(timeout: 5))
+        app.buttons["打开侧边栏"].tap()
+        let focusedProject = app.buttons["sidebar.project.P2"]
+        XCTAssertTrue(focusedProject.waitForExistence(timeout: 5))
+        XCTAssertTrue(focusedProject.label.contains("当前项目"))
+        XCTAssertTrue(focusedProject.label.contains("2 个会话"))
+    }
+
+    func testSidebarNewSessionOpensProjectsWithoutAFocusedSession() {
+        app.buttons["sidebar.newSession"].tap()
+        XCTAssertTrue(app.navigationBars["项目"].waitForExistence(timeout: 5))
+        XCTAssertTrue(app.buttons["projects.newSession"].exists)
+    }
+
     func testSessionRenameAndArchiveFallsThroughToNextSession() {
         app.buttons["sidebar.session.S1"].tap()
         XCTAssertTrue(app.navigationBars["Alpha One"].waitForExistence(timeout: 5))

@@ -38,6 +38,20 @@ final class SidebarPinUITests: XCTestCase {
         assertOrder("S2", before: "S1")
     }
 
+    func testPinnedHandleReordersTheSession() {
+        pin("S1").tap()
+        pin("S2").tap()
+        assertOrder("S1", before: "S2")
+
+        let handle = app.descendants(matching: .any)["sidebar.reorder.S1"].firstMatch
+        XCTAssertTrue(handle.waitForExistence(timeout: 5))
+        let start = handle.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5))
+        let drop = row("S2").coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.8))
+        start.press(forDuration: 0.8, thenDragTo: drop)
+        assertOrder("S2", before: "S1")
+        XCTAssertFalse(app.navigationBars["会话操作"].exists)
+    }
+
     private func row(_ id: String) -> XCUIElement { app.buttons["sidebar.session.\(id)"] }
     private func pin(_ id: String) -> XCUIElement { app.buttons["sidebar.pin.\(id)"] }
 

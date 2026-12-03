@@ -389,7 +389,7 @@ struct ConversationScreen: View {
                     }
 #endif
                     Button("会话配置") { showingConfig = true }
-                        .disabled(extensionSessionId == nil)
+                        .disabled(!canOpenSessionConfig)
                     Button("重命名会话") {
                         renameDraft = sessionTitle
                         showingRename = true
@@ -411,8 +411,7 @@ struct ConversationScreen: View {
                 SessionConfigSheet(
                     session: session,
                     groups: model.currentModelGroups,
-                    diagnostics: model.currentModelDiagnostics,
-                    extensionSessionID: extensionSessionId
+                    diagnostics: model.currentModelDiagnostics
                 )
             }
             .alert("重命名会话", isPresented: $showingRename) {

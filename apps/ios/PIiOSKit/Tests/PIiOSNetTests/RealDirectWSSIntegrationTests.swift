@@ -1,5 +1,6 @@
 import Darwin
 import Foundation
+import PIiOSCore
 import XCTest
 
 @testable import PIiOSNet
@@ -53,7 +54,7 @@ final class RealDirectWSSIntegrationTests: XCTestCase {
         )
 
         do {
-            await client.start()
+            let updates = await client.start()
             let status = try await Self.waitForDirectOnline(client)
             XCTAssertEqual(status.activeRoute, .direct)
             XCTAssertNil(status.directFailure)
@@ -63,6 +64,7 @@ final class RealDirectWSSIntegrationTests: XCTestCase {
             try await client.ping()
             let projects = try await client.listProjects(timeout: 10)
             XCTAssertTrue(projects.isEmpty, "临时 adaptor 数据目录不应包含预存项目")
+            try await Self.verifyModelTurns(client: client, updates: updates, fixture: fixture)
             await client.stop()
         } catch {
             await client.stopBestEffort()
@@ -71,6 +73,68 @@ final class RealDirectWSSIntegrationTests: XCTestCase {
 
         let stopped = await client.connectionStatus()
         XCTAssertEqual(stopped.phase, .offline)
+    }
+
+    private static func verifyModelTurns(
+        client: RACPClient,
+        updates: AsyncStream<RACPClientUpdate>,
+        fixture: DirectIOSServerProcess.Payload
+    ) async throws {
+        let project = try await client.registerProject(path: fixture.projectPath)
+        let session = try await client.createSession(
+            projectId: project.id, providerId: fixture.providerID, modelId: fixture.modelID
+        )
+        try await client.attach(sessionId: session.id)
+        let successful = try await client.startTurn(
+            sessionId: session.id, text: "Receive a local reply", admission: nil, idempotencyKey: "direct-reply"
+        )
+        let failed = try await client.startTurn(
+            sessionId: session.id, text: "Observe a local upstream refusal", admission: .queue, idempotencyKey: "direct-failure"
+        )
+        XCTAssertTrue(successful.accepted)
+        XCTAssertTrue(failed.accepted)
+        let events = try await collectTurnEvents(updates, turnIDs: [successful.turn.id, failed.turn.id])
+        let reply = "Reply through direct WSS"
+        let successfulEvents = events.filter { $0.payload.value(at: ["turnId"])?.stringValue == successful.turn.id }
+        let deltas = successfulEvents.filter { $0.kind == "item.delta" }.compactMap {
+            $0.payload.value(at: ["payload", "delta"])?.stringValue
+        }.joined()
+        XCTAssertEqual(deltas, reply)
+        XCTAssertTrue(successfulEvents.contains { $0.kind == "item.completed" && $0.item?.role == "assistant" && $0.item?.text == reply })
+        XCTAssertEqual(successfulEvents.last?.kind, "turn.completed")
+
+        let failureEvents = events.filter { $0.payload.value(at: ["turnId"])?.stringValue == failed.turn.id }
+        XCTAssertEqual(failureEvents.last?.kind, "turn.failed")
+        XCTAssertEqual(try String(contentsOfFile: fixture.upstreamFailurePath, encoding: .utf8), "401")
+        XCTAssertEqual(failureEvents.last?.payload.value(at: ["payload", "error"])?.stringValue,
+                       "Agent turn failed; sensitive error details withheld")
+        let view = await client.sessionView()
+        XCTAssertTrue(view.items.contains { $0.role == "assistant" && $0.text == reply })
+        XCTAssertEqual(view.lastTurnFailure, .execution(turnID: failed.turn.id))
+        XCTAssertNil(view.runningTurnId)
+    }
+
+    private static func collectTurnEvents(
+        _ updates: AsyncStream<RACPClientUpdate>, turnIDs: Set<String>
+    ) async throws -> [RACPEvent] {
+        try await withNetworkDeadline(seconds: 20, timeoutError: {
+            DirectIOSServerError(description: "等待真实 WSS 轮次终态超时")
+        }) {
+            var pending = turnIDs
+            var events: [RACPEvent] = []
+            for await update in updates {
+                guard case .event(let event) = update,
+                      let kind = event.kind,
+                      let turnID = event.payload.value(at: ["turnId"])?.stringValue,
+                      turnIDs.contains(turnID) else { continue }
+                events.append(event)
+                if ["turn.completed", "turn.failed", "turn.interrupted", "turn.canceled"].contains(kind) {
+                    pending.remove(turnID)
+                    if pending.isEmpty { return events }
+                }
+            }
+            throw DirectIOSServerError(description: "真实 WSS 在轮次终态前关闭")
+        }
     }
 
     private static var repositoryRoot: URL {
@@ -114,6 +178,10 @@ private final class DirectIOSServerProcess: @unchecked Sendable {
         let directPort: Int
         let certificateSha256: String
         let deviceToken: String
+        let projectPath: String
+        let providerID: String
+        let modelID: String
+        let upstreamFailurePath: String
 
         func validate() throws {
             guard !hostId.isEmpty,
@@ -122,7 +190,11 @@ private final class DirectIOSServerProcess: @unchecked Sendable {
                   certificateSha256 == certificateSha256.lowercased(),
                   certificateSha256.allSatisfy(\.isHexDigit),
                   deviceToken.hasPrefix("pdt2."),
-                  !deviceToken.contains(where: \.isWhitespace)
+                  !deviceToken.contains(where: \.isWhitespace),
+                  projectPath.hasPrefix("/"),
+                  !providerID.isEmpty,
+                  !modelID.isEmpty,
+                  upstreamFailurePath.hasPrefix("/")
             else {
                 throw DirectIOSServerError(description: "Node fixture 首行 JSON 字段无效")
             }

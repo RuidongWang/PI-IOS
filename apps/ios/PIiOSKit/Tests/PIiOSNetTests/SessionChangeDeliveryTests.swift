@@ -250,6 +250,7 @@ final class SessionChangeDeliveryTests: XCTestCase {
         case .sessionChanged: return "sessionChanged"
         case .event(let event): return "event:\(event.sequence)"
         case .ready: return "ready"
+        case .hostCatalogLoading: return "hostCatalogLoading"
         case .hostSnapshot: return "hostSnapshot"
         case .state: return "state"
         case .error(_, let message): return message ?? "error"

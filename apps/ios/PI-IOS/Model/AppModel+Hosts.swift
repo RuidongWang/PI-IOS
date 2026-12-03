@@ -103,7 +103,8 @@ extension AppModel {
         var next = snapshot
         next.hosts[index] = edited
         if pairingChanged { next.removeHostDerivedData(id, wasCurrent: wasCurrent) }
-        guard persist(next) else { return false }
+        let invalidatesDirectPin = pairingChanged || endpointChanged
+        guard persistHostChanges(next, invalidatingDirectPinFor: invalidatesDirectPin ? id : nil) else { return false }
         if pairingChanged || authChanged || endpointChanged { bumpInstallIdentityGeneration(id) }
         if (pairingChanged || authChanged), wasCurrent || pendingHostID == id {
             providerIdentityGeneration &+= 1
@@ -114,7 +115,6 @@ extension AppModel {
             let clearOldAccount = sshAddressChanged && !usesSSHAccount(oldAccount, excluding: id)
             KeychainStore.deleteDeviceToken(hostID: id, legacyAccount: oldAccount, deleteLegacy: clearOldAccount)
             if clearOldAccount { KeychainStore.deleteHostKey(account: oldAccount) }
-            KeychainStore.deleteDirectTLSTrustPin(hostID: id)
             applyHostDataRemoval(next, hostID: id, wasCurrent: wasCurrent)
         } else {
             hosts = next.hosts
@@ -245,12 +245,15 @@ extension AppModel {
         persist()
     }
 
-    func setConnectionPreference(id: UUID, preference: ConnectionPreference) {
-        guard let index = hosts.firstIndex(where: { $0.id == id }) else { return }
-        // 只有 markDirectVerified 可以启用 directPreferred；切回 SSH 不删除任何信任或配对。
-        if preference == .directPreferred { return }
-        hosts[index].connectionPreference = .sshOnly
-        persist()
+    @discardableResult
+    func setSSHOnly(id: UUID) -> Bool {
+        guard let index = hosts.firstIndex(where: { $0.id == id }) else { return false }
+        var next = snapshot
+        next.hosts[index].connectionPreference = .sshOnly
+        guard persist(next) else { return false }
+        connection.directPreferenceRevisions[id, default: 0] += 1
+        hosts = next.hosts
+        return true
     }
 
     func markDirectVerified(id: UUID, endpoint: String, adaptorHostId: String) -> Bool {
@@ -261,8 +264,11 @@ extension AppModel {
               KeychainStore.loadDirectTLSTrustPin(hostID: id)?.hostId == adaptorHostId,
               KeychainStore.loadDeviceToken(hostID: id)?.hasPrefix("pdt2.") == true
         else { return false }
-        hosts[index].connectionPreference = .directPreferred
-        return persist()
+        var next = snapshot
+        next.hosts[index].connectionPreference = .directPreferred
+        guard persist(next) else { return false }
+        hosts = next.hosts
+        return true
     }
 
     @discardableResult
@@ -334,25 +340,27 @@ extension AppModel {
         _ commit: BootstrapPairingCommit,
         at index: Int
     ) -> BootstrapPairingCommitResult {
-        let previousRecord = hosts[index]
-        hosts[index].hostPort = commit.port
-        hosts[index].pairedAt = Date()
-        hosts[index].adaptorHostId = commit.adaptorHostId
-        hosts[index].directEndpoint = commit.directEndpoint
+        var next = snapshot
+        let endpointChanged = next.hosts[index].directEndpoint != commit.directEndpoint
+        next.hosts[index].hostPort = commit.port
+        next.hosts[index].pairedAt = Date()
+        next.hosts[index].adaptorHostId = commit.adaptorHostId
+        next.hosts[index].directEndpoint = commit.directEndpoint
         // Direct 首验通过后，markDirectVerified 再提升连接偏好。
-        hosts[index].connectionPreference = .sshOnly
-        hosts[index].installReceipt = AdaptorInstallReceipt(
+        next.hosts[index].connectionPreference = .sshOnly
+        next.hosts[index].installReceipt = AdaptorInstallReceipt(
             version: commit.version,
             hostPort: commit.port,
             attemptId: commit.attemptId,
             completedAt: Date(),
-            releaseSource: commit.releaseSource
+            releaseSource: commit.releaseSource,
+            directListenerPortOverride: commit.directListenerPortOverride
         )
-        if persist() {
+        if persistHostChanges(next, invalidatingDirectPinFor: endpointChanged ? commit.hostID : nil) {
+            hosts = next.hosts
             KeychainStore.clearPendingInstall(hostID: commit.hostID, attemptId: commit.attemptId)
             return .committed
         }
-        hosts[index] = previousRecord
         switch BootstrapInstallCompletionPolicy.disposition(
             persisted: false,
             saveError: saveError
@@ -362,6 +370,20 @@ extension AppModel {
         case .failed(let reason):
             return .receiptPersistenceFailed(reason)
         }
+    }
+
+    private func persistHostChanges(_ next: PersistedState, invalidatingDirectPinFor hostID: UUID?) -> Bool {
+        guard let hostID else { return persist(next) }
+        let previousPin = KeychainStore.loadDirectTLSTrustPin(hostID: hostID)
+        guard KeychainStore.deleteDirectTLSTrustPin(hostID: hostID) else {
+            saveError = "无法清除旧的直连证书授权，请重试"
+            return false
+        }
+        guard persist(next) else {
+            if let previousPin { KeychainStore.saveDirectTLSTrustPin(previousPin, hostID: hostID) }
+            return false
+        }
+        return true
     }
 
     /// Read-only identity generation for a frozen install target. Kept in memory

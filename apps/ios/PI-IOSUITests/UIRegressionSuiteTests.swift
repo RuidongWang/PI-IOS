@@ -79,8 +79,7 @@ final class UIRegressionSuiteTests: XCTestCase {
         expect("SET-01", text("服务器"), "服务器组")
         expect("SET-01", text("当前连接"), "当前连接组")
         expect("SET-01", text("模型"), "模型组")
-        // 扩展 V1 起该分组由「Skill」扩展为「能力与扩展」，Skill 与扩展为两个并列入口。
-        expect("SET-01", text("能力与扩展") && text("全局 Skill") && text("扩展"), "能力与扩展组")
+        expect("SET-01", text("能力") && text("全局 Skill") && !app.buttons["settings.extensions"].exists, "能力组只显示全局 Skill")
         expect("SET-01", text("本机"), "本机组")
         expect("SET-01", text("在线"), "在线状态")
         expect("SET-01", text("active"), "systemd active")
@@ -186,6 +185,27 @@ final class UIRegressionSuiteTests: XCTestCase {
         expect("SET-03", app.staticTexts["100 轮"].waitForExistence(timeout: 5), "缓存上限已更新")
         snapshot("SET-03", step: 1)
 
+    }
+
+    func testUpdateRemindersCanBeDisabledAndEnabledAfterAuthorization() {
+        launch("online-host-unit-active")
+        openSettings()
+        let toggle = app.switches["settings.notificationRow"]
+        scrollUntilHittable(toggle)
+        XCTAssertTrue(toggle.waitForExistence(timeout: 5))
+        if toggle.value as? String == "0" { toggle.tap() }
+        XCTAssertEqual(toggle.value as? String, "1")
+        toggle.tap()
+        XCTAssertEqual(toggle.value as? String, "0")
+
+        launch("online-host-unit-active")
+        openSettings()
+        let restored = app.switches["settings.notificationRow"]
+        scrollUntilHittable(restored)
+        XCTAssertTrue(restored.waitForExistence(timeout: 5))
+        XCTAssertEqual(restored.value as? String, "0")
+        restored.tap()
+        XCTAssertEqual(restored.value as? String, "1")
     }
 
     func testSettingsRevokePairing() {
@@ -511,6 +531,11 @@ final class UIRegressionSuiteTests: XCTestCase {
             expect("MDL-03", nameField.value as? String == "localhost", "\(protocolName) 下服务名保持 localhost")
             expect("MDL-03", baseField.value as? String == "http://localhost:8080", "\(protocolName) 下 Base URL 保持本机地址")
         }
+
+        scrollUntilHittable(baseField)
+        replace(baseField, with: "http://example.org/v1")
+        let addressWarning = app.descendants(matching: .any)["models.baseURLWarning"].firstMatch
+        expect("MDL-02", addressWarning.waitForExistence(timeout: 5) && addressWarning.label.contains("HTTPS"), "外部 HTTP 地址显示拒绝原因")
 
         for _ in 0..<8 { app.swipeDown() }
         expect("MDL-04", alphaRow.waitForExistence(timeout: 5), "Alpha Models 可详情")

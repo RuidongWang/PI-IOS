@@ -10,12 +10,10 @@ struct SidebarView: View {
     @EnvironmentObject private var model: AppModel
     @EnvironmentObject private var connection: ConnectionModel
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var searchText = ""
     @State private var dragSessionID: String?
     @State private var dropResolution: SessionDropResolution?
     @State private var sessionRowFrames: [String: CGRect] = [:]
-    @State private var revealedSessionID: String?
     @State private var sessionPendingDelete: SessionDeletionTarget?
     @State private var sessionActionSheet: SessionDeletionTarget?
     /// 操作 sheet 必须先完全关闭，再弹出删除确认 alert；直接在 sheet 内切换会丢失 alert。
@@ -46,11 +44,11 @@ struct SidebarView: View {
         .alert(item: $sessionPendingDelete) { target in
             let session = target.session
             return Alert(
-                title: Text("删除「\(model.sessionDisplayTitle(for: session, hostID: model.currentHost?.id))」？"),
+                title: Text("删除「\(model.sessionDisplayTitle(for: session, hostID: target.hostID))」？"),
                 message: Text("服务器会话记录与媒体将永久删除，本机缓存也会清除。此操作不可恢复。"),
                 primaryButton: .destructive(Text("删除")) {
                     sessionPendingDelete = nil
-                    deleteSession(session)
+                    deleteSession(target)
                 },
                 secondaryButton: .cancel()
             )
@@ -61,35 +59,38 @@ struct SidebarView: View {
             sessionPendingDelete = target
         }) { target in
             NavigationStack {
-                VStack(alignment: .leading, spacing: PISpacing.s16) {
-                    Text(model.sessionDisplayTitle(for: target.session, hostID: model.currentHost?.id))
-                        .font(PIFont.display)
-                        .foregroundStyle(PIColor.text)
-                        .fixedSize(horizontal: false, vertical: true)
-                        .frame(maxWidth: .infinity, alignment: .leading)
-                    PIApprovalSecondaryButton(title: "归档") {
-                        sessionActionSheet = nil
-                        archiveSession(target.session)
+                ScrollView {
+                    VStack(alignment: .leading, spacing: PISpacing.s16) {
+                        Text(model.sessionDisplayTitle(for: target.session, hostID: target.hostID))
+                            .font(PIFont.display)
+                            .foregroundStyle(PIColor.text)
+                            .fixedSize(horizontal: false, vertical: true)
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                        PIApprovalSecondaryButton(title: "归档") {
+                            sessionActionSheet = nil
+                            archiveSession(target)
+                        }
+                        .accessibilityIdentifier("sidebar.archive.\(target.session.id)")
+                        PIDangerOutlineButton(title: "删除") {
+                            // 只记录待确认目标并关闭 sheet；alert 在 onDismiss 后弹出，
+                            // 避免 sheet 未完成关闭时弹 alert 被系统丢弃。
+                            pendingDeleteAfterSheet = target
+                            sessionActionSheet = nil
+                        }
+                        .accessibilityIdentifier("sidebar.delete.\(target.session.id)")
                     }
-                    .accessibilityIdentifier("sidebar.archive.\(target.session.id)")
-                    PIDangerOutlineButton(title: "删除") {
-                        // 只记录待确认目标并关闭 sheet；alert 在 onDismiss 后弹出，
-                        // 避免 sheet 未完成关闭时弹 alert 被系统丢弃。
-                        pendingDeleteAfterSheet = SessionDeletionTarget(session: target.session)
-                        sessionActionSheet = nil
-                    }
-                    .accessibilityIdentifier("sidebar.delete.\(target.session.id)")
-                    Spacer()
+                    .padding(PISpacing.s16)
                 }
-                .padding(PISpacing.s16)
                 .navigationTitle("会话操作")
                 .navigationBarTitleDisplayMode(.inline)
-                .presentationDetents([.height(280)])
+                .presentationDetents(dynamicTypeSize.isAccessibilitySize ? [.large] : [.height(280)])
                 .presentationDragIndicator(.visible)
             }
         }
-        .onChange(of: searchText) { _, _ in
-            withAnimation(PIMotion.quick) { revealedSessionID = nil }
+        .onChange(of: model.currentHost?.id) { _, _ in
+            sessionActionSheet = nil
+            pendingDeleteAfterSheet = nil
+            sessionPendingDelete = nil
         }
     }
 
@@ -294,6 +295,7 @@ struct SidebarView: View {
     }
 
     private struct SessionDeletionTarget: Identifiable {
+        let hostID: UUID
         let session: RACPSessionSummary
         var id: String { session.id }
     }
@@ -646,12 +648,22 @@ struct SidebarView: View {
         let title = model.sessionDisplayTitle(for: session, hostID: hostID)
         let isCurrent = connection.session.attachedSessionId == session.id
         let isPinned = binding?.isPinned == true
-        let content = HStack(spacing: PISpacing.s8) {
+        return HStack(spacing: PISpacing.s8) {
             if isPinned {
                 Image(systemName: "line.3.horizontal")
                     .font(.system(size: 11, weight: .semibold))
                     .foregroundStyle(PIColor.text3)
-                    .accessibilityHidden(true)
+                    .frame(width: PIMetrics.minHitTarget, height: PIMetrics.minHitTarget)
+                    .contentShape(Rectangle())
+                    .simultaneousGesture(
+                        reorderGesture(
+                            sessionID: session.id,
+                            projectID: projectID,
+                            reorderableIDs: reorderableIDs
+                        )
+                    )
+                    .accessibilityLabel("长按拖动以调整置顶顺序")
+                    .accessibilityIdentifier("sidebar.reorder.\(session.id)")
             }
             VStack(alignment: .leading, spacing: PISpacing.s4) {
                     HStack(spacing: PISpacing.s4) {
@@ -683,10 +695,19 @@ struct SidebarView: View {
                 .frame(maxWidth: .infinity, alignment: .leading)
                 .frame(minHeight: PIMetrics.minHitTarget)
                 .contentShape(Rectangle())
-            .onTapGesture { openSession(session) }
+            .gesture(
+                LongPressGesture(
+                    minimumDuration: SessionDragPolicy.longPressDuration,
+                    maximumDistance: SessionDragPolicy.scrollCancellationDistance
+                )
+                .onEnded { _ in showSessionActions(session, hostID: hostID) }
+                .exclusively(before: TapGesture().onEnded { openSession(session) })
+            )
             .accessibilityElement(children: .combine)
             .accessibilityAddTraits(.isButton)
             .accessibilityIdentifier("sidebar.session.\(session.id)")
+            .accessibilityAction { openSession(session) }
+            .accessibilityAction(named: "会话操作") { showSessionActions(session, hostID: hostID) }
             if isCurrent {
                 HStack(spacing: PISpacing.s4) {
                     Circle()
@@ -746,102 +767,13 @@ struct SidebarView: View {
             }
         }
         .opacity(dragSessionID == session.id ? 0.72 : 1)
-        .contentShape(Rectangle())
-        .simultaneousGesture(
-            reorderGesture(
-                sessionID: session.id,
-                projectID: projectID,
-                isPinned: isPinned,
-                reorderableIDs: reorderableIDs
-            )
-        )
-        .accessibilityHint(isPinned ? "长按拖动可调整置顶顺序" : "")
-
-        return HStack(spacing: 0) {
-            content
-                .frame(maxWidth: .infinity, alignment: .leading)
-            if revealedSessionID == session.id, !dynamicTypeSize.isAccessibilitySize {
-                sessionActionButtons(for: session)
-                    .transition(.move(edge: .trailing))
-            }
-        }
-        .clipped()
-        .animation(reduceMotion ? nil : PIMotion.standard, value: revealedSessionID)
-        .simultaneousGesture(sessionSwipeGesture(for: session))
-        .accessibilityAction(named: "归档") { archiveSession(session) }
-        .accessibilityAction(named: "删除") {
-            revealedSessionID = nil
-            sessionPendingDelete = SessionDeletionTarget(session: session)
-        }
     }
 
-    private func sessionActionButtons(for session: RACPSessionSummary) -> some View {
-        HStack(spacing: 0) {
-            sessionActionButton(
-                title: "归档",
-                icon: "archivebox",
-                tint: PIColor.text,
-                background: PIColor.warningSoft,
-                identifier: "sidebar.archive.\(session.id)"
-            ) { archiveSession(session) }
-            sessionActionButton(
-                title: "删除",
-                icon: "trash",
-                tint: PIColor.danger,
-                background: PIColor.dangerSoft,
-                identifier: "sidebar.delete.\(session.id)"
-            ) {
-                revealedSessionID = nil
-                sessionPendingDelete = SessionDeletionTarget(session: session)
-            }
-        }
-        .disabled(connection.sessionActionInFlight)
-        .accessibilityElement(children: .contain)
-    }
-
-    private func sessionActionButton(
-        title: String,
-        icon: String,
-        tint: Color,
-        background: Color,
-        identifier: String,
-        action: @escaping () -> Void
-    ) -> some View {
-        Button(action: action) {
-            Label(title, systemImage: icon)
-                .font(PIFont.captionStrong)
-                .lineLimit(1)
-                .foregroundStyle(tint)
-                .frame(width: 76)
-                .frame(maxHeight: .infinity)
-                .background(background)
-        }
-        .buttonStyle(.plain)
-        .accessibilityIdentifier(identifier)
-    }
-
-    /// 快速横滑只展开操作；置顶会话的长按拖动仍走原 reorderGesture。
-    private func sessionSwipeGesture(for session: RACPSessionSummary) -> some Gesture {
-        DragGesture(minimumDistance: 20, coordinateSpace: .local)
-            .onEnded { value in
-                guard !connection.sessionActionInFlight else { return }
-                let horizontal = value.translation.width
-                let vertical = value.translation.height
-                guard abs(horizontal) > abs(vertical) else { return }
-                if horizontal < -32 {
-                    if dynamicTypeSize.isAccessibilitySize {
-                        sessionActionSheet = SessionDeletionTarget(session: session)
-                    } else {
-                        withAnimation(reduceMotion ? nil : PIMotion.standard) {
-                            revealedSessionID = session.id
-                        }
-                    }
-                } else if horizontal > 32 {
-                    withAnimation(reduceMotion ? nil : PIMotion.standard) {
-                        revealedSessionID = nil
-                    }
-                }
-            }
+    private func showSessionActions(_ session: RACPSessionSummary, hostID: UUID?) {
+        guard let hostID, model.currentHost?.id == hostID,
+              connection.currentCatalogHostID == hostID, connection.state.isOnline,
+              !connection.sessionActionInFlight else { return }
+        sessionActionSheet = SessionDeletionTarget(hostID: hostID, session: session)
     }
 
     private var dropIndicator: some View {
@@ -855,7 +787,6 @@ struct SidebarView: View {
     private func reorderGesture(
         sessionID: String,
         projectID: String,
-        isPinned: Bool,
         reorderableIDs: [String]
     ) -> some Gesture {
         LongPressGesture(
@@ -869,7 +800,7 @@ struct SidebarView: View {
             )
         )
         .onChanged { value in
-            guard isPinned else { return }
+            guard reorderableIDs.count > 1 else { return }
             switch value {
             case .first(true):
                 dragSessionID = sessionID
@@ -908,8 +839,7 @@ struct SidebarView: View {
                 resolution = dropResolution
             }
             defer { resetSessionDrag() }
-            guard isPinned,
-                  sourceID == sessionID,
+            guard sourceID == sessionID,
                   let resolution,
                   let hostID = model.currentHost?.id
             else { return }
@@ -986,8 +916,6 @@ struct SidebarView: View {
     private func resetSessionDrag() {
         dragSessionID = nil
         dropResolution = nil
-        // 侧栏关闭/切换分组后不应把上一次展开的归档/删除按钮留给下一次进入的界面。
-        revealedSessionID = nil
     }
 
     private func sessionStatus(
@@ -1031,10 +959,6 @@ struct SidebarView: View {
 
     private func openSession(_ session: RACPSessionSummary) {
         guard !connection.sessionActionInFlight else { return }
-        if revealedSessionID != nil {
-            withAnimation(reduceMotion ? nil : PIMotion.quick) { revealedSessionID = nil }
-            return
-        }
         if let projectID = session.projectId {
             model.rememberProject(projectID)
         }
@@ -1059,8 +983,9 @@ struct SidebarView: View {
         }
     }
 
-    private func archiveSession(_ session: RACPSessionSummary) {
-        guard let hostID = model.currentHost?.id else {
+    private func archiveSession(_ target: SessionDeletionTarget) {
+        let (hostID, session) = (target.hostID, target.session)
+        guard model.currentHost?.id == hostID, connection.currentCatalogHostID == hostID else {
             PILog.warn("Session", "archive rejected session=\(session.id.prefix(8)) reason=noCurrentHost")
             return
         }
@@ -1070,13 +995,13 @@ struct SidebarView: View {
             return
         }
         PILog.info("Session", "archive start session=\(session.id.prefix(8)) host=\(hostID.uuidString.prefix(8))")
-        revealedSessionID = nil
         Task {
             defer { connection.endSessionAction() }
+            guard model.currentHost?.id == hostID, connection.currentCatalogHostID == hostID else { return }
             do {
                 try await connection.archiveSession(sessionId: session.id, archived: true)
                 model.setSessionArchived(hostID: hostID, sessionID: session.id, archived: true)
-                finishSessionActionIfCurrent(session.id)
+                finishSessionActionIfCurrent(session.id, hostID: hostID)
                 PILog.info("Session", "archive end session=\(session.id.prefix(8)) result=ok")
                 model.showToast("会话已归档")
             } catch {
@@ -1088,8 +1013,9 @@ struct SidebarView: View {
         }
     }
 
-    private func deleteSession(_ session: RACPSessionSummary) {
-        guard let hostID = model.currentHost?.id else {
+    private func deleteSession(_ target: SessionDeletionTarget) {
+        let (hostID, session) = (target.hostID, target.session)
+        guard model.currentHost?.id == hostID, connection.currentCatalogHostID == hostID else {
             PILog.warn("Session", "delete rejected session=\(session.id.prefix(8)) reason=noCurrentHost")
             return
         }
@@ -1101,14 +1027,14 @@ struct SidebarView: View {
         PILog.info("Session", "delete start session=\(session.id.prefix(8)) host=\(hostID.uuidString.prefix(8))")
         Task {
             defer { connection.endSessionAction() }
+            guard model.currentHost?.id == hostID, connection.currentCatalogHostID == hostID else { return }
             do {
                 try await connection.deleteSession(
                     sessionId: session.id,
                     confirmSessionId: session.id
                 )
                 model.deleteSessionLocally(hostID: hostID, sessionID: session.id)
-                revealedSessionID = nil
-                finishSessionActionIfCurrent(session.id)
+                finishSessionActionIfCurrent(session.id, hostID: hostID)
                 PILog.info("Session", "delete end session=\(session.id.prefix(8)) result=ok")
                 model.showToast("会话已删除")
             } catch {
@@ -1120,7 +1046,8 @@ struct SidebarView: View {
     }
 
     /// 先使任何仍在进行的打开请求失效，再按完成时的 attached ID 决定是否退出。
-    private func finishSessionActionIfCurrent(_ sessionID: String) {
+    private func finishSessionActionIfCurrent(_ sessionID: String, hostID: UUID) {
+        guard model.currentHost?.id == hostID, connection.currentCatalogHostID == hostID else { return }
         connection.session.cancelPendingAttach(for: sessionID)
         guard connection.session.attachedSessionId == sessionID else { return }
         connection.session.detach()
@@ -1141,10 +1068,21 @@ struct SidebarView: View {
         VStack(alignment: .leading, spacing: PISpacing.s16) {
             PIPrimaryButton(
                 title: "新建会话",
-                isEnabled: connection.state.isOnline,
+                isEnabled: connection.state.isOnline && !connection.sessionActionInFlight,
                 identifier: "sidebar.newSession"
             ) {
-                model.switchRoot(.projects)
+                guard let hostID = model.currentHost?.id,
+                      let projectID = model.focusedProjectForNewSession(hostID: hostID) else {
+                    model.switchRoot(.projects)
+                    return
+                }
+                Task {
+                    do {
+                        try await model.createAndOpenSession(projectID: projectID, hostID: hostID)
+                    } catch {
+                        model.showToast(ConnectionErrorText.describe(error))
+                    }
+                }
             }
             HStack(spacing: PISpacing.s4) {
                 ForEach(Self.rootOrder, id: \.self) { root in

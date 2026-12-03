@@ -179,11 +179,11 @@ final class AppModel: ObservableObject {
             self?.applyDiscoveredHostPort(hostID: hostID, port: port)
         }
         connection.onDirectVerified = { [weak self] hostID, endpoint, adaptorHostId in
-            _ = self?.markDirectVerified(
+            self?.markDirectVerified(
                 id: hostID,
                 endpoint: endpoint,
                 adaptorHostId: adaptorHostId
-            )
+            ) ?? false
         }
         connection.onBootstrapPairingCommit = { [weak self] commit in
             guard let self else { return .staleTarget }
@@ -343,6 +343,7 @@ final class AppModel: ObservableObject {
     func resumeFromBackground() async {
         guard !Task.isCancelled, let ticket = foregroundResumeTracker.beginResume() else { return }
         defer { foregroundResumeTracker.retry(ticket) }
+        let resumeStartedAt = ContinuousClock.now
         let deadline = Date().addingTimeInterval(30)
         let hostID = ticket.baseline.hostID
         guard let host = currentHost, host.id == hostID else {
@@ -371,19 +372,17 @@ final class AppModel: ObservableObject {
         let onlineBudget = max(0.1, deadline.timeIntervalSinceNow)
         guard !Task.isCancelled,
               await connection.waitUntilOnline(timeout: onlineBudget),
-              hostSwitchGeneration == generation, currentHost?.id == hostID,
-              await connection.refreshRemote(
-                  timeout: max(0.1, deadline.timeIntervalSinceNow)
-              ),
-              !Task.isCancelled, hostSwitchGeneration == generation, currentHost?.id == hostID
+              !Task.isCancelled, hostSwitchGeneration == generation, currentHost?.id == hostID,
+              connection.currentCatalogHostID == hostID
         else { return }
-        // Merge synchronously: the Combine observer schedules its merge on a later turn.
-        mergeRemoteMetadata(
-            hostID: hostID,
-            projects: connection.projects,
-            sessions: connection.sessions
+        let connectionGeneration = connection.currentConnectionGeneration
+        let catalogBudget = max(0.1, deadline.timeIntervalSinceNow)
+        async let catalogReady = connection.refreshRemote(
+            timeout: catalogBudget,
+            freshSince: resumeStartedAt
         )
-        if let sessionID = connection.session.attachedSessionId ?? lastSessionByHost[hostID.uuidString] {
+        if connection.session.openingSessionID == nil,
+           let sessionID = connection.session.attachedSessionId ?? lastSessionByHost[hostID.uuidString] {
             if connection.session.isAttachedCurrent(to: sessionID) {
                 await connection.session.refreshView(source: "foreground")
             } else {
@@ -391,10 +390,18 @@ final class AppModel: ObservableObject {
             }
         }
 
-        guard !Task.isCancelled,
+        guard await catalogReady, !Task.isCancelled,
               hostSwitchGeneration == generation, currentHost?.id == hostID,
-              let snapshot = foregroundSnapshot()
+              connection.currentConnectionGeneration == connectionGeneration,
+              connection.hasCurrentCatalog(since: resumeStartedAt)
         else { return }
+        // Merge synchronously: the Combine observer schedules its merge on a later turn.
+        mergeRemoteMetadata(
+            hostID: hostID,
+            projects: connection.projects,
+            sessions: connection.sessions
+        )
+        guard let snapshot = foregroundSnapshot() else { return }
         let updates = foregroundResumeTracker.complete(ticket, current: snapshot)
         resumedSessionUpdates.record(updates)
         if let transitionID = foregroundNotificationTransitionID {

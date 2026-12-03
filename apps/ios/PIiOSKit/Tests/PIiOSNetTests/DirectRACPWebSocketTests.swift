@@ -6,6 +6,26 @@ import XCTest
 @testable import PIiOSNet
 
 final class DirectRACPWebSocketTests: XCTestCase {
+    func testSuggestedEndpointUsesSSHHostAndFixedDirectPort() {
+        for host in ["2001:db8::1", "[2001:db8::1]"] {
+            XCTAssertEqual(
+                DirectRACPWebSocket.suggestedEndpoint(sshHost: host)?.absoluteString,
+                "wss://[2001:db8::1]:9443/v1/racp/ws"
+            )
+        }
+        XCTAssertEqual(
+            DirectRACPWebSocket.suggestedEndpoint(sshHost: " Host.Example ")?.absoluteString,
+            "wss://host.example:9443/v1/racp/ws"
+        )
+        XCTAssertEqual(
+            DirectRACPWebSocket.suggestedEndpoint(sshHost: "192.0.2.10")?.absoluteString,
+            "wss://192.0.2.10:9443/v1/racp/ws"
+        )
+        for invalid in ["", "user@host.example", "host.example:22", "[not-an-ip]", "host.example/a"] {
+            XCTAssertNil(DirectRACPWebSocket.suggestedEndpoint(sshHost: invalid))
+        }
+    }
+
     func testEndpointRequiresExactWSSV1PathWithoutCredentialsOrQuery() throws {
         let valid = try XCTUnwrap(URL(string: "wss://localhost:9443/v1/racp/ws"))
         XCTAssertEqual(try DirectRACPWebSocket.validatedEndpoint(valid), valid)

@@ -202,6 +202,36 @@ final class BootstrapScriptTests: XCTestCase {
         ))
     }
 
+    func testExplicitEndpointSuppliesCertificateNameAndListenerPort() throws {
+        let endpoint = try XCTUnwrap(URL(string: "wss://[2001:db8::1]/v1/racp/ws"))
+        let ipv6 = try BootstrapDirectConfiguration(endpoint: endpoint, loopbackPort: 43_871)
+        XCTAssertEqual(ipv6.sanExpression, "IP:2001:db8::1")
+        XCTAssertEqual(ipv6.directPort, 443)
+        let script = BootstrapScriptBuilder.build(try configuration(direct: ipv6))
+        XCTAssertTrue(script.contains(#"case "$DIRECT_NAME" in *:*) DIRECT_BIND_HOST=:: ;; esac"#))
+        XCTAssertTrue(script.contains(#"PI_ADAPTOR_DIRECT_HOST="$DIRECT_BIND_HOST""#))
+        try assertShellParses(script)
+
+        let namedURL = try XCTUnwrap(URL(string: "wss://Host.Example:7443/v1/racp/ws"))
+        let named = try BootstrapDirectConfiguration(endpoint: namedURL, loopbackPort: 43_871)
+        XCTAssertEqual(named.sanExpression, "DNS:host.example")
+        XCTAssertEqual(named.directPort, 7443)
+        XCTAssertThrowsError(try BootstrapDirectConfiguration(endpoint: namedURL, loopbackPort: 7443))
+    }
+
+    func testDirectListenerPortOverrideKeepsPublicCertificateNameAndRejectsLoopbackConflict() throws {
+        let endpoint = try XCTUnwrap(URL(string: "wss://public.example/v1/racp/ws"))
+        let direct = try BootstrapDirectConfiguration(endpoint: endpoint, loopbackPort: 43_871, listenerPort: 9443)
+        XCTAssertEqual(direct.sanExpression, "DNS:public.example")
+        XCTAssertEqual(direct.directPort, 9443)
+        XCTAssertNil(endpoint.port)
+        let script = BootstrapScriptBuilder.build(try configuration(direct: direct))
+        XCTAssertTrue(script.contains("DIRECT_PORT=9443"))
+        XCTAssertTrue(script.contains("DIRECT_SAN='DNS:public.example'"))
+        XCTAssertThrowsError(try BootstrapDirectConfiguration(endpoint: endpoint, loopbackPort: 43_871, listenerPort: 43_871))
+        XCTAssertThrowsError(try BootstrapDirectConfiguration(endpoint: endpoint, loopbackPort: 43_871, listenerPort: 65_536))
+    }
+
     func testAttemptIdPortAndTimeoutsRejectUnsafeValues() throws {
         let release = try XCTUnwrap(
             PIAdaptorRelease(

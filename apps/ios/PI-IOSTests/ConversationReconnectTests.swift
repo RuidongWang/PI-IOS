@@ -29,8 +29,7 @@ final class ConversationReconnectTests: XCTestCase {
             revision: 1,
             replayComplete: true,
             hasMoreHistory: false,
-            runningTurnId: nil,
-            failedQueueStartID: nil
+            runningTurnId: nil
         )
 
         controller.bind(client: firstClient, online: true)
@@ -114,8 +113,7 @@ final class ConversationReconnectTests: XCTestCase {
             revision: 1,
             replayComplete: true,
             hasMoreHistory: false,
-            runningTurnId: nil,
-            failedQueueStartID: nil
+            runningTurnId: nil
         )
         model.connection.session.installViewForTesting(view, sessionId: "sess-a", summary: summary)
 

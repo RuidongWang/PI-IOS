@@ -18,7 +18,7 @@ extension SessionController {
 #if DEBUG
     func configureUITestSnapshots(_ snapshots: [String: RACPSessionView]) {
         guard client == nil, !snapshots.isEmpty else { return }
-        fixtureState.snapshots = snapshots
+        fixtureState.snapshots.merge(snapshots, uniquingKeysWith: { _, new in new })
     }
 
     func configureUITestInterruption(enabled: Bool) {

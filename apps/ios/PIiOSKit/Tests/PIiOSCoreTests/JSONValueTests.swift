@@ -14,6 +14,19 @@ final class JSONValueTests: XCTestCase {
         )
     }
 
+    func testEqualityChecksLargeStringsThroughTheirLastByte() {
+        let prefix = String(repeating: "0123456789abcdef", count: 4_096) + "\u{0000}"
+        let output = prefix + "a\u{0301}\u{0327}"
+        let reordered = prefix + "a\u{0327}\u{0301}"
+        let value = JSONValue.string(output)
+
+        XCTAssertEqual(value, .string(output))
+        XCTAssertEqual(value, .string(String(decoding: Array(output.utf8), as: UTF8.self)))
+        XCTAssertNotEqual(value, .string(reordered))
+        XCTAssertNotEqual(value, .string(prefix))
+        XCTAssertEqual(JSONValue.string(""), .string(""))
+    }
+
     func testWireIntegersRetainTheirOriginalValueAcrossGenericDecoding() throws {
         let decoder = JSONDecoder()
         let encoder = JSONEncoder()

@@ -6,11 +6,10 @@ import PIiOSCore
 enum SettingsRoute: Hashable {
     case addServer
     case editServer(UUID)
-    case installAdaptor(UUID)
+    case installAdaptor(UUID, directEndpoint: String? = nil)
     case models
     case adaptorProviders
     case skills
-    case extensions
     case logs
 }
 
@@ -28,6 +27,11 @@ struct SettingsScreen: View {
     @EnvironmentObject private var model: AppModel
     @EnvironmentObject private var connection: ConnectionModel
     @EnvironmentObject private var appearanceStore: AppearanceStore
+    @Environment(\.scenePhase) private var scenePhase
+    @AppStorage(NotificationPromptPolicy.userEnabledDefaultsKey)
+    private var notificationsEnabled: Bool?
+    @AppStorage(NotificationPromptPolicy.explainedDefaultsKey)
+    private var notificationsExplained = false
 
     @State private var path: [SettingsRoute] = []
     @State private var showingAppearanceSheet = false
@@ -86,16 +90,14 @@ struct SettingsScreen: View {
                     ServersScreen(hostID: nil) { path.append($0) }
                 case .editServer(let hostID):
                     ServersScreen(hostID: hostID) { path.append($0) }
-                case .installAdaptor(let hostID):
-                    InstallAdaptorScreen(hostID: hostID)
+                case .installAdaptor(let hostID, let directEndpoint):
+                    InstallAdaptorScreen(hostID: hostID, initialDirectEndpoint: directEndpoint)
                 case .models:
                     ModelsScreen()
                 case .adaptorProviders:
                     AdaptorProvidersScreen()
                 case .skills:
                     SkillsScreen()
-                case .extensions:
-                    ExtensionsScreen(catalog: connection.extensions)
                 case .logs:
                     LogsScreen()
                 }
@@ -131,9 +133,8 @@ struct SettingsScreen: View {
                 // 触发键仍含在线状态，保证离线→在线后自动重查（DEF-R4-001）。
                 await refreshAdaptorUnitStatus()
             }
-            .task {
-                // U10：设置页只展示系统通知权限并提供入口，不在进入页面时弹系统授权。
-                await refreshNotificationStatus()
+            .task(id: scenePhase) {
+                if scenePhase == .active { await refreshNotificationStatus() }
             }
             .task { syncAdvancedDiagnostics() }
             .onChange(of: diagnosticSignature) { _, _ in
@@ -557,64 +558,78 @@ struct SettingsScreen: View {
     }
 
     private var skillsSection: some View {
-        PIGroup("能力与扩展") {
+        PIGroup("能力") {
             PIListRow(
                 title: "全局 Skill",
                 icon: "sparkles",
                 iconTint: PIColor.accent,
                 showsChevron: true,
-                showsDivider: true,
+                showsDivider: false,
                 action: { path.append(.skills) }
             )
             .accessibilityIdentifier("settings.skills")
-            PIListRow(
-                title: "扩展",
-                icon: "puzzlepiece.extension",
-                showsChevron: true,
-                showsDivider: false,
-                action: { path.append(.extensions) }
-            )
-            .accessibilityIdentifier("settings.extensions")
         }
     }
 
     // MARK: - 通知（U10）
 
     private var notificationSection: some View {
-        let status = notificationStatus
-        let action = NotificationPromptPolicy.settingsAction(status: status)
+        let showSystemSettings = notificationsEnabled == true && notificationStatus == .denied
         return PIGroup("通知") {
-            PIListRow(
-                title: "更新提醒",
-                value: NotificationPromptPolicy.statusText(status),
-                icon: "bell",
-                isEnabled: action != .none,
-                showsChevron: action != .none,
-                showsDivider: false,
-                action: action == .none ? nil : { performNotificationAction(action) }
-            )
-            .accessibilityIdentifier("settings.notificationRow")
+            PIFormRow(showsDivider: showSystemSettings) {
+                Toggle(isOn: Binding(
+                    get: {
+                        NotificationPromptPolicy.settingsEnabled(
+                            preference: notificationsEnabled, status: notificationStatus
+                        )
+                    },
+                    set: setUpdateReminders
+                )) {
+                    VStack(alignment: .leading, spacing: PISpacing.s4) {
+                        Text("更新提醒")
+                            .font(PIFont.listTitle)
+                        Text("返回 App 时提醒离开期间的会话更新")
+                            .font(PIFont.caption)
+                            .foregroundStyle(PIColor.text2)
+                    }
+                }
+                .tint(PIColor.accent)
+                .accessibilityIdentifier("settings.notificationRow")
+            }
+            if showSystemSettings {
+                PIListRow(
+                    title: "在系统设置中允许通知",
+                    icon: "gear",
+                    showsChevron: true,
+                    showsDivider: false,
+                    action: {
+                        guard let url = URL(string: UIApplication.openNotificationSettingsURLString) else { return }
+                        UIApplication.shared.open(url)
+                    }
+                )
+            }
         }
     }
 
-    private func performNotificationAction(_ action: NotificationPromptPolicy.SettingsAction) {
-        switch action {
-        case .requestAuthorization:
-            Task {
-                // 用户在这里主动启用：这是 App 内唯一主动弹系统授权的入口。
-                await LocalNotificationCoordinator.shared.requestAuthorization()
-                await refreshNotificationStatus()
-            }
-        case .openSystemSettings:
-            guard let url = URL(string: UIApplication.openSettingsURLString) else { return }
-            UIApplication.shared.open(url)
-        case .none:
-            break
+    private func setUpdateReminders(_ enabled: Bool) {
+        notificationsEnabled = enabled
+        notificationsExplained = true
+        guard !model.usesUITestFixture else { return }
+        guard enabled else {
+            LocalNotificationCoordinator.shared.cancelPendingUpdates()
+            return
+        }
+        Task {
+            await LocalNotificationCoordinator.shared.requestAuthorization()
+            await refreshNotificationStatus()
         }
     }
 
     private func refreshNotificationStatus() async {
-        notificationStatus = await LocalNotificationCoordinator.shared.authorizationStatus()
+        let status: LocalNotificationAuthorizationStatus = model.usesUITestFixture
+            ? .authorized : await LocalNotificationCoordinator.shared.authorizationStatus()
+        guard !Task.isCancelled else { return }
+        notificationStatus = status
     }
 
     // MARK: - 日志

@@ -1,4 +1,4 @@
-// Run with: swiftc PI-IOS/Model/StateFile.swift tests/StateFileRegression.swift -o /tmp/pi-state-test && /tmp/pi-state-test
+// Run with: swiftc PI-IOS/Model/StateFile.swift PI-IOS/Model/ProtectedFile.swift tests/StateFileRegression.swift -o /tmp/pi-state-test && /tmp/pi-state-test
 import Foundation
 
 // StateFile only needs Codable state; keep this executable independent of UIKit.

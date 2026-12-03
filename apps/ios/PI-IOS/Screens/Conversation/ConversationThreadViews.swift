@@ -537,8 +537,8 @@ extension ConversationScreen {
         return model.cachedSessionSelectionID(for: hostID)
     }
 
-    var extensionSessionId: String? {
-        connection.state.isOnline ? session.attachedSessionId : (cachedSessionId ?? session.attachedSessionId)
+    var canOpenSessionConfig: Bool {
+        session.attachedSessionId != nil || (!connection.state.isOnline && cachedSessionId != nil)
     }
 
     func openingThread(sessionID: String, proxy: ScrollViewProxy) -> some View {
@@ -663,7 +663,7 @@ private struct ConversationRowContentView: View {
     }
 }
 
-/// 隔离打开会话前的本地预览，避免连接状态、目录或扩展轮询更新时重排缓存历史。
+/// 隔离打开会话前的本地预览，避免连接状态或目录更新时重排缓存历史。
 struct ConversationOpeningThreadView: View, Equatable {
     let sessionID: String
     let entries: [SessionCacheStore.Entry]

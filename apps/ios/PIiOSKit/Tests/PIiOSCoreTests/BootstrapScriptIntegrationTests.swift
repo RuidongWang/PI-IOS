@@ -177,6 +177,65 @@ final class BootstrapScriptIntegrationTests: XCTestCase {
         XCTAssertEqual(try Data(contentsOf: tls.appendingPathComponent("direct-name")), Data("old.example\n".utf8))
     }
 
+    func testDirectBootstrapReusesMatchingIPSANAndReplacesMismatchedIP() throws {
+        try assertExistingDirectCertificate("2001:db8::10", san: "IP:2001:DB8:0:0:0:0:0:10", shouldReuse: true)
+        try assertExistingDirectCertificate("192.0.2.10", san: "IP:192.0.2.100", shouldReuse: false)
+    }
+
+    func testDirectBootstrapReusesOnlyAnExactDNSSAN() throws {
+        try assertExistingDirectCertificate("node.example", san: "DNS:NODE.EXAMPLE", shouldReuse: true)
+        try assertExistingDirectCertificate("node.example", san: "DNS:node.example.other", shouldReuse: false)
+        try assertExistingDirectCertificate("node.example", san: "DNS:*.example", shouldReuse: false)
+        try assertExistingDirectCertificate("node.example", san: nil, shouldReuse: false)
+    }
+
+    private func assertExistingDirectCertificate(_ host: String, san: String?, shouldReuse: Bool) throws {
+        let openssl = try XCTUnwrap(findExecutable("openssl"))
+        let supportsSAN = try runProcess(openssl.path, arguments: ["x509", "-noout", "-checkip", "::1"], environment: [:], input: URL(fileURLWithPath: "/dev/null"))
+        guard !supportsSAN.stderr.contains("unknown option") else {
+            throw XCTSkip("需要支持 -checkip 的 OpenSSL")
+        }
+        let environment = try makeEnvironment(existingDirectIdentity: true)
+        let tls = environment.installRoot.appendingPathComponent("tls", isDirectory: true)
+        let source = environment.root.appendingPathComponent("direct-test.cnf")
+        let cert = tls.appendingPathComponent("direct-cert.pem")
+        let key = tls.appendingPathComponent("direct-key.pem")
+        let configuration = """
+        [req]
+        prompt = no
+        distinguished_name = subject
+        x509_extensions = extensions
+        [subject]
+        CN = \(host)
+        [extensions]
+        basicConstraints = critical,CA:FALSE
+        keyUsage = critical,digitalSignature,keyEncipherment
+        extendedKeyUsage = serverAuth
+        \(san.map { "subjectAltName = \($0)" } ?? "")
+        """
+        try Data(configuration.utf8).write(to: source)
+        let generation = try runProcess(openssl.path, arguments: [
+            "req", "-x509", "-newkey", "rsa:2048", "-nodes", "-days", "825",
+            "-config", source.path, "-keyout", key.path, "-out", cert.path,
+        ], environment: [:])
+        guard generation.status == 0 else {
+            throw IntegrationError.toolFailed(openssl.path, generation.status)
+        }
+        try FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: key.path)
+        try Data("\(host)\n".utf8).write(to: tls.appendingPathComponent("direct-name"))
+        let oldCertificate = try Data(contentsOf: cert)
+        let fakeOpenSSL = environment.root.appendingPathComponent("fake-bin/openssl")
+        try FileManager.default.removeItem(at: fakeOpenSSL)
+        try FileManager.default.createSymbolicLink(at: fakeOpenSSL, withDestinationURL: openssl)
+
+        let direct = try BootstrapDirectConfiguration(directName: host, directPort: 9443, loopbackPort: 43_871)
+        let process = try launch(script: generatedScript(environment, direct: direct), environment: environment)
+        defer { terminateIfNeeded(process) }
+        try completePairingHandshake(environment: environment, process: process)
+        XCTAssertEqual(try decodeState(environment.stateURL).status, .ok)
+        XCTAssertEqual(try Data(contentsOf: cert) == oldCertificate, shouldReuse, san ?? "no SAN")
+    }
+
     func testDownloadFailureResumesAndDoesNotSwitchCurrent() throws {
         let environment = try makeEnvironment(downloadMode: "fail-once")
         let first = try launch(
