@@ -124,6 +124,16 @@ public struct RACPItem: Equatable, Sendable {
         contentObject?.value(at: ["status"])?.stringValue
             ?? payload.value(at: ["status"])?.stringValue
     }
+    /// Pi persists compaction as a session entry rather than a message. It must
+    /// stay visible in the transcript because the summary is the only explanation
+    /// for why older context no longer reaches the model.
+    public var isCompactionItem: Bool {
+        itemType?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() == "compaction"
+    }
+    public var compactionTokensBefore: Int? {
+        payload.value(at: ["tokensBefore"])?.intValue
+            ?? contentObject?.value(at: ["tokensBefore"])?.intValue
+    }
     /// 是否属于工具卡片条目（`tool.started` 之后的帧不再携带 `toolName`）。
     /// `itemType` 可能写成 `tool` / `tool_call` / `toolResult`，统一按包含判断。
     public var isToolItem: Bool {

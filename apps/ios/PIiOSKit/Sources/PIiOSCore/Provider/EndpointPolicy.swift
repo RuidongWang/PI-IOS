@@ -37,7 +37,7 @@ public enum EndpointPolicy {
         if url.scheme?.lowercased() == "http" {
             let isLoopback = host == "localhost" || host.hasSuffix(".localhost")
                 || octets == [127, 0, 0, 1] || ipv6Groups(host) == [0, 0, 0, 0, 0, 0, 0, 1]
-            return isLoopback ? nil : "PI-adaptor 只允许服务器本机的回环地址使用 HTTP。此地址需要 HTTPS。"
+            return isLoopback ? nil : "PI-adaptor 默认要求远程地址使用 HTTPS。使用 HTTP 时，请在服务器配置的 allowedHttpProviderOrigins 中登记此地址的协议、主机和端口。"
         }
         if let octets, octets[0] == 10
             || (octets[0] == 172 && (16...31).contains(octets[1]))

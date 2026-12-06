@@ -55,7 +55,7 @@ final class EndpointPolicyTests: XCTestCase {
     func testHostWarningExplainsHTTPBoundaryWithoutWarningForLoopback() {
         for address in ["http://example.org/v1", "http://192.168.1.20/v1", "http://[::ffff:127.0.0.1]/v1"] {
             let warning = EndpointPolicy.hostCompatibilityWarning(baseUrl: address)
-            XCTAssertTrue(warning?.contains("服务器本机的回环地址") == true, address)
+            XCTAssertTrue(warning?.contains("allowedHttpProviderOrigins") == true, address)
             XCTAssertTrue(warning?.contains("HTTPS") == true, address)
         }
         for address in ["http://localhost:8080", "http://127.1/v1", "http://[0:0:0:0:0:0:0:1]/v1", "https://example.org/v1"] {

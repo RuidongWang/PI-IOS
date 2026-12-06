@@ -535,7 +535,7 @@ final class UIRegressionSuiteTests: XCTestCase {
         scrollUntilHittable(baseField)
         replace(baseField, with: "http://example.org/v1")
         let addressWarning = app.descendants(matching: .any)["models.baseURLWarning"].firstMatch
-        expect("MDL-02", addressWarning.waitForExistence(timeout: 5) && addressWarning.label.contains("HTTPS"), "外部 HTTP 地址显示拒绝原因")
+        expect("MDL-02", addressWarning.waitForExistence(timeout: 5) && addressWarning.label.contains("allowedHttpProviderOrigins"), "远程 HTTP 地址显示服务器配置项")
 
         for _ in 0..<8 { app.swipeDown() }
         expect("MDL-04", alphaRow.waitForExistence(timeout: 5), "Alpha Models 可详情")

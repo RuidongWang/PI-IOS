@@ -596,7 +596,9 @@ private struct ConversationRowContentView: View {
 
     @ViewBuilder
     private func itemRow(_ item: RACPItem) -> some View {
-        if item.isToolItem {
+        if item.isCompactionItem {
+            CompactionCard(item: item)
+        } else if item.isToolItem {
             ToolItemCard(item: item)
         } else if item.role == "user" {
             // 用户消息：右对齐、accentSoft 底、无头像无角色标签；不画描边、不画阴影。
@@ -985,6 +987,90 @@ private func copyMessageButton(identifier: String, action: @escaping () -> Void)
     .contentShape(Rectangle())
     .accessibilityLabel("复制消息")
     .accessibilityIdentifier(identifier)
+}
+
+/// Pi compaction is a transcript event, not a regular assistant reply. Keep the
+/// summary collapsed by default so a long compaction does not push the current
+/// turn off screen, but make the event and its token count unmistakably visible.
+private struct CompactionCard: View {
+    let item: RACPItem
+    @State private var expanded = false
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 0) {
+            ToolRowHeader(
+                icon: statusFailed ? "exclamationmark.triangle" : "rectangle.compress.vertical",
+                iconTint: statusFailed ? PIColor.danger : PIColor.text2,
+                title: statusFailed ? "上下文压缩失败" : "上下文已压缩",
+                statusText: tokenText,
+                statusTint: statusFailed ? PIColor.danger : PIColor.text2,
+                summary: statusFailed ? "未生成可用摘要" : "历史已折叠为摘要",
+                isExpanded: expanded,
+                titleIdentifier: "compaction.\(item.id).title",
+                statusIdentifier: tokenText == nil ? nil : "compaction.\(item.id).tokens"
+            )
+            .contentShape(Rectangle())
+            .onTapGesture {
+                withAnimation(.easeInOut(duration: 0.22)) {
+                    expanded.toggle()
+                }
+            }
+            .accessibilityElement(children: .contain)
+            .accessibilityIdentifier("compaction.\(item.id).toggle")
+            .accessibilityValue(expanded ? "expanded" : "collapsed")
+            .accessibilityAddTraits(.isButton)
+
+            if expanded {
+                VStack(alignment: .leading, spacing: PISpacing.s8) {
+                    PIRowDivider(leadingInset: 0)
+                    if let summary = summaryText {
+                        PIMarkdownView(
+                            text: summary,
+                            identifier: "compaction.\(item.id).summary"
+                        )
+                        .textSelection(.enabled)
+                    } else {
+                        Text("服务器没有提供压缩摘要正文。")
+                            .font(PIFont.caption)
+                            .foregroundStyle(PIColor.text2)
+                            .accessibilityIdentifier("compaction.\(item.id).emptySummary")
+                    }
+                    HStack {
+                        Spacer(minLength: 0)
+                        copyMessageButton(item)
+                    }
+                }
+                .padding(.top, PISpacing.s4)
+                .padding(.bottom, PISpacing.s8)
+                .transition(.opacity)
+                .accessibilityElement(children: .contain)
+                .accessibilityIdentifier("compaction.\(item.id).body")
+            }
+        }
+        .padding(.horizontal, PISpacing.s12)
+        .background(
+            RoundedRectangle(cornerRadius: PIRadius.control, style: .continuous)
+                .fill(PIColor.surface)
+        )
+        .overlay(
+            RoundedRectangle(cornerRadius: PIRadius.control, style: .continuous)
+                .strokeBorder(PIColor.separator, lineWidth: PIMetrics.hairline)
+        )
+        .animation(.easeInOut(duration: 0.22), value: expanded)
+    }
+
+    private var statusFailed: Bool {
+        item.status?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() == "failed"
+    }
+
+    private var summaryText: String? {
+        let value = item.text?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        return value.isEmpty ? nil : item.text
+    }
+
+    private var tokenText: String? {
+        item.compactionTokensBefore.map { "压缩前 \(PIFormat.compactTokens($0)) tokens" }
+    }
 }
 
 private struct ToolItemCard: View {

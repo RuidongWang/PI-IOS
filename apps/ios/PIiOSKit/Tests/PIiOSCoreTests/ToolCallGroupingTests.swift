@@ -354,6 +354,41 @@ final class ToolCallGroupingTests: XCTestCase {
         }
     }
 
+    // MARK: - 上下文压缩
+
+    func testCompactionBreaksTheToolGroupAndStaysVisible() {
+        let compaction = compaction("compact-1")
+        let rows = ToolCallGroupingPolicy.rows(for: [
+            user("u1"),
+            tool("t1"),
+            compaction,
+            message("final"),
+        ])
+
+        XCTAssertEqual(rows.map(\.id), ["u1", "tool-group:turn:u1", "compact-1", "final"])
+        guard case let .toolGroup(group) = rows[1] else {
+            return XCTFail("压缩之前的工具调用仍应归组")
+        }
+        XCTAssertEqual(group.items.map(\.id), ["t1"])
+        XCTAssertFalse(rows.contains { row in
+            if case let .toolGroup(group) = row {
+                return group.items.contains { $0.id == compaction.id }
+            }
+            return false
+        }, "压缩标记不能被折叠进工具组")
+    }
+
+    func testCompactionTokenCountReadsTopLevelAndNestedShapes() {
+        XCTAssertEqual(compaction("top", tokensBefore: 48_000).compactionTokensBefore, 48_000)
+        let nested = RACPItem(id: "nested", payload: .object([
+            "id": .string("nested"),
+            "itemType": .string("compaction"),
+            "content": .object(["tokensBefore": .number(12_000)]),
+        ]))
+        XCTAssertTrue(nested.isCompactionItem)
+        XCTAssertEqual(nested.compactionTokensBefore, 12_000)
+    }
+
     // MARK: - 状态文案
 
     func testStatusLabelsAreLocalized() {
@@ -389,6 +424,18 @@ final class ToolCallGroupingTests: XCTestCase {
             "id": .string(id),
             "role": .string("assistant"),
             "text": .string(text),
+        ]))
+    }
+
+    private func compaction(_ id: String, tokensBefore: Int = 48_000) -> RACPItem {
+        RACPItem(id: id, payload: .object([
+            "id": .string(id),
+            "itemType": .string("compaction"),
+            "kind": .string("compaction"),
+            "role": .string("system"),
+            "text": .string("Kept decisions and open questions."),
+            "status": .string("completed"),
+            "tokensBefore": .number(Double(tokensBefore)),
         ]))
     }
 

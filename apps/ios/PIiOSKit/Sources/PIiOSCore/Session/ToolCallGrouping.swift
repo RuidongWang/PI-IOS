@@ -233,6 +233,12 @@ public enum ToolCallGroupingPolicy {
         }
 
         for item in items {
+            if item.isCompactionItem {
+                flushSegment()
+                rows.append(.item(item))
+                turnAnchorID = nil
+                continue
+            }
             if item.role == "user", !item.isToolItem {
                 flushSegment()
                 rows.append(.item(item))

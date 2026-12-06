@@ -6,7 +6,7 @@
 
 > **手机是遥控器，服务器是工作台。**
 
-PI-IOS 是一个 iOS 原生客户端（iOS 17+，当前版本 `0.0.11`），用来遥控运行在自己 Linux 服务器上的 **PI-adaptor** Agent Host。
+PI-IOS 是一个 iOS 原生客户端（iOS 17+，当前版本 `0.0.12`），用来遥控运行在自己 Linux 服务器上的 **PI-adaptor** Agent Host。
 
 模型请求、工具执行与文件读写都发生在服务器侧；手机只负责「看」「批」「发消息」「配置」。
 SSH 凭证、主机指纹、设备令牌、直连证书指纹、模型 API Key 与离线缓存密钥只存本机 Keychain（`ThisDeviceOnly`，不参与 iCloud 同步）。
@@ -26,7 +26,7 @@ SSH 凭证、主机指纹、设备令牌、直连证书指纹、模型 API Key �
 ### 安装与升级
 
 - 从手机把 PI-adaptor 安装到空服务器：按服务端 `uname -m` 选择 `linux-x64` / `linux-arm64` 发布包、校验 SHA-256、解包并原子切换 `~/.pi-adaptor/current`。
-- 引导安装选择与当前 PI-IOS 兼容的最新稳定版。PI-adaptor 发布说明可用独立一行 `<!-- pi-ios-min-version: 0.0.11 -->` 声明最低 App 版本。没有声明时，最低 App 版本与 Host 版本相同。无法拉取线上发布清单时，回退到客户端内嵌摘要校验的 `0.0.11` 版本。
+- 引导安装选择与当前 PI-IOS 兼容的最新稳定版。PI-adaptor 发布说明可用独立一行 `<!-- pi-ios-min-version: 0.0.12 -->` 声明最低 App 版本。没有声明时，最低 App 版本与 Host 版本相同。无法拉取线上发布清单时，回退到客户端内嵌摘要校验的 `0.0.12` 版本。
 - 安装时可一并配置直连参数；自动生成并启动 `pi-adaptor.service`（systemd user unit），服务器端使用 `setsid`、`nohup` 与 `flock`。支持失败重试、重新授权 sudo、强制重装以及查看 `.bootstrap` 安装日志。
 - 安装前检查磁盘版本和 systemd 服务的运行版本（通过当前服务实例的启动日志核实，无法确认版本时会提示并暂停安装）。
 
@@ -41,7 +41,7 @@ SSH 凭证、主机指纹、设备令牌、直连证书指纹、模型 API Key �
 
 ### 模型服务
 
-- 支持 4 种线路协议预设：`OpenAI Chat Completions`（`openai-completions`）、`OpenAI Responses`（`openai-responses`）、`Anthropic Messages`（`anthropic-messages`）、`Google Generative AI`（`google-generative-ai`）。`http://localhost:8080` 指运行 PI-adaptor 的服务器本机，非回环地址需要 HTTPS。
+- 支持 4 种线路协议预设：`OpenAI Chat Completions`（`openai-completions`）、`OpenAI Responses`（`openai-responses`）、`Anthropic Messages`（`anthropic-messages`）、`Google Generative AI`（`google-generative-ai`）。`http://localhost:8080` 指运行 PI-adaptor 的服务器本机。远程 HTTP 模型服务由管理员在 PI-adaptor 的 `allowedHttpProviderOrigins` 中按地址和端口开启。
 - 从服务器探测可用模型，显示并可编辑 context、最大输出与思考档位；支持导入 / 删除 Host v2 provider 与管理默认模型。
 - provider API Key 只存本机 Keychain，导入、发送与探测时随请求一次性传给 Host，服务端不落盘。
 
@@ -109,7 +109,7 @@ flowchart LR
 
 ### Host
 
-PI-adaptor 是 Node 22 + TypeScript 的 Host。`0.0.11` 安装包使用 `@earendil-works/pi-coding-agent@1.7.0` 执行模型调用与工具。
+PI-adaptor 是 Node 22 + TypeScript 的 Host。`0.0.12` 安装包使用 `@earendil-works/pi-coding-agent@1.7.0` 执行模型调用与工具。
 进程内只有一套 `HostService`：RACP 2.0 方法、会话与轮次、审批门禁、事件游标、幂等、媒体附件、Skill 与扩展目录、设备与权限。
 对外有两个监听：
 

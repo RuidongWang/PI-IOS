@@ -42,12 +42,12 @@ final class GitHubReleaseListTests: XCTestCase {
     }
 
     func testChoosesHighestCompatibleVersionFromUnsortedReleases() {
-        let entries = ["0.0.9", "0.0.12", "0.0.11"].map { version in
+        let entries = ["0.0.10", "0.0.13", "0.0.12"].map { version in
             let archive = "pi-adaptor-\(version)-linux-arm64.tar.gz"
             return Self.entry(tag: "pi-adaptor-v\(version)", assets: [archive, archive + ".sha256"])
         }
-        XCTAssertEqual(AdaptorReleaseSelection.latest(from: entries, target: .linuxArm64, clientVersion: "0.0.11")?.version, "0.0.11")
         XCTAssertEqual(AdaptorReleaseSelection.latest(from: entries, target: .linuxArm64, clientVersion: "0.0.12")?.version, "0.0.12")
+        XCTAssertEqual(AdaptorReleaseSelection.latest(from: entries, target: .linuxArm64, clientVersion: "0.0.13")?.version, "0.0.13")
     }
 
     // MARK: - 跳过不稳定与非 PI-adaptor 发布

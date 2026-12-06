@@ -131,6 +131,7 @@ struct UITestFixture {
         case "online-large-tool-result": return onlineLargeToolResult()
         case "online-tool-result-body": return onlineToolResultBody()
         case "online-tool-batch": return onlineToolBatch()
+        case "online-compaction": return onlineCompaction()
         case "online-single-tool-turn": return onlineSingleToolTurn()
         case "online-running-tool-turn": return onlineRunningToolTurn()
         case "online-interleaved-tool-turn": return onlineInterleavedToolTurn()
@@ -603,6 +604,30 @@ struct UITestFixture {
         }
         items.append(item("batch_final", role: "assistant", text: "以下是 CPU 分析："))
         snapshot.items = items
+        fixture.sessionSnapshots[summary.id] = snapshot
+        return fixture
+    }
+
+    /// 自动/手动压缩完成后应出现独立的折叠摘要卡，不能藏进工具组。
+    private static func onlineCompaction() -> Self {
+        var fixture = onlineTwoSessions()
+        let summary = fixture.catalog!.sessions.first(where: { $0.id == "S1" })!
+        var snapshot = sessionSnapshot(for: summary, epoch: "fixture-compaction", sequence: 4)
+        snapshot.items = [
+            item("compaction_user", role: "user", text: "分析日志"),
+            item("compaction_tool", role: "tool", text: "tool-output", toolName: "bash", turnID: "turn_compaction"),
+            RACPItem(id: "compaction_1", payload: .object([
+                "id": .string("compaction_1"),
+                "itemType": .string("compaction"),
+                "kind": .string("compaction"),
+                "role": .string("system"),
+                "text": .string("## 保留摘要\n\n- 目标：分析日志\n- 下一步：检查错误"),
+                "status": .string("completed"),
+                "tokensBefore": .number(48_000),
+                "firstKeptEntryId": .string("compaction_final"),
+            ])),
+            item("compaction_final", role: "assistant", text: "压缩后继续分析。"),
+        ]
         fixture.sessionSnapshots[summary.id] = snapshot
         return fixture
     }
