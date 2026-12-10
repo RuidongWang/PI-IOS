@@ -22,7 +22,7 @@ if [[ -z "${DEVELOPER_DIR:-}" ]]; then
   fi
 fi
 
-for tool in xcodebuild plutil ditto lipo otool unzip grep shasum stat; do
+for tool in xcodebuild xcrun plutil ditto lipo otool unzip grep shasum stat; do
   command -v "$tool" >/dev/null || {
     print -u2 "错误：缺少构建或校验工具：$tool"
     exit 2
@@ -64,6 +64,10 @@ print "==> 组装 IPA"
 mkdir -p "$STAGING_DIR/Payload"
 STAGED_APP="$STAGING_DIR/Payload/$APP_NAME"
 ditto "$BUILT_APP" "$STAGED_APP"
+# The unsigned build can still carry Mach-O debug-map symbols with local source
+# and object paths. Strip those from the staged executable, not from the build.
+STAGED_EXECUTABLE="$(plutil -extract CFBundleExecutable raw -o - "$STAGED_APP/Info.plist")"
+xcrun -sdk iphoneos strip -S "$STAGED_APP/$STAGED_EXECUTABLE"
 ditto -c -k --norsrc --noextattr --noqtn --keepParent "$STAGING_DIR/Payload" "$TEMP_IPA"
 
 print "==> 校验 ZIP 完整性"

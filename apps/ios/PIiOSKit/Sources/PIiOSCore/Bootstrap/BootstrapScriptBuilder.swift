@@ -1081,7 +1081,37 @@ fi
 # Node 版本已在 probe 阶段前置检查；这里只需要可执行路径写进 unit。
 node=$(command -v node) || die "missing-node"
 
+previous_direct_environment() {
+  [ -f "$TRANSACTION_UNIT_BACKUP" ] || return 0
+  "$node" -e '
+    const [path, configured] = process.argv.slice(1);
+    const direct = new Map();
+    const settings = /^(?:"|\x27)?(PI_ADAPTOR_DIRECT_(ENABLED|HOST|PORT|CERTIFICATE_FILE|PRIVATE_KEY_FILE|MAX_CONNECTIONS|MESSAGE_RATE_COUNT|MESSAGE_RATE_WINDOW_MS|UNAUTHENTICATED_TIMEOUT_MS))=/;
+    const managed = new Set(["ENABLED", "HOST", "PORT", "CERTIFICATE_FILE", "PRIVATE_KEY_FILE"]);
+    let service = false;
+    const text = require("node:fs").readFileSync(path, "utf8");
+    for (const raw of text.replace(/\\\r?\n/g, " ").split(/\r?\n/)) {
+      const line = raw.trim();
+      if (line.startsWith("[")) service = line === "[Service]";
+      if (!service) continue;
+      const value = /^Environment\s*=\s*(.*)$/.exec(line)?.[1];
+      if (value === undefined) continue;
+      if (value === "") { direct.clear(); continue; }
+      // Keep original systemd quoting/specifiers, not shell-evaluated values.
+      for (const item of value.match(/"(?:[^"\\]|\\.)*"|\x27(?:[^\x27\\]|\\.)*\x27|\S+/g) ?? []) {
+        const match = settings.exec(item);
+        if (match && !(configured === "1" && managed.has(match[2]))) direct.set(match[1], item);
+      }
+    }
+    for (const item of direct.values()) process.stdout.write(`Environment=${item}\n`);
+  ' "$TRANSACTION_UNIT_BACKUP" "$DIRECT_ACTIVE"
+}
+
 progress "write-unit"
+# An SSH-only attempt is not a host-wide request to turn off direct. Retain
+# settings from the old unit; drop-ins and the host config file stay untouched.
+# Do not infer enablement from TLS files, which may belong to a disabled listener.
+direct_environment=$(previous_direct_environment) || die "unit-failed" "direct-environment-unreadable"
 unit_dir="$HOME/.config/systemd/user"
 mkdir -p "$unit_dir" || die "unit-failed"
 unit_path="$unit_dir/$UNIT_NAME"
@@ -1096,8 +1126,11 @@ unit_tmp="$unit_dir/.$UNIT_NAME.$$"
   printf 'Environment="PI_ADAPTOR_HOME=%s"\n' "$BASE"
   printf 'Environment="PI_ADAPTOR_PORT=%s"\n' "$PORT"
   printf 'Environment="PI_ADAPTOR_HOST_ID=pi-adaptor-%s"\n' "$HOST_ARCH"
-  printf 'Environment="PI_ADAPTOR_DIRECT_ENABLED=%s"\n' "$DIRECT_ACTIVE"
+  if [ -n "$direct_environment" ]; then
+    printf '%s\n' "$direct_environment"
+  fi
   if [ "$DIRECT_ACTIVE" = 1 ]; then
+    printf 'Environment="PI_ADAPTOR_DIRECT_ENABLED=1"\n'
     printf 'Environment="PI_ADAPTOR_DIRECT_HOST=%s"\n' "$DIRECT_BIND_HOST"
     printf 'Environment="PI_ADAPTOR_DIRECT_PORT=%s"\n' "$DIRECT_PORT"
     printf 'Environment="PI_ADAPTOR_DIRECT_CERTIFICATE_FILE=%s"\n' "$DIRECT_TLS/direct-cert.pem"

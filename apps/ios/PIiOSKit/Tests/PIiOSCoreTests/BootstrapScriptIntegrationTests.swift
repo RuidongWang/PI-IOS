@@ -97,6 +97,7 @@ final class BootstrapScriptIntegrationTests: XCTestCase {
         XCTAssertTrue(unit.contains("current/dist/main.js"))
         XCTAssertFalse(unit.contains(".pi-desktop/pi-host"))
         XCTAssertFalse(unit.contains("--pair"))
+        XCTAssertFalse(unit.contains("PI_ADAPTOR_DIRECT_ENABLED="), "无需直连的安装不覆盖服务器配置；无配置时 Host 默认关闭直连")
 
         XCTAssertTrue(
             FileManager.default.fileExists(
@@ -114,6 +115,36 @@ final class BootstrapScriptIntegrationTests: XCTestCase {
         for output in try persistedOutputs(environment) {
             XCTAssertFalse(output.contains(pairingToken), "pairing token must never be logged")
         }
+    }
+
+    func testSSHOnlyInstallPreservesExistingDirectUnitSettingsAndTLSIdentity() throws {
+        let environment = try makeEnvironment(piAdaptorInitiallyActive: true, existingDirectIdentity: true)
+        _ = try installCurrentFixture("2.0.0", in: environment)
+        let unit = environment.home.appendingPathComponent(".config/systemd/user/pi-adaptor.service")
+        try FileManager.default.createDirectory(at: unit.deletingLastPathComponent(), withIntermediateDirectories: true)
+        let settings = [
+            #"Environment="PI_ADAPTOR_DIRECT_ENABLED=1""#,
+            #"Environment="PI_ADAPTOR_DIRECT_HOST=::""#,
+            "Environment=PI_ADAPTOR_DIRECT_PORT=8443",
+            "Environment=PI_ADAPTOR_DIRECT_CERTIFICATE_FILE=%h/.pi-adaptor/tls/direct-cert.pem",
+            "Environment=PI_ADAPTOR_DIRECT_PRIVATE_KEY_FILE=%h/.pi-adaptor/tls/direct-key.pem",
+            "Environment=PI_ADAPTOR_DIRECT_MAX_CONNECTIONS=12",
+        ]
+        try Data((["[Service]"] + settings + [""]).joined(separator: "\n").utf8).write(to: unit)
+
+        let process = try launch(script: generatedScript(environment), environment: environment)
+        defer { terminateIfNeeded(process) }
+        try completePairingHandshake(environment: environment, process: process)
+        let failureOutput = try capturedFailure(environment)
+        XCTAssertEqual(process.terminationStatus, 0, failureOutput)
+        let installed = try String(contentsOf: unit, encoding: .utf8)
+        let lines = installed.split(separator: "\n")
+        for setting in settings { XCTAssertTrue(lines.contains(Substring(setting)), setting) }
+        XCTAssertFalse(installed.contains("PI_ADAPTOR_DIRECT_ENABLED=0"))
+        let tls = environment.installRoot.appendingPathComponent("tls")
+        XCTAssertEqual(try Data(contentsOf: tls.appendingPathComponent("direct-cert.pem")), Data("old-cert".utf8))
+        XCTAssertEqual(try Data(contentsOf: tls.appendingPathComponent("direct-key.pem")), Data("old-key".utf8))
+        XCTAssertFalse(FileManager.default.fileExists(atPath: environment.attemptDirectory.appendingPathComponent("direct-trust.json").path))
     }
 
     func testOpenSSLFailureDuringSANChangeKeepsOldIdentityAndLoopbackSucceeds() throws {
@@ -140,7 +171,7 @@ final class BootstrapScriptIntegrationTests: XCTestCase {
             contentsOf: environment.home.appendingPathComponent(".config/systemd/user/pi-adaptor.service"),
             encoding: .utf8
         )
-        XCTAssertTrue(unit.contains("PI_ADAPTOR_DIRECT_ENABLED=0"))
+        XCTAssertFalse(unit.contains("PI_ADAPTOR_DIRECT_ENABLED="), "failed TLS setup must not override an existing configuration source")
     }
 
     func testScopedAttemptPublishesDirectTrustAndRollbackRestoresTLSIdentity() throws {
