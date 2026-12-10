@@ -11,6 +11,11 @@ struct PIListRow<Trailing: View>: View {
     var icon: String? = nil
     var iconTint: Color = PIColor.text2
     var isEnabled: Bool = true
+    /// 只读展示行：本来就没有操作，不该被渲染成「禁用」。
+    ///
+    /// `isEnabled: false` 表示「本来能操作、现在不行」（保存中、离线），
+    /// 文字置灰是对的；只读行只是没有动作，标题仍应是正常文本色。
+    var isReadOnly: Bool = false
     var showsChevron: Bool = false
     var showsDivider: Bool = true
     var action: (() -> Void)? = nil
@@ -36,16 +41,16 @@ struct PIListRow<Trailing: View>: View {
     private var content: some View {
         HStack(alignment: .center, spacing: PISpacing.s12) {
             if let icon {
-                Image(systemName: icon)
-                    .font(.system(size: 18, weight: .regular))
-                    .foregroundStyle(isEnabled ? iconTint : PIColor.text2)
-                    .frame(width: 24)
-                    .accessibilityHidden(true)
+                PIRowIcon(
+                    systemName: icon,
+                    tint: iconTint,
+                    isDimmed: !isEnabled
+                )
             }
             VStack(alignment: .leading, spacing: 2) {
                 Text(title)
                     .font(PIFont.listTitle)
-                    .foregroundStyle(isEnabled ? PIColor.text : PIColor.text2)
+                    .foregroundStyle(isEnabled || isReadOnly ? PIColor.text : PIColor.text2)
                     .multilineTextAlignment(.leading)
                 if let subtitle, !subtitle.isEmpty {
                     Text(subtitle)
@@ -66,7 +71,7 @@ struct PIListRow<Trailing: View>: View {
             if showsChevron {
                 Image(systemName: "chevron.right")
                     .font(.system(size: 13, weight: .semibold))
-                    .foregroundStyle(isEnabled ? PIColor.text3 : PIColor.text2)
+                    .foregroundStyle(isEnabled || isReadOnly ? PIColor.text3 : PIColor.text2)
                     .accessibilityHidden(true)
             }
         }
@@ -74,6 +79,25 @@ struct PIListRow<Trailing: View>: View {
         .padding(.vertical, PISpacing.s12)
         .frame(minHeight: PIMetrics.listRowMinHeight)
         .contentShape(Rectangle())
+    }
+}
+
+/// 行首图标：单色，不装色块。
+///
+/// quiet-v2 §0.2 的分层手段只有**留白、字重、发丝线**——渐变、投影、刻度、色块都排除。
+/// 所以图标底色不是可选项：能给底色的只有 `surface3`，而它只用于**禁用图标底**
+/// 与内嵌控件。可交互的入口靠 **accent 单色**表达，不靠色块。
+struct PIRowIcon: View {
+    let systemName: String
+    var tint: Color = PIColor.text2
+    var isDimmed: Bool = false
+
+    var body: some View {
+        Image(systemName: systemName)
+            .font(.system(size: 18, weight: .regular))
+            .foregroundStyle(isDimmed ? PIColor.text2 : tint)
+            .frame(width: 24)
+            .accessibilityHidden(true)
     }
 }
 
@@ -85,6 +109,7 @@ extension PIListRow where Trailing == EmptyView {
         icon: String? = nil,
         iconTint: Color = PIColor.text2,
         isEnabled: Bool = true,
+        isReadOnly: Bool = false,
         showsChevron: Bool = false,
         showsDivider: Bool = true,
         action: (() -> Void)? = nil
@@ -96,6 +121,7 @@ extension PIListRow where Trailing == EmptyView {
             icon: icon,
             iconTint: iconTint,
             isEnabled: isEnabled,
+            isReadOnly: isReadOnly,
             showsChevron: showsChevron,
             showsDivider: showsDivider,
             action: action,
@@ -246,10 +272,11 @@ struct PIToastView: View {
         }
         .padding(.horizontal, PISpacing.s16)
         .padding(.vertical, PISpacing.s12)
-        .background(PIColor.surface, in: RoundedRectangle(cornerRadius: PIRadius.group, style: .continuous))
-        .overlay(
-            RoundedRectangle(cornerRadius: PIRadius.group, style: .continuous)
-                .strokeBorder(PIColor.separator, lineWidth: PIMetrics.hairline)
+        // Toast 是浮层：浮层可以有投影，表面走液态玻璃（iOS 26+）。
+        .piGlassSurface(
+            cornerRadius: PIRadius.group,
+            fallback: AnyShapeStyle(PIColor.surface),
+            hairline: PIColor.separator
         )
         .shadow(color: PIColor.floatingShadow, radius: 16, y: 6)
         .padding(.horizontal, PIMetrics.pageMargin)

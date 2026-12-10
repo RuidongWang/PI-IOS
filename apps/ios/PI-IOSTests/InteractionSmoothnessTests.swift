@@ -76,6 +76,22 @@ final class InteractionSmoothnessTests: XCTestCase {
         XCTAssertFalse(session.hasRecentModelAvailability())
     }
 
+    func testReselectingCurrentBindingKeepsSendEnabled() {
+        let session = SessionController()
+        session.bind(client: nil, online: true)
+        session.applyModelAvailability(availableStatus())
+        session.draftText = "Keep this instruction"
+
+        session.applyConfiguredBinding(providerId: "provider", modelId: "model", thinkingLevel: nil)
+        XCTAssertTrue(session.canSend)
+        XCTAssertTrue(session.hasRecentModelAvailability())
+
+        session.applyConfiguredBinding(providerId: "provider", modelId: "other", thinkingLevel: nil)
+        XCTAssertEqual(session.modelAvailability, .checking)
+        XCTAssertFalse(session.canSend)
+        XCTAssertEqual(session.draftText, "Keep this instruction")
+    }
+
     func testSwitchingCancelsFrozenSendAndPreservesDraft() async {
         let session = SessionController()
         var snapshot = RACPSessionView.empty

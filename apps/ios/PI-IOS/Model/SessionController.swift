@@ -1081,11 +1081,8 @@ final class SessionController: ObservableObject {
                 notice = nil
                 return
             }
-            thinkingLevel = summary.thinkingLevel.flatMap(RACPThinkingLevel.init(rawValue:))
-            if let providerId { selectedProviderId = providerId }
-            if let modelId { selectedModelId = modelId }
+            applyConfiguredBinding(providerId: providerId, modelId: modelId, thinkingLevel: summary.thinkingLevel)
             if support != nil { thinkingSupport = nextSupport }
-            if changesModel { modelAvailability = .checking }
             thinkingFallbackNotice = resolution.didFallback
                 ? ThinkingLevelPolicy.fallbackExplanation(
                     from: currentThinkingLevel,
@@ -1100,6 +1097,16 @@ final class SessionController: ObservableObject {
                   isCurrent(client, generation: generation, selection: selection)
             else { return }
             lastError = ConnectionErrorText.describe(error)
+        }
+    }
+
+    func applyConfiguredBinding(providerId: String?, modelId: String?, thinkingLevel: String?) {
+        let previousBinding = selectedBindingKey
+        self.thinkingLevel = thinkingLevel.flatMap(RACPThinkingLevel.init(rawValue:))
+        if let providerId { selectedProviderId = providerId }
+        if let modelId { selectedModelId = modelId }
+        if !selectedBindingKey.utf8.elementsEqual(previousBinding.utf8) {
+            modelAvailability = .checking
         }
     }
 

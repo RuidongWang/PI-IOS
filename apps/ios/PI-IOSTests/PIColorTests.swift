@@ -63,6 +63,27 @@ final class PIColorTests: XCTestCase {
 
     private let colorAccuracy = 0.0001
 
+    /// 断言前记录配色方案，结束后还原。
+    ///
+    /// `PIColor.*` 走 `PIColorThemeStore.shared.current`——方案是用户偏好，
+    /// 会留在 UserDefaults 里。上一轮 UI 用例若切到「石墨青」，单元测试就会
+    /// 拿石墨青的色值去比对冷灰蓝的期望，必然整片失败。测试必须自己钉住方案。
+    private var originalTheme: PIColorTheme!
+
+    override func setUp() {
+        super.setUp()
+        originalTheme = PIColorThemeStore.shared.current
+        PIColorThemeStore.shared.current = .cool
+    }
+
+    override func tearDown() {
+        if let originalTheme {
+            PIColorThemeStore.shared.current = originalTheme
+        }
+        originalTheme = nil
+        super.tearDown()
+    }
+
     private var variants: [TestVariant] {
         [
             TestVariant(name: "light/normal", style: .light, contrast: .normal),
@@ -96,7 +117,7 @@ final class PIColorTests: XCTestCase {
             ),
             TokenExpectation(
                 name: "text3", color: PIColor.text3,
-                lightHex: 0x5F6B7A, darkHex: 0x96A3B4,
+                lightHex: 0x5C6875, darkHex: 0x96A3B4,
                 highLight: RGBA(hex: 0x465160), highDark: RGBA(hex: 0xC0CAD6)
             ),
             TokenExpectation(name: "accent", color: PIColor.accent, lightHex: 0x315FD5, darkHex: 0x9DB8FF),
@@ -248,6 +269,120 @@ final class PIColorTests: XCTestCase {
                 traits: traits, minimum: 3.0,
                 label: "accentBorder/accentSoft [\(variant.name)]"
             )
+        }
+    }
+
+    // MARK: - 配色方案
+
+    /// 方案表里的全部 token。keyPath 与 `PIColor` 一一对应。
+    private var themeTokens: [(name: String, keyPath: KeyPath<PIColorTokenSet, UInt32>, color: Color)] {
+        [
+            ("page", \.page, PIColor.page),
+            ("surface", \.surface, PIColor.surface),
+            ("surface2", \.surface2, PIColor.surface2),
+            ("surface3", \.surface3, PIColor.surface3),
+            ("separator", \.separator, PIColor.separator),
+            ("separatorStrong", \.separatorStrong, PIColor.separatorStrong),
+            ("text", \.text, PIColor.text),
+            ("text2", \.text2, PIColor.text2),
+            ("text3", \.text3, PIColor.text3),
+            ("accent", \.accent, PIColor.accent),
+            ("onAccent", \.onAccent, PIColor.onAccent),
+            ("accentSoft", \.accentSoft, PIColor.accentSoft),
+            ("danger", \.danger, PIColor.danger),
+            ("dangerSoft", \.dangerSoft, PIColor.dangerSoft),
+            ("warning", \.warning, PIColor.warning),
+            ("warningSoft", \.warningSoft, PIColor.warningSoft),
+            ("success", \.success, PIColor.success),
+            ("successSoft", \.successSoft, PIColor.successSoft),
+        ]
+    }
+
+    /// 每套方案都要按自己的色值渲染，不能串到别的方案去。
+    ///
+    /// 方案表（`PIColorThemeValues`）是 Swift 侧的色值来源，和 JSON / CSS 两份
+    /// 由 `check_colors.py` 逐项比对；这里守的是**运行时解析链路**：切换方案后
+    /// dynamic UIColor 是否真的取到新值（缓存按方案分组，键是 KeyPath 实例）。
+    func testEveryThemeResolvesItsOwnPalette() {
+        let store = PIColorThemeStore.shared
+        for theme in PIColorTheme.allCases {
+            store.current = theme
+            guard let values = PIColorThemeValues.parsed[theme] else {
+                XCTFail("配色方案 \(theme.rawValue) 缺少色值")
+                continue
+            }
+            for token in themeTokens {
+                for style in [UIUserInterfaceStyle.light, .dark] {
+                    let traits = makeTraits(TestVariant(name: "normal", style: style, contrast: .normal))
+                    let expected = (style == .dark ? values.dark : values.light)[keyPath: token.keyPath]
+                    assertColor(
+                        token.color,
+                        equals: RGBA(hex: expected),
+                        traits: traits,
+                        label: "\(theme.rawValue)/\(token.name) [style=\(style.rawValue)]"
+                    )
+                }
+            }
+        }
+    }
+
+    /// 每套方案都要满足同一套对比度契约：文字 ≥ 4.5:1、必要边界 ≥ 3:1。
+    ///
+    /// 高对比变体只对默认方案生效，其余方案在 high 下与 normal 同值，
+    /// 所以这里只按 normal 校验——各方案自己的色值差异由 `check_colors.py` 兜底。
+    func testEveryThemeMeetsContrastContract() {
+        let store = PIColorThemeStore.shared
+        let foregrounds: [(String, Color)] = [
+            ("text", PIColor.text), ("text2", PIColor.text2), ("text3", PIColor.text3),
+            ("accent", PIColor.accent), ("danger", PIColor.danger),
+            ("warning", PIColor.warning), ("success", PIColor.success)
+        ]
+        let backgrounds: [(String, Color)] = [
+            ("page", PIColor.page), ("surface", PIColor.surface), ("surface2", PIColor.surface2)
+        ]
+        let softPairs: [(String, Color, String, Color)] = [
+            ("accent", PIColor.accent, "accentSoft", PIColor.accentSoft),
+            ("danger", PIColor.danger, "dangerSoft", PIColor.dangerSoft),
+            ("warning", PIColor.warning, "warningSoft", PIColor.warningSoft),
+            ("success", PIColor.success, "successSoft", PIColor.successSoft)
+        ]
+        for theme in PIColorTheme.allCases {
+            store.current = theme
+            for style in [UIUserInterfaceStyle.light, .dark] {
+                let traits = makeTraits(TestVariant(name: "normal", style: style, contrast: .normal))
+                for (foregroundName, foreground) in foregrounds {
+                    for (backgroundName, background) in backgrounds {
+                        assertContrast(
+                            foreground, background, traits: traits, minimum: 4.5,
+                            label: "\(theme.rawValue)/\(foregroundName)/\(backgroundName) [style=\(style.rawValue)]"
+                        )
+                    }
+                }
+                assertContrast(
+                    PIColor.text, PIColor.surface3, traits: traits, minimum: 4.5,
+                    label: "\(theme.rawValue)/text/surface3 [style=\(style.rawValue)]"
+                )
+                assertContrast(
+                    PIColor.onAccent, PIColor.accent, traits: traits, minimum: 4.5,
+                    label: "\(theme.rawValue)/onAccent/accent [style=\(style.rawValue)]"
+                )
+                for (foregroundName, foreground, backgroundName, background) in softPairs {
+                    assertContrast(
+                        foreground, background, traits: traits, minimum: 4.5,
+                        label: "\(theme.rawValue)/\(foregroundName)/\(backgroundName) [style=\(style.rawValue)]"
+                    )
+                }
+                for (backgroundName, background) in backgrounds + [("surface3", PIColor.surface3)] {
+                    assertContrast(
+                        PIColor.separatorStrong, background, traits: traits, minimum: 3.0,
+                        label: "\(theme.rawValue)/separatorStrong/\(backgroundName) [style=\(style.rawValue)]"
+                    )
+                }
+                assertContrast(
+                    PIColor.accentBorder, PIColor.accentSoft, traits: traits, minimum: 3.0,
+                    label: "\(theme.rawValue)/accentBorder/accentSoft [style=\(style.rawValue)]"
+                )
+            }
         }
     }
 

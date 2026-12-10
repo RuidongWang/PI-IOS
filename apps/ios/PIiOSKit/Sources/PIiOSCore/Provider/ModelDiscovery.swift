@@ -331,6 +331,7 @@ public struct ResolvedModelCandidate: Equatable, Sendable {
 public struct ModelsDevCatalog: Sendable {
     public static let defaultContextWindow = 128_000
     public static let defaultMaxTokens = 8_192
+    public static let empty = ModelsDevCatalog(entries: [])
 
     private struct Entry: Sendable {
         var providerKey: String
@@ -403,6 +404,27 @@ public struct ModelsDevCatalog: Sendable {
 
     private init(entries: [Entry]) {
         self.entries = entries
+    }
+
+    /// 唯一服务数（同一服务可能贡献多个模型）。
+    public var providerCount: Int {
+        Set(entries.map(\.providerKey)).count
+    }
+
+    public var modelCount: Int {
+        entries.count
+    }
+
+    public var isEmpty: Bool {
+        entries.isEmpty
+    }
+
+    /// App 内置的 models.dev 快照。资源只在 PIiOSCore 的模块 bundle 内，
+    /// 传输层需要更新目录时通过这个入口读取，不直接暴露 Bundle。
+    public static func bundledData() -> Data? {
+        guard let url = Bundle.module.url(forResource: "models.dev.api", withExtension: "json")
+        else { return nil }
+        return try? Data(contentsOf: url)
     }
 
     public func match(modelId: String) -> (profile: ModelsDevProfile, providerKey: String)? {

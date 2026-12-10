@@ -34,10 +34,18 @@ struct PIFormField<Field: View>: View {
                 field()
             }
             if let error {
-                Text(error)
-                    .font(PIFont.caption)
-                    .foregroundStyle(PIColor.danger)
-                    .fixedSize(horizontal: false, vertical: true)
+                // 状态色只给图标，文字走中性色（quiet-v2）——
+                // 错误本身已是文字说明，颜色不必再染一遍正文。
+                HStack(alignment: .firstTextBaseline, spacing: PISpacing.s8) {
+                    Image(systemName: "exclamationmark.circle.fill")
+                        .font(.system(size: 12, weight: .regular))
+                        .foregroundStyle(PIColor.danger)
+                        .accessibilityHidden(true)
+                    Text(error)
+                        .font(PIFont.caption)
+                        .foregroundStyle(PIColor.text2)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
             }
         }
         .accessibilityElement(children: .contain)

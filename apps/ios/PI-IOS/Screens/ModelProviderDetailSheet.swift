@@ -1,5 +1,6 @@
 import SwiftUI
 import PIiOSCore
+import PIiOSNet
 
 /// 已配置模型服务的详情页。
 ///
@@ -9,6 +10,7 @@ import PIiOSCore
 struct ModelProviderDetailSheet: View {
     @EnvironmentObject private var model: AppModel
     @EnvironmentObject private var connection: ConnectionModel
+    @EnvironmentObject private var catalogStore: ModelsDevCatalogStore
     @Environment(\.dismiss) private var dismiss
 
     let provider: StoredModelProvider
@@ -17,7 +19,8 @@ struct ModelProviderDetailSheet: View {
 
     @State private var snapshot: StoredModelProvider
     @State private var isDeleting = false
-    @State private var showingDeleteConfirm = false
+    /// 契约 §4：破坏性确认统一请求。
+    @State private var pendingDeleteRequest: PIDestructiveRequest?
     @State private var errorMessage: String?
     @State private var resultMessage: String?
     @State private var isSaving = false
@@ -55,7 +58,8 @@ struct ModelProviderDetailSheet: View {
         NavigationStack {
             ScrollView {
                 VStack(alignment: .leading, spacing: PISpacing.s24) {
-                    PICard {
+                    // 顶部身份摘要用 inset 表面，和下面的模型清单区分开。
+                    PICard(surface: .inset) {
                         Text(snapshot.name)
                             .font(PIFont.display)
                             .foregroundStyle(PIColor.text)
@@ -133,7 +137,15 @@ struct ModelProviderDetailSheet: View {
                             title: isDeleting ? "正在删除…" : "删除模型服务",
                             isEnabled: connection.state.isOnline && !isDeleting,
                             disabledReason: connection.state.isOnline ? nil : "服务器离线，无法确认删除结果",
-                            action: { showingDeleteConfirm = true }
+                            action: {
+                                pendingDeleteRequest = PIDestructiveRequest(
+                                    id: "model.delete",
+                                    title: "删除「\(snapshot.name)」？",
+                                    consequence: "服务器记录与本机密钥都会删除。",
+                                    confirmIdentifier: "model.delete.confirm",
+                                    cancelIdentifier: "model.delete.cancel"
+                                )
+                            }
                         )
                         .accessibilityIdentifier("models.provider.delete")
                     }
@@ -185,13 +197,9 @@ struct ModelProviderDetailSheet: View {
                     )
                 }
             }
-            .alert("删除「\(snapshot.name)」？", isPresented: $showingDeleteConfirm) {
-                Button("取消", role: .cancel) {}
-                Button("删除", role: .destructive) {
-                    Task { await deleteProvider() }
-                }
-            } message: {
-                Text("服务器记录与本机密钥都会删除。")
+            // 契约 §4：八类破坏性确认统一为同一种系统 alert。
+            .piDestructiveConfirmation(request: $pendingDeleteRequest) { _ in
+                Task { await deleteProvider() }
             }
             .piMessageAlert(title: "删除未完成", message: $errorMessage)
             .piMessageAlert(title: "模型服务已更新", message: $resultMessage)
@@ -350,7 +358,10 @@ struct ModelProviderDetailSheet: View {
                 copy.modelId = ECMAScriptString.trim(copy.modelId)
                 return copy
             }
-            let resolved = ModelConfigurationResolver.resolve(normalized)
+            let resolved = ModelConfigurationResolver.resolve(
+                normalized,
+                catalog: catalogStore.catalog
+            )
             guard model.canApplyProviderOperation(operation) else {
                 errorMessage = "PI-adaptor 在获取过程中已切换，请重试。"
                 return

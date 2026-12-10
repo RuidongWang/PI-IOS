@@ -15,8 +15,12 @@ final class ConnectionModel: ObservableObject {
     nonisolated static let defaultAdaptorInstallReleaseBaseURL = PIAdaptorRelease.defaultPatchedBaseURL
 
     @Published var state: RACPTunnelState = .offline(reason: nil) {
-        didSet { notifyOnlineWaitersIfNeeded() }
+        didSet {
+            if state.isOnline && !oldValue.isOnline { onlineGeneration &+= 1 }
+            notifyOnlineWaitersIfNeeded()
+        }
     }
+    private(set) var onlineGeneration = 0
     var onlineWaiters: [UUID: CheckedContinuation<Bool, Never>] = [:]
     @Published var connectionStatus = ConnectionStatus()
     @Published var projects: [RACPProjectSummary] = []

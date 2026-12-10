@@ -19,7 +19,8 @@ struct LogsScreen: View {
     @State private var previewGeneration = 0
     @State private var isExporting = false
     @State private var exportFile: LogExportFile?
-    @State private var showingClearConfirmation = false
+    /// 契约 §4：破坏性确认统一请求。
+    @State private var pendingClearRequest: PIDestructiveRequest?
 
     var body: some View {
         ScrollView {
@@ -53,26 +54,17 @@ struct LogsScreen: View {
         .sheet(item: $exportFile) { file in
             LogShareSheet(fileURL: file.url)
         }
-        .confirmationDialog(
-            "清空日志？",
-            isPresented: $showingClearConfirmation,
-            titleVisibility: .visible
-        ) {
-            Button("清空", role: .destructive) {
-                // 清空是同步磁盘 API：等后台任务删完再重置页面快照，避免主线程做 IO。
-                Task { @MainActor in
-                    previewGeneration += 1
-                    await model.clearLogs()
-                    // 磁盘与内存都被清空：快照必须一起重置，否则下一次合并又把旧记录带回来。
-                    storedSnapshot = []
-                    records = []
-                    hasLoadedStoredSnapshot = true
-                }
+        // 契约 §4：八类破坏性确认统一为同一种系统 alert。
+        .piDestructiveConfirmation(request: $pendingClearRequest) { _ in
+            // 清空是同步磁盘 API：等后台任务删完再重置页面快照，避免主线程做 IO。
+            Task { @MainActor in
+                previewGeneration += 1
+                await model.clearLogs()
+                // 磁盘与内存都被清空：快照必须一起重置，否则下一次合并又把旧记录带回来。
+                storedSnapshot = []
+                records = []
+                hasLoadedStoredSnapshot = true
             }
-            Button("取消", role: .cancel) {}
-        } message: {
-            // R7：只说后果，不写安抚句。
-            Text("将删除本机保存的全部日志记录，不可恢复。")
         }
     }
 
@@ -204,9 +196,8 @@ struct LogsScreen: View {
     private var previewRows: some View {
         LazyVStack(alignment: .leading, spacing: PISpacing.s4) {
             ForEach(records) { record in
-                Text(formattedLine(record))
+                Text(attributedLine(record))
                     .font(PIFont.codeMono)
-                    .foregroundStyle(levelColor(record.level))
                     .frame(maxWidth: .infinity, alignment: .leading)
                     .fixedSize(horizontal: false, vertical: true)
                     .contextMenu {
@@ -230,15 +221,34 @@ struct LogsScreen: View {
         PILogFormatter.line(record, timeFormat: model.logConfiguration.timeFormat)
     }
 
+    /// 显示用的一行：正文用文本色，只有 `[WARN]` 级别标记带状态色。
+    ///
+    /// quiet-v2 禁止状态色直接染正文——整行染黄会让整屏日志都在喊。
+    /// 这里保留 monospace 单行（跨行文本选择与复制格式都不受影响），
+    /// 只把状态色收敛到级别标记上。级别本身另有 `[WARN]` 文字，非颜色线索也在。
+    private func attributedLine(_ record: PILogRecord) -> AttributedString {
+        var attributed = AttributedString(formattedLine(record))
+        // 正文统一用次要文本色；级别标记用主文本色（更醒目），
+        // 只有 WARN 再额外叠一层状态色。
+        attributed.foregroundColor = PIColor.text2
+        let marker = "[\(record.level.label)]"
+        if let range = attributed.range(of: marker) {
+            attributed[range].foregroundColor = levelMarkerColor(record.level)
+        }
+        return attributed
+    }
+
     /// 复制单行：只写格式化后的这一行，不带任何元信息。
     private func copySingleLine(_ record: PILogRecord) {
         UIPasteboard.general.string = formattedLine(record)
         model.showToast("已复制这一条")
     }
 
-    private func levelColor(_ level: PILogLevel) -> Color {
+    /// 级别标记的颜色：只给 `[WARN]` / `[INFO]` / `[DEBUG]` 这段标记，
+    /// 不再给整行正文染色。
+    private func levelMarkerColor(_ level: PILogLevel) -> Color {
         switch level {
-        case .debug: return PIColor.text2
+        case .debug: return PIColor.text
         case .info: return PIColor.text
         case .warn: return PIColor.warning
         }
@@ -302,7 +312,14 @@ struct LogsScreen: View {
     private var clearSection: some View {
         PIGroup("清空") {
             PIDangerRow(title: "清空日志") {
-                showingClearConfirmation = true
+                pendingClearRequest = PIDestructiveRequest(
+                    id: "logs.clear",
+                    title: "清空日志？",
+                    consequence: "将删除本机保存的全部日志记录，不可恢复。",
+                    confirmTitle: "清空",
+                    confirmIdentifier: "logs.clear.confirm",
+                    cancelIdentifier: "logs.clear.cancel"
+                )
             }
             .accessibilityIdentifier("logs.clear")
         }

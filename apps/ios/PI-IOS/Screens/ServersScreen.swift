@@ -23,7 +23,8 @@ struct ServersScreen: View {
     @State private var createdHostID: UUID?
     @State private var errors = HostDraftErrors.none
     @State private var didLoadHost = false
-    @State private var showDeleteConfirm = false
+    /// 契约 §4：破坏性确认统一走 `piDestructiveConfirmation`。
+    @State private var pendingDeleteRequest: PIDestructiveRequest?
     @State private var isSaving = false
     @State private var isPairing = false
     @State private var isDeleting = false
@@ -111,43 +112,37 @@ struct ServersScreen: View {
         .sheet(isPresented: $isPastingKey) {
             pasteKeySheet
         }
-        .confirmationDialog(
-            deleteTitle,
-            isPresented: $showDeleteConfirm,
-            titleVisibility: .visible
-        ) {
-            Button("删除", role: .destructive) {
-                guard let hostID = activeHostID else {
+        // 契约 §4：八类破坏性确认统一为同一种系统 alert（标题点名对象 + 一行后果）。
+        .piDestructiveConfirmation(request: $pendingDeleteRequest) { request in
+            guard let hostID = request.objectID else {
+                dismiss()
+                return
+            }
+            let name = existingHost?.name ?? "服务器"
+            isDeleting = true
+            Task { @MainActor in
+                defer { isDeleting = false }
+                if await model.deleteHost(id: hostID) {
+                    model.showToast("已删除「\(name)」的本机记录")
                     dismiss()
-                    return
-                }
-                let name = existingHost?.name ?? "服务器"
-                isDeleting = true
-                Task { @MainActor in
-                    defer { isDeleting = false }
-                    if await model.deleteHost(id: hostID) {
-                        model.showToast("已删除「\(name)」的本机记录")
-                        dismiss()
-                    } else {
-                        model.showToast(model.saveError ?? "服务器已切换，本次删除未执行")
-                    }
+                } else {
+                    model.showToast(model.saveError ?? "服务器已切换，本次删除未执行")
                 }
             }
-            Button("取消", role: .cancel) {}
-        } message: {
-            // R7：只说后果（会失去什么），不写安抚句。
-            // 两句各承担一个决定：①本机清什么、凭证在共用 SSH 账户时保留；
-            // ②服务器端设备授权不随之撤销（否则用户会以为删除等于吊销）。
-            Text(
-                "只清本机记录、配对与缓存。\n"
-                    + "共用同一 SSH 账户的其他记录会保留凭证；不会撤销服务器授权。"
-            )
         }
     }
 
-    /// R7：标题说清对象，message 说清后果。
-    private var deleteTitle: String {
-        "删除「\(existingHost?.name ?? "这台服务器")」的本机记录？"
+    /// R7：标题说清对象，正文说清后果。构造请求时一并带上对象身份，
+    /// 确认时用它核对要删的仍是这台服务器。
+    private var deleteRequest: PIDestructiveRequest {
+        PIDestructiveRequest(
+            id: "servers.delete",
+            objectID: activeHostID,
+            title: "删除「\(existingHost?.name ?? "这台服务器")」的本机记录？",
+            consequence: "只清本机记录、配对与缓存。共用同一 SSH 账户的其他记录会保留凭证；不会撤销服务器授权。",
+            confirmIdentifier: "servers.delete.confirm",
+            cancelIdentifier: "servers.delete.cancel"
+        )
     }
 
     // MARK: - 状态条
@@ -279,10 +274,7 @@ struct ServersScreen: View {
                             }
                         }
                         if let message = keyFileError {
-                            Text(message)
-                                .font(PIFont.caption)
-                                .foregroundStyle(PIColor.danger)
-                                .fixedSize(horizontal: false, vertical: true)
+                            PIInlineMessage(kind: .danger, text: message)
                         }
                         if let info = try? SSHPrivateKeyParser.info(openSSHPrivateKey: draft.secret) {
                             Text(
@@ -375,7 +367,7 @@ struct ServersScreen: View {
                     subtitle: pinned.fingerprint,
                     icon: "checkmark.shield",
                     iconTint: PIColor.success,
-                    isEnabled: false,
+                    isReadOnly: true,
                     showsDivider: true
                 )
                 PIListRow(
@@ -398,7 +390,7 @@ struct ServersScreen: View {
                     title: "尚未固定",
                     icon: "shield.slash",
                     iconTint: PIColor.warning,
-                    isEnabled: false,
+                    isReadOnly: true,
                     showsDivider: false
                 )
             }
@@ -559,7 +551,7 @@ struct ServersScreen: View {
                     subtitle: connection.state.displayText,
                     icon: "key",
                     iconTint: PIColor.success,
-                    isEnabled: false,
+                    isReadOnly: true,
                     showsDivider: true
                 )
                 .accessibilityIdentifier("servers.pairing.tokenState")
@@ -708,7 +700,7 @@ struct ServersScreen: View {
             PIDangerRow(
                 title: "删除这台服务器",
                 isEnabled: !isSaving && !isPairing && !isDeleting,
-                action: { showDeleteConfirm = true }
+                action: { pendingDeleteRequest = deleteRequest }
             )
             .accessibilityIdentifier("servers.delete")
         }
@@ -774,10 +766,7 @@ struct ServersScreen: View {
                     // 独立标识：弹层固定有「私钥全文…」标题，按“含私钥”查文本会把标题
                     // 当成错误提示，导致导入完全不生效也能通过。
                     if let message = pasteKeyError {
-                        Text(message)
-                            .font(PIFont.caption)
-                            .foregroundStyle(PIColor.danger)
-                            .fixedSize(horizontal: false, vertical: true)
+                        PIInlineMessage(kind: .danger, text: message)
                             .accessibilityIdentifier("servers.pasteKey.error")
                     }
                 } header: {

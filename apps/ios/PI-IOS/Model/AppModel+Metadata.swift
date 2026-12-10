@@ -584,7 +584,7 @@ extension AppModel {
     }
 
     /// 当前 Host 的默认模型（host 级单选）。新会话用它作为初始绑定，
-    /// 设置页「默认模型」一行也直接读它，避免两处各自推导出不同结论。
+    /// 模型服务详情页的「当前」标记读的是同一份本机记录，避免两处各说各话。
     var defaultModelSelection: DefaultModelSelection? {
         guard let hostID = currentHost?.id else { return nil }
         for provider in currentModelProviders where provider.hostID == hostID {
@@ -602,13 +602,9 @@ extension AppModel {
     }
 
     /// 新建会话用的默认绑定。`defaultModelSelection` 已经排除仅 legacy 的服务，
-    /// 这里保持单一口径：新建会话与设置页看到的是同一个默认模型。
+    /// 这里保持单一口径：新建会话与模型详情页看到的是同一个默认模型。
     var defaultModelSelectionForNewSession: DefaultModelSelection? {
         defaultModelSelection
-    }
-
-    var defaultModelLabel: String {
-        defaultModelSelection?.label ?? "未配置"
     }
 
 }

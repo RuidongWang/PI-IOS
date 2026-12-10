@@ -226,7 +226,7 @@ final class ProjectsLaunchUITests: XCTestCase {
             ) != nil,
             "The settled systemd row must include a status value. Current label: \(systemd.label)"
         )
-        let notifications = app.descendants(matching: .any)["settings.notificationRow"]
+        let notifications = app.descendants(matching: .any)["preferences.updateReminders.toggle"]
         XCTAssertTrue(notifications.waitForExistence(timeout: 5), "Notification settings must remain accessible.")
         XCTAssertFalse(app.staticTexts["不会收到后台推送"].exists)
     }

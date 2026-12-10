@@ -150,7 +150,8 @@ struct ProjectsScreen: View {
                     .foregroundStyle(PIColor.text)
             }
             .progressViewStyle(.linear)
-            .tint(PIColor.accent)
+            // 加载进度不是可交互元素，accent 只留给可交互（quiet-v2 §2）。
+            .tint(PIColor.text2)
             .accessibilityIdentifier(stage == .projects ? "projects.catalog.projects" : "projects.catalog.sessions")
         } else if let error = connection.catalogError {
             VStack(alignment: .leading, spacing: PISpacing.s8) {
@@ -182,7 +183,8 @@ struct ProjectsScreen: View {
     }
 
     private var serverCard: some View {
-        PICard {
+        // 顶部身份摘要用 inset 表面（分段槽），和下面的项目/会话清单区分开。
+        PICard(surface: .inset) {
             if let host = model.currentHost {
                 VStack(alignment: .leading, spacing: PISpacing.s8) {
                     HStack(alignment: .center, spacing: PISpacing.s12) {
@@ -198,7 +200,7 @@ struct ProjectsScreen: View {
                         Spacer(minLength: PISpacing.s8)
                         HStack(spacing: 5) {
                             Circle()
-                                .fill(connection.state.isOnline ? PIColor.success : PIColor.warning)
+                                .fill(connection.state.dotTint)
                                 .frame(width: 6, height: 6)
                                 .accessibilityHidden(true)
                             Text(connection.state.displayText)
@@ -343,7 +345,7 @@ struct ProjectsScreen: View {
                 if visible.isEmpty {
                     PIListRow(
                         title: "没有会话",
-                        isEnabled: false,
+                        isReadOnly: true,
                         showsDivider: true
                     )
                 } else {
@@ -464,8 +466,20 @@ struct ProjectsScreen: View {
     private func restore(_ project: RACPProjectSummary) {
         guard let hostID = model.currentHost?.id else { return }
         model.setProjectArchived(hostID: hostID, projectID: project.id, archived: false)
-        currentProjectId = project.id
-        model.rememberProject(project.id)
+        // 恢复**不**改「当前项目」。
+        //
+        // 归档时 `archive(_:)` 会把 currentProjectId 清掉（被归档的项目不能是当前项目）。
+        // 恢复如果再把它设回被恢复的项目，用户原本在看 P1，恢复一下 P2 会静默把
+        // 会话区切到 P2 的会话——P1 的会话从列表里消失，用户没做任何选择却丢了上下文。
+        //
+        // `activeProjectId` 有兜底：当前项目为空时取第一个活跃项目，或取上次记住的。
+        // 这里只清掉失效的 currentProjectId，让兜底逻辑接手。
+        if currentProjectId == project.id {
+            currentProjectId = nil
+        }
+        // 记住的项目也要清：打开 P2 详情时记下的是 P2，恢复 P2 让它重新变活跃，
+        // 兜底就会选中 P2，把用户从 P1 静默切走。清掉后兜底回到第一个活跃项目。
+        model.rememberProject(nil)
         model.showToast("已恢复项目「\(projectDisplayName(project))」")
     }
 
@@ -658,10 +672,7 @@ private struct ProjectBrowserSheet: View {
                 }
                 if let directoryError {
                     VStack(alignment: .leading, spacing: PISpacing.s8) {
-                        Text(directoryError)
-                            .font(PIFont.caption)
-                            .foregroundStyle(PIColor.danger)
-                            .fixedSize(horizontal: false, vertical: true)
+                        PIInlineMessage(kind: .danger, text: directoryError)
                         if canUseServer, !isLoading {
                             Button("重试") {
                                 Task { await load(path, useInitialPath: false) }
@@ -672,19 +683,14 @@ private struct ProjectBrowserSheet: View {
                     }
                 }
                 if let registrationError {
-                    Text(registrationError)
-                        .font(PIFont.caption)
-                        .foregroundStyle(PIColor.danger)
-                        .fixedSize(horizontal: false, vertical: true)
+                    PIInlineMessage(kind: .danger, text: registrationError)
                 }
                 Section {
                     TextField("项目名称", text: projectNameBinding)
                         .disabled(isRegistering)
                         .accessibilityIdentifier("projectBrowser.name")
                     if let nameIssue {
-                        Text(nameIssue.message)
-                            .font(PIFont.caption)
-                            .foregroundStyle(PIColor.danger)
+                        PIInlineMessage(kind: .danger, text: nameIssue.message)
                     }
                 }
 

@@ -44,7 +44,7 @@ final class KeychainCredentialPersistenceUITests: XCTestCase {
         app.buttons["BackButton"].tap()
         XCTAssertTrue(createdHost.waitForExistence(timeout: 5), "服务器记录应可重新打开")
         createdHost.tap()
-        XCTAssertTrue(app.navigationBars["服务器"].waitForExistence(timeout: 5))
+        XCTAssertTrue(app.buttons["servers.delete"].firstMatch.waitForExistence(timeout: 5), "主机详情页")
         XCTAssertTrue(password.waitForExistence(timeout: 5))
         XCTAssertEqual(password.placeholderValue, "留空沿用已保存凭证")
         let reopenedValue = password.value as? String ?? ""
@@ -55,7 +55,7 @@ final class KeychainCredentialPersistenceUITests: XCTestCase {
 
     private var createdHost: XCUIElement {
         app.buttons.matching(NSPredicate(
-            format: "identifier BEGINSWITH %@ AND label CONTAINS %@", "settings.server.", accountName
+            format: "identifier BEGINSWITH %@ AND label CONTAINS %@", "servers.host.", accountName
         )).firstMatch
     }
 
@@ -86,28 +86,38 @@ final class KeychainCredentialPersistenceUITests: XCTestCase {
         }
         XCTAssertTrue(app.navigationBars["设置"].waitForExistence(timeout: 8), "设置页")
 
-        let add = app.buttons["settings.addServer"].firstMatch.exists
-            ? app.buttons["settings.addServer"].firstMatch
-            : app.buttons["添加服务器"].firstMatch
-        XCTAssertTrue(add.waitForExistence(timeout: 5), "添加入口")
+        // 契约 §5.1：设置根空态的「添加服务器」先进服务器列表，列表里再进新增表单。
+        let rootAdd = app.buttons["settings.addServer"].firstMatch
+        XCTAssertTrue(rootAdd.waitForExistence(timeout: 5), "设置根的添加入口")
+        rootAdd.tap()
+        XCTAssertTrue(app.navigationBars["服务器"].waitForExistence(timeout: 5), "服务器列表页")
+        let add = app.buttons["servers.addServer"].firstMatch
+        XCTAssertTrue(add.waitForExistence(timeout: 5), "列表页的添加入口")
         add.tap()
-        XCTAssertTrue(app.navigationBars["服务器"].waitForExistence(timeout: 5), "新增服务器页")
+        XCTAssertTrue(app.textFields["servers.name"].firstMatch.waitForExistence(timeout: 5), "新增服务器页")
     }
 
     private func deleteCreatedHostIfPresent() {
-        if app.navigationBars["服务器"].exists { app.buttons["BackButton"].tap() }
-        XCTAssertTrue(app.navigationBars["设置"].waitForExistence(timeout: 5))
-        guard createdHost.exists else { return }
+        // 当前可能停在新增 / 编辑表单：先退回服务器列表。
+        if app.navigationBars["服务器"].exists {
+            app.buttons["BackButton"].tap()
+        }
+        XCTAssertTrue(app.navigationBars["服务器"].waitForExistence(timeout: 5), "服务器列表页")
+        guard createdHost.exists else {
+            app.buttons["BackButton"].tap()
+            XCTAssertTrue(app.navigationBars["设置"].waitForExistence(timeout: 5))
+            return
+        }
         createdHost.tap()
-        XCTAssertTrue(app.navigationBars["服务器"].waitForExistence(timeout: 5))
+        XCTAssertTrue(app.buttons["servers.delete"].firstMatch.waitForExistence(timeout: 5), "主机详情页")
         let delete = app.buttons["servers.delete"].firstMatch
         scrollUntilHittable(delete)
         XCTAssertTrue(delete.isHittable)
         delete.tap()
-        let confirm = app.buttons["删除"].firstMatch
+        let confirm = app.buttons["servers.delete.confirm"].firstMatch
         XCTAssertTrue(confirm.waitForExistence(timeout: 5))
         confirm.tap()
-        XCTAssertTrue(app.navigationBars["设置"].waitForExistence(timeout: 10))
+        XCTAssertTrue(app.navigationBars["服务器"].waitForExistence(timeout: 10), "删除后回到服务器列表页")
         XCTAssertFalse(createdHost.exists)
     }
 

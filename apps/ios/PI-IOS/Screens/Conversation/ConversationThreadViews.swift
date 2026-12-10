@@ -32,9 +32,8 @@ extension ConversationScreen {
                     .disabled(!session.isOnline || session.isBusy || session.isLoadingEarlierHistory || historyPagingID != nil || isRestoringReadingPosition)
                     .accessibilityIdentifier("conversation.loadEarlierHistory")
                     if let error = session.historyError {
-                        Text("更早消息加载失败：\(error)")
-                            .font(PIFont.caption)
-                            .foregroundStyle(PIColor.danger)
+                        // 状态由图标表达，说明文字走中性色——避免整段红字压在消息流上。
+                        PIInlineMessage(kind: .danger, text: "更早消息加载失败：\(error)")
                             .accessibilityIdentifier("conversation.historyError")
                     }
                 }
@@ -801,19 +800,20 @@ struct ConversationOfflineThreadView: View, Equatable {
                 PIListRow(
                     title: "本机没有这个会话的缓存",
                     subtitle: "最多 \(PersistedState.maxCachedConversations) 个会话",
-                    isEnabled: false,
+                    isReadOnly: true,
                     showsDivider: false
                 )
             } else if entries.isEmpty {
                 PIListRow(
                     title: "缓存里没有文本消息",
-                    isEnabled: false,
+                    isReadOnly: true,
                     showsDivider: false
                 )
             } else {
                 ForEach(entries, id: \.id) { entry in
                     let presentation = ToolResultPresentation(text: entry.displayText)
-                    PICard {
+                    // 离线缓存可达数百条，同一张卡重复上百次：用紧凑内边距。
+                    PICard(contentPadding: PISpacing.s12) {
                         HStack(alignment: .top, spacing: PISpacing.s8) {
                             VStack(alignment: .leading, spacing: PISpacing.s4) {
                                 Text(presentation.preview)
@@ -828,7 +828,9 @@ struct ConversationOfflineThreadView: View, Equatable {
                                         .foregroundStyle(PIColor.text2)
                                 }
                                 Text(entry.createdAt.formatted(date: .abbreviated, time: .shortened))
-                                    .font(PIFont.meta)
+                                    // 离线缓存里每条消息都带一个时间戳（可达数百条），
+                                    // 属于**密集重复**的元信息，用最小档。
+                                    .font(PIFont.metaSmall)
                                     .foregroundStyle(PIColor.text2)
                             }
                             Spacer(minLength: 0)
@@ -849,9 +851,16 @@ struct ConversationOfflineThreadView: View, Equatable {
                         .font(PIFont.captionStrong)
                         .foregroundStyle(PIColor.text2)
                     Spacer()
-                    Text(approval.offlineStatusText)
-                        .font(PIFont.meta)
-                        .foregroundStyle(PIColor.warning)
+                    // 状态由图标表达，文案走中性色（quiet-v2：状态色不染正文）。
+                    HStack(spacing: PISpacing.s4) {
+                        Image(systemName: "exclamationmark.triangle.fill")
+                            .font(.system(size: 10, weight: .semibold))
+                            .foregroundStyle(PIColor.warning)
+                            .accessibilityHidden(true)
+                        Text(approval.offlineStatusText)
+                            .font(PIFont.meta)
+                            .foregroundStyle(PIColor.text2)
+                    }
                 }
                 Text(cachedApprovalSummary(approval))
                     .font(PIFont.body)
@@ -1003,7 +1012,8 @@ private struct CompactionCard: View {
                 iconTint: statusFailed ? PIColor.danger : PIColor.text2,
                 title: statusFailed ? "上下文压缩失败" : "上下文已压缩",
                 statusText: tokenText,
-                statusTint: statusFailed ? PIColor.danger : PIColor.text2,
+                // token 数是普通元数据，失败已由标题与图标表达，不再重复染色。
+                statusTint: PIColor.text2,
                 summary: statusFailed ? "未生成可用摘要" : "历史已折叠为摘要",
                 isExpanded: expanded,
                 titleIdentifier: "compaction.\(item.id).title",
@@ -1163,6 +1173,12 @@ private struct ToolItemCard: View {
                 }
                 .padding(.top, PISpacing.s4)
                 .padding(.bottom, PISpacing.s8)
+                // 结果区用 `surface2`（分段槽）跟操作标题分开：展开后正文不再和
+                // 标题挤在同一张白卡里，读者一眼知道哪段是输出。
+                .background(
+                    PIColor.surface2,
+                    in: RoundedRectangle(cornerRadius: PIRadius.control, style: .continuous)
+                )
                 .transition(.opacity)
                 .accessibilityElement(children: .contain)
                 .accessibilityIdentifier("toolCard.\(item.id).body")
@@ -1219,6 +1235,7 @@ private struct ToolItemCard: View {
     private var cardBorder: some View {
         switch style {
         case .standalone:
+            // 同 PICard：发丝线，不加粗（`separatorStrong` 会变成硬框）。
             RoundedRectangle(cornerRadius: PIRadius.control, style: .continuous)
                 .strokeBorder(PIColor.separator, lineWidth: PIMetrics.hairline)
         case .nested:
@@ -1285,9 +1302,8 @@ private struct ToolRunCard: View {
                 title: group.title,
                 statusText: group.statusSummary,
                 // 运行中不是强调色场景：accent 只用于可交互（quiet-v2 §2）。
-                statusTint: group.hasFailure
-                    ? PIColor.danger
-                    : (group.isRunning ? PIColor.text2 : PIColor.success),
+                // 状态文案已说明含义，颜色留给左侧图标。
+                statusTint: PIColor.text3,
                 summary: group.toolSummary,
                 isExpanded: expanded,
                 titleIdentifier: "toolGroup.\(group.items.first?.id ?? group.id).title",
@@ -1460,9 +1476,9 @@ private enum ToolVisuals {
     }
 
     static func statusTint(for status: String?) -> Color {
-        if ToolStatusPresentation.isFailure(status) { return PIColor.danger }
-        if ToolStatusPresentation.isRunning(status) { return PIColor.text2 }
-        if ToolStatusPresentation.isCompleted(status) { return PIColor.success }
+        // 状态文案本身已说明「已完成 / 运行中 / 失败 / 已取消」，
+        // 颜色只是重复表达（quiet-v2：状态色给图标，文案用文本色）。
+        // 图标那一列已经带了失败/完成的语义色。
         return PIColor.text3
     }
 }

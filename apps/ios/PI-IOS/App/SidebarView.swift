@@ -14,7 +14,8 @@ struct SidebarView: View {
     @State private var dragSessionID: String?
     @State private var dropResolution: SessionDropResolution?
     @State private var sessionRowFrames: [String: CGRect] = [:]
-    @State private var sessionPendingDelete: SessionDeletionTarget?
+    /// 契约 §4：破坏性确认统一请求；被删会话随请求带在 payload 里。
+    @State private var sessionPendingDeleteRequest: PIDestructiveRequest?
     @State private var sessionActionSheet: SessionDeletionTarget?
     /// 操作 sheet 必须先完全关闭，再弹出删除确认 alert；直接在 sheet 内切换会丢失 alert。
     @State private var pendingDeleteAfterSheet: SessionDeletionTarget?
@@ -30,6 +31,10 @@ struct SidebarView: View {
         .frame(maxWidth: .infinity)
         .frame(maxHeight: .infinity, alignment: .top)
         // quiet-v2 §2：抽屉是「页面之上的一层表面」，纯 surface，不画顶光、不画渐变。
+        //
+        // 这里**不**用玻璃：抽屉是覆盖在页面上的模态层，玻璃会折射它下面的
+        // 页面内容，文字叠着文字会糊成一片——模态层需要的是**不透明**底。
+        // 玻璃留给页内的卡片与浮层，那些地方背后是纯底色，折射得干净。
         .background {
             PIColor.surface.ignoresSafeArea()
         }
@@ -41,22 +46,21 @@ struct SidebarView: View {
                 .ignoresSafeArea()
         }
         .accessibilityAddTraits(.isModal)
-        .alert(item: $sessionPendingDelete) { target in
-            let session = target.session
-            return Alert(
-                title: Text("删除「\(model.sessionDisplayTitle(for: session, hostID: target.hostID))」？"),
-                message: Text("服务器会话记录与媒体将永久删除，本机缓存也会清除。此操作不可恢复。"),
-                primaryButton: .destructive(Text("删除")) {
-                    sessionPendingDelete = nil
-                    deleteSession(target)
-                },
-                secondaryButton: .cancel()
-            )
+        // 契约 §4：八类破坏性确认统一为同一种系统 alert。
+        .piDestructiveConfirmation(request: $sessionPendingDeleteRequest) { request in
+            if let target = request.payload as? SessionDeletionTarget { deleteSession(target) }
         }
         .sheet(item: $sessionActionSheet, onDismiss: {
             guard let target = pendingDeleteAfterSheet else { return }
             pendingDeleteAfterSheet = nil
-            sessionPendingDelete = target
+            sessionPendingDeleteRequest = PIDestructiveRequest(
+                id: "sidebar.session.delete",
+                title: "删除「\(model.sessionDisplayTitle(for: target.session, hostID: target.hostID))」？",
+                consequence: "服务器会话记录与媒体将永久删除，本机缓存也会清除。此操作不可恢复。",
+                confirmIdentifier: "sidebar.session.delete.confirm",
+                cancelIdentifier: "sidebar.session.delete.cancel",
+                payload: target
+            )
         }) { target in
             NavigationStack {
                 ScrollView {
@@ -90,7 +94,7 @@ struct SidebarView: View {
         .onChange(of: model.currentHost?.id) { _, _ in
             sessionActionSheet = nil
             pendingDeleteAfterSheet = nil
-            sessionPendingDelete = nil
+            sessionPendingDeleteRequest = nil
         }
     }
 
@@ -143,7 +147,7 @@ struct SidebarView: View {
             HStack(spacing: PISpacing.s12) {
                 Image(systemName: "server.rack")
                     .font(.system(size: 17, weight: .regular))
-                    .foregroundStyle(PIColor.text2)
+                    .foregroundStyle(PIColor.accent)
                     .frame(width: 24)
                     .accessibilityHidden(true)
                 Text("未配置服务器")
@@ -174,7 +178,7 @@ struct SidebarView: View {
                 }
             }
             Divider()
-            Button("服务器管理") { model.showSettings() }
+            Button("服务器管理") { model.showSettings(.servers) }
         } label: {
             HStack(spacing: PISpacing.s12) {
                 Image(systemName: "server.rack")
@@ -190,7 +194,7 @@ struct SidebarView: View {
                         .fixedSize(horizontal: false, vertical: dynamicTypeSize.isAccessibilitySize)
                     HStack(spacing: 5) {
                         Circle()
-                            .fill(connection.state.isOnline ? PIColor.success : PIColor.warning)
+                            .fill(connection.state.dotTint)
                             .frame(width: 6, height: 6)
                             .accessibilityHidden(true)
                         Text(connection.state.displayText)
@@ -239,7 +243,8 @@ struct SidebarView: View {
                 .background(PIColor.surface2, in: RoundedRectangle(cornerRadius: PIRadius.control, style: .continuous))
                 .overlay(
                     RoundedRectangle(cornerRadius: PIRadius.control, style: .continuous)
-                        .strokeBorder(PIColor.separator, lineWidth: PIMetrics.hairline)
+                        // 搜索框是输入框：quiet-v2 明确 separatorStrong 用于「必要输入边界」。
+                        .strokeBorder(PIColor.separatorStrong, lineWidth: PIMetrics.hairline)
                 )
                 .padding(.bottom, PISpacing.s8)
                 if connection.state.isOnline {

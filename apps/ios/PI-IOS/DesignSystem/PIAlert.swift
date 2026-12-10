@@ -1,17 +1,34 @@
 import SwiftUI
 
-/// Compact contextual guidance, used below the form or setting it belongs to.
+/// 页内提示：贴在它所描述的内容旁边（表单下方、列表区内、提交动作旁）。
+///
+/// quiet-v2 的硬规则是「状态色只给图标/圆点，正文用文本色」：
+/// 13pt 的整段 warning 绿/橙/红落在浅色底上虽然对比度够，但会让**整片区域**
+/// 都在喊「有问题」，稀释了真正需要用户动手的那一处。
+/// 这里让图标承担状态语义，正文回到 `text`，颜色只留一个提示。
+///
+/// 弱底色（`warningSoft` / `dangerSoft` / `successSoft`）让提示与正文有层次，
+/// 又不像整块染色那样抢注意力。
 struct PIInlineMessage: View {
     let kind: PIStatusKind
     let text: String
 
     var body: some View {
-        Label(text, systemImage: kind.icon)
-            .font(PIFont.caption)
-            .foregroundStyle(kind.tint)
-            .fixedSize(horizontal: false, vertical: true)
-            .frame(maxWidth: .infinity, alignment: .leading)
-            .accessibilityElement(children: .combine)
+        HStack(alignment: .firstTextBaseline, spacing: PISpacing.s8) {
+            Image(systemName: kind.icon)
+                .font(.system(size: 12, weight: .regular))
+                .foregroundStyle(kind.tint)
+                .accessibilityHidden(true)
+            Text(text)
+                .font(PIFont.caption)
+                .foregroundStyle(PIColor.text2)
+                .fixedSize(horizontal: false, vertical: true)
+        }
+        .padding(.horizontal, PISpacing.s12)
+        .padding(.vertical, PISpacing.s8)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(kind.softTint, in: RoundedRectangle(cornerRadius: PIRadius.control, style: .continuous))
+        .accessibilityElement(children: .combine)
     }
 }
 

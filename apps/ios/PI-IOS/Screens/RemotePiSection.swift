@@ -31,7 +31,7 @@ struct RemotePiSection: View {
                 title: "Pi 版本",
                 subtitle: "由 PI-adaptor 自带并返回",
                 value: versionText,
-                isEnabled: false,
+                isReadOnly: true,
                 showsDivider: false
             )
             .accessibilityIdentifier("servers.pi.version")

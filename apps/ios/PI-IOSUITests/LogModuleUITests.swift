@@ -127,7 +127,7 @@ final class LogModuleUITests: XCTestCase {
             .firstMatch
         // 关闭日志。
         scrollUntilHittable(toggle)
-        toggle.tap()
+        tapSwitch(toggle)
         XCTAssertTrue(waitForToggleValue(toggle, expected: "0"), "关闭后开关应为关")
 
         // 提示出现；预览仍然存在（走非空分支），说明历史没有被内存覆盖掉。
@@ -153,7 +153,7 @@ final class LogModuleUITests: XCTestCase {
 
         // 重新开启：提示消失，且继续追加记录，历史仍在。
         scrollUntilHittable(toggle)
-        toggle.tap()
+        tapSwitch(toggle)
         XCTAssertTrue(waitForToggleValue(toggle, expected: "1"), "重新开启后开关应为开")
         XCTAssertTrue(notice.waitForNonExistence(timeout: 8), "重新开启后关闭提示应消失")
         XCTAssertTrue(
@@ -288,6 +288,15 @@ final class LogModuleUITests: XCTestCase {
             Thread.sleep(forTimeInterval: 0.1)
         }
         return ((element.value as? String) ?? "") == expected
+    }
+
+    /// 点开关本体。
+    ///
+    /// SwiftUI 的 `Toggle` 在无障碍树里是**整行一个元素**（标签 + 开关），
+    /// 元素中心落在标签与开关之间的空白处，点那里什么也不会发生。
+    /// 开关本体在行的最右端，所以要点行宽的 ~92% 处。
+    private func tapSwitch(_ element: XCUIElement) {
+        element.coordinate(withNormalizedOffset: CGVector(dx: 0.92, dy: 0.5)).tap()
     }
 
     private func waitUntilLabelContains(_ element: XCUIElement, _ needle: String, timeout: TimeInterval = 6) -> Bool {

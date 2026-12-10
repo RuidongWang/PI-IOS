@@ -27,6 +27,19 @@ enum PIStatusKind {
         case .success: return "checkmark.circle.fill"
         }
     }
+
+    /// 弱底色：只用于页内提示（`PIInlineMessage`），让提示有层次而不抢注意力。
+    ///
+    /// 这三个 token 在 quiet-v2 §2 已定义，之前没有任何调用点——
+    /// 状态提示要么整段染色，要么完全无底色，两头都差点。
+    var softTint: Color {
+        switch self {
+        case .info: return PIColor.surface2
+        case .warning: return PIColor.warningSoft
+        case .danger: return PIColor.dangerSoft
+        case .success: return PIColor.successSoft
+        }
+    }
 }
 
 struct PIStatusBanner: View {
@@ -73,10 +86,19 @@ struct PIStatusBanner: View {
         }
         .padding(PISpacing.s12)
         .frame(maxWidth: .infinity, alignment: .leading)
-        .background(PIColor.surface, in: RoundedRectangle(cornerRadius: PIRadius.group, style: .continuous))
-        .overlay(
-            RoundedRectangle(cornerRadius: PIRadius.group, style: .continuous)
-                .strokeBorder(kind.tint.opacity(0.30), lineWidth: PIMetrics.hairline)
+        // 状态横幅的底跟着**状态**走：这张横幅整体就是一个状态提示，
+        // 用弱底色（`warningSoft` / `dangerSoft` / `successSoft`）比中性 surface
+        // 更能让「这里有问题」一眼被认出来——弱底不是装饰，是状态的一部分。
+        // iOS 26+ 走**染色玻璃**：染的是状态自己的 soft token，
+        // 状态仍然只由这一处颜色 + 图标表达，不新增语义。
+        .piGlassSurface(
+            cornerRadius: PIRadius.group,
+            // 状态面用 `.regular`：横幅底要压得住字。
+            // `.clear` 不铺乳白，弱底色透过来后正文对比度会掉到门槛以下。
+            style: .regular,
+            tint: kind.softTint,
+            fallback: AnyShapeStyle(kind.softTint),
+            hairline: kind.tint.opacity(0.30)
         )
         .accessibilityElement(children: .contain)
     }
@@ -130,7 +152,10 @@ struct PIEmptyState: View {
         }
         .padding(PIMetrics.cardPadding)
         .frame(maxWidth: .infinity, alignment: .leading)
-        .background(PIColor.surface, in: RoundedRectangle(cornerRadius: PIRadius.card, style: .continuous))
+        .background(
+            PIColor.surface,
+            in: RoundedRectangle(cornerRadius: PIRadius.card, style: .continuous)
+        )
         .overlay(
             RoundedRectangle(cornerRadius: PIRadius.card, style: .continuous)
                 .strokeBorder(PIColor.separator, lineWidth: PIMetrics.hairline)

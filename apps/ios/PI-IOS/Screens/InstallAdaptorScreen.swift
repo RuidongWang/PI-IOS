@@ -350,10 +350,10 @@ struct InstallAdaptorScreen: View {
                             .accessibilityIdentifier("installHost.directEndpoint")
                     }
                     if let directConfiguration, directConfiguration.directPort < 1024 {
-                        Text("服务器若限制低端口，当前账户需要监听 \(directConfiguration.directPort) 的权限。可改用 9443。")
-                            .font(PIFont.caption)
-                            .foregroundStyle(PIColor.warning)
-                            .fixedSize(horizontal: false, vertical: true)
+                        PIInlineMessage(
+                            kind: .warning,
+                            text: "服务器若限制低端口，当前账户需要监听 \(directConfiguration.directPort) 的权限。可改用 9443。"
+                        )
                             .accessibilityIdentifier("installHost.directPortWarning")
                     }
                     if let host,
@@ -407,7 +407,7 @@ struct InstallAdaptorScreen: View {
                             value: state,
                             icon: stepIcon(state).0,
                             iconTint: stepIcon(state).1,
-                            isEnabled: false,
+                            isReadOnly: true,
                             showsDivider: index < InstallStepDescriptor.all.count - 1
                         )
                     }
@@ -464,9 +464,10 @@ struct InstallAdaptorScreen: View {
                 }
                 if [.downloadFailed, .checksumMismatch].contains(coordinator.failureCode),
                    coordinator.failureCount >= 2 {
+                    // 失败已由上方的错误块表达，这里只是排查建议，走中性文本色。
                     Text("连续失败 \(coordinator.failureCount) 次：检查服务器能否访问 GitHub。")
                         .font(PIFont.caption)
-                        .foregroundStyle(PIColor.warning)
+                        .foregroundStyle(PIColor.text2)
                         .fixedSize(horizontal: false, vertical: true)
                         .accessibilityIdentifier("installHost.proxyHint")
                 }

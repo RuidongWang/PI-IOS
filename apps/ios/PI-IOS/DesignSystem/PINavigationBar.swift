@@ -118,10 +118,15 @@ struct PISecondaryButtonStyle: ButtonStyle {
             .foregroundStyle(isEnabled ? PIColor.text : PIColor.text2)
             .frame(maxWidth: .infinity)
             .frame(minHeight: minHeight)
-            .background(PIColor.surface2, in: RoundedRectangle(cornerRadius: PIRadius.control, style: .continuous))
-            .overlay(
-                RoundedRectangle(cornerRadius: PIRadius.control, style: .continuous)
-                    .strokeBorder(PIColor.separator, lineWidth: PIMetrics.hairline)
+            // 次级按钮是**可交互玻璃**：iOS 26+ 按下时玻璃自己液态形变，
+            // 不再靠自绘缩放。旧系统退回 `surface2` 实底 + 发丝线。
+            .piGlassSurface(
+                cornerRadius: PIRadius.control,
+                isInteractive: isEnabled,
+                fallback: AnyShapeStyle(PIColor.surface2),
+                // 次级按钮不是输入框：发丝线即可。
+                // 契约只对「必要输入边界」强制 separatorStrong（输入框 / 分段槽 / 搜索框）。
+                hairline: PIColor.separator
             )
             .opacity(isEnabled && configuration.isPressed ? 0.82 : 1)
             .scaleEffect(isEnabled && configuration.isPressed ? 0.985 : 1)
@@ -215,6 +220,7 @@ struct PIApprovalSecondaryButton: View {
                 .background(PIColor.surface2, in: RoundedRectangle(cornerRadius: PIRadius.control, style: .continuous))
                 .overlay(
                     RoundedRectangle(cornerRadius: PIRadius.control, style: .continuous)
+                        // 同上：次级按钮用发丝线。
                         .strokeBorder(PIColor.separator, lineWidth: PIMetrics.hairline)
                 )
         }

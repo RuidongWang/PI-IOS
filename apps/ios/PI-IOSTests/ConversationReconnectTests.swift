@@ -7,6 +7,25 @@ import PIiOSNet
 
 @MainActor
 final class ConversationReconnectTests: XCTestCase {
+    func testModelCheckContextChangesWhenTheSameConnectionRecovers() throws {
+        let connection = ConnectionModel(cacheStoreOverride: SessionCacheStore(offlineCacheLimit: 200, fileURL: nil))
+        let session = connection.session
+        session.installViewForTesting(.empty, sessionId: "s")
+        connection.state = .online
+        let firstCheck = try XCTUnwrap(connection.modelAvailabilityContextKey)
+        let clientGeneration = connection.currentConnectionGeneration
+
+        connection.state = .offline(reason: nil)
+        XCTAssertNil(connection.modelAvailabilityContextKey)
+        connection.state = .online
+        let secondCheck = try XCTUnwrap(connection.modelAvailabilityContextKey)
+        XCTAssertEqual(connection.currentConnectionGeneration, clientGeneration)
+        XCTAssertNotEqual(firstCheck, secondCheck)
+
+        connection.state = .online
+        XCTAssertEqual(connection.modelAvailabilityContextKey, secondCheck)
+    }
+
     func testPreserveViewAcrossSameHostBindKeepsLiveViewAndMarksAttachmentStale() async throws {
         let controller = SessionController(requestKeys: SessionRequestKeyStore(fileURL: nil))
         let firstClient = makeDisconnectedClient()

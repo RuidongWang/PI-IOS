@@ -9,7 +9,7 @@ import PIiOSCore
 ///
 /// 回归的是真实故障：ModelProviderDetailSheet 的「设为默认」在写本机记录时，
 /// `AppModel.recordImportedProvider` 用 previousDefault 覆盖了这次明确选择，
-/// 详情页本地快照看似切换、退出后设置页仍是旧默认。
+/// 详情页本地快照看似切换、退出后仍是旧默认。
 @MainActor
 final class DefaultModelRecordingTests: XCTestCase {
     private var root: URL!
@@ -55,7 +55,11 @@ final class DefaultModelRecordingTests: XCTestCase {
             model.storedProvider(hostID: hostID, providerId: "prv_alpha")?.defaultModelId,
             "同一 Host 上只能有一个默认模型：旧默认必须让位"
         )
-        XCTAssertTrue(model.defaultModelLabel.contains("Beta Models"), "设置页标签应显示新默认：\(model.defaultModelLabel)")
+        XCTAssertEqual(
+            model.defaultModelSelection?.label,
+            "Beta Models · beta-basic",
+            "当前默认模型应切到 Beta 服务"
+        )
 
         let reloaded = StateFile.load(from: stateURL)
         XCTAssertEqual(

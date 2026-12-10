@@ -77,6 +77,18 @@ extension RACPTunnelState {
         }
     }
 
+    /// 状态圆点的颜色。与 `bannerKind` 同口径，避免同一状态在横幅和圆点上给出
+    /// 两套信号：只有**需要用户处理**的状态才用 warning，
+    /// 「连接中 / 认证中 / 握手中」是正常过渡，用中性色。
+    var dotTint: Color {
+        switch bannerKind {
+        case .success: return PIColor.success
+        case .warning: return PIColor.warning
+        case .danger: return PIColor.danger
+        case .info: return PIColor.text3
+        }
+    }
+
     /// 供列表行使用的状态数据；`nil` 表示无需额外解释。
     var detail: String? {
         switch self {

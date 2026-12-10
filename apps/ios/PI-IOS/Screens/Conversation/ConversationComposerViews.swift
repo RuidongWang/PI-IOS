@@ -16,7 +16,7 @@ extension ConversationScreen {
         // `session` directly (Swift 6).
         let allowsAttachments = session.sendAdmission.isAllowed
         return VStack(alignment: .leading, spacing: PISpacing.s8) {
-            composerConfigurationChips
+            composerModelAvailabilityNotice
             if isReadingPhotos {
                 ProgressView("正在处理图片 \(photoReadCompletedCount)/\(photoReadTotalCount)",
                              value: Double(photoReadCompletedCount), total: Double(max(1, photoReadTotalCount)))
@@ -248,15 +248,24 @@ extension ConversationScreen {
                     .strokeBorder(PIColor.separatorStrong, lineWidth: PIMetrics.hairline)
             )
             .shadow(color: PIColor.floatingShadow, radius: 14, y: 5)
+            // 模型入口压在输入框下面：输入区是这一屏的操作焦点，
+            // 会话模型只是补充信息，排在最后一行，不抢输入框上方的位置。
+            composerConfigurationChips
         }
         .padding(.horizontal, PIMetrics.pageMargin)
-        .padding(.vertical, PISpacing.s8)
+        .padding(.top, PISpacing.s8)
+        // 贴着屏幕底部：整块进入底部安全区，只留一点呼吸。
+        // home indicator 在屏幕正中，chip 靠右，不会与它重叠。
+        .padding(.bottom, PISpacing.s4)
         .background(PIColor.surface)
         .overlay(alignment: .top) {
             Rectangle()
                 .fill(PIColor.separator)
                 .frame(height: PIMetrics.hairline)
         }
+        // 贴着屏幕底部：整块进入底部安全区（只忽略容器区域，键盘区域仍然避让）。
+        // home indicator 在屏幕正中，chip 靠右，不会与它重叠。
+        .ignoresSafeArea(.container, edges: .bottom)
     }
 
     /// 用 ImageIO 判定真实格式，不能按扩展名或「非 PNG 即 JPEG」猜测。
@@ -269,6 +278,27 @@ extension ConversationScreen {
         case "public.png": return "image/png"
         case "org.webmproject.webp": return "image/webp"
         default: return nil
+        }
+    }
+
+    @ViewBuilder
+    var composerModelAvailabilityNotice: some View {
+        if connection.state.isOnline, session.attachedSessionId != nil {
+            switch session.modelAvailability {
+            case .available:
+                EmptyView()
+            case .checking:
+                PIStatusBanner(kind: .info, text: "正在检查模型可用性")
+            case .unavailable(let reason), .unknown(let reason):
+                PIStatusBanner(
+                    kind: .warning,
+                    text: "模型暂不可用",
+                    detail: reason,
+                    actionTitle: "选择其他模型",
+                    action: { openModelServices() }
+                )
+                .accessibilityIdentifier("composer.modelAvailabilityWarning")
+            }
         }
     }
 
@@ -555,9 +585,16 @@ struct AttachmentThumbnailView: View {
             } else if isLoading {
                 ProgressView().frame(height: 100)
             } else if loadFailed {
-                Label("图片加载失败", systemImage: "exclamationmark.triangle")
-                    .font(PIFont.meta)
-                    .foregroundStyle(PIColor.danger)
+                // 只有图标带状态色，文案走中性色（quiet-v2：状态色不染正文）。
+                HStack(spacing: PISpacing.s8) {
+                    Image(systemName: "exclamationmark.triangle")
+                        .font(.system(size: 12, weight: .semibold))
+                        .foregroundStyle(PIColor.danger)
+                        .accessibilityHidden(true)
+                    Text("图片加载失败")
+                        .font(PIFont.meta)
+                        .foregroundStyle(PIColor.text2)
+                }
                     .accessibilityIdentifier("conversation.attachment.\(attachment.id).error")
             } else {
                 Label(attachment.fileName, systemImage: "photo")

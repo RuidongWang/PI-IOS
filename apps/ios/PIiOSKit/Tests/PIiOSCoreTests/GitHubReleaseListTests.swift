@@ -42,12 +42,20 @@ final class GitHubReleaseListTests: XCTestCase {
     }
 
     func testChoosesHighestCompatibleVersionFromUnsortedReleases() {
-        let entries = ["0.0.10", "0.0.13", "0.0.12"].map { version in
+        // 夹具版本必须 ≥ 当前内置的最低 Host 版本（`PIAdaptorRelease.releaseVersion`），
+        // 否则会被兼容性门槛全部挡掉，返回 nil。跟着发布版本走，下一次升版不会失效。
+        let parts = PIAdaptorRelease.releaseVersion.split(separator: ".").compactMap { Int($0) }
+        let major = parts.first ?? 0
+        let minor = parts.count > 1 ? parts[1] : 0
+        let base = "\(major).\(minor).0"
+        let middle = "\(major).\(minor).1"
+        let highest = "\(major).\(minor).2"
+        let entries = [base, highest, middle].map { version in
             let archive = "pi-adaptor-\(version)-linux-arm64.tar.gz"
             return Self.entry(tag: "pi-adaptor-v\(version)", assets: [archive, archive + ".sha256"])
         }
-        XCTAssertEqual(AdaptorReleaseSelection.latest(from: entries, target: .linuxArm64, clientVersion: "0.0.12")?.version, "0.0.12")
-        XCTAssertEqual(AdaptorReleaseSelection.latest(from: entries, target: .linuxArm64, clientVersion: "0.0.13")?.version, "0.0.13")
+        XCTAssertEqual(AdaptorReleaseSelection.latest(from: entries, target: .linuxArm64, clientVersion: middle)?.version, middle)
+        XCTAssertEqual(AdaptorReleaseSelection.latest(from: entries, target: .linuxArm64, clientVersion: highest)?.version, highest)
     }
 
     // MARK: - 跳过不稳定与非 PI-adaptor 发布

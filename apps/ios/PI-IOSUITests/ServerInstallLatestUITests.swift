@@ -47,7 +47,7 @@ final class ServerInstallLatestUITests: XCTestCase {
 
         openSettings(app)
         let hostRows = app.buttons.matching(NSPredicate(
-            format: "identifier BEGINSWITH %@ AND label CONTAINS %@", "settings.server.", "@\(expectedHost):"
+            format: "identifier BEGINSWITH %@ AND label CONTAINS %@", "servers.host.", "@\(expectedHost):"
         ))
         XCTAssertTrue(hostRows.firstMatch.waitForExistence(timeout: 15), "模拟器里没有指定的服务器记录")
         XCTAssertEqual(hostRows.count, 1, "指定的服务器地址必须唯一匹配一条记录")

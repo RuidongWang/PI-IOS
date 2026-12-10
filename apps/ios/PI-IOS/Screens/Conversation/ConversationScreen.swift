@@ -164,7 +164,7 @@ struct ConversationScreen: View {
                                 if let target = session.openingSessionID {
                                     openingThread(sessionID: target, proxy: proxy)
                                 } else {
-                                    statusArea
+                                    emptySessionNotice
                                     if shouldShowLiveThread {
                                         queueSection
                                         threadSection(proxy: proxy)
@@ -421,10 +421,8 @@ struct ConversationScreen: View {
             }
             // 操作失败与完成都不再弹窗：结论放在常驻状态条里（见 `sessionStatusStrip`），
             // 用户在处理审批 / 工具卡时不会因为一个模态框丢掉当前上下文。
-            // 换会话 / 首次挂上会话：attach 刚把状态置为 `.checking`，这一条必须无条件查。
-            .task(id: modelAvailabilityContextKey) {
-                guard session.openingSessionID == nil, !session.hasRecentModelAvailability() else { return }
-                await refreshModelAvailability()
+            .task(id: connection.modelAvailabilityContextKey) {
+                await refreshModelAvailability(reuseRecent: true)
             }
             // A frame snapshot only describes the session that produced it. Do
             // not let a previous visit's geometry confirm a restore in a newly
@@ -435,10 +433,6 @@ struct ConversationScreen: View {
                 automaticFollowTask = nil
                 frameSnapshot.contextKey = nil
                 frameSnapshot.frames = [:]
-            }
-            // 回到会话页（首次出现也算）：只在「没有可信结论」时补查一次，不轮询。
-            .task {
-                recheckModelAvailabilityIfNeeded()
             }
             .onDisappear {
                 submissionID = nil
@@ -539,7 +533,9 @@ struct ConversationScreen: View {
             if !connection.state.isOnline {
                 HStack(alignment: .firstTextBaseline, spacing: PISpacing.s8) {
                     Circle()
-                        .fill(PIColor.warning)
+                        // 与侧栏、项目页同一口径：只有需要用户处理的状态才用 warning，
+                        // 「连接中 / 认证中 / 握手中」是正常过渡，用中性色。
+                        .fill(connection.state.dotTint)
                         .frame(width: 6, height: 6)
                         .accessibilityHidden(true)
                     Text(offlineStatusText)
@@ -721,7 +717,7 @@ struct ConversationScreen: View {
     // MARK: - 状态区
 
     @ViewBuilder
-    var statusArea: some View {
+    var emptySessionNotice: some View {
         if connection.state.isOnline, session.attachedSessionId == nil {
             PIEmptyState(
                 title: "还没有打开会话",
@@ -730,27 +726,6 @@ struct ConversationScreen: View {
                 actionIdentifier: "conversation.openProjects",
                 icon: "bubble.left.and.text.bubble.right"
             )
-        } else if connection.state.isOnline {
-            switch session.modelAvailability {
-            case .available:
-                EmptyView()
-            case .checking:
-                PIStatusBanner(
-                    kind: .info,
-                    text: "正在检查模型可用性"
-                )
-            case .unavailable(let reason), .unknown(let reason):
-                // 一条横幅只承担一件事：告诉你不可用，并给唯一出口。
-                // 这个出口是闭环：直达「模型服务」子页去修模型，回到会话页时按当前状态
-                // 自动重查一次（见 `recheckModelAfterReappearing`）。
-                PIStatusBanner(
-                    kind: .warning,
-                    text: "模型暂不可用",
-                    detail: reason,
-                    actionTitle: "选择其他模型",
-                    action: { openModelServices() }
-                )
-            }
         }
     }
 

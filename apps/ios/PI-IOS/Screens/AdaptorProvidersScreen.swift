@@ -20,7 +20,8 @@ struct AdaptorProvidersScreen: View {
     @State private var baseURL = ""
     @State private var apiKey = ""
     @State private var modelID = ""
-    @State private var pendingDelete: RACPV2Provider?
+    /// 契约 §4：破坏性确认统一请求；被删对象随请求带在 payload 里。
+    @State private var pendingDeleteRequest: PIDestructiveRequest?
     @State private var editingProvider: RACPV2Provider?
     @State private var editName = ""
     @State private var editBaseURL = ""
@@ -151,20 +152,9 @@ struct AdaptorProvidersScreen: View {
         } message: {
             Text(deleteAlert?.message ?? "")
         }
-        .confirmationDialog(
-            // 标题点名要删的对象；message 只留后果，不写安抚/保证（R7）。
-            "删除「\(pendingDelete?.name ?? "")」？",
-            isPresented: Binding(get: { pendingDelete != nil }, set: { if !$0 { pendingDelete = nil } }),
-            titleVisibility: .visible
-        ) {
-            Button("删除", role: .destructive) {
-                if let provider = pendingDelete { Task { await delete(provider) } }
-            }
-            .accessibilityIdentifier("providers.delete.confirm")
-            Button("取消", role: .cancel) {}
-                .accessibilityIdentifier("providers.delete.cancel")
-        } message: {
-            Text("服务器记录与本机密钥都会删除；默认模型不会自动转移。")
+        // 契约 §4：八类破坏性确认统一为同一种系统 alert。
+        .piDestructiveConfirmation(request: $pendingDeleteRequest) { request in
+            if let provider = request.payload as? RACPV2Provider { Task { await delete(provider) } }
         }
         .sheet(item: $editingProvider) { provider in
             NavigationStack {
@@ -264,7 +254,14 @@ struct AdaptorProvidersScreen: View {
                     .buttonStyle(.plain)
                     .accessibilityIdentifier("providers.edit.\(provider.name)")
                     Button(role: .destructive) {
-                        pendingDelete = provider
+                        pendingDeleteRequest = PIDestructiveRequest(
+                            id: "providers.delete",
+                            title: "删除「\(provider.name)」？",
+                            consequence: "服务器记录与本机密钥都会删除；默认模型不会自动转移。",
+                            confirmIdentifier: "providers.delete.confirm",
+                            cancelIdentifier: "providers.delete.cancel",
+                            payload: provider
+                        )
                     } label: {
                         Text("删除")
                             .font(PIFont.captionStrong)

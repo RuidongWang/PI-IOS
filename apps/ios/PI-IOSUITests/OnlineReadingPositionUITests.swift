@@ -60,8 +60,20 @@ final class OnlineReadingPositionUITests: XCTestCase {
 
     private func scrollToEarlierItem(_ session: String, number: Int) {
         let target = item(session, number)
-        for _ in 0..<15 where !target.isHittable {
-            app.scrollViews.firstMatch.swipeDown()
+        let timeline = app.scrollViews["conversation.timeline"]
+        for _ in 0..<24 {
+            if target.exists && target.isHittable { break }
+            guard let top = Int(topItemProbe.suffix(3)) else { continue }
+            let targetIsBelow = top < number
+            if abs(top - number) <= 4 {
+                let start = timeline.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: targetIsBelow ? 0.70 : 0.30))
+                let end = timeline.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.50))
+                start.press(forDuration: 0.1, thenDragTo: end, withVelocity: .slow, thenHoldForDuration: 0.2)
+            } else if targetIsBelow {
+                timeline.swipeUp(velocity: .slow)
+            } else {
+                timeline.swipeDown(velocity: .slow)
+            }
         }
         XCTAssertTrue(target.isHittable, "The chosen history item must be visibly reached by scrolling.")
         XCTAssertTrue(latest.waitForExistence(timeout: 5))

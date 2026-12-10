@@ -93,6 +93,20 @@ extension ConnectionModel {
         var provider: RACPV2Provider
     }
 
+    /// Reconnects on the same client must invalidate the previous check, even
+    /// when SwiftUI renders only after the connection is already back online.
+    var modelAvailabilityContextKey: [Data]? {
+        guard state.isOnline, !session.isAttaching, session.openingSessionID == nil,
+              let sessionID = session.attachedSessionId else { return nil }
+        return [
+            String(connectionGeneration),
+            String(onlineGeneration),
+            String(session.attachmentSelectionGeneration),
+            sessionID,
+            session.selectedBindingKey,
+        ].map { Data($0.utf8) }
+    }
+
     /// v2 equivalent of the legacy SSL `provider-binding-status` probe: read the
     /// session's pinned provider/model, then verify it against the PI-adaptor store.
     func adaptorV2BindingStatus(sessionId: String) async throws -> ProviderBindingStatus {

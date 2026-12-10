@@ -235,7 +235,7 @@ final class ModelDiscoveryTests: XCTestCase {
     }
 
     func testBundledCatalogContributesMetadata() throws {
-        let match = try XCTUnwrap(ModelsDevCatalog.shared.match(modelId: "claude-sonnet-4-5"))
+        let match = try XCTUnwrap(ModelsDevCatalog.shared.match(modelId: "claude-sonnet-4-6"))
         XCTAssertEqual(match.providerKey, "anthropic")
         XCTAssertGreaterThan(match.profile.contextWindow ?? 0, 0)
         XCTAssertTrue(match.profile.supportsImages)

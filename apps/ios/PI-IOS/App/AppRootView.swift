@@ -2,12 +2,14 @@ import SwiftUI
 import UIKit
 import Combine
 import PIiOSCore
+import PIiOSNet
 
 /// 三个根页 + 左上 ≡ 抽屉侧边栏（information-architecture.md §2/§3，不做底部标签栏）。
 /// 根页切换只换根，不压栈；抽屉是浮层，关闭后回到原屏。
 struct AppRootView: View {
     @EnvironmentObject private var model: AppModel
     @EnvironmentObject private var connection: ConnectionModel
+    @EnvironmentObject private var catalogStore: ModelsDevCatalogStore
     @Environment(\.scenePhase) private var scenePhase
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
 
@@ -20,16 +22,7 @@ struct AppRootView: View {
     @State private var backgroundFlush: BackgroundFlushLease?
 
     var body: some View {
-        ZStack(alignment: .topLeading) {
-            rootContent
-
-            if model.isSidebarOpen {
-                scrim
-                SidebarView()
-                    .frame(width: dynamicTypeSize.isAccessibilitySize ? UIScreen.main.bounds.width : PIMetrics.sidebarWidth)
-                    .transition(.move(edge: .leading))
-            }
-        }
+        rootLayers
         .animation(.easeOut(duration: 0.2), value: model.isSidebarOpen)
         .overlay(alignment: .top) {
             VStack(spacing: PISpacing.s8) {
@@ -76,6 +69,9 @@ struct AppRootView: View {
             guard scenePhase == .active, !model.usesUITestFixture else { return }
             LocalNotificationCoordinator.shared.bootstrap()
             await refreshNotificationStatus()
+        }
+        .task {
+            await catalogStore.loadIfNeeded()
         }
         .onChange(of: model.lastSessionId) { _, _ in
             // 首次有可继续的会话时，才是解释「离开期间更新提醒」的合适时机。
@@ -126,6 +122,23 @@ struct AppRootView: View {
                 } catch {
                     return
                 }
+            }
+        }
+    }
+
+    /// 根图层栈。
+    ///
+    /// 抽出来是为了让玻璃容器只包住**内容层**：toast 与通知条是浮在
+    /// 玻璃之上的浮层，不该被卷进容器的合成里。
+    private var rootLayers: some View {
+        ZStack(alignment: .topLeading) {
+            rootContent
+
+            if model.isSidebarOpen {
+                scrim
+                SidebarView()
+                    .frame(width: dynamicTypeSize.isAccessibilitySize ? UIScreen.main.bounds.width : PIMetrics.sidebarWidth)
+                    .transition(.move(edge: .leading))
             }
         }
     }
@@ -187,13 +200,11 @@ struct AppRootView: View {
                 }
             }
             .padding(PISpacing.s16)
-            .background(
-                PIColor.surface,
-                in: RoundedRectangle(cornerRadius: PIRadius.card, style: .continuous)
-            )
-            .overlay(
-                RoundedRectangle(cornerRadius: PIRadius.card, style: .continuous)
-                    .strokeBorder(PIColor.separator, lineWidth: PIMetrics.hairline)
+            // 浮层通知条：iOS 26+ 走液态玻璃，旧系统用 surface 实底 + 发丝线。
+            .piGlassSurface(
+                cornerRadius: PIRadius.card,
+                fallback: AnyShapeStyle(PIColor.surface),
+                hairline: PIColor.separator
             )
             .shadow(color: PIColor.floatingShadow, radius: 14, y: 5)
             .padding(.horizontal, PIMetrics.pageMargin)

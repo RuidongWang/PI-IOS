@@ -28,9 +28,16 @@ extension ConversationScreen {
                             .accessibilityIdentifier("conversation.approval.\(card.id).kind")
                         Spacer(minLength: PISpacing.s4)
                         if let status = availability.statusText {
-                            Text(status)
-                                .font(PIFont.meta)
-                                .foregroundStyle(PIColor.warning)
+                            // 状态由图标表达，文案走中性色（quiet-v2：状态色不染正文）。
+                            HStack(spacing: PISpacing.s4) {
+                                Image(systemName: "exclamationmark.triangle.fill")
+                                    .font(.system(size: 10, weight: .semibold))
+                                    .foregroundStyle(PIColor.warning)
+                                    .accessibilityHidden(true)
+                                Text(status)
+                                    .font(PIFont.meta)
+                                    .foregroundStyle(PIColor.text2)
+                            }
                         }
                     }
                     Text(summary(of: card))
@@ -166,7 +173,12 @@ extension ConversationScreen {
                             } label: {
                                 Text("取消")
                                     .font(PIFont.captionStrong)
-                                    .foregroundStyle(PIColor.danger)
+                                    // 禁用态用中性 token（quiet-v2），不让 danger 继续吆喝。
+                                    .foregroundStyle(
+                                        session.isBusy || !connection.state.isOnline
+                                            ? PIColor.text3
+                                            : PIColor.danger
+                                    )
                                     .frame(minWidth: PIMetrics.minHitTarget, minHeight: PIMetrics.minHitTarget)
                                     .contentShape(Rectangle())
                             }
@@ -210,7 +222,7 @@ extension ConversationScreen {
     /// - `.checking`：上一次检查还没回来。叠第二次会 `modelAvailabilityGeneration` 自增，
     ///   让先发起的那次返回 `superseded`——并发两次互相覆盖，结论反而更不可信。
     ///
-    /// 触发点只有两个：配置浮层关闭、会话页重新出现。没有定时器，也不挂在其它 UI 事件上。
+    /// 关闭配置浮层时补查一次，处理模型服务已修复而会话绑定没变的情况。
     func recheckModelAvailabilityIfNeeded() {
         switch session.modelAvailability {
         case .unavailable, .unknown:
@@ -220,48 +232,27 @@ extension ConversationScreen {
         }
     }
 
-    var modelAvailabilityContextKey: [Data] {
-        [
-            String(connection.currentConnectionGeneration),
-            session.attachedSessionId ?? "",
-            session.selectedBindingKey,
-            session.openingSessionID ?? "",
-        ].map { Data($0.utf8) }
-    }
-
     /// 检查当前会话模型的可用性，并返回显式结果（U11）：`superseded` 表示检查期间
     /// 会话/服务器/模型绑定已经被更新的检查取代，发送方必须放弃这次点击而不是继续发送。
     @discardableResult
     func refreshModelAvailability(reuseRecent: Bool = false) async -> ModelAvailabilityCheckResult {
-        guard !Task.isCancelled, session.openingSessionID == nil else { return .superseded }
+        guard !Task.isCancelled, let context = connection.modelAvailabilityContextKey,
+              let sessionID = session.attachedSessionId, let hostID = model.currentHost?.id else { return .superseded }
         if reuseRecent, session.hasRecentModelAvailability() { return .available }
-        guard connection.state.isOnline,
-              let sessionID = session.attachedSessionId,
-              let host = model.currentHost
-        else {
-            session.markModelAvailabilityUnknown("服务器离线或尚未打开会话")
-            return .skipped(reason: "服务器离线或尚未打开会话")
-        }
         modelAvailabilityGeneration &+= 1
         let generation = modelAvailabilityGeneration
-        let bindingKey = session.selectedBindingKey
-        let connectionGeneration = connection.currentConnectionGeneration
+        func isCurrentCheck() -> Bool {
+            !Task.isCancelled && generation == modelAvailabilityGeneration
+                && connection.modelAvailabilityContextKey == context && model.currentHost?.id == hostID
+        }
         session.markModelAvailabilityChecking()
         do {
             let status = try await connection.adaptorV2BindingStatus(sessionId: sessionID)
-            guard generation == modelAvailabilityGeneration,
-                  !Task.isCancelled, session.openingSessionID == nil,
-                  connection.currentConnectionGeneration == connectionGeneration,
-                  model.currentHost?.id == host.id,
-                  session.attachedSessionId == sessionID,
-                  session.selectedBindingKey.utf8.elementsEqual(bindingKey.utf8)
-            else { return .superseded }
+            guard isCurrentCheck() else { return .superseded }
             session.applyModelAvailability(status)
             return Self.availabilityCheckResult(session.modelAvailability)
         } catch {
-            guard !Task.isCancelled, generation == modelAvailabilityGeneration,
-                  connection.currentConnectionGeneration == connectionGeneration,
-                  session.openingSessionID == nil else { return .superseded }
+            guard isCurrentCheck() else { return .superseded }
             let message = ConnectionErrorText.describe(error)
             session.markModelAvailabilityUnknown(message)
             return .failed(reason: message)

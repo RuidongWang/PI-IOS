@@ -29,6 +29,8 @@ struct UITestFixture {
     var state: PersistedState
     var cache: OfflineSessionCacheSnapshot
     var initialLogCount: Int? = nil
+    /// 夹具日志的级别分布：按顺序循环，用于视觉核对级别标记的着色。
+    var initialLogLevels: [PILogLevel]? = nil
     var catalog: Catalog? = nil
     var catalogs: [UUID: Catalog] = [:]
     var sessionSnapshots: [String: RACPSessionView] = [:]
@@ -55,12 +57,21 @@ struct UITestFixture {
 
     func makeLogStore() -> PILogger? {
 #if DEBUG
-        guard let initialLogCount else { return nil }
+        // 没指定条数也没指定级别分布时不给夹具日志目录：
+        // 让 App 用自己的默认日志存储，行为与真实运行一致。
+        let hasFixtureLevels = !(initialLogLevels ?? []).isEmpty
+        guard initialLogCount != nil || hasFixtureLevels else { return nil }
         let directory = FileManager.default.temporaryDirectory
             .appendingPathComponent("pi-ui-test-logs-\(UUID().uuidString)", isDirectory: true)
         let logger = PILogger(directoryURL: directory)
-        for index in 0..<initialLogCount {
-            logger.log(level: .info, category: "UITest", message: "fixture-log-\(index)")
+        if hasFixtureLevels {
+            for (index, level) in (initialLogLevels ?? []).enumerated() {
+                logger.log(level: level, category: "UITest", message: "fixture-log-\(index)")
+            }
+        } else {
+            for index in 0..<(initialLogCount ?? 0) {
+                logger.log(level: .info, category: "UITest", message: "fixture-log-\(index)")
+            }
         }
         logger.flushSync()
         return logger
@@ -78,6 +89,11 @@ struct UITestFixture {
         case "logs-empty", "logs-export":
             var fixture = emptyState()
             fixture.initialLogCount = scenario == "logs-export" ? 54 : 0
+            return fixture
+        case "logs-mixed":
+            // 三个级别各若干条：视觉核对「只有级别标记带色，正文走文本色」。
+            var fixture = emptyState()
+            fixture.initialLogLevels = [.info, .warn, .debug, .warn, .info, .warn]
             return fixture
         case "offline-cache-205": return offlineCache205()
         case "online-two-sessions": return onlineTwoSessions()

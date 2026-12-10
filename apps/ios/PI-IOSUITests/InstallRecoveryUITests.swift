@@ -86,10 +86,19 @@ final class InstallRecoveryUITests: XCTestCase {
         app.buttons["设置"].tap()
         XCTAssertTrue(app.navigationBars["设置"].waitForExistence(timeout: 5))
 
+        // 契约 §5.1：主机列表挂在「设置 › 服务器」之下，先进列表再进主机详情。
+        let servers = app.buttons["settings.servers"].firstMatch
+        XCTAssertTrue(servers.waitForExistence(timeout: 5), "设置 › 服务器 入口")
+        servers.tap()
+        XCTAssertTrue(app.navigationBars["服务器"].waitForExistence(timeout: 5), "服务器列表页")
         let host = app.buttons.matching(
-            NSPredicate(format: "label CONTAINS %@", "Fixture PI-adaptor B")
+            NSPredicate(
+                format: "identifier BEGINSWITH %@ AND label CONTAINS %@",
+                "servers.host.",
+                "Fixture PI-adaptor B"
+            )
         ).firstMatch
-        XCTAssertTrue(host.waitForExistence(timeout: 5))
+        XCTAssertTrue(host.waitForExistence(timeout: 5), "主机列表里应有该主机")
         host.tap()
         XCTAssertTrue(app.navigationBars["服务器"].waitForExistence(timeout: 5))
 
@@ -101,7 +110,8 @@ final class InstallRecoveryUITests: XCTestCase {
         install.tap()
         XCTAssertTrue(app.navigationBars["安装 PI-adaptor"].waitForExistence(timeout: 5))
         XCTAssertTrue(app.alerts["安装未完成"].waitForExistence(timeout: 5))
-        app.alerts["安装未完成"].buttons["知道了"].tap()
+        // SwiftUI alert 的按钮在无障碍树里会出现两个同名节点，取第一个即可。
+        app.alerts["安装未完成"].buttons["知道了"].firstMatch.tap()
         XCTAssertTrue(app.alerts["安装未完成"].waitForNonExistence(timeout: 5))
     }
 }

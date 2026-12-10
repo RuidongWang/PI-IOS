@@ -1,25 +1,9 @@
 import SwiftUI
 import UIKit
 import PIiOSCore
+import PIiOSNet
 
-/// 设置子页路由（information-architecture.md §3：设置 → 服务器 / 安装 PI-adaptor）。
-enum SettingsRoute: Hashable {
-    case addServer
-    case editServer(UUID)
-    case installAdaptor(UUID, directEndpoint: String? = nil)
-    case models
-    case adaptorProviders
-    case skills
-    case logs
-}
-
-/// 触发 systemd 状态刷新的组合键：host 或在线状态任一变化都要重查（DEF-R4-001）。
-private struct AdaptorUnitRefreshTrigger: Equatable {
-    let hostID: UUID?
-    let isOnline: Bool
-}
-
-/// S-03 设置（根）。分组：服务器 / 模型 / 本机。
+/// S-03 设置（根）。分组：当前连接 / 服务器 / 模型与能力 / 通用。
 ///
 /// 本增量可真实使用的部分：主机列表与增删改、外观、离线缓存上限、删除 host 的二次确认。
 /// 没有连接层，所以主机状态一律「未配对 · 未连接」，不出现在线标记。
@@ -34,9 +18,8 @@ struct SettingsScreen: View {
     private var notificationsExplained = false
 
     @State private var path: [SettingsRoute] = []
-    @State private var showingAppearanceSheet = false
-    @State private var showingCacheLimitSheet = false
-    @State private var pendingRevokeHostID: UUID?
+    /// 契约 §4：破坏性确认统一请求；被撤销的主机身份带在 objectID 里。
+    @State private var pendingRevokeRequest: PIDestructiveRequest?
     @State private var adaptorUnitSnapshot: AdaptorUnitSnapshot?
     @State private var adaptorUnitError: String?
     @State private var isLoadingAdaptorUnit = false
@@ -47,6 +30,21 @@ struct SettingsScreen: View {
     @State private var showsAdvancedDiagnostics = false
     @State private var lastDiagnosticSignature = ""
 
+#if DEBUG
+    /// 视觉验收夹具可直接落到某个子页，省掉手工点导航。
+    private static let fixtureInitialRoute: SettingsRoute? = {
+        guard let raw = ProcessInfo.processInfo.environment["PI_IOS_UI_FIXTURE_SETTINGS_ROUTE"]
+        else { return nil }
+        switch raw {
+        case "servers": return .servers
+        case "preferences": return .preferences
+        case "logs": return .logs
+        case "color-theme": return .colorTheme
+        default: return nil
+        }
+    }()
+#endif
+
     private var appearance: AppearanceMode {
         appearanceStore.mode
     }
@@ -55,13 +53,10 @@ struct SettingsScreen: View {
         NavigationStack(path: $path) {
             ScrollView {
                 VStack(alignment: .leading, spacing: PISpacing.s24) {
-                    tunnelSection
-                    serversSection
-                    modelsSection
-                    skillsSection
-                    notificationSection
-                    logsSection
-                    deviceSection
+                    // 契约 §5.1：设置根 = 当前连接摘要（读）+ 三行目录。
+                    // 无主机 / 未配对 / 离线都走同一个目录形态，只是摘要区内容不同。
+                    connectionSummarySection
+                    directorySection
                 }
                 .padding(.horizontal, PIMetrics.pageMargin)
                 .padding(.top, PISpacing.s8)
@@ -71,21 +66,23 @@ struct SettingsScreen: View {
             // 跨页面深链：别人（会话页的恢复入口）可以直接把用户送到子页，
             // 而不是丢到设置根页让他自己再找一次。
             //
-            // 深链可能在本页创建之前就已设置：onChange 不会因初值触发，这里兜底消费一次。
-            // consumePendingSettingsRoute() 会清空，两处都必须先取后判空，不能重复 append。
-            .task {
-                if let route = model.consumePendingSettingsRoute() {
-                    path.append(route)
+            // 契约 §2：只有一个待交付槽，只有一个消费点。`.task` 与 `.onChange`
+            // 都汇入 `applyPendingIntent`，由它核对 ID 后原子消费——不再各 append 一次。
+            .task { applyPendingIntent() }
+            .onChange(of: model.pendingSettingsIntent?.id) { _, _ in applyPendingIntent() }
+#if DEBUG
+            .onAppear {
+                // 视觉验收夹具可直接落到某个子页，省掉手工点导航。
+                if path.isEmpty, let route = Self.fixtureInitialRoute {
+                    path = [route]
                 }
             }
-            .onChange(of: model.pendingSettingsRoute) { _, route in
-                guard let route else { return }
-                _ = model.consumePendingSettingsRoute()
-                path.append(route)
-            }
+#endif
             .piRootNavBar("设置", onMenu: model.openSidebar)
             .navigationDestination(for: SettingsRoute.self) { route in
                 switch route {
+                case .servers:
+                    ServersListScreen(push: { path.append($0) })
                 case .addServer:
                     ServersScreen(hostID: nil) { path.append($0) }
                 case .editServer(let hostID):
@@ -94,37 +91,31 @@ struct SettingsScreen: View {
                     InstallAdaptorScreen(hostID: hostID, initialDirectEndpoint: directEndpoint)
                 case .models:
                     ModelsScreen()
+                case .modelsCatalog:
+                    ModelsCatalogScreen()
                 case .adaptorProviders:
                     AdaptorProvidersScreen()
                 case .skills:
                     SkillsScreen()
                 case .logs:
                     LogsScreen()
+                case .preferences:
+                    PreferencesScreen(push: { path.append($0) })
+                case .appearance:
+                    AppearancePreferenceScreen()
+                case .colorTheme:
+                    ColorThemePreferenceScreen()
+                case .cacheLimit:
+                    CacheLimitPreferenceScreen()
+                case .updateReminders:
+                    UpdateRemindersScreen()
                 }
             }
-            .sheet(isPresented: $showingAppearanceSheet) {
-                AppearanceSheet()
-                    .environmentObject(appearanceStore)
-            }
-            .sheet(isPresented: $showingCacheLimitSheet) {
-                CacheLimitSheet(current: model.offlineCacheLimit) { limit in
-                    model.setOfflineCacheLimit(limit)
+            // 契约 §4：八类破坏性确认统一为同一种系统 alert。
+            .piDestructiveConfirmation(request: $pendingRevokeRequest) { request in
+                if let hostID = request.objectID {
+                    Task { await model.revokePairing(hostID: hostID) }
                 }
-            }
-            .confirmationDialog(
-                "撤销本机配对？",
-                isPresented: revokeDialogBinding,
-                titleVisibility: .visible
-            ) {
-                Button("撤销配对", role: .destructive) {
-                    if let hostID = pendingRevokeHostID {
-                        Task { await model.revokePairing(hostID: hostID) }
-                    }
-                }
-                Button("取消", role: .cancel) {}
-            } message: {
-                // R7：只说后果（会失去什么），不写「服务器不受影响」这类安抚。
-                Text("将清除本机的配对记录与设备凭证。")
             }
             // DEF-R4-001：host 切换或隧道回到在线时都重查一次 systemd 状态，
             // 避免停服→恢复后仍展示上一次缓存的 inactive。
@@ -149,13 +140,6 @@ struct SettingsScreen: View {
             + "实际 \(serverName) \(serverVersion)"
     }
 
-    private var revokeDialogBinding: Binding<Bool> {
-        Binding(
-            get: { pendingRevokeHostID != nil },
-            set: { if !$0 { pendingRevokeHostID = nil } }
-        )
-    }
-
     /// 当前服务器的最近一次认证失败分类（U17）。只读现有连接状态，不新增 ConnectionModel 写接口。
     private var currentAuthFailure: PairingAuthFailure {
         guard let host = model.currentHost, connection.currentCatalogHostID == host.id else {
@@ -176,112 +160,144 @@ struct SettingsScreen: View {
 
     // MARK: - 服务器
 
-    private var serversSection: some View {
-        VStack(alignment: .leading, spacing: PISpacing.s8) {
-            PISectionHeader(text: "服务器")
-            if model.hosts.isEmpty {
-                // R5：空态 = 一句话 + 一个动作。
-                PIEmptyState(
-                    title: "还没有服务器",
-                    actionTitle: "添加服务器",
-                    action: { path.append(.addServer) },
-                    actionIdentifier: "settings.addServer"
-                )
-            } else {
-                PIGroup {
-                    ForEach(Array(model.hosts.enumerated()), id: \.element.id) { index, host in
-                        serverRow(host, showsDivider: index < model.hosts.count - 1)
-                            .accessibilityIdentifier("settings.server.\(index)")
-                    }
-                }
-                addServerButton
-            }
-        }
+    // MARK: - 当前连接
+
+    /// quiet-v2 §6.1：状态 → 常用操作 → 高级诊断，三段顺序不变。
+    ///
+    /// 但它们原来各自是独立卡片（状态卡 / 动作组 / 诊断组），首屏被切成四段。
+    /// 现在合成一张卡片：只留一层圆角边界，内部用分隔线分段。
+    /// 唯一意图槽的消费点（契约 §2「路由与意图交付」）。
+    ///
+    /// 契约要求：来源浮层关闭完成、目标根已激活且路由栈可接收后，
+    /// 由目标根在主执行器上核对槽中 ID、对象身份及合法父链，无挂起地应用路径，
+    /// 并**清除同一个 ID**。旧根、过期 ID、不符 Host 的监听不能清槽。
+    private func applyPendingIntent() {
+        guard let intent = model.pendingSettingsIntent, intent.sourceDismissed else { return }
+        // 只清除自己核对过的那一个 ID：别的根监听时不会误清。
+        guard model.consumePendingSettingsIntent(id: intent.id) else { return }
+        path = intent.path(applyingTo: path)
     }
 
-    private func serverRow(_ host: HostRecord, showsDivider: Bool) -> some View {
-        PIListRow(
-            title: host.name,
-            subtitle: "\(host.address) · \(host.statusText) · \(host.isCurrent ? connection.state.displayText : "未连接")",
-            icon: "server.rack",
-            iconTint: host.isCurrent ? PIColor.accent : PIColor.text2,
-            showsChevron: true,
-            showsDivider: showsDivider,
-            action: { path.append(.editServer(host.id)) }
-        ) {
-            if host.isCurrent {
-                Text("当前")
-                    .font(PIFont.metaSmall.weight(.semibold))
-                    .foregroundStyle(PIColor.accent)
-                    .padding(.horizontal, PISpacing.s8)
-                    .padding(.vertical, 2)
-                    .background(PIColor.accentSoft, in: Capsule())
-            }
-        }
-    }
-
-    private var addServerButton: some View {
-        Button {
-            path.append(.addServer)
-        } label: {
-            Label("添加服务器", systemImage: "plus")
-                .font(PIFont.button)
-        }
-        .buttonStyle(PISecondaryButtonStyle())
-        .accessibilityIdentifier("settings.addServer")
-    }
-
-    // MARK: - 隧道（真实状态）
-
-    /// quiet-v2 §6.1：顶部一张连接状态卡（服务器名 · 状态点 · 版本），下面一组动作。
-    /// 「按 1s/2s/4s/8s 自动重连」这类解释删除：重连是连接层的状态，不是文案。
-    private var tunnelSection: some View {
+    /// 契约 §5.1 / §5.3：设置根顶部是**当前连接摘要**——只做「读」。
+    ///
+    /// 刷新 / 断开 / 撤销配对等写动作在服务器页（§5.3 读写分离）；
+    /// 这里只保留状态、身份与**只读诊断**（systemd 状态、重启命令、最近错误、版本不匹配），
+    /// 因为 systemd 探测走独立 SSH 通道，隧道挂了也能问出真相。
+    private var connectionSummarySection: some View {
         VStack(alignment: .leading, spacing: PISpacing.s8) {
             PISectionHeader(text: "当前连接")
             if let host = model.currentHost {
-                connectionCard(host)
                 PIGroup {
-                    if connection.state.isOnline {
-                        PIListRow(
-                            title: "刷新",
-                            icon: "arrow.clockwise",
-                            iconTint: PIColor.accent,
-                            showsChevron: true,
-                            showsDivider: true,
-                            action: { Task { await connection.refreshRemote() } }
-                        )
-                        .accessibilityIdentifier("settings.refresh")
-                        PIListRow(
-                            title: "断开",
-                            icon: "bolt.slash",
-                            iconTint: PIColor.text2,
-                            showsDivider: false,
-                            action: { Task { await connection.disconnect() } }
-                        )
-                        .accessibilityIdentifier("settings.disconnect")
-                    } else {
-                        PIListRow(
-                            title: "连接",
-                            subtitle: connectDisabledReason(host),
-                            icon: "bolt",
-                            iconTint: PIColor.accent,
-                            isEnabled: connectDisabledReason(host) == nil,
-                            showsDivider: false,
-                            action: { Task { await model.setCurrentHost(id: host.id) } }
-                        )
-                        .accessibilityIdentifier("settings.connect")
-                    }
+                    connectionStatus(host)
+                    PIRowDivider()
+                    advancedDiagnostics(host)
                 }
-                advancedDiagnostics(host)
             } else {
-                PIListRow(
-                    title: "连接状态",
-                    subtitle: "还没有服务器",
-                    isEnabled: false,
-                    showsDivider: false
-                )
+                // 无主机：形态不变，只是摘要区换成一句空态 + 一个动作。
+                // 「服务器」目录行此时不出现，避免同一件事两个入口（契约 §5.5）。
+                PIGroup {
+                    PIListRow(
+                        title: "还没有服务器",
+                        subtitle: "添加一台服务器并安装 pi-adaptor 后，才能创建项目和会话。",
+                        icon: "server.rack",
+                        isReadOnly: true,
+                        showsDivider: true
+                    )
+                    PIListRow(
+                        title: "添加服务器",
+                        icon: "plus",
+                        iconTint: PIColor.accent,
+                        showsChevron: true,
+                        showsDivider: false,
+                        action: { path.append(.servers) }
+                    )
+                    .accessibilityIdentifier("settings.addServer")
+                }
             }
         }
+    }
+
+    /// 契约 §5.1：设置根的目录——服务器 / 本机偏好 / 运行日志。
+    private var directorySection: some View {
+        VStack(alignment: .leading, spacing: PISpacing.s8) {
+            PISectionHeader(text: "管理")
+            PIGroup {
+                if model.currentHost != nil {
+                    PIListRow(
+                        title: "服务器",
+                        subtitle: "\(model.hosts.count) 台 · 当前 \(model.currentHost?.name ?? "")",
+                        icon: "server.rack",
+                        iconTint: PIColor.accent,
+                        showsChevron: true,
+                        showsDivider: true,
+                        action: { path.append(.servers) }
+                    )
+                    .accessibilityIdentifier("settings.servers")
+                }
+                PIListRow(
+                    title: "本机偏好",
+                    subtitle: "外观 · 缓存 · 通知",
+                    icon: "gearshape",
+                    iconTint: PIColor.accent,
+                    showsChevron: true,
+                    showsDivider: true,
+                    action: { path.append(.preferences) }
+                )
+                .accessibilityIdentifier("settings.preferences")
+                PIListRow(
+                    title: "运行日志",
+                    subtitle: model.logConfiguration.isEnabled
+                        ? "记录中 · \(model.logConfiguration.level.title)"
+                        : "已关闭",
+                    icon: "doc.text.magnifyingglass",
+                    iconTint: PIColor.accent,
+                    showsChevron: true,
+                    showsDivider: false,
+                    action: { path.append(.logs) }
+                )
+                .accessibilityIdentifier("settings.logs")
+            }
+        }
+    }
+
+
+    private func connectionStatus(_ host: HostRecord) -> some View {
+        VStack(alignment: .leading, spacing: PISpacing.s8) {
+            HStack(alignment: .firstTextBaseline, spacing: PISpacing.s8) {
+                Text(host.name)
+                    .font(PIFont.listTitle.weight(.semibold))
+                    .foregroundStyle(PIColor.text)
+                    .lineLimit(2)
+                    .fixedSize(horizontal: false, vertical: true)
+                Spacer(minLength: PISpacing.s8)
+                if let info = connection.info {
+                    Text("v\(info.serverVersion)")
+                        .font(PIFont.metaMono)
+                        .foregroundStyle(PIColor.text2)
+                        .lineLimit(1)
+                        .accessibilityIdentifier("settings.hostVersion")
+                }
+            }
+            HStack(spacing: PISpacing.s8) {
+                Circle()
+                    .fill(connection.state.bannerKind.tint)
+                    .frame(width: 8, height: 8)
+                    .accessibilityHidden(true)
+                Text(connection.state.displayText)
+                    .font(PIFont.caption)
+                    .foregroundStyle(PIColor.text2)
+            }
+            if let detail = connection.state.detail {
+                Text(detail)
+                    .font(PIFont.caption)
+                    .foregroundStyle(PIColor.text2)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .padding(PIMetrics.cardPadding)
+        .accessibilityElement(children: .contain)
+        .accessibilityIdentifier("settings.connectionState")
     }
 
     /// 诊断仍在设置根页内，只折叠展示，不改变查询、修复或重装动作。
@@ -291,23 +307,33 @@ struct SettingsScreen: View {
         let hasMismatch = hasRuntimeVersionMismatch
         let showsRepair = currentPairingPolicy?.shouldShowSettingsRepairRow == true
 
-        return PIGroup {
+        return VStack(spacing: 0) {
             Button {
                 withAnimation(PIMotion.standard) { showsAdvancedDiagnostics.toggle() }
             } label: {
                 HStack(spacing: PISpacing.s12) {
-                    Image(systemName: "stethoscope")
-                        .font(.system(size: 17, weight: .regular))
-                        .foregroundStyle(PIColor.text2)
-                        .frame(width: 24)
-                        .accessibilityHidden(true)
+                    // 可点击的入口（展开诊断）→ accent + 浅底，与只读信息区分开。
+                    PIRowIcon(
+                        systemName: "stethoscope",
+                        tint: PIColor.accent
+                    )
                     Text("高级诊断")
                         .font(PIFont.listTitle)
                         .foregroundStyle(PIColor.text)
                     Spacer(minLength: PISpacing.s8)
-                    Text(hasActiveDiagnosticIssue ? "需要处理" : "systemd 与日志")
-                        .font(PIFont.caption)
-                        .foregroundStyle(hasActiveDiagnosticIssue ? PIColor.warning : PIColor.text2)
+                    if hasActiveDiagnosticIssue {
+                        // quiet-v2：状态色只给图标，正文走文本色。
+                        // 三角图标同时是非颜色线索，色弱用户也能看出这是待处理项。
+                        HStack(spacing: PISpacing.s4) {
+                            Image(systemName: "exclamationmark.triangle.fill")
+                                .font(.system(size: 11, weight: .semibold))
+                                .foregroundStyle(PIColor.warning)
+                                .accessibilityHidden(true)
+                            Text("需要处理")
+                                .font(PIFont.caption)
+                                .foregroundStyle(PIColor.text2)
+                        }
+                    }
                     Image(systemName: "chevron.down")
                         .font(.system(size: 11, weight: .semibold))
                         .foregroundStyle(PIColor.text2)
@@ -329,7 +355,8 @@ struct SettingsScreen: View {
                     PIListRow(
                         title: repairPolicy.settingsRepairTitle,
                         icon: "link",
-                        iconTint: PIColor.warning,
+                        // 可点击的入口 → accent + 浅底。状态语义由上一行的「需要处理」徽标承担。
+                        iconTint: PIColor.accent,
                         showsChevron: true,
                         showsDivider: true,
                         action: { path.append(.editServer(host.id)) }
@@ -343,6 +370,7 @@ struct SettingsScreen: View {
                         ? "查询中"
                         : adaptorUnitSnapshot?.activeState ?? "未查询",
                     icon: "gearshape.2",
+                    iconTint: PIColor.accent,
                     showsChevron: true,
                     showsDivider: showsRestart || hasLastError || hasMismatch,
                     action: { Task { await refreshAdaptorUnitStatus() } }
@@ -358,7 +386,7 @@ struct SettingsScreen: View {
                         subtitle: error,
                         icon: "exclamationmark.triangle",
                         iconTint: PIColor.danger,
-                        isEnabled: currentAuthFailure.isFailure,
+                                                isEnabled: currentAuthFailure.isFailure,
                         showsChevron: currentAuthFailure.isFailure,
                         showsDivider: hasMismatch,
                         action: currentAuthFailure.isFailure
@@ -376,7 +404,7 @@ struct SettingsScreen: View {
                         ),
                         icon: "exclamationmark.octagon",
                         iconTint: PIColor.danger,
-                        showsChevron: true,
+                                                showsChevron: true,
                         showsDivider: false,
                         action: { path.append(.installAdaptor(host.id)) }
                     ) {
@@ -390,44 +418,6 @@ struct SettingsScreen: View {
         }
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier("settings.advancedDiagnostics")
-    }
-
-    /// 身份与连接是主信息，版本为次信息；状态色只交给状态点。
-    private func connectionCard(_ host: HostRecord) -> some View {
-        PICard {
-            HStack(alignment: .center, spacing: PISpacing.s8) {
-                Circle()
-                    .fill(connection.state.bannerKind.tint)
-                    .frame(width: 8, height: 8)
-                    .accessibilityHidden(true)
-                VStack(alignment: .leading, spacing: PISpacing.s4) {
-                    Text(host.name)
-                        .font(PIFont.listTitle.weight(.semibold))
-                        .foregroundStyle(PIColor.text)
-                        .lineLimit(2)
-                        .fixedSize(horizontal: false, vertical: true)
-                    Text(connection.state.displayText)
-                        .font(PIFont.caption)
-                        .foregroundStyle(PIColor.text2)
-                }
-                Spacer(minLength: PISpacing.s8)
-                if let info = connection.info {
-                    Text("v\(info.serverVersion)")
-                        .font(PIFont.metaMono)
-                        .foregroundStyle(PIColor.text2)
-                        .lineLimit(1)
-                        .accessibilityIdentifier("settings.hostVersion")
-                }
-            }
-            if let detail = connection.state.detail {
-                Text(detail)
-                    .font(PIFont.caption)
-                    .foregroundStyle(PIColor.text2)
-                    .fixedSize(horizontal: false, vertical: true)
-            }
-        }
-        .accessibilityElement(children: .contain)
-        .accessibilityIdentifier("settings.connectionState")
     }
 
     private var hasRuntimeVersionMismatch: Bool {
@@ -468,10 +458,18 @@ struct SettingsScreen: View {
             Text("重启命令")
                 .font(PIFont.caption)
                 .foregroundStyle(PIColor.text2)
+            // 命令是**机器数据**：`surface2` 底（分段槽）让它读起来是代码块，
+            // 而不是一行散落的等宽文字。
             Text("systemctl --user restart pi-adaptor.service")
                 .font(PIFont.metaMono)
                 .foregroundStyle(PIColor.text)
                 .textSelection(.enabled)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .fixedSize(horizontal: false, vertical: true)
+                .padding(.horizontal, PISpacing.s12)
+                .padding(.vertical, PISpacing.s8)
+                // 代码块用毛玻璃：实底 `surface2` 压在玻璃卡上会变成一块死板的灰。
+                .background(.ultraThinMaterial, in: RoundedRectangle(cornerRadius: PIRadius.control, style: .continuous))
                 .accessibilityIdentifier("settings.restartCommand")
         }
         .frame(maxWidth: .infinity, alignment: .leading)
@@ -528,89 +526,6 @@ struct SettingsScreen: View {
         return nil
     }
 
-    // MARK: - 模型
-
-    private var modelsSection: some View {
-        PIGroup("模型") {
-            // quiet-v2 §0.2 第 2 条：「模型服务」是这一域唯一的一级入口。
-            // v2 provider 记录是它的内部能力，入口收进 ModelsScreen 底部
-            // （`models.serverRecords`），设置页不再并列两个名词。
-            PIListRow(
-                title: "模型服务",
-                subtitle: model.currentModelProviders.isEmpty
-                    ? "0 个服务"
-                    : "\(model.currentModelProviders.count) 个服务 · \(model.currentModelProviders.reduce(0) { $0 + $1.models.count }) 个模型",
-                icon: "cpu",
-                iconTint: PIColor.accent,
-                showsChevron: true,
-                showsDivider: true,
-                action: { path.append(.models) }
-            )
-            .accessibilityIdentifier("settings.models")
-            PIListRow(
-                title: "默认模型",
-                value: model.defaultModelLabel,
-                icon: "star",
-                isEnabled: false,
-                showsDivider: false
-            )
-        }
-    }
-
-    private var skillsSection: some View {
-        PIGroup("能力") {
-            PIListRow(
-                title: "全局 Skill",
-                icon: "sparkles",
-                iconTint: PIColor.accent,
-                showsChevron: true,
-                showsDivider: false,
-                action: { path.append(.skills) }
-            )
-            .accessibilityIdentifier("settings.skills")
-        }
-    }
-
-    // MARK: - 通知（U10）
-
-    private var notificationSection: some View {
-        let showSystemSettings = notificationsEnabled == true && notificationStatus == .denied
-        return PIGroup("通知") {
-            PIFormRow(showsDivider: showSystemSettings) {
-                Toggle(isOn: Binding(
-                    get: {
-                        NotificationPromptPolicy.settingsEnabled(
-                            preference: notificationsEnabled, status: notificationStatus
-                        )
-                    },
-                    set: setUpdateReminders
-                )) {
-                    VStack(alignment: .leading, spacing: PISpacing.s4) {
-                        Text("更新提醒")
-                            .font(PIFont.listTitle)
-                        Text("返回 App 时提醒离开期间的会话更新")
-                            .font(PIFont.caption)
-                            .foregroundStyle(PIColor.text2)
-                    }
-                }
-                .tint(PIColor.accent)
-                .accessibilityIdentifier("settings.notificationRow")
-            }
-            if showSystemSettings {
-                PIListRow(
-                    title: "在系统设置中允许通知",
-                    icon: "gear",
-                    showsChevron: true,
-                    showsDivider: false,
-                    action: {
-                        guard let url = URL(string: UIApplication.openNotificationSettingsURLString) else { return }
-                        UIApplication.shared.open(url)
-                    }
-                )
-            }
-        }
-    }
-
     private func setUpdateReminders(_ enabled: Bool) {
         notificationsEnabled = enabled
         notificationsExplained = true
@@ -632,143 +547,10 @@ struct SettingsScreen: View {
         notificationStatus = status
     }
 
-    // MARK: - 日志
-
-    /// 副标题只说当前状态（记录中 · 等级 / 已关闭），不复述「运行日志是什么」。
-    private var logsSection: some View {
-        PIGroup("日志") {
-            PIListRow(
-                title: "运行日志",
-                subtitle: model.logConfiguration.isEnabled
-                    ? "记录中 · \(model.logConfiguration.level.title)"
-                    : "已关闭",
-                icon: "doc.text.magnifyingglass",
-                showsChevron: true,
-                showsDivider: false,
-                action: { path.append(.logs) }
-            )
-            .accessibilityIdentifier("settings.logs")
-        }
-    }
-
-    // MARK: - 本机
-
-    private var deviceSection: some View {
-        PIGroup("本机") {
-            PIListRow(
-                title: "外观",
-                subtitle: appearance.title,
-                icon: "circle.lefthalf.filled",
-                showsChevron: true,
-                showsDivider: true,
-                action: { showingAppearanceSheet = true }
-            )
-            .accessibilityIdentifier("settings.appearance")
-            PIListRow(
-                title: "离线缓存上限",
-                value: "\(model.offlineCacheLimit) 轮",
-                icon: "internaldrive",
-                showsChevron: true,
-                showsDivider: true,
-                action: { showingCacheLimitSheet = true }
-            )
-            .accessibilityIdentifier("settings.cacheLimit")
-            PIDangerRow(
-                title: "撤销本机配对",
-                isEnabled: model.isCurrentHostPaired,
-                disabledReason: revokeDisabledReason,
-                action: { pendingRevokeHostID = model.currentHost?.id }
-            )
-            .accessibilityIdentifier("settings.revokePairing")
-        }
-    }
-
     private var revokeDisabledReason: String {
         if model.currentHost == nil {
             return "还没有服务器"
         }
         return "当前服务器未配对"
-    }
-}
-
-// MARK: - 外观浮层
-
-private struct AppearanceSheet: View {
-    @Environment(\.dismiss) private var dismiss
-    @EnvironmentObject private var appearanceStore: AppearanceStore
-
-    var body: some View {
-        VStack(alignment: .leading, spacing: PISpacing.s16) {
-            Text("外观")
-                .font(PIFont.display)
-                .foregroundStyle(PIColor.text)
-            PIGroup {
-                ForEach(Array(AppearanceMode.allCases.enumerated()), id: \.element.id) { index, mode in
-                    PIOptionRow(
-                        title: mode.title,
-                        isSelected: appearanceStore.mode == mode,
-                        showsDivider: index < AppearanceMode.allCases.count - 1
-                    ) {
-                        appearanceStore.mode = mode
-                    }
-                }
-            }
-            Spacer(minLength: 0)
-            PIPrimaryButton(title: "完成") { dismiss() }
-        }
-        .padding(.horizontal, PIMetrics.pageMargin)
-        .padding(.top, PISpacing.s24)
-        .padding(.bottom, PIMetrics.safeBottom)
-        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
-        .piPageBackground()
-        // 浮层自身也跟随选择切换（DEF-R4-002）：只靠根视图的 preferredColorScheme
-        // 在部分系统版本下不会立即传到已呈现的 sheet。
-        .preferredColorScheme(appearanceStore.mode.colorScheme)
-        .presentationDetents([.height(430)])
-        .presentationDragIndicator(.visible)
-        .presentationCornerRadius(PIRadius.sheet)
-    }
-}
-
-// MARK: - 离线缓存上限浮层
-
-private struct CacheLimitSheet: View {
-    @Environment(\.dismiss) private var dismiss
-    let onSelect: (Int) -> Void
-    @State private var selected: Int
-
-    init(current: Int, onSelect: @escaping (Int) -> Void) {
-        self.onSelect = onSelect
-        _selected = State(initialValue: current)
-    }
-
-    var body: some View {
-        VStack(alignment: .leading, spacing: PISpacing.s16) {
-            Text("离线缓存上限")
-                .font(PIFont.display)
-                .foregroundStyle(PIColor.text)
-            PIGroup {
-                ForEach(Array(PersistedState.offlineCacheLimitOptions.enumerated()), id: \.element) { index, option in
-                    PIOptionRow(
-                        title: "\(option) 轮",
-                        isSelected: selected == option,
-                        showsDivider: index < PersistedState.offlineCacheLimitOptions.count - 1
-                    ) {
-                        selected = option
-                        onSelect(option)
-                    }
-                }
-            }
-            Spacer(minLength: 0)
-            PIPrimaryButton(title: "完成") { dismiss() }
-        }
-        .padding(.horizontal, PIMetrics.pageMargin)
-        .padding(.top, PISpacing.s24)
-        .padding(.bottom, PIMetrics.safeBottom)
-        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
-        .piPageBackground()
-        .presentationDetents([.height(430)])
-        .presentationDragIndicator(.visible)
-        .presentationCornerRadius(PIRadius.sheet)
     }
 }

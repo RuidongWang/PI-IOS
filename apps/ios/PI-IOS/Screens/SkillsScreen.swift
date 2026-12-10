@@ -15,7 +15,8 @@ struct SkillsScreen: View {
     @State private var ref = ""
     @State private var refType: SkillInstallRequest.ReferenceType?
     @State private var replace = false
-    @State private var pendingDelete: RACPV2Skill?
+    /// 契约 §4：破坏性确认统一请求；被删对象随请求带在 payload 里。
+    @State private var pendingDeleteRequest: PIDestructiveRequest?
     /// 安装阶段（U08）：区分「未受理 / 正在安装 / 已安装但列表没刷新 / 安装失败」。
     @State private var install = SkillInstallMachine()
     @State private var installedRequest: SkillInstallRequest?
@@ -48,19 +49,9 @@ struct SkillsScreen: View {
         .refreshable { await reload() }
         // 删除失败是「需要被确认的一次结果」，用 alert；列表状态不走弹窗。
         .piMessageAlert(title: "删除未完成", message: $deleteError)
-        .confirmationDialog(
-            // 与另外两个破坏性确认框同口径：标题点名对象，message 说后果（R7）。
-            "删除「\(pendingDelete?.name ?? "")」？",
-            isPresented: Binding(get: { pendingDelete != nil }, set: { if !$0 { pendingDelete = nil } }),
-            titleVisibility: .visible
-        ) {
-            Button("删除安装副本", role: .destructive) {
-                if let skill = pendingDelete { Task { await delete(skill) } }
-            }
-            Button("取消", role: .cancel) {}
-        } message: {
-            // R7：只说后果，不写「来源仓库不受影响」这类安抚/保证句。
-            Text("PI-adaptor 上的安装副本会被删除。")
+        // 契约 §4：与另外七类破坏性确认同一形态（标题点名对象 + 一行后果）。
+        .piDestructiveConfirmation(request: $pendingDeleteRequest) { request in
+            if let skill = request.payload as? RACPV2Skill { Task { await delete(skill) } }
         }
     }
 
@@ -88,7 +79,15 @@ struct SkillsScreen: View {
                 showsDivider: index < list.count - 1
             ) {
                 Button(role: .destructive) {
-                    pendingDelete = skill
+                    pendingDeleteRequest = PIDestructiveRequest(
+                        id: "skills.delete",
+                        title: "删除「\(skill.name)」？",
+                        consequence: "PI-adaptor 上的安装副本会被删除。",
+                        confirmTitle: "删除安装副本",
+                        confirmIdentifier: "skills.delete.confirm",
+                        cancelIdentifier: "skills.delete.cancel",
+                        payload: skill
+                    )
                 } label: {
                     Text("删除")
                         .font(PIFont.captionStrong)

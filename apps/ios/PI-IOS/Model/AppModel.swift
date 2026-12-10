@@ -59,7 +59,8 @@ final class AppModel: ObservableObject {
     @Published var loadWarning: String?
     /// 最近一次写入本机文件失败的原因；nil 表示正常。
     @Published var saveError: String?
-    @Published var pendingSettingsRoute: SettingsRoute?
+    /// 唯一待交付的设置域导航意图（契约 §2）。见 `AppModel+Hosts.swift` 的 `showSettings(_:)`。
+    @Published var pendingSettingsIntent: SettingsNavigationIntent?
 
     /// 隧道与 RACP 的实时状态（服务器页测试连接、设置页状态、项目页列表都读它）。
     let connection: ConnectionModel
@@ -209,8 +210,13 @@ final class AppModel: ObservableObject {
             // 夹具默认从会话页开始，便于会话类用例直接进入内容；
             // 空夹具（G-01）没有主机，仍按 LandingRule 落在设置页空态。
             if !hosts.isEmpty {
-                root = .conversation
-                isSidebarOpen = true
+                // 视觉验收可用 PI_IOS_UI_FIXTURE_ROOT 指定落屏根（settings / projects）。
+                let requestedRoot = ProcessInfo.processInfo.environment["PI_IOS_UI_FIXTURE_ROOT"]
+                    .flatMap(Root.init(rawValue:))
+                root = requestedRoot ?? .conversation
+                // 抽屉默认打开（会话类 UI 用例依赖这一点）；
+                // 视觉验收要截内容本身时设 PI_IOS_UI_FIXTURE_SIDEBAR=0 收起。
+                isSidebarOpen = ProcessInfo.processInfo.environment["PI_IOS_UI_FIXTURE_SIDEBAR"] != "0"
             }
             return
         }

@@ -23,14 +23,16 @@ final class SidebarSessionDeleteUITests: XCTestCase {
         deleteButton.tap()
         let alert = app.alerts["删除「Fixture S1 Alpha」？"]
         XCTAssertTrue(alert.waitForExistence(timeout: 5))
-        alert.buttons["取消"].tap()
+        // SwiftUI 的系统 alert 在无障碍树里会算出两个同名按钮节点（外层容器 + 内层按钮），
+        // 取第一个即可；VoiceOver 只读现代属性那一个。
+        alert.buttons["取消"].firstMatch.tap()
         XCTAssertTrue(alert.waitForNonExistence(timeout: 5))
         XCTAssertTrue(row.exists)
 
         openSessionActions()
         deleteButton.tap()
         XCTAssertTrue(alert.waitForExistence(timeout: 5))
-        alert.buttons["删除"].tap()
+        alert.buttons["删除"].firstMatch.tap()
         XCTAssertTrue(row.waitForNonExistence(timeout: 5))
         XCTAssertTrue(app.staticTexts["会话已删除"].waitForExistence(timeout: 3))
     }
@@ -46,7 +48,7 @@ final class SidebarSessionDeleteUITests: XCTestCase {
         deleteButton.tap()
         let alert = app.alerts["删除「Fixture S1 Alpha」？"]
         XCTAssertTrue(alert.waitForExistence(timeout: 5))
-        alert.buttons["取消"].tap()
+        alert.buttons["取消"].firstMatch.tap()
         XCTAssertTrue(alert.waitForNonExistence(timeout: 5))
         XCTAssertTrue(row.exists)
     }

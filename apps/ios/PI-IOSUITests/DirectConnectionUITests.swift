@@ -82,12 +82,22 @@ final class DirectConnectionUITests: XCTestCase {
         XCTAssertTrue(app.buttons["设置"].waitForExistence(timeout: 5))
         app.buttons["设置"].tap()
         XCTAssertTrue(app.navigationBars["设置"].waitForExistence(timeout: 5))
+        // 契约 §5.1：主机列表挂在「设置 › 服务器」之下，先进列表再进主机详情。
+        let servers = app.buttons["settings.servers"].firstMatch
+        XCTAssertTrue(servers.waitForExistence(timeout: 5), "设置 › 服务器 入口")
+        servers.tap()
+        XCTAssertTrue(app.navigationBars["服务器"].waitForExistence(timeout: 5), "服务器列表页")
         let host = app.buttons.matching(
-            NSPredicate(format: "label CONTAINS %@", "Fixture Lifecycle PI-adaptor")
+            NSPredicate(
+                format: "identifier BEGINSWITH %@ AND label CONTAINS %@",
+                "servers.host.",
+                "Fixture Lifecycle PI-adaptor"
+            )
         ).firstMatch
-        XCTAssertTrue(host.waitForExistence(timeout: 5))
+        XCTAssertTrue(host.waitForExistence(timeout: 5), "主机列表里应有该主机")
         host.tap()
         XCTAssertTrue(app.navigationBars["服务器"].waitForExistence(timeout: 5))
+        XCTAssertTrue(app.buttons["servers.install"].waitForExistence(timeout: 5), "主机详情页")
     }
 
     private func openInstall(scenario: String, directFixture: String) {

@@ -25,15 +25,32 @@ extension AppModel {
     ///
     /// 为什么放在这里：恢复路径（比如「模型不可用 → 去模型服务」）不该让每个页面
     /// 自己拼路由，也不该只把用户丢到设置根页再让他找一次。
-    /// `SettingsScreen` 消费后立即清空，保持「一次性意图」的语义。
+    ///
+    /// 契约 §2：意图走**唯一待交付槽**。新的显式意图取代槽中尚未消费的旧意图，
+    /// 延迟到达的异步回调不得覆盖较新的意图——所以槽位存的是整个意图对象，
+    /// 而不是「先发布路由再切根」的两步。
     func showSettings(_ route: SettingsRoute) {
-        pendingSettingsRoute = route
+        showSettings(route, sourceDismissed: true)
+    }
+
+    /// `sourceDismissed` 为 false 时表示来源浮层还没关完：
+    /// 目标根此时不得压栈，否则新页会被浮层盖住。
+    func showSettings(_ route: SettingsRoute, sourceDismissed: Bool) {
+        pendingSettingsIntent = SettingsNavigationIntent(
+            destination: route,
+            sourceDismissed: sourceDismissed
+        )
         switchRoot(.settings)
     }
 
-    func consumePendingSettingsRoute() -> SettingsRoute? {
-        defer { pendingSettingsRoute = nil }
-        return pendingSettingsRoute
+    /// 原子消费：只有 ID 与槽中当前意图一致时才清空并返回 true。
+    ///
+    /// 过期 ID、别的根的监听、重复触发都不会误清槽（契约 §2）。
+    @discardableResult
+    func consumePendingSettingsIntent(id: UUID) -> Bool {
+        guard let pending = pendingSettingsIntent, pending.id == id else { return false }
+        pendingSettingsIntent = nil
+        return true
     }
 
     // MARK: - 主机记录

@@ -9,6 +9,7 @@ import PIiOSNet
 struct ModelsScreen: View {
     @EnvironmentObject private var model: AppModel
     @EnvironmentObject private var connection: ConnectionModel
+    @EnvironmentObject private var catalogStore: ModelsDevCatalogStore
 
     @State private var serviceName = ProviderProtocolPreset.defaultServiceName
     @State private var baseURL = ProviderProtocolPreset.defaultBaseURL
@@ -153,6 +154,7 @@ struct ModelsScreen: View {
                     PIStatusBanner(kind: .info, text: "正在导入模型服务")
                 }
                 configuredProviders
+                catalogEntry
                 addService
                 if !modelDrafts.isEmpty {
                     discoveredModels
@@ -234,7 +236,7 @@ struct ModelsScreen: View {
             if model.currentModelProviders.isEmpty {
                 PIListRow(
                     title: "还没有模型服务",
-                    isEnabled: false,
+                    isReadOnly: true,
                     showsDivider: false
                 )
             } else {
@@ -243,6 +245,7 @@ struct ModelsScreen: View {
                         title: provider.name,
                         subtitle: "\(provider.models.count) 个模型 · \(provider.baseURL)",
                         icon: "cpu",
+                        // 可点击的入口 → accent 单色（quiet-v2 不用色块，靠颜色本身区分）。
                         iconTint: PIColor.accent,
                         isEnabled: true,
                         showsChevron: true,
@@ -265,6 +268,25 @@ struct ModelsScreen: View {
                     .accessibilityIdentifier("models.providerRow.\(provider.providerId)")
                 }
             }
+        }
+    }
+
+    /// models.dev 目录的本机副本：只影响之后获取/导入模型时的默认参数。
+    ///
+    /// 它和「本机模型清单」是同一域的事，所以收在这一页，而不是设置根页再占一行。
+    private var catalogEntry: some View {
+        PIGroup("模型目录") {
+            NavigationLink(value: SettingsRoute.modelsCatalog) {
+                PIListRow(
+                    title: "模型元数据",
+                    subtitle: catalogStore.snapshot.source == .downloaded ? "已更新" : "内置快照",
+                    icon: "arrow.triangle.2.circlepath",
+                    showsChevron: true,
+                    showsDivider: false
+                )
+            }
+            .buttonStyle(PIPressableButtonStyle())
+            .accessibilityIdentifier("models.catalog")
         }
     }
 
@@ -330,7 +352,9 @@ struct ModelsScreen: View {
                     VStack(alignment: .leading, spacing: PISpacing.s8) {
                         Text("无法导入模型服务")
                             .font(PIFont.captionStrong)
-                            .foregroundStyle(PIColor.warning)
+                            // 状态由下面的 PIInlineMessage（警告图标 + 弱底色）表达，
+                            // 标题不再重复染状态色——quiet-v2 禁止状态色染正文。
+                            .foregroundStyle(PIColor.text)
                         PIInlineMessage(kind: .warning, text: importBlocker)
                     }
                     .accessibilityElement(children: .combine)
@@ -414,6 +438,7 @@ struct ModelsScreen: View {
                     PIListRow(
                         title: "服务器记录",
                         icon: "server.rack",
+                        iconTint: PIColor.accent,
                         showsChevron: true,
                         showsDivider: false
                     )
@@ -573,7 +598,10 @@ struct ModelsScreen: View {
                     model.modelId = ECMAScriptString.trim(model.modelId)
                     return model
                 }
-                let resolved = ModelConfigurationResolver.resolve(normalizedModels)
+                let resolved = ModelConfigurationResolver.resolve(
+                    normalizedModels,
+                    catalog: catalogStore.catalog
+                )
                 await MainActor.run {
                     guard discoveryRequestID == requestID else { return }
                     guard model.canApplyProviderOperation(operation),

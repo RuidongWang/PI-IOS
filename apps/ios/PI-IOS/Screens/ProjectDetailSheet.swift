@@ -104,7 +104,8 @@ struct ProjectDetailSheet: View {
 
     @State private var projectName: String
     @State private var nameError: String?
-    @State private var showingDeleteConfirm = false
+    /// 契约 §4：破坏性确认统一请求。
+    @State private var pendingDeleteRequest: PIDestructiveRequest?
     @State private var sessionActionError: String?
     @State private var isRestoringSession = false
 
@@ -222,9 +223,7 @@ struct ProjectDetailSheet: View {
                                 .piFieldChrome()
                                 .accessibilityIdentifier("projectDetail.name")
                             if let nameError {
-                                Text(nameError)
-                                    .font(PIFont.caption)
-                                    .foregroundStyle(PIColor.danger)
+                                PIInlineMessage(kind: .danger, text: nameError)
                             }
                             // quiet-v2：整宽实心只留给「一页一个主操作」。
                             // 改名是次要提交，降为次级按钮。
@@ -243,13 +242,13 @@ struct ProjectDetailSheet: View {
                         if !connection.hasLoadedCatalog {
                             PIListRow(
                                 title: "正在读取会话",
-                                isEnabled: false,
+                                isReadOnly: true,
                                 showsDivider: true
                             )
                         } else if sessions.isEmpty {
                             PIListRow(
                                 title: "没有会话",
-                                isEnabled: false,
+                                isReadOnly: true,
                                 showsDivider: true
                             )
                         } else {
@@ -284,7 +283,15 @@ struct ProjectDetailSheet: View {
                         .accessibilityIdentifier("projectDetail.archive")
                         PIDangerRow(
                             title: "从本机删除项目",
-                            action: { showingDeleteConfirm = true }
+                            action: {
+                                pendingDeleteRequest = PIDestructiveRequest(
+                                    id: "project.delete",
+                                    title: "删除「\(displayName)」？",
+                                    consequence: "本机的项目记录、会话记录与缓存都会清除。",
+                                    confirmIdentifier: "project.delete.confirm",
+                                    cancelIdentifier: "project.delete.cancel"
+                                )
+                            }
                         )
                         .accessibilityIdentifier("projectDetail.delete")
                     }
@@ -301,14 +308,10 @@ struct ProjectDetailSheet: View {
                 }
             }
             // R7：确认框只说后果。标题写动作，一行 message 写会失去什么；不写安抚性保证。
-            .alert("删除「\(displayName)」？", isPresented: $showingDeleteConfirm) {
-                Button("取消", role: .cancel) {}
-                Button("删除", role: .destructive) {
-                    onDelete()
-                    dismiss()
-                }
-            } message: {
-                Text("本机的项目记录、会话记录与缓存都会清除。")
+            // 契约 §4：八类破坏性确认统一为同一种系统 alert。
+            .piDestructiveConfirmation(request: $pendingDeleteRequest) { _ in
+                onDelete()
+                dismiss()
             }
             .piMessageAlert(title: "操作未完成", message: $sessionActionError)
             .interactiveDismissDisabled(isRestoringSession)

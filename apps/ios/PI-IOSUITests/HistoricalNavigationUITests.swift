@@ -11,7 +11,11 @@ final class HistoricalNavigationUITests: XCTestCase {
         app.launch()
         defer { app.terminate() }
         if app.buttons["sidebar.close"].exists { app.buttons["sidebar.close"].tap() }
-        let add = app.buttons["settings.addServer"].firstMatch
+        // 契约 §5.1：设置根空态的「添加服务器」先进服务器列表，列表里再进新增表单。
+        let rootAdd = app.buttons["settings.addServer"].firstMatch
+        XCTAssertTrue(rootAdd.waitForExistence(timeout: 8), "设置根空态的添加入口")
+        rootAdd.tap()
+        let add = app.buttons["servers.addServer"].firstMatch
         XCTAssertTrue(add.waitForExistence(timeout: 8))
         add.tap()
         let port = app.textFields["servers.port"]
