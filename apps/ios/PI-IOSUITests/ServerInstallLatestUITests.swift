@@ -46,6 +46,7 @@ final class ServerInstallLatestUITests: XCTestCase {
         defer { app.terminate() }
 
         openSettings(app)
+        openServerList(app)
         let hostRows = app.buttons.matching(NSPredicate(
             format: "identifier BEGINSWITH %@ AND label CONTAINS %@", "servers.host.", "@\(expectedHost):"
         ))
@@ -113,6 +114,14 @@ final class ServerInstallLatestUITests: XCTestCase {
         XCTAssertTrue(settings.waitForExistence(timeout: 10), "找不到设置入口")
         settings.tap()
         XCTAssertTrue(app.navigationBars["设置"].waitForExistence(timeout: 10))
+    }
+
+    /// 契约 §5.1：主机列表挂在「设置 › 服务器」之下，先进列表再找主机行。
+    private func openServerList(_ app: XCUIApplication) {
+        let servers = app.buttons["settings.servers"].firstMatch
+        XCTAssertTrue(servers.waitForExistence(timeout: 15), "找不到「设置 › 服务器」入口")
+        servers.tap()
+        XCTAssertTrue(app.navigationBars["服务器"].waitForExistence(timeout: 15), "服务器列表页")
     }
 
     private func scrollUntilHittable(_ app: XCUIApplication, _ element: XCUIElement) {
