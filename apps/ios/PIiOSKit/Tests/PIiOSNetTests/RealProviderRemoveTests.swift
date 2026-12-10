@@ -35,6 +35,10 @@ final class RealProviderRemoveTests: XCTestCase {
         await startAndWaitForOnline(client)
         defer { Task { await client.stopBestEffort(timeout: 2) } }
 
+        // 每次运行用唯一模型 id：载荷一变，sourceId 与幂等键都变，
+        // 服务端 24 小时幂等表里不会残留上一次的回执，测试可以反复跑。
+        let runID = String(UUID().uuidString.prefix(8))
+
         let input = ProviderCreateInput(
             name: "PI iOS Remove Test",
             vendorKey: "custom",
@@ -44,7 +48,7 @@ final class RealProviderRemoveTests: XCTestCase {
             baseUrl: baseURL,
             models: [
                 ProviderModelSpec(
-                    id: "remove-test-model",
+                    id: "remove-test-model-\(runID)",
                     contextWindow: 8_000,
                     maxTokens: 1_000,
                     thinkingLevels: ["off"]
@@ -86,10 +90,19 @@ final class RealProviderRemoveTests: XCTestCase {
     }
 
     private func startAndWaitForOnline(_ client: RACPClient) async {
-        let stream = await client.start()
-        for await update in stream {
-            if case .ready = update { return }
-            if case .error = update { return }
+        // `.ready` 只代表 initialize 完成；只有进入 `.online`（认证 ping + 主机/会话恢复完成）
+        // 之后客户端才允许发普通方法，否则 request 会以 notConnected 失败。
+        let updates = await client.start()
+        let observer = Task {
+            for await update in updates {
+                if case .error = update { return }
+            }
         }
+        defer { observer.cancel() }
+        for _ in 0..<240 {
+            if await client.currentState().isOnline { return }
+            try? await Task.sleep(nanoseconds: 250_000_000)
+        }
+        XCTFail("等待连接就绪超时：状态仍是 \(await client.currentState())")
     }
 }

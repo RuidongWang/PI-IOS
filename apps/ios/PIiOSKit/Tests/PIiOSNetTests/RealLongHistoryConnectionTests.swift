@@ -232,11 +232,15 @@ final class RealLongHistoryConnectionTests: XCTestCase {
                 }
             }
             let failures = ConnectionDiagnostics.shared.snapshot().filter { $0.kind == .failure }
-            guard failures.count == 1, failures.first?.category == .socketInterrupted,
+            // 服务端重启期间端口没人监听，重连尝试会记下瞬时的 tcp 失败：允许它们存在，
+            // 但要求「断链」只发生一次，且没有认证/协议类失败混进来。
+            let interruptions = failures.filter { $0.category == .socketInterrupted }
+            guard interruptions.count == 1,
+                  !failures.contains(where: { $0.category == .authentication || $0.category == .protocol }),
                   !failures.contains(where: { $0.closeCode == 1009 }) else {
                 throw LongHistoryProbeError.connectionChanged
             }
-            print("LONG-HISTORY-RECOVERY final=online recoveryMs=\(recoveryMs) cursorRebuilt=true count=\(ids.count) pages=\(pageCount) observation=60s failures=1 expectedInterruption=true")
+            print("LONG-HISTORY-RECOVERY final=online recoveryMs=\(recoveryMs) cursorRebuilt=true count=\(ids.count) pages=\(pageCount) observation=60s failures=\(failures.count) interruptions=\(interruptions.count) expectedInterruption=true")
             await client.stop()
         } catch {
             for event in ConnectionDiagnostics.shared.snapshot() {
@@ -352,7 +356,7 @@ final class RealLongHistoryConnectionTests: XCTestCase {
 
 private final class LongHistoryDroppableConnectionFactory: RACPConnectionFactory, @unchecked Sendable {
     private let lock = NSLock()
-    private var transport: SSHTransport?
+    private var socket: (any RACPSocket)?
 
     func makeConnection(
         route: ConnectionRoute,
@@ -364,15 +368,21 @@ private final class LongHistoryDroppableConnectionFactory: RACPConnectionFactory
             route: route, configuration: configuration,
             confirmer: TestHostKeyPolicy(), suppliedTransport: suppliedTransport
         )
-        lock.withLock { transport = live.transport }
+        lock.withLock { socket = live.socket }
         return live
     }
 
+    /// 只中断本机传输，不动远端。
+    ///
+    /// 必须走 `abort(.transportAborted)` 而不是 `SSHTransport.close()`：
+    /// 后者是生命周期封口，属于“用户主动停止”（`.localCanceled`），
+    /// 客户端按设计不再重连；这里要模拟的是网络断开这一类**传输中断**
+    /// （`.transportAborted` → 1006 socketInterrupted），客户端必须自动重连。
     func dropLocalTransport() async throws {
-        guard let current = lock.withLock({ transport }) else {
+        guard let current = lock.withLock({ socket }) else {
             throw LongHistoryProbeError.failedToConnect
         }
-        await current.close()
+        await current.abort(.transportAborted)
     }
 }
 

@@ -758,6 +758,9 @@ private struct ProjectBrowserSheet: View {
                 }
 
             }
+            // 标识符挂在这个 List 上，不能挂在外层容器上：容器的 accessibilityIdentifier 会渗到
+            // 直接子元素（底部「注册项目」按钮），把 PIPrimaryButton 自己的 projectBrowser.register 覆盖掉。
+            .accessibilityIdentifier("projectBrowser.sheet")
             .scrollContentBackground(.hidden)
             .piPageBackground()
             .refreshable {
@@ -774,7 +777,6 @@ private struct ProjectBrowserSheet: View {
                 registrationFooter
             }
             .interactiveDismissDisabled(isRegistering)
-            .accessibilityIdentifier("projectBrowser.sheet")
             .task { await load(initialPath, fallbackToHome: initialPath != nil) }
             .onChange(of: connection.state.isOnline) { _, _ in
                 Task { await load(path ?? initialPath, fallbackToHome: path != nil) }
@@ -929,7 +931,9 @@ private struct ProjectBrowserSheet: View {
             guard loadSequence == sequence else { return }
             path = result.path
             verifiedPath = result.path
-            parentPath = result.parent
+            // PI-adaptor 的 project/browse 不返回上级目录（docs/api/pi-adaptor.md §5.2），
+            // 客户端按当前路径推导，「上一级」才不会变成死按钮；将来服务器补上 parent 时优先用它。
+            parentPath = result.parent ?? ProjectDirectoryRules.parent(of: result.path)
             entries = ProjectDirectoryRules.entries(
                 from: result.entries,
                 currentPath: result.path

@@ -418,7 +418,8 @@ public struct RACPProjectBrowseParams: Codable, Equatable, Sendable {
 
 public struct RACPProjectBrowseResult: Codable, Equatable, Sendable {
     public var path: String
-    /// PI-adaptor 在非浏览根目录时返回上级；根目录没有该字段。
+    /// 上游协议在非浏览根目录时返回上级；PI-adaptor 的 project/browse 没实现该字段，
+    /// 所以缺省时客户端用 `ProjectDirectoryRules.parent(of:)` 按当前路径推导。
     public var parent: String?
     /// 上游 `entries` 的元素形状未在 FROZEN 契约中定义，保留原始 JSON。
     public var entries: [JSONValue]

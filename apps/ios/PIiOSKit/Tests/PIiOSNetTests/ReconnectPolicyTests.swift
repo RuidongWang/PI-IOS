@@ -24,4 +24,22 @@ final class ReconnectPolicyTests: XCTestCase {
         }
         XCTAssertEqual(RACPClient.maxConnectionStageFailures, 3)
     }
+
+    /// 「远端端口没在监听」是可恢复的失败：服务端重启期间 SSH 通道是通的，
+    /// 只是目标端口暂时没人监听。它必须拿到比硬失败更长的重试窗口，
+    /// 否则 App 会在服务端起来之前就永久停连。
+    func testServiceUnavailableFailuresGetTheirOwnLongerBudget() {
+        let refused = SSHTransportError.tunnelRefused(phase: "打开 direct-tcpip 通道", detail: "refused")
+        XCTAssertTrue(RACPClient.isConnectionStageFailure(refused))
+        XCTAssertTrue(RACPClient.isServiceUnavailableFailure(refused))
+
+        XCTAssertFalse(RACPClient.isServiceUnavailableFailure(SSHTransportError.authenticationFailed))
+        XCTAssertFalse(RACPClient.isServiceUnavailableFailure(SSHTransportError.networkFailure(
+            phase: "建立 TCP 连接", detail: "unreachable"
+        )))
+        XCTAssertFalse(RACPClient.isServiceUnavailableFailure(RACPClientError.notConnected))
+
+        XCTAssertGreaterThan(RACPClient.maxServiceUnavailableFailures, RACPClient.maxConnectionStageFailures)
+        XCTAssertEqual(RACPClient.maxServiceUnavailableFailures, 10)
+    }
 }

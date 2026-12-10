@@ -247,6 +247,7 @@ extension RACPClient {
     func runLoop() async {
         var sshAttempt = 0
         var connectionStageFailures = 0
+        var serviceUnavailableFailures = 0
         var route: ConnectionRoute = configuration.connectionPreference == .directPreferred
             && suppliedTransport == nil ? .direct : .ssh
         var didStartSSHFallback = false
@@ -283,6 +284,7 @@ extension RACPClient {
                 }
                 sshAttempt = 0
                 connectionStageFailures = 0
+                serviceUnavailableFailures = 0
                 status.activeGeneration = generation
                 status.candidateGeneration = nil
                 heartbeatFailureGeneration = nil
@@ -336,20 +338,42 @@ extension RACPClient {
                 }
 
                 if Self.isConnectionStageFailure(error) {
-                    connectionStageFailures += 1
-                    if connectionStageFailures >= Self.maxConnectionStageFailures {
-                        await emitPhase(.failed)
-                        await emit(.state(.offline(
-                            reason: reason
-                                + "\n连续 \(connectionStageFailures) 次在建立 SSH 通道阶段失败，已停止自动重连。"
-                                + "先修服务器（端口/sshd/限流）再点「连接」。"
-                        )))
-                        continuation.finish()
-                        statusContinuation.finish()
-                        return
+                    if Self.isServiceUnavailableFailure(error) {
+                        // 远端 PI-adaptor 没有在监听：服务端重启（升级/崩溃/systemctl restart）
+                        // 期间 SSH 通道本身是通的，只是端口暂时没人监听。
+                        // 这类失败是可恢复的，给它单独的、更长的重试窗口（约 3 分钟，
+                        // 退避 1/2/4/8/16/30 秒），App 才能在服务端起来后自己接回去。
+                        serviceUnavailableFailures += 1
+                        connectionStageFailures = 0
+                        if serviceUnavailableFailures >= Self.maxServiceUnavailableFailures {
+                            await emitPhase(.failed)
+                            await emit(.state(.offline(
+                                reason: reason
+                                    + "\n远端服务连续 \(serviceUnavailableFailures) 次没有在监听，已停止自动重连。"
+                                    + "先在服务器上确认 PI-adaptor 已启动，再点「连接」。"
+                            )))
+                            continuation.finish()
+                            statusContinuation.finish()
+                            return
+                        }
+                    } else {
+                        connectionStageFailures += 1
+                        serviceUnavailableFailures = 0
+                        if connectionStageFailures >= Self.maxConnectionStageFailures {
+                            await emitPhase(.failed)
+                            await emit(.state(.offline(
+                                reason: reason
+                                    + "\n连续 \(connectionStageFailures) 次在建立 SSH 通道阶段失败，已停止自动重连。"
+                                    + "先修服务器（端口/sshd/限流）再点「连接」。"
+                            )))
+                            continuation.finish()
+                            statusContinuation.finish()
+                            return
+                        }
                     }
                 } else {
                     connectionStageFailures = 0
+                    serviceUnavailableFailures = 0
                 }
                 sshAttempt += 1
                 let delay = backoff.delay(forAttempt: sshAttempt)
@@ -395,11 +419,30 @@ extension RACPClient {
     /// 连续多少次「建立通道阶段」失败后停止自动重连。
     static let maxConnectionStageFailures = 3
 
+    /// 「远端服务没在监听」允许连续失败多少次后才停止自动重连。
+    ///
+    /// 服务端重启（升级、崩溃、`systemctl restart`）期间 SSH 通道是通的，只是
+    /// direct-tcpip 目标端口暂时没人监听；按 3 次的硬失败预算算，App 会在服务端
+    /// 起来之前就永久停连，只能靠用户手点「连接」。这里给它单独的、更长的窗口
+    /// （退避 1/2/4/8/16/30 秒，累计约 3 分钟），既能在服务端重启后自动接回去，
+    /// 又不会高频冲击 sshd。
+    static let maxServiceUnavailableFailures = 10
+
+    /// 是不是「远端端口没有在监听」：服务端没起来（或正在重启）。
+    static func isServiceUnavailableFailure(_ error: Error) -> Bool {
+        guard let error = error as? SSHTransportError else { return false }
+        if case .tunnelRefused = error { return true }
+        return false
+    }
+
     /// 是不是“再怎么重试也一样”的失败：认证失败、端口无人监听、主机密钥不被接受。
     ///
     /// `.closedByPeer` **不在此列**：移动网络切换、NAT 超时与 sshd `MaxStartups` 造成的
     /// 握手期 EOF 都是瞬时的，把它算成确定性失败会让一次网络抖动在三次之后永久停连，
     /// 只能靠用户手点「连接」恢复。上限仍然是 `maxConnectionStageFailures = 3`。
+    ///
+    /// `.tunnelRefused` 也在此列，但调用方先把它分到 `isServiceUnavailableFailure`
+    /// （远端服务没在监听，可恢复），所以它实际走的是更长的重试窗口。
     static func isConnectionStageFailure(_ error: Error) -> Bool {
         guard let error = error as? SSHTransportError else { return false }
         switch error {

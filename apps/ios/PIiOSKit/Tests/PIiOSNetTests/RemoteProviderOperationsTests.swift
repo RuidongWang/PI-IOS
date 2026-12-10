@@ -242,6 +242,143 @@ final class RemoteProviderOperationsTests: XCTestCase {
         XCTAssertLessThan(secondTimeout, 0.25)
         XCTAssertGreaterThan(secondTimeout, 0)
     }
+
+    /// 导入幂等键必须跟着完整载荷走。
+    ///
+    /// 服务端按「去掉 context 后整份 params 求摘要」判断同键同载荷，只用 `sourceId`
+    /// 做键时，改一下 displayName / 上下文长度就会被判成 `IDEMPOTENCY_CONFLICT`，
+    /// 用户只看到「导入失败」。同载荷必须继续得到同一个键，才能让服务端按回执复用 ID。
+    func testImportIdempotencyKeyFollowsPayloadFingerprint() async throws {
+        func importKey(
+            contextWindow: Int = 128_000,
+            secretValue: String = "sk-test"
+        ) async throws -> String {
+            let client = RecordingProviderV2Client()
+            let receipt = try await RemoteProviderOperations.importProviders(
+                client: client,
+                payload: ProviderImportPayload.make(
+                    inputs: [
+                        ProviderCreateInput(
+                            name: "DeepSeek",
+                            vendorKey: "deepseek",
+                            type: "openai_compatible",
+                            protocol: "openai_compatible",
+                            authKind: "api_key_and_base_url",
+                            baseUrl: "https://api.deepseek.com",
+                            models: [
+                                ProviderModelSpec(
+                                    id: "deepseek-chat",
+                                    contextWindow: contextWindow,
+                                    maxTokens: 8_192,
+                                    thinkingLevels: ["off", "high"]
+                                ),
+                            ],
+                            secretValue: secretValue,
+                            defaultModelId: "deepseek-chat"
+                        ),
+                    ],
+                    defaultSelection: ProviderImportDefaultSelection(
+                        providerIndex: 0,
+                        modelId: "deepseek-chat"
+                    )
+                )
+            )
+            if case .failure(let failure) = receipt {
+                XCTFail("导入应成功：\(failure)")
+            }
+            let recorded = await client.request(named: "provider/create")
+            let request = try XCTUnwrap(recorded)
+            return try XCTUnwrap(
+                request.params.value(at: ["context", "idempotencyKey"])?.stringValue
+            )
+        }
+
+        let first = try await importKey()
+        let again = try await importKey()
+        XCTAssertEqual(first, again, "同一份载荷必须复用同一个幂等键")
+
+        let changed = try await importKey(contextWindow: 256_000)
+        XCTAssertNotEqual(first, changed, "载荷变了必须换幂等键，否则服务端判同键不同载荷")
+
+        let parts = first.split(separator: "_").map(String.init)
+        let changedParts = changed.split(separator: "_").map(String.init)
+        XCTAssertEqual(parts.count, 4)
+        XCTAssertEqual(parts[0], "provider")
+        XCTAssertEqual(parts[1], "import")
+        XCTAssertEqual(parts[2], changedParts[2], "sourceId 不受载荷其它字段影响")
+        XCTAssertNotEqual(parts[3], changedParts[3], "指纹部分必须随载荷变化")
+
+        let rotated = try await importKey(secretValue: "sk-rotated")
+        XCTAssertEqual(
+            first,
+            rotated,
+            "密钥不进幂等键：服务端只存密钥掩码，派生值不应进服务端持久化的幂等库"
+        )
+    }
+
+    /// 两次删除必须用不同的幂等键：同键会被服务端重放首次的 `deleted:true`，
+    /// 客户端就永远拿不到 NOT_FOUND，重复删除无法收敛成「服务端已不存在」。
+    func testDeleteUsesFreshIdempotencyKeyPerAttempt() async throws {
+        let client = RecordingProviderV2Client()
+        _ = try await RemoteProviderOperations.removeProvider(
+            client: client,
+            providerId: "prv_v2"
+        )
+        _ = try await RemoteProviderOperations.removeProvider(
+            client: client,
+            providerId: "prv_v2"
+        )
+        let requests = await client.requests()
+        let deletes = requests.filter { $0.method == "provider/delete" }
+        XCTAssertEqual(deletes.count, 2)
+        let keys = try deletes.map { request in
+            try XCTUnwrap(
+                request.params.value(at: ["context", "idempotencyKey"])?.stringValue
+            )
+        }
+        XCTAssertNotEqual(keys[0], keys[1], "每次删除尝试都要换幂等键")
+    }
+
+    /// 服务端把「同键不同载荷」报成 IDEMPOTENCY_CONFLICT 时，必须落到可读的冲突提示，
+    /// 而不是被兜底成「导入失败，请查看 PI-adaptor 日志」。
+    func testImportMapsIdempotencyConflictToConflict() async throws {
+        let client = RecordingProviderV2Client(
+            createError: .server(
+                code: "IDEMPOTENCY_CONFLICT",
+                message: "idempotency key reused with different request"
+            )
+        )
+        let receipt = try await RemoteProviderOperations.importProviders(
+            client: client,
+            payload: ProviderImportPayload.make(
+                inputs: [
+                    ProviderCreateInput(
+                        name: "DeepSeek",
+                        vendorKey: "deepseek",
+                        type: "openai_compatible",
+                        protocol: "openai_compatible",
+                        authKind: "api_key_and_base_url",
+                        baseUrl: "https://api.deepseek.com",
+                        models: [
+                            ProviderModelSpec(
+                                id: "deepseek-chat",
+                                contextWindow: 128_000,
+                                maxTokens: 8_192,
+                                thinkingLevels: ["off", "high"]
+                            ),
+                        ],
+                        secretValue: "sk-test"
+                    ),
+                ]
+            )
+        )
+        guard case .failure(let failure) = receipt else {
+            return XCTFail("幂等冲突必须失败：\(receipt)")
+        }
+        XCTAssertEqual(failure.code, .conflict)
+        XCTAssertTrue(failure.displayMessage.contains("编辑"))
+        XCTAssertTrue(failure.displayMessage.contains("覆盖"))
+    }
 }
 
 /// 与真实 `RACPClient` 行为一致的失败替身：`v2Request` 抛 `RACPClientError`。

@@ -226,8 +226,16 @@ final class ProjectsLaunchUITests: XCTestCase {
             ) != nil,
             "The settled systemd row must include a status value. Current label: \(systemd.label)"
         )
+        // 「更新提醒」开关在本机偏好子页（设置 › 本机偏好 › 更新提醒）里：
+        // 真实主机的设置页比夹具页更长，停在设置页根上找不到这一行。
+        let preferences = app.descendants(matching: .any)["settings.preferences"].firstMatch
+        XCTAssertTrue(preferences.waitForExistence(timeout: 8), "Settings must expose the local-preferences entry.")
+        preferences.tap()
+        let reminders = app.descendants(matching: .any)["preferences.updateReminders"].firstMatch
+        XCTAssertTrue(reminders.waitForExistence(timeout: 8), "Local preferences must expose the update-reminders row.")
+        reminders.tap()
         let notifications = app.descendants(matching: .any)["preferences.updateReminders.toggle"]
-        XCTAssertTrue(notifications.waitForExistence(timeout: 5), "Notification settings must remain accessible.")
+        XCTAssertTrue(notifications.waitForExistence(timeout: 8), "Notification settings must remain accessible.")
         XCTAssertFalse(app.staticTexts["不会收到后台推送"].exists)
     }
 

@@ -1,3 +1,4 @@
+import CryptoKit
 import Foundation
 import PIiOSCore
 
@@ -148,13 +149,14 @@ public enum RemoteProviderOperations {
         var defaultSet = false
         for entry in payload.providers {
             do {
+                let providerValue = providerCreateValue(for: entry)
                 let result: ProviderEnvelope = try await client.request(
                     .providerCreate,
                     params: .object([
-                        "provider": providerCreateValue(for: entry),
+                        "provider": providerValue,
                         "context": writeContext(
                             prefix: "provider_import",
-                            stableSuffix: entry.sourceId
+                            suffix: "\(entry.sourceId)_\(importFingerprint(providerValue))"
                         ),
                     ]),
                     timeout: try budget.remaining()
@@ -209,7 +211,7 @@ public enum RemoteProviderOperations {
                     "confirmProviderId": .string(providerId),
                     "context": writeContext(
                         prefix: "provider_delete",
-                        stableSuffix: providerId
+                        suffix: "\(providerId)_\(UUID().uuidString)"
                     ),
                 ]),
                 timeout: try budget.remaining()
@@ -426,12 +428,72 @@ public enum RemoteProviderOperations {
 
     private static func writeContext(
         prefix: String,
-        stableSuffix: String
+        suffix: String
     ) -> JSONValue {
         .object([
             "requestId": .string("req_\(UUID().uuidString)"),
-            "idempotencyKey": .string("\(prefix)_\(stableSuffix)"),
+            "idempotencyKey": .string("\(prefix)_\(suffix)"),
         ])
+    }
+
+    /// 导入幂等键的载荷指纹：provider 载荷去掉密钥后的规范化 JSON，取 SHA256 前 8 字节。
+    ///
+    /// - 为什么不是只用 `sourceId`：`sourceId` 只覆盖 vendorKey/baseUrl/模型 id，
+    ///   载荷里的 displayName、上下文长度、思考级别、模型描述等任一变化，服务端的
+    ///   request digest 就会变，同一个幂等键会被判成「同键不同载荷」而返回
+    ///   `IDEMPOTENCY_CONFLICT`，用户只看到「导入失败」。
+    /// - 为什么不含密钥：服务端对幂等库按「去掉 context 后整份 params 求摘要」落盘，
+    ///   密钥派生值不应进服务端持久化的幂等键；密钥只存在本机 Keychain，
+    ///   同一载荷换密钥时服务端本就无法区分，行为与去掉密钥后一致。
+    private static func importFingerprint(_ provider: JSONValue) -> String {
+        var value = provider
+        if var fields = value.objectValue {
+            fields.removeValue(forKey: "apiKey")
+            value = .object(fields)
+        }
+        let canonical = canonicalJSON(value)
+        let digest = SHA256.hash(data: Data(canonical.utf8))
+        return digest.prefix(8).map { String(format: "%02x", $0) }.joined()
+    }
+
+    /// 键按字典序排序的确定性 JSON 文本，用于比较两次请求的载荷是否真的相同。
+    private static func canonicalJSON(_ value: JSONValue) -> String {
+        switch value {
+        case .null:
+            return "null"
+        case let .bool(flag):
+            return flag ? "true" : "false"
+        case let .number(number):
+            return String(number)
+        case let .integer(integer):
+            return String(integer)
+        case let .string(text):
+            return "\"\(escapeJSONString(text))\""
+        case let .array(items):
+            return "[\(items.map(canonicalJSON).joined(separator: ","))]"
+        case let .object(fields):
+            let body = fields.keys.sorted().map { key in
+                "\"\(key)\":\(canonicalJSON(fields[key] ?? .null))"
+            }.joined(separator: ",")
+            return "{\(body)}"
+        }
+    }
+
+    /// JSON 字符串转义：名称里可能有引号或反斜杠，不转义会让两份不同的载荷算出同一个指纹。
+    private static func escapeJSONString(_ text: String) -> String {
+        var out = ""
+        out.reserveCapacity(text.count)
+        for character in text {
+            switch character {
+            case "\"": out += "\\\""
+            case "\\": out += "\\\\"
+            case "\n": out += "\\n"
+            case "\r": out += "\\r"
+            case "\t": out += "\\t"
+            default: out.append(character)
+            }
+        }
+        return out
     }
 
     private static func importFailure(for error: RACPV2Error) -> ProviderImportFailureCode {
@@ -444,7 +506,7 @@ public enum RemoteProviderOperations {
         case "INVALID_ARGUMENT", "INVALID_REQUEST": return .invalidRequest
         case "PAYLOAD_TOO_LARGE": return .payloadTooLarge
         case "TIMEOUT", "DEADLINE_EXCEEDED": return .timeout
-        case "CONFLICT": return .conflict
+        case "CONFLICT", "IDEMPOTENCY_CONFLICT": return .conflict
         default: return .importFailed
         }
     }
