@@ -252,11 +252,7 @@ final class ProjectsLaunchUITests: XCTestCase {
 
         try launchOnConfiguredHost()
         showRoot("设置")
-        let models = app.buttons
-            .matching(NSPredicate(format: "label CONTAINS %@", "模型服务"))
-            .firstMatch
-        XCTAssertTrue(models.waitForExistence(timeout: 10))
-        models.tap()
+        openModelServices()
 
         let baseURLField = app.textFields["models.baseURL"]
         XCTAssertTrue(baseURLField.waitForExistence(timeout: 5))
@@ -296,6 +292,39 @@ final class ProjectsLaunchUITests: XCTestCase {
             importButton.waitForExistence(timeout: 30),
             "The configured endpoint's /models must resolve into importable model rows."
         )
+
+        // provider 的身份包含模型集合；共享主机已有全量模型时，可指定一个模型来避免
+        // 与那条记录撞身份。复跑前仍需清理上次生成的测试 provider，或改用隔离主机。
+        //
+        // 勾选走「取消全选 → 搜索过滤 → 全选」：SwiftUI 的 Toggle 在无障碍树里整行只有一个
+        // 元素，行内标签区域点击不翻转开关，而开关控件本身没有独立标识符，
+        // 直接点行不可靠；过滤后的「全选」只作用于可见项，结果确定。
+        if let modelID = environment["PI_IOS_LIVE_LLM_MODEL"], !modelID.isEmpty {
+            let deselectAll = app.buttons["models.selectNone"].firstMatch
+            XCTAssertTrue(deselectAll.waitForExistence(timeout: 10), "模型列表要能取消全选")
+            deselectAll.tap()
+
+            let filter = app.textFields["models.modelFilter"].firstMatch
+            XCTAssertTrue(filter.waitForExistence(timeout: 10), "模型列表要有搜索框")
+            filter.tap()
+            filter.typeText(modelID)
+
+            let selectAll = app.buttons["models.selectAll"].firstMatch
+            XCTAssertTrue(selectAll.waitForExistence(timeout: 10), "模型列表要能全选")
+            if !selectAll.isHittable {
+                app.swipeDown()
+            }
+            selectAll.tap()
+
+            let oneModel = app.buttons
+                .matching(NSPredicate(format: "label == %@", "导入 1 个模型"))
+                .firstMatch
+            XCTAssertTrue(
+                oneModel.waitForExistence(timeout: 10),
+                "只应勾选 \(modelID) 这一个模型"
+            )
+        }
+
         importButton.tap()
         XCTAssertTrue(
             app.staticTexts
@@ -328,6 +357,19 @@ final class ProjectsLaunchUITests: XCTestCase {
                 .waitForExistence(timeout: 20),
             "The conversation must render the same canonical text stored by PI-adaptor."
         )
+    }
+
+    /// 契约 §5.1：模型服务挂在「设置 › 服务器」之下，不在设置根页。
+    private func openModelServices() {
+        let servers = app.buttons["settings.servers"].firstMatch
+        XCTAssertTrue(servers.waitForExistence(timeout: 15), "找不到「设置 › 服务器」入口")
+        servers.tap()
+        XCTAssertTrue(app.navigationBars["服务器"].waitForExistence(timeout: 15), "服务器列表页")
+
+        let models = app.buttons["servers.models"].firstMatch
+        XCTAssertTrue(models.waitForExistence(timeout: 15), "找不到「模型服务」入口")
+        models.tap()
+        XCTAssertTrue(app.navigationBars["模型服务"].waitForExistence(timeout: 15), "模型服务页")
     }
 
     private func openProjectBrowser() {

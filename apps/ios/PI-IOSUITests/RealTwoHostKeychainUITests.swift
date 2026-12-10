@@ -1,4 +1,5 @@
 import XCTest
+import UIKit
 
 final class RealTwoHostKeychainUITests: XCTestCase {
     private var app: XCUIApplication!
@@ -11,40 +12,30 @@ final class RealTwoHostKeychainUITests: XCTestCase {
             throw XCTSkip("Set PI_IOS_TWO_HOST_KEYCHAIN=1 for the real two-host keychain run.")
         }
         app = XCUIApplication()
+        app.launchArguments += ["-AppleLanguages", "(zh-Hans)", "-AppleLocale", "zh_CN"]
         app.launch()
     }
 
     func testPairTwoRealHostsAndReconnectEachScopedToken() throws {
         let environment = ProcessInfo.processInfo.environment
-        let token = environment["PI_IOS_HOST_B_PAIRING_TOKEN"] ?? ""
         let hostAName = environment["PI_IOS_HOST_A_NAME"] ?? "嗷嗷"
         let hostBName = environment["PI_IOS_HOST_B_NAME"] ?? "QA PI-adaptor B"
+        XCTAssertNotEqual(hostAName, hostBName, "必须指定两条不同的服务器记录")
 
-        app.showRoot("设置")
-        let hostBRow = app.buttons
-            .matching(NSPredicate(format: "label CONTAINS %@", hostBName))
-            .firstMatch
-        let hostARow = app.buttons
-            .matching(NSPredicate(format: "label CONTAINS %@", hostAName))
-            .firstMatch
-        guard hostBRow.waitForExistence(timeout: 10), hostARow.exists else {
-            throw XCTSkip(
-                "Configure both real PI-adaptor records and set PI_IOS_HOST_B_PAIRING_TOKEN for the two-PI-adaptor keychain run."
-            )
+        app.openServerList()
+        guard app.serverRows(named: hostBName).firstMatch.waitForExistence(timeout: 10),
+              app.serverRows(named: hostAName).firstMatch.exists else {
+            throw XCTSkip("Configure both real PI-adaptor records for the two-PI-adaptor keychain run.")
         }
         app.openHost(hostBName)
 
-        // 生产占位符是 `ppt2.…`（v2 令牌）。写死旧 `ppt1.…` 会让未配对 host
-        // 永远走「已经配对」分支，首次配对路径反而没人覆盖。
-        let field = app.secureTextFields.matching(
-            NSPredicate(format: "placeholderValue CONTAINS %@ OR label CONTAINS %@", "ppt2", "ppt2")
-        ).firstMatch
-        if field.waitForExistence(timeout: 8) {
-            guard !token.isEmpty else {
-                throw XCTSkip("Provide PI_IOS_HOST_B_PAIRING_TOKEN for the first real two-PI-adaptor pairing run.")
-            }
+        let field = app.secureTextFields["servers.pairing.token"].firstMatch
+        if field.waitForExistence(timeout: 5) {
+            let token = try pairingToken(environment)
+            for _ in 0..<8 where !field.isHittable { app.swipeUp() }
+            XCTAssertTrue(field.isHittable)
             UIPasteboard.general.string = token
-            addTeardownBlock { UIPasteboard.general.string = nil }
+            defer { UIPasteboard.general.string = nil }
             field.tap()
             field.press(forDuration: 1)
             let paste = app.menuItems["粘贴"].firstMatch
@@ -55,71 +46,43 @@ final class RealTwoHostKeychainUITests: XCTestCase {
             }
             UIPasteboard.general.string = nil
 
-            let pair = app.buttons["配对并连接"]
-            XCTAssertTrue(pair.waitForExistence(timeout: 5))
+            // SwiftUI can expose the enclosing form identifier on the button.
+            let pair = app.buttons.matching(NSPredicate(
+                format: "identifier == %@ OR label == %@", "servers.pairing.submit", "配对并连接"
+            )).firstMatch
+            for _ in 0..<5 where !pair.isHittable { app.swipeUp() }
+            XCTAssertTrue(pair.isHittable && pair.isEnabled, "配对令牌粘贴后应可提交")
             pair.tap()
-            XCTAssertTrue(
-                app.staticTexts["配对成功；设备令牌已保存"].waitForExistence(timeout: 40),
-                "PI-adaptor B must pair and persist its scoped device token."
-            )
-        } else {
-            XCTAssertTrue(
-                app.staticTexts["已保存设备令牌"].waitForExistence(timeout: 10),
-                "An already-paired PI-adaptor B must expose its persisted token."
-            )
+            let receipt = app.staticTexts.matching(NSPredicate(
+                format: "identifier == %@ AND label == %@", "servers.pairing.message", "配对成功；设备令牌已保存"
+            )).firstMatch
+            XCTAssertTrue(receipt.waitForExistence(timeout: 40), "服务器 B 必须配对并保存设备令牌")
         }
-        XCTAssertTrue(app.staticTexts["已保存设备令牌"].waitForExistence(timeout: 10))
-        XCTAssertTrue(
-            waitForOnline(timeout: 30),
-            "PI-adaptor B must reconnect with its newly persisted token."
-        )
+        XCTAssertTrue(app.descendants(matching: .any)["servers.pairing.tokenState"].firstMatch.waitForExistence(timeout: 10))
+        app.connectSavedHost()
+        app.assertCurrentHostIsOnline(hostBName)
 
-        backToServerList()
         app.openHost(hostAName)
-        XCTAssertTrue(app.staticTexts["已保存设备令牌"].waitForExistence(timeout: 10))
-        connectPiHost()
-        XCTAssertTrue(
-            waitForOnline(timeout: 30),
-            "PI-adaptor A must keep its own token and reconnect independently."
-        )
+        app.connectSavedHost()
+        app.assertCurrentHostIsOnline(hostAName)
 
-        backToServerList()
         app.openHost(hostBName)
-        XCTAssertTrue(app.staticTexts["已保存设备令牌"].waitForExistence(timeout: 10))
-        connectPiHost()
-        XCTAssertTrue(
-            waitForOnline(timeout: 30),
-            "PI-adaptor B must reconnect again without borrowing PI-adaptor A's token."
-        )
+        app.connectSavedHost()
+        app.assertCurrentHostIsOnline(hostBName)
     }
 
-    /// 在线状态优先读「已保存设备令牌」行的 identifier 与标签，避免只靠中文文案定位。
-    private func waitForOnline(timeout: TimeInterval) -> Bool {
-        let row = app.descendants(matching: .any)["servers.pairing.tokenState"].firstMatch
-        if row.waitForExistence(timeout: 5) {
-            let predicate = NSPredicate(format: "label CONTAINS %@", "在线")
-            let expectation = XCTNSPredicateExpectation(predicate: predicate, object: row)
-            return XCTWaiter.wait(for: [expectation], timeout: timeout) == .completed
-        }
-        return app.staticTexts["在线"].waitForExistence(timeout: timeout)
-    }
-
-    private func connectPiHost() {
-        let connect = app.buttons
-            .matching(NSPredicate(format: "label CONTAINS %@", "连接 PI-adaptor"))
-            .firstMatch
-        XCTAssertTrue(connect.waitForExistence(timeout: 10))
-        connect.tap()
-    }
-
-    private func backToServerList() {
-        let nav = app.navigationBars["服务器"]
-        let back = nav.buttons.firstMatch
-        if back.exists {
-            back.tap()
+    private func pairingToken(_ environment: [String: String]) throws -> String {
+        let raw: String
+        if let path = environment["PI_IOS_HOST_B_PAIRING_TOKEN_FILE"], !path.isEmpty {
+            // 真实令牌不放进测试环境字典，避免它随 xcresult 持久化。
+            raw = try String(contentsOfFile: path, encoding: .utf8)
         } else {
-            app.swipeRight()
+            raw = environment["PI_IOS_HOST_B_PAIRING_TOKEN"] ?? ""
         }
-        XCTAssertTrue(app.navigationBars["设置"].waitForExistence(timeout: 10))
+        let token = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !token.isEmpty else {
+            throw XCTSkip("Provide PI_IOS_HOST_B_PAIRING_TOKEN_FILE (or PI_IOS_HOST_B_PAIRING_TOKEN) for first pairing.")
+        }
+        return token
     }
 }

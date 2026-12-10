@@ -17,13 +17,15 @@ final class HostDeletionIsolationUITests: XCTestCase {
         let hostAName = ProcessInfo.processInfo.environment["PI_IOS_HOST_A_NAME"] ?? "嗷嗷"
         let hostBName = ProcessInfo.processInfo.environment["PI_IOS_HOST_B_NAME"] ?? "QA PI-adaptor B"
 
-        app.showRoot("设置")
+        XCTAssertNotEqual(hostAName, hostBName, "必须指定两条不同的服务器记录")
+        app.openServerList()
+        let retainedRow = app.serverRows(named: hostAName).firstMatch
+        XCTAssertTrue(retainedRow.waitForExistence(timeout: 10), "先确认服务器 A 存在")
         app.openHost(hostBName)
 
-        let delete = app.buttons["servers.delete"].firstMatch.exists
-            ? app.buttons["servers.delete"].firstMatch
-            : app.buttons.matching(NSPredicate(format: "label CONTAINS %@", "删除这台服务器")).firstMatch
-        XCTAssertTrue(delete.waitForExistence(timeout: 10))
+        let delete = app.buttons["servers.delete"].firstMatch
+        for _ in 0..<8 where !delete.isHittable { app.swipeUp() }
+        XCTAssertTrue(delete.isHittable)
         delete.tap()
         // quiet-v2 R7：标题说清对象，message 一行说清后果（不再有安抚性长段）。
         XCTAssertTrue(
@@ -40,18 +42,15 @@ final class HostDeletionIsolationUITests: XCTestCase {
                 .waitForExistence(timeout: 5),
             "删除确认框必须一行写清后果"
         )
-        app.buttons["删除"].firstMatch.tap()
+        app.alerts.firstMatch.buttons["删除"].firstMatch.tap()
 
-        XCTAssertTrue(app.navigationBars["设置"].waitForExistence(timeout: 15))
-        let deletedRow = app.buttons
-            .matching(NSPredicate(format: "label CONTAINS %@", hostBName))
-            .firstMatch
-        XCTAssertTrue(deletedRow.waitForNonExistence(timeout: 10))
-        XCTAssertTrue(
-            app.buttons
-                .matching(NSPredicate(format: "label CONTAINS %@", hostAName))
-                .firstMatch
-                .waitForExistence(timeout: 10)
-        )
+        XCTAssertTrue(app.buttons["servers.addServer"].firstMatch.waitForExistence(timeout: 15))
+        XCTAssertTrue(app.serverRows(named: hostBName).firstMatch.waitForNonExistence(timeout: 10))
+        XCTAssertTrue(retainedRow.waitForExistence(timeout: 10))
+
+        // A 与 B 可以共用 SSH 凭证；删除 B 后不仅要保留 A 的行，还要能用 A 的令牌连上。
+        app.openHost(hostAName)
+        app.connectSavedHost()
+        app.assertCurrentHostIsOnline(hostAName)
     }
 }

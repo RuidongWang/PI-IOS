@@ -68,9 +68,14 @@ final class ServerInstallLatestUITests: XCTestCase {
         XCTAssertTrue(start.isHittable && start.isEnabled, "开始安装按钮应可使用")
         start.tap()
 
+        // 来源不符也要等安装结束再断言：提前终止 App 会断开安装用的 SSH，
+        // 可能让远端停在已经停止服务、但还未重新启动的阶段。
+        try waitForSuccessfulInstall(app)
+
         let resolved = app.staticTexts["installHost.resolvedRelease"]
-        XCTAssertTrue(resolved.waitForExistence(timeout: 120), "未显示解析到的目标版本")
-        let fields = resolved.label.components(separatedBy: " · ")
+        XCTAssertTrue(resolved.waitForExistence(timeout: 10), "未显示解析到的目标版本")
+        let releaseLabel = resolved.label
+        let fields = releaseLabel.components(separatedBy: " · ")
         XCTAssertEqual(fields.count, 2, "发布状态行应包含版本与来源")
         XCTAssertEqual(fields.first, "PI-adaptor \(expectedVersion)", "目标版本必须完整匹配")
         let source = try XCTUnwrap(fields.last)
@@ -86,8 +91,12 @@ final class ServerInstallLatestUITests: XCTestCase {
                 "回退时必须显示原因横幅"
             )
         }
-        print("LIVE_RELEASE_SOURCE=\(expectedSource.rawValue) label=\(resolved.label)")
+        print("LIVE_RELEASE_SOURCE=\(expectedSource.rawValue) label=\(releaseLabel)")
+    }
 
+    private struct InstallFailed: Error {}
+
+    private func waitForSuccessfulInstall(_ app: XCUIApplication) throws {
         let success = app.staticTexts.matching(NSPredicate(format: "label BEGINSWITH %@", "安装完成")).firstMatch
         let failure = app.staticTexts.matching(NSPredicate(format: "label BEGINSWITH %@", "安装未完成")).firstMatch
         let warning = app.staticTexts.matching(NSPredicate(
@@ -97,12 +106,13 @@ final class ServerInstallLatestUITests: XCTestCase {
         while Date() < deadline {
             if failure.exists || warning.exists {
                 XCTFail("真实服务器安装未通过：\n\(dumpTexts(app))")
-                return
+                throw InstallFailed()
             }
             if success.exists { return }
             RunLoop.current.run(until: Date().addingTimeInterval(2))
         }
         XCTFail("等待安装结果超时")
+        throw InstallFailed()
     }
 
     private func openSettings(_ app: XCUIApplication) {

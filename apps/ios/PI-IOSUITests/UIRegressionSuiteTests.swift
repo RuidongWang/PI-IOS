@@ -1080,197 +1080,147 @@ final class UIRegressionSuiteTests: XCTestCase {
     // MARK: - Real PI-adaptor substitute (Simulator + live SSH/RACP PI-adaptor)
 
     func testLiveHostSubstitute() throws {
+        continueAfterFailure = false
         let environment = ProcessInfo.processInfo.environment
         guard environment["PI_IOS_RUN_LIVE"] == "1",
               let host = environment["PI_IOS_LIVE_HOST"], !host.isEmpty,
               let sshPort = environment["PI_IOS_LIVE_SSH_PORT"], !sshPort.isEmpty,
               let username = environment["PI_IOS_LIVE_USER"], !username.isEmpty,
               let hostPort = environment["PI_IOS_LIVE_HOST_PORT"], !hostPort.isEmpty,
-              let pairToken = environment["PI_IOS_LIVE_PAIR_TOKEN"], !pairToken.isEmpty,
-              let fingerprint = environment["PI_IOS_LIVE_FINGERPRINT"], !fingerprint.isEmpty,
-              let keyBase64 = environment["PI_IOS_LIVE_KEY_BASE64"],
-              let keyData = Data(base64Encoded: keyBase64),
-              let keyText = String(data: keyData, encoding: .utf8)
+              let fingerprint = environment["PI_IOS_LIVE_FINGERPRINT"], fingerprint.hasPrefix("SHA256:"),
+              let keyFileName = environment["PI_IOS_LIVE_KEY_FILENAME"], !keyFileName.isEmpty,
+              let tokenFile = environment["PI_IOS_LIVE_PAIR_TOKEN_FILE"], !tokenFile.isEmpty,
+              let fixtureHome = environment["PI_IOS_LIVE_FIXTURE_HOME"], fixtureHome.hasPrefix("/"), fixtureHome != "/"
         else {
-            throw XCTSkip("Provide live PI-adaptor variables to run SRV-02 and host-backed substitute checks.")
+            throw XCTSkip("Provide a fresh simulator, isolated PI-adaptor fixture home, SSH key filename and pairing token file.")
         }
 
+        // SRV-02: first-use trust and pairing. Keep the private key out of XCTest typing and logs.
         launch()
-        let addServer = app.buttons["servers.addServer"].firstMatch.exists
-            ? app.buttons["servers.addServer"].firstMatch
-            : (app.buttons["settings.addServer"].firstMatch.exists
-                ? app.buttons["settings.addServer"].firstMatch
-                : app.buttons["＋ 添加服务器"].firstMatch)
-        expect("SRV-02", addServer.waitForExistence(timeout: 5), "添加入口")
-        addServer.tap()
-        expect("SRV-02", app.navigationBars["服务器"].waitForExistence(timeout: 8), "新增服务器")
-        replace(app.textFields["例如：家里的服务器"], with: "UI Regression PI-adaptor")
-        replace(app.textFields["192.168.1.10"], with: host)
-        replace(app.textFields["22"].firstMatch, with: sshPort)
-        replace(app.textFields["pi"].firstMatch, with: username)
-        replace(app.textFields["自动探测"], with: hostPort)
-        segmentedButton("私钥").tap()
-        let paste = app.buttons["servers.pasteKey"]
-        scrollUntilHittable(paste)
-        paste.tap()
-        let editor = app.textViews["servers.pasteKey.text"]
-        expect("SRV-02", editor.waitForExistence(timeout: 8), "私钥输入")
-        editor.tap()
-        editor.typeText(keyText)
-        app.buttons["servers.pasteKey.import"].tap()
-        expect("SRV-02", app.navigationBars["服务器"].waitForExistence(timeout: 8), "私钥导入后返回")
+        openSettings()
+        expect("SRV-02", app.buttons["settings.addServer"].firstMatch.waitForExistence(timeout: 8), "空状态模拟器")
+        openServersPage()
+        app.buttons["servers.addServer"].firstMatch.tap()
+        expect("SRV-02", app.textFields["servers.host"].waitForExistence(timeout: 8), "新增服务器")
+        let hostName = "UI Regression PI-adaptor"
+        replace(app.textFields["servers.name"], with: hostName)
+        replace(app.textFields["servers.host"], with: host)
+        replace(app.textFields["servers.port"], with: sshPort)
+        replace(app.textFields["servers.username"], with: username)
+        replace(app.textFields["servers.adaptorPort"], with: hostPort)
+        dismissKeyboard()
+        switchToPrivateKey()
+        let pickKey = app.buttons["servers.pickKey"].firstMatch
+        scrollUntilHittable(pickKey)
+        pickKey.tap()
+        selectLiveKeyFile(named: keyFileName)
+        let keyReceipt = app.staticTexts["servers.keyFileName"].firstMatch
+        let keyLoaded = XCTNSPredicateExpectation(predicate: NSPredicate(format: "label == %@", keyFileName), object: keyReceipt)
+        expect("SRV-02", XCTWaiter.wait(for: [keyLoaded], timeout: 12) == .completed, "私钥文件已载入")
 
-        let save = app.buttons["servers.saveAndTest"]
+        let save = app.buttons["servers.saveAndTest"].firstMatch
         scrollUntilHittable(save)
         save.tap()
-        expect(
-            "SRV-02",
-            textContaining("核对主机指纹") || app.staticTexts[fingerprint].waitForExistence(timeout: 5),
-            "首次指纹核对"
-        )
-        expect("SRV-02", textContaining("SHA256:"), "显示服务器 SHA256 指纹")
-        // 真实服务器的 SSH 握手可能慢到几十秒：指纹弹层和测试结果都要给足时间，
-        // 否则会把「还在连接」误判成「没有确认入口」。
-        let trustHost = app.buttons["指纹一致，信任这台服务器"]
-        let cancelTrust = app.buttons["取消（不建立连接）"]
-        let hasTrustPrompt = trustHost.waitForExistence(timeout: 45)
-        expect(
-            "SRV-02",
-            hasTrustPrompt ? cancelTrust.exists : textContaining("测试结果") || text("在线"),
-            "指纹确认按钮或已固定指纹"
-        )
-        if hasTrustPrompt { trustHost.tap() }
-        expect(
-            "SRV-02",
-            app.staticTexts.matching(NSPredicate(format: "label CONTAINS %@", "测试结果"))
-                .firstMatch.waitForExistence(timeout: 90),
-            "连接测试反馈"
-        )
-        let token = app.secureTextFields["ppt2.…"]
-        for _ in 0..<10 where !token.exists || !token.isHittable { app.swipeUp() }
-        expect("SRV-02", token.waitForExistence(timeout: 5), "配对令牌输入")
-        token.tap()
-        token.typeText(pairToken)
-        app.buttons["配对并连接"].tap()
-        expect("SRV-02", app.staticTexts["配对成功；设备令牌已保存"].waitForExistence(timeout: 30), "配对成功")
-        goBack()
-        expect("SRV-02", app.navigationBars["设置"].waitForExistence(timeout: 8), "返回设置")
-        expect("SRV-02", waitForLabel("在线", timeout: 30), "配对后在线")
-        expect("SRV-02", hostRow("UI Regression PI-adaptor").label.contains("已配对"), "主机行已配对")
+        let trustHost = app.buttons["servers.hostKey.trust"].firstMatch
+        expect("SRV-02", trustHost.waitForExistence(timeout: 45), "首次指纹确认")
+        expect("SRV-02", app.staticTexts[fingerprint].firstMatch.exists, "显示已知的 SSH 主机指纹")
+        trustHost.tap()
+        let sshReceipt = app.staticTexts.matching(NSPredicate(format: "label CONTAINS %@", "测试结果：SSH 连接成功")).firstMatch
+        expect("SRV-02", sshReceipt.waitForExistence(timeout: 90), "SSH 连接测试成功")
+        let field = app.secureTextFields["servers.pairing.token"].firstMatch
+        scrollUntilHittable(field)
+        let token = try String(contentsOfFile: tokenFile, encoding: .utf8).trimmingCharacters(in: .whitespacesAndNewlines)
+        XCTAssertTrue(token.hasPrefix("ppt2."), "配对令牌文件格式错误")
+        let pair = app.buttons.matching(NSPredicate(
+            format: "identifier == %@ OR label == %@", "servers.pairing.submit", "配对并连接"
+        )).firstMatch
+        pasteLivePairingToken(token, into: field, submit: pair)
+        dismissKeyboard()
+        scrollUntilHittable(pair)
+        expect("SRV-02", pair.isHittable && pair.isEnabled, "配对令牌可提交")
+        pair.tap()
+        expect("SRV-02", app.staticTexts["配对成功；设备令牌已保存"].firstMatch.waitForExistence(timeout: 40), "保存设备令牌")
+        app.assertCurrentHostIsOnline(hostName)
+        expect("SRV-02", app.serverRows(named: hostName).firstMatch.label.contains("已配对"), "已配对且在线")
 
-        // MDL-06: unreachable endpoint must fail closed.
-        openServersPage()
-        openListRow("模型服务", requireExact: false)
-        let baseURL = app.textFields["models.baseURL"]
-        let serviceName = app.textFields["models.serviceName"]
-        let apiKey = app.secureTextFields["models.apiKey"]
-        replace(serviceName, with: "UI Regression Invalid")
-        replace(baseURL, with: "http://198.51.100.10:9")
-        apiKey.tap()
-        apiKey.typeText("sk-ui-regression-invalid")
-        app.buttons["获取模型"].tap()
-        // 公网 http 地址会在服务器侧被拒绝；进度提示可能一闪而过，
-        // 只要最终出现固定错误文案且不生成清单，就是 fail-closed。
-        expect(
-            "MDL-06",
-            text("正在获取模型") || app.staticTexts["模型请求地址不合法"].waitForExistence(timeout: 25),
-            "获取模型进度或失败提示"
-        )
-        expect("MDL-06", app.staticTexts["模型请求地址不合法"].waitForExistence(timeout: 25), "获取模型失败提示")
-        expect("MDL-06", !app.staticTexts.matching(NSPredicate(format: "label BEGINSWITH %@", "可用模型")).firstMatch.exists, "失败不生成模型清单")
+        // MDL-06: the adaptor rejects an unlisted HTTP origin without creating a model draft.
+        app.buttons["servers.models"].firstMatch.tap()
+        expect("MDL-06", app.navigationBars["模型服务"].waitForExistence(timeout: 8), "模型服务页")
+        replace(app.textFields["models.serviceName"].firstMatch, with: "UI Regression Invalid")
+        replace(app.textFields["models.baseURL"].firstMatch, with: "http://198.51.100.10:9")
+        replace(app.secureTextFields["models.apiKey"].firstMatch, with: "fixture-only")
+        let fetch = app.buttons["models.fetchModels"].firstMatch
+        scrollUntilHittable(fetch)
+        expect("MDL-06", fetch.isHittable && fetch.isEnabled, "提交模型发现")
+        fetch.tap()
+        expect("MDL-06", app.staticTexts["模型请求地址不合法"].firstMatch.waitForExistence(timeout: 25), "拒绝不允许的 HTTP 端点")
+        expect("MDL-06", !app.buttons["models.importModels"].firstMatch.exists, "失败不生成可导入模型")
 
-        // HPR-02/HPR-03.
+        // HPR-02/HPR-03 use real RACP CRUD, not a real upstream model credential.
         openServerRecords()
         expect("HPR-02", app.navigationBars["PI-adaptor Provider"].waitForExistence(timeout: 10), "PI-adaptor Provider")
-        let providerName = "ui-regression-openai"
-        replace(app.textFields["localhost"], with: providerName)
-        replace(app.textFields["https://api.example.com/v1"], with: environment["PI_IOS_LIVE_LLM_BASE_URL"] ?? "")
-        replace(app.secureTextFields["sk-…"], with: environment["PI_IOS_LIVE_LLM_API_KEY"] ?? "")
-        replace(app.textFields["model-id"], with: environment["PI_IOS_LIVE_LLM_MODEL"] ?? "")
-        let saveProvider = app.buttons["保存到 PI-adaptor"]
+        dismissFixtureSavePasswordPrompt()
+        expect("HPR-02", app.staticTexts["还没有 provider"].firstMatch.waitForExistence(timeout: 15), "隔离实例没有已有 provider")
+        let providerName = "l4-provider"
+        replace(app.textFields["providers.createName"].firstMatch, with: providerName)
+        replace(app.textFields["providers.createBaseURL"].firstMatch, with: "https://example.com/v1")
+        replace(app.secureTextFields["providers.createAPIKey"].firstMatch, with: "fixture-only")
+        replace(app.textFields["providers.createModelID"].firstMatch, with: "l4-model")
+        let saveProvider = app.buttons["providers.createSave"].firstMatch
         scrollUntilHittable(saveProvider)
-        expect("HPR-02", saveProvider.isEnabled, "provider 四字段已填")
+        expect("HPR-02", saveProvider.isHittable && saveProvider.isEnabled, "provider 四字段已填")
         saveProvider.tap()
-        let providerRow = app.buttons.matching(NSPredicate(format: "label CONTAINS %@", providerName)).firstMatch
-        expect("HPR-02", providerRow.waitForExistence(timeout: 30) || text("Provider 操作失败"), "provider 创建结果")
-        expect(
-            "HPR-02",
-            app.textFields["localhost"].waitForExistence(timeout: 5)
-                && (app.textFields["localhost"].value as? String ?? "") != providerName,
-            "创建后表单清空"
-        )
-        if providerRow.exists {
-            // 服务器上可能还有其他 provider：按名称锁定这一行的删除按钮，避免删错。
-            expect(
-                "HPR-03",
-                app.buttons.matching(identifier: "providers.delete.\(providerName)").firstMatch.waitForExistence(timeout: 10),
-                "provider 删除入口稳定标识"
-            )
-            tapProviderRowDelete(providerName)
-            let dialog = app.staticTexts.matching(NSPredicate(format: "label BEGINSWITH %@", "删除「")).firstMatch
-            expect(
-                "HPR-03",
-                dialog.waitForExistence(timeout: 8) && textContaining("默认模型不会自动转移"),
-                "删除 provider 确认"
-            )
-            // 同 SRV-06：iOS 26 的 confirmationDialog 是 popover，取消靠点击外部。
-            app.coordinate(withNormalizedOffset: CGVector(dx: 0.92, dy: 0.92)).tap()
-            expect("HPR-03", app.staticTexts.matching(NSPredicate(format: "label BEGINSWITH %@", "删除「")).firstMatch.waitForNonExistence(timeout: 5), "取消关闭确认")
-            expect("HPR-03", providerRow.waitForExistence(timeout: 10), "取消保留 provider")
-            tapProviderRowDelete(providerName)
-            tapProviderDeleteConfirm()
-            expect("HPR-03", providerRow.waitForNonExistence(timeout: 20), "确认后 provider 消失")
-        } else {
-            expect("HPR-03", false, "HPR-02 失败，无法执行删除")
-        }
+        let providerDelete = app.buttons["providers.delete.\(providerName)"].firstMatch
+        expect("HPR-02", providerDelete.waitForExistence(timeout: 30), "provider 在重新读取的服务器列表中")
+        expect("HPR-02", (app.textFields["providers.createName"].firstMatch.value as? String) != providerName, "创建后表单清空")
+        scrollUntilHittable(providerDelete)
+        providerDelete.tap()
+        let providerAlert = app.alerts["删除「\(providerName)」？"].firstMatch
+        expect("HPR-03", providerAlert.waitForExistence(timeout: 8) && textContaining("默认模型不会自动转移"), "删除确认说明后果")
+        providerAlert.buttons["取消"].firstMatch.tap()
+        expect("HPR-03", providerDelete.waitForExistence(timeout: 10), "取消保留 provider")
+        providerDelete.tap()
+        expect("HPR-03", providerAlert.waitForExistence(timeout: 8), "再次确认删除")
+        providerAlert.buttons["删除"].firstMatch.tap()
+        expect("HPR-03", app.staticTexts["还没有 provider"].firstMatch.waitForExistence(timeout: 20), "确认后服务器列表为空")
         returnToSettingsFromServerRecords()
 
-        // SKL-02 against a server-side directory.
-        openListRow("全局 Skill", requireExact: false)
-        segmentedButton("服务器目录").tap()
-        let skillSource = app.textFields["/home/user/skills/demo"]
-        replace(skillSource, with: "/home/ubuntu/.pi-adaptor/pi-fixtures/ui-regression-sample")
-        app.buttons["安装 Skill"].tap()
-        let skillRow = app.buttons.matching(NSPredicate(format: "label CONTAINS %@", "ui-regression-sample")).firstMatch
-        expect("SKL-02", skillRow.waitForExistence(timeout: 30) || text("Skill 操作失败"), "Skill 安装结果")
-        if skillRow.exists {
-            skillRow.buttons["删除"].firstMatch.tap()
-            expect("SKL-02", text("PI-adaptor 上的安装副本会被删除。"), "删除 Skill 确认")
-            app.buttons["删除安装副本"].tap()
-            expect("SKL-02", skillRow.waitForNonExistence(timeout: 20), "删除安装副本")
-        } else {
-            expect("SKL-02", false, "Skill 安装失败，无法执行删除")
-        }
+        // SKL-02: install a prepared SKILL.md from the isolated server directory and remove its installed copy.
+        app.buttons["servers.skills"].firstMatch.tap()
+        expect("SKL-02", app.navigationBars["全局 Skill"].waitForExistence(timeout: 8), "全局 Skill 页")
+        let directorySource = segmentedButton("服务器目录")
+        scrollUntilHittable(directorySource)
+        directorySource.tap()
+        replace(app.textFields["skills.sourceValue"].firstMatch, with: fixtureHome + "/l4-skill")
+        let install = app.buttons["skills.install"].firstMatch
+        scrollUntilHittable(install)
+        expect("SKL-02", install.isHittable && install.isEnabled, "可安装目录来源")
+        install.tap()
+        // 合并后的整行也继承了删除标识；标签为「删除」的子按钮才可执行。
+        let skillDelete = app.buttons.matching(NSPredicate(
+            format: "identifier == %@ AND label == %@", "skills.delete.l4-sample", "删除"
+        )).firstMatch
+        expect("SKL-02", skillDelete.waitForExistence(timeout: 30), "服务器返回已安装副本")
+        scrollUntilHittable(skillDelete)
+        skillDelete.tap()
+        let skillAlert = app.alerts.firstMatch
+        expect("SKL-02", skillAlert.staticTexts["PI-adaptor 上的安装副本会被删除。"].firstMatch.waitForExistence(timeout: 8), "删除 Skill 确认")
+        skillAlert.buttons["删除安装副本"].firstMatch.tap()
+        expect("SKL-02", app.staticTexts["还没有全局 Skill"].firstMatch.waitForExistence(timeout: 20), "删除后服务器 Skill 列表为空")
+        goBack()
         goBack()
 
-        // PRJ-04: register the prepared server directory, then verify idempotency.
+        // PRJ-04: register one server directory twice and verify the same project is selected.
         openRoot("项目")
-        let addProject = app.buttons["projects.add"]
-        expect("PRJ-04", addProject.waitForExistence(timeout: 10) && addProject.isEnabled, "项目加号可用")
-        addProject.tap()
-        expect("PRJ-04", app.navigationBars["选择服务器目录"].waitForExistence(timeout: 8), "目录浏览器")
-        openProjectDirectory("/home/ubuntu/pi-regression-project")
-        expect("PRJ-04", app.staticTexts["projectBrowser.currentPath"].label == "/home/ubuntu/pi-regression-project", "完整路径")
-        let projectName = app.textFields["projectBrowser.name"]
-        replace(projectName, with: "UI Regression Project")
-        app.buttons["用当前目录注册项目"].tap()
-        // toast 是合并后的无障碍元素（不是 StaticText）；服务器上已存在该目录时
-        // 文案是「该项目已存在，已切换为当前项目」，两条都算注册成功。
-        expect(
-            "PRJ-04",
-            app.descendants(matching: .any)
-                .matching(
-                    NSPredicate(
-                        format: "label CONTAINS %@ OR label CONTAINS %@ OR label CONTAINS %@",
-                        "已注册项目",
-                        "该项目已存在",
-                        "已更新项目名称"
-                    )
-                )
-                .firstMatch.waitForExistence(timeout: 10),
-            "注册成功 toast"
-        )
-        expect("PRJ-04", app.buttons.matching(NSPredicate(format: "label CONTAINS %@", "UI Regression Project")).firstMatch.waitForExistence(timeout: 20), "注册项目出现在列表")
+        let projectName = "L4 Workspace"
+        let rows = app.buttons.matching(NSPredicate(
+            format: "identifier BEGINSWITH %@ AND label CONTAINS %@", "projects.row.", projectName
+        ))
+        registerLiveProject(named: projectName, in: fixtureHome)
+        expect("PRJ-04", rows.firstMatch.waitForExistence(timeout: 20), "注册项目出现在列表")
+        let projectID = rows.firstMatch.identifier
+        registerLiveProject(named: projectName, in: fixtureHome)
+        expect("PRJ-04", rows.count == 1 && rows.firstMatch.identifier == projectID, "重复注册保留同一项目 ID")
     }
 
     // MARK: - Helpers
@@ -1444,62 +1394,92 @@ final class UIRegressionSuiteTests: XCTestCase {
         app.buttons.matching(NSPredicate(format: "label CONTAINS %@", name)).firstMatch
     }
 
-    /// 目录浏览器会记住上次位置；如果已经站在目标目录，就不再去找同名的子目录行。
-    private func openProjectDirectory(_ path: String) {
-        let current = app.staticTexts["projectBrowser.currentPath"]
-        if current.waitForExistence(timeout: 10), current.label == path { return }
-        let entry = app.buttons["projectBrowser.entry.\(path)"]
-        scrollUntilHittable(entry)
-        if entry.waitForExistence(timeout: 10) { entry.tap() }
-    }
-
-    /// 点某一行 provider 的「删除」。行内容的 `.accessibilityElement(children: .combine)`
-    /// 会让同一个标识出现两次（合并行 + 内部按钮），逐个尝试可命中的那个，
-    /// 并确认删除确认框真的出现，避免命中无效副本后静默跳过。
-    private func tapProviderRowDelete(_ name: String) {
-        let query = app.buttons.matching(identifier: "providers.delete.\(name)")
-        let dialog = app.staticTexts.matching(NSPredicate(format: "label BEGINSWITH %@", "删除「")).firstMatch
-        for _ in 0..<12 where !dialog.exists {
-            for index in 0..<query.count {
-                let element = query.element(boundBy: index)
-                if element.isHittable {
-                    element.tap()
-                    if dialog.waitForExistence(timeout: 3) { return }
+    private func selectLiveKeyFile(named name: String) {
+        let stem = (name as NSString).deletingPathExtension
+        let keyLabel = app.staticTexts.matching(NSPredicate(format: "label == %@ OR label == %@", name, stem)).firstMatch
+        if !keyLabel.waitForExistence(timeout: 4) {
+            // 刚安装应用时「最近项目」可能为空，从 Files 的本机目录打开文件。
+            let browse = app.buttons.matching(NSPredicate(format: "label IN %@", ["浏览", "Browse"])).firstMatch
+            if browse.waitForExistence(timeout: 5), browse.isHittable { browse.tap() }
+            let device = app.descendants(matching: .any).matching(NSPredicate(
+                format: "label BEGINSWITH %@ OR label BEGINSWITH %@", "我的", "On My iPhone"
+            )).allElementsBoundByIndex.first { $0.isHittable }
+            if let device { device.tap() }
+            if !keyLabel.waitForExistence(timeout: 3) {
+                let folder = app.staticTexts["PI-IOS"].firstMatch
+                if folder.waitForExistence(timeout: 6), folder.isHittable {
+                    folder.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5))
+                        .withOffset(CGVector(dx: 0, dy: -50)).tap()
                 }
             }
-            app.swipeUp()
+        }
+        expect("SRV-02", keyLabel.waitForExistence(timeout: 10) && keyLabel.isHittable, "在系统文件选择器找到私钥文件")
+        // Files 的网格会把文件名单列为 StaticText；点标题不会选文件，缩略图才是命中区。
+        keyLabel.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5))
+            .withOffset(CGVector(dx: 0, dy: -54)).tap()
+    }
+
+    private func pasteLivePairingToken(_ token: String, into field: XCUIElement, submit: XCUIElement) {
+        // typeText 会把实际字符写进 XCTest 活动；只把令牌短暂放进剪贴板和 SecureField。
+        UIPasteboard.general.string = token
+        defer { UIPasteboard.general.string = nil }
+        field.tap()
+        field.typeKey("v", modifierFlags: .command)
+        let enabled = NSPredicate(format: "enabled == true")
+        if XCTWaiter.wait(for: [XCTNSPredicateExpectation(predicate: enabled, object: submit)], timeout: 3) == .completed { return }
+        // 部分模拟器的软键盘不接收快捷键；保留剪贴板直到编辑菜单粘贴完成。
+        field.press(forDuration: 1)
+        let paste = app.menuItems.matching(NSPredicate(format: "label IN %@", ["粘贴", "Paste"])).firstMatch
+        if paste.waitForExistence(timeout: 4) { paste.tap() }
+        expect("SRV-02", XCTWaiter.wait(for: [XCTNSPredicateExpectation(predicate: enabled, object: submit)], timeout: 5) == .completed, "已将令牌粘贴进安全输入框")
+    }
+
+    private func dismissFixtureSavePasswordPrompt() {
+        // 退出模型页时，iOS 可能把测试用 SecureField 当作密码并弹出保存建议。
+        // 只在指定的系统提示里点「以后」，绝不把测试值保存到系统密码库。
+        let predicate = NSPredicate(format: "label == %@ OR label == %@", "以后", "Not Now")
+        for owner in [app, XCUIApplication(bundleIdentifier: "com.apple.springboard")].compactMap({ $0 }) {
+            let dismiss = owner.buttons.matching(predicate).firstMatch
+            if dismiss.waitForExistence(timeout: 2) {
+                dismiss.tap()
+                return
+            }
         }
     }
 
-    /// iOS 26 的 confirmationDialog 是 popover：行内与对话框里都有「删除」按钮时，
-    /// `firstMatch` 会先命中被 popover 遮住的行内按钮（hit point 为 -1,-1）。
-    /// 用无障碍标识锁定对话框内的确认按钮；标识不可用时退回最后一个同名按钮。
-    private func tapProviderDeleteConfirm() {
-        let identified = app.buttons.matching(identifier: "providers.delete.confirm").firstMatch
-        if identified.waitForExistence(timeout: 8) {
-            // popover 会把同一个按钮渲染两次（模板 + 实际弹出层），只点可命中的那个。
-            let matches = app.buttons.matching(identifier: "providers.delete.confirm")
-            for index in 0..<matches.count {
-                let element = matches.element(boundBy: index)
-                if element.isHittable { element.tap(); return }
+    private func registerLiveProject(named name: String, in fixtureHome: String) {
+        let add = app.buttons["projects.add"].firstMatch
+        expect("PRJ-04", add.waitForExistence(timeout: 10) && add.isEnabled, "项目加号可用")
+        add.tap()
+        let register = app.buttons["projectBrowser.register"].firstMatch
+        let current = app.staticTexts["projectBrowser.currentPath"].firstMatch
+        let target = fixtureHome + "/l4-workspace"
+        expect("PRJ-04", current.waitForExistence(timeout: 15) && register.exists, "读取服务器目录")
+        if current.label != target {
+            expect("PRJ-04", current.label == fixtureHome, "目录浏览必须从隔离实例开始")
+            let entry = app.buttons["projectBrowser.entry.\(target)"].firstMatch
+            let browser = app.collectionViews["projectBrowser.sheet"].firstMatch
+            for _ in 0..<8 {
+                if entry.isHittable, entry.frame.maxY < register.frame.minY - 4 { break }
+                browser.swipeUp()
             }
-            matches.firstMatch.tap()
-            return
+            expect("PRJ-04", entry.isHittable && entry.frame.maxY < register.frame.minY - 4, "选择夹具工作目录")
+            entry.tap()
+            let browsed = XCTNSPredicateExpectation(predicate: NSPredicate(format: "label == %@", target), object: current)
+            expect("PRJ-04", XCTWaiter.wait(for: [browsed], timeout: 12) == .completed, "完整工作目录路径")
         }
-        let matches = app.buttons.matching(NSPredicate(format: "label == %@", "删除"))
-        matches.element(boundBy: max(matches.count - 1, 0)).tap()
+        let field = app.textFields["projectBrowser.name"].firstMatch
+        for _ in 0..<8 where !field.isHittable { app.collectionViews.firstMatch.swipeDown() }
+        replace(field, with: name)
+        if app.keyboards.firstMatch.exists { field.typeText("\n") }
+        let ready = XCTNSPredicateExpectation(predicate: NSPredicate(format: "enabled == true"), object: register)
+        expect("PRJ-04", XCTWaiter.wait(for: [ready], timeout: 10) == .completed, "目录校验通过后可注册")
+        register.tap()
+        expect("PRJ-04", register.waitForNonExistence(timeout: 20), "服务器确认后关闭目录浏览器")
     }
 
     private func text(_ value: String) -> Bool {
         app.staticTexts[value].exists || app.buttons[value].exists || app.otherElements[value].exists
-    }
-
-    /// 连接状态在配对回执之后由 WebSocket 推送更新，需要等它到达而不是立刻断言。
-    private func waitForLabel(_ value: String, timeout: TimeInterval) -> Bool {
-        app.descendants(matching: .any)
-            .matching(NSPredicate(format: "label == %@", value))
-            .firstMatch
-            .waitForExistence(timeout: timeout)
     }
 
     private func textContaining(_ value: String) -> Bool {
