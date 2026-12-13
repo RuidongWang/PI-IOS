@@ -1,0 +1,114 @@
+import Foundation
+import XCTest
+import PIiOSCore
+import PIiOSNet
+@testable import PI_IOS
+
+@MainActor
+final class SessionExperienceTests: XCTestCase {
+    func testHostActivityUpdatesUnattachedRowsAndDoesNotResurrectDeletedSessions() async throws {
+        let connection = makeConnection()
+        let client = makeDisconnectedClient()
+        connection.installConnectionPiecesForTesting(oldClient: client, hostID: UUID())
+        let generation = connection.currentConnectionGeneration
+        let first = try summary("first", fields: ["status": .string("idle")])
+        let second = try summary("second", fields: ["status": .string("idle")])
+        connection.sessions = [first, second]
+        connection.catalogLoadStage = .sessions
+
+        await connection.apply(activity("second", status: "waiting_approval", turnID: "turn"), client: client, generation: generation)
+        XCTAssertEqual(connection.sessionListStatus(connection.sessions[0]), .idle)
+        XCTAssertEqual(connection.sessionListStatus(connection.sessions[1]), .pending)
+        XCTAssertNil(connection.session.attachedSessionId)
+        XCTAssertNil(connection.hostCatalogRefreshTask)
+        XCTAssertEqual(connection.sessionsMergingActivity([first, second])[1].activeTurnId, "turn")
+        XCTAssertEqual(connection.sessionsMergingActivity([first]), [first], "An event must not recreate a deleted row")
+
+        await connection.apply(activity("second", status: "idle"), client: client, generation: generation)
+        XCTAssertNil(connection.sessions[1].activeTurnId)
+        XCTAssertEqual(connection.sessionListStatus(connection.sessions[1]), .idle)
+        await connection.apply(activity("second", status: "running", turnID: "stale"), client: client, generation: generation - 1)
+        XCTAssertEqual(connection.sessionListStatus(connection.sessions[1]), .idle)
+
+        let legacy = try summary("legacy", fields: ["activeTurnId": .string("turn")])
+        XCTAssertEqual(connection.sessionListStatus(legacy), .running)
+        connection.state = .offline(reason: nil)
+        XCTAssertEqual(connection.sessionListStatus(legacy), .offline)
+    }
+
+    func testDefaultsPersistPerHostAndAutomaticRequiresAnAllowedPolicy() async throws {
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let url = directory.appendingPathComponent("state.json")
+        let hostA = host("A", current: true), hostB = host("B", current: false)
+        let providerA = provider(hostA.id, defaultModelID: nil), providerB = provider(hostB.id, defaultModelID: "model")
+        let connection = makeConnection()
+        let model = AppModel(seed: PersistedState(hosts: [hostA, hostB], modelProviders: [providerA, providerB]),
+                             stateFileURL: url, connectionOverride: connection)
+        connection.state = .online
+        XCTAssertEqual(model.newSessionPermissionMode, .ask)
+        XCTAssertFalse(model.setDefaultSessionPermission(.auto, hostID: hostA.id))
+        var info = RACPServerInfo(protocolVersion: "2.0.0", serverName: "test", serverVersion: "test",
+                                  hostId: "fixture", connectionId: "test", roles: ["owner"])
+        info.allowedPermissionModes = [.ask, .auto]
+        connection.info = info
+        XCTAssertTrue(model.setDefaultSessionPermission(.auto, hostID: hostA.id))
+        XCTAssertEqual(model.newSessionPermissionMode, .auto)
+        XCTAssertFalse(model.setDefaultSessionPermission(.auto, hostID: hostB.id))
+        XCTAssertTrue(model.setDefaultSessionModel(providerID: "provider", modelID: "model", hostID: hostA.id))
+        XCTAssertFalse(model.setDefaultSessionModel(providerID: "provider", modelID: "missing", hostID: hostA.id))
+        XCTAssertEqual(model.defaultModelSelectionForNewSession?.modelId, "model")
+
+        let persisted = StateFile.load(from: url).state
+        XCTAssertEqual(persisted.hosts.first(where: { $0.id == hostA.id })?.defaultSessionPermission, .auto)
+        XCTAssertNil(persisted.hosts.first(where: { $0.id == hostB.id })?.defaultSessionPermission)
+        XCTAssertEqual(persisted.modelProviders.first(where: { $0.hostID == hostA.id })?.defaultModelId, "model")
+        XCTAssertEqual(persisted.modelProviders.first(where: { $0.hostID == hostB.id }), providerB)
+        info.applyCeilingToPairedDevices = true
+        info.remoteMaxPermissionMode = "ask"
+        connection.info = info
+        XCTAssertEqual(model.newSessionPermissionMode, .ask)
+        XCTAssertEqual(model.currentHost?.defaultSessionPermission, .auto, "A temporary policy restriction must not erase the preference")
+    }
+
+    func testOnlyPendingCacheWritesUseTheSessionSwitchBarrier() async {
+        let connection = makeConnection()
+        var flushes = 0
+        connection.beforeCacheFlushHookForTesting = { flushes += 1 }
+        await connection.session.onSessionWillChange?()
+        XCTAssertEqual(flushes, 0)
+        connection.sessionCacheWritePending = true
+        await connection.session.onSessionWillChange?()
+        XCTAssertEqual(flushes, 1)
+    }
+
+    private func activity(_ id: String, status: String, turnID: String? = nil) -> RACPClientUpdate {
+        .hostChanged(RACPHostChange(reason: .sessionActivityChanged, kind: "session.activity.changed", sessionId: id,
+            revision: nil, cursor: nil, payload: .object(["payload": .object([
+                "status": .string(status), "activeTurnId": turnID.map(JSONValue.string) ?? .null,
+            ])])))
+    }
+
+    private func summary(_ id: String, fields: [String: JSONValue]) throws -> RACPSessionSummary {
+        var body = fields
+        body["id"] = .string(id)
+        return try RACPSessionSummary.decoded(from: .object(body))
+    }
+
+    private func makeConnection() -> ConnectionModel {
+        ConnectionModel(cacheStoreOverride: SessionCacheStore(offlineCacheLimit: 200, inMemory: OfflineSessionCacheSnapshot()))
+    }
+
+    private func host(_ name: String, current: Bool) -> HostRecord {
+        HostRecord(id: UUID(), name: name, host: "fixture.invalid", port: 22, username: "fixture",
+                   authKind: .privateKey, createdAt: Date(), isCurrent: current)
+    }
+
+    private func provider(_ hostID: UUID, defaultModelID: String?) -> StoredModelProvider {
+        StoredModelProvider(providerId: "provider", hostID: hostID, name: "Fixture", baseURL: "https://fixture.invalid",
+                            apiStyle: "chat_completions", models: [StoredModelBinding(spec: ProviderModelSpec(
+                                id: "model", contextWindow: 4096, maxTokens: 1024, thinkingLevels: []
+                            ))], defaultModelId: defaultModelID, importedAt: Date(timeIntervalSince1970: 0))
+    }
+}

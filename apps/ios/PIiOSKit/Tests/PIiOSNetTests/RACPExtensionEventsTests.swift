@@ -1,9 +1,15 @@
+import PIHistoryTestSupport
 import XCTest
 @testable import PIiOSCore
 @testable import PIiOSNet
 
 final class RACPExtensionEventsTests: XCTestCase {
-    func testQueriesUseReadOnlyWireAndExtensionEventsAreAcknowledged() async throws {
+    func testReadOnlyQueriesAndSessionRoutingAdvanceExtensionEventAcknowledgements() async {
+        await assertAsyncNoThrow(checkQueriesUseReadOnlyWireAndExtensionEventsAreAcknowledged)
+        XCTAssertNoThrow(try checkExtensionEventRoutesOnlyToItsSessionAndAdvancesLegacyReducerCursor())
+    }
+
+    private func checkQueriesUseReadOnlyWireAndExtensionEventsAreAcknowledged() async throws {
         let socket = ExtensionRecordingSocket()
         let client = RACPClient(testingSocket: socket, subscriptionId: "sub", subscribedSessionId: "s")
         let pump = Task {
@@ -29,7 +35,7 @@ final class RACPExtensionEventsTests: XCTestCase {
         await pump.value
     }
 
-    func testExtensionEventRoutesOnlyToItsSessionAndAdvancesLegacyReducerCursor() throws {
+    private func checkExtensionEventRoutesOnlyToItsSessionAndAdvancesLegacyReducerCursor() throws {
         let event = try makeEvent(sequence: 41)
         XCTAssertEqual(RACPEventRouter.route(event, currentSessionID: "s"), .session(event))
         XCTAssertEqual(RACPEventRouter.route(event, currentSessionID: "other"), .ignored)

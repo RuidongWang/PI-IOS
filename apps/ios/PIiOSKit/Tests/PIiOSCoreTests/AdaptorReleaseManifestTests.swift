@@ -17,69 +17,72 @@ final class AdaptorReleaseManifestTests: XCTestCase {
         return try XCTUnwrap(object as? [String: Any], "host-release.json 顶层必须是对象")
     }
 
-    func testManifestVersionAndTagMatchAppAndPackageConstants() throws {
+    func testBundledReleaseMatchesManifestAndPinnedArtifacts() throws {
         let manifest = try Self.manifest()
-        let version = try XCTUnwrap(manifest["version"] as? String)
-        let tag = try XCTUnwrap(manifest["releaseTag"] as? String)
-        let repository = try XCTUnwrap(manifest["repository"] as? String)
+        do {
+            let version = try XCTUnwrap(manifest["version"] as? String)
+            let tag = try XCTUnwrap(manifest["releaseTag"] as? String)
+            let repository = try XCTUnwrap(manifest["repository"] as? String)
 
-        XCTAssertEqual(version, PIAdaptorRelease.patchedReleaseVersion, "版本号必须在 host-release.json 与 PIAdaptorRelease 之间一致")
-        XCTAssertEqual(tag, PIAdaptorRelease.patchedReleaseTag, "发布标签必须由版本派生，且与 manifest 一致")
-        XCTAssertEqual(repository, PIAdaptorRelease.patchedRepository, "发布仓库必须一致")
-        XCTAssertEqual(manifest["schemaVersion"] as? Int, 2)
-        XCTAssertEqual(manifest["protocolVersion"] as? String, "2.0.0")
-        XCTAssertEqual(
-            PIAdaptorRelease.defaultPatchedBaseURL,
-            "https://github.com/\(repository)/releases/download/\(tag)",
-            "下载地址必须由仓库 + 标签派生"
-        )
+            XCTAssertEqual(version, PIAdaptorRelease.patchedReleaseVersion, "版本号必须在 host-release.json 与 PIAdaptorRelease 之间一致")
+            XCTAssertEqual(tag, PIAdaptorRelease.patchedReleaseTag, "发布标签必须由版本派生，且与 manifest 一致")
+            XCTAssertEqual(repository, PIAdaptorRelease.patchedRepository, "发布仓库必须一致")
+            XCTAssertEqual(manifest["schemaVersion"] as? Int, 2)
+            XCTAssertEqual(manifest["protocolVersion"] as? String, "2.0.0")
+            XCTAssertEqual(
+                PIAdaptorRelease.defaultPatchedBaseURL,
+                "https://github.com/\(repository)/releases/download/\(tag)",
+                "下载地址必须由仓库 + 标签派生"
+            )
 
-        let install = try XCTUnwrap(manifest["install"] as? [String: Any])
-        XCTAssertEqual(install["unitName"] as? String, PIAdaptorRelease.unitName)
-        XCTAssertEqual(install["entrypoint"] as? String, PIAdaptorRelease.entrypoint)
-        XCTAssertEqual(install["minimumNodeVersion"] as? String, PIAdaptorRelease.minimumNodeVersion)
-        let runtime = try XCTUnwrap(manifest["runtime"] as? [String: Any])
-        XCTAssertEqual(runtime["serverName"] as? String, PIAdaptorRelease.runtimeServerName)
+            let install = try XCTUnwrap(manifest["install"] as? [String: Any])
+            XCTAssertEqual(install["unitName"] as? String, PIAdaptorRelease.unitName)
+            XCTAssertEqual(install["entrypoint"] as? String, PIAdaptorRelease.entrypoint)
+            XCTAssertEqual(install["minimumNodeVersion"] as? String, PIAdaptorRelease.minimumNodeVersion)
+            let runtime = try XCTUnwrap(manifest["runtime"] as? [String: Any])
+            XCTAssertEqual(runtime["serverName"] as? String, PIAdaptorRelease.runtimeServerName)
 
-        XCTAssertEqual(version, version.trimmingCharacters(in: .whitespacesAndNewlines))
-        XCTAssertNotNil(PIAdaptorRelease.canonicalVersion(version), "版本必须能安全出现在资产名与 URL 里")
+            XCTAssertEqual(version, version.trimmingCharacters(in: .whitespacesAndNewlines))
+            XCTAssertNotNil(PIAdaptorRelease.canonicalVersion(version), "版本必须能安全出现在资产名与 URL 里")
 
-        var url = URL(fileURLWithPath: #filePath)
-        for _ in 0..<6 { url.deleteLastPathComponent() }
-        url.appendPathComponent("apps/pi-adaptor/package.json")
-        let package = try XCTUnwrap(
-            try JSONSerialization.jsonObject(with: Data(contentsOf: url)) as? [String: Any]
-        )
-        XCTAssertEqual(version, package["version"] as? String)
-        XCTAssertEqual(package["name"] as? String, "@pi-ios/pi-adaptor")
-    }
-
-    func testManifestArtifactsMatchPinnedChecksumsAndNames() throws {
-        let manifest = try Self.manifest()
-        let artifacts = try XCTUnwrap(manifest["artifacts"] as? [String: [String: Any]])
-        let expectedKeys = ["linux-x64", "linux-arm64"]
-        XCTAssertEqual(Set(artifacts.keys), Set(expectedKeys), "只允许两个已发布的 Linux 目标")
-
-        let mapping: [String: BootstrapArtifactTarget] = ["linux-x64": .linuxX64, "linux-arm64": .linuxArm64]
-        for (key, target) in mapping {
-            let entry = try XCTUnwrap(artifacts[key])
-            let sha = try XCTUnwrap(entry["sha256"] as? String)
-            let file = try XCTUnwrap(entry["file"] as? String)
-            let bundle = try XCTUnwrap(entry["bundleDirectory"] as? String)
-            XCTAssertEqual(sha, PIAdaptorRelease.patchedChecksums[target], "\(key) 的 pinned sha256 必须与 manifest 一致")
-            XCTAssertEqual(file, "\(bundle).tar.gz", "\(key) 的资产名必须是 <bundleDirectory>.tar.gz")
-
-            let release = try XCTUnwrap(PIAdaptorRelease.patched(target: target))
-            XCTAssertEqual(release.artifactName, file)
-            XCTAssertEqual(release.bundleDirectoryName, bundle)
-            XCTAssertEqual(release.pinnedChecksum, sha)
-            XCTAssertEqual(release.artifactURL, "\(PIAdaptorRelease.defaultPatchedBaseURL)/\(file)")
+            var url = URL(fileURLWithPath: #filePath)
+            for _ in 0..<6 { url.deleteLastPathComponent() }
+            url.appendPathComponent("apps/pi-adaptor/package.json")
+            let package = try XCTUnwrap(
+                try JSONSerialization.jsonObject(with: Data(contentsOf: url)) as? [String: Any]
+            )
+            XCTAssertEqual(version, package["version"] as? String)
+            XCTAssertEqual(package["name"] as? String, "@pi-ios/pi-adaptor")
+        } catch {
+            XCTFail("ManifestVersionAndTagMatchAppAndPackageConstants: \(error)")
         }
-    }
 
-    /// App 版本与内置 PI-adaptor 发布坐标必须同步：发布用的 IPA 里 App 显示 0.0.3、
-    /// 内置发布却还是 0.0.2 时，GitHub API 限流会让“安装 0.0.3”实际下发 0.0.2。
-    func testAppBundleVersionMatchesBundledAdaptorRelease() throws {
+        do {
+            let artifacts = try XCTUnwrap(manifest["artifacts"] as? [String: [String: Any]])
+            let expectedKeys = ["linux-x64", "linux-arm64"]
+            XCTAssertEqual(Set(artifacts.keys), Set(expectedKeys), "只允许两个已发布的 Linux 目标")
+
+            let mapping: [String: BootstrapArtifactTarget] = ["linux-x64": .linuxX64, "linux-arm64": .linuxArm64]
+            for (key, target) in mapping {
+                let entry = try XCTUnwrap(artifacts[key])
+                let sha = try XCTUnwrap(entry["sha256"] as? String)
+                let file = try XCTUnwrap(entry["file"] as? String)
+                let bundle = try XCTUnwrap(entry["bundleDirectory"] as? String)
+                XCTAssertEqual(sha, PIAdaptorRelease.patchedChecksums[target], "\(key) 的 pinned sha256 必须与 manifest 一致")
+                XCTAssertEqual(file, "\(bundle).tar.gz", "\(key) 的资产名必须是 <bundleDirectory>.tar.gz")
+
+                let release = try XCTUnwrap(PIAdaptorRelease.patched(target: target))
+                XCTAssertEqual(release.artifactName, file)
+                XCTAssertEqual(release.bundleDirectoryName, bundle)
+                XCTAssertEqual(release.pinnedChecksum, sha)
+                XCTAssertEqual(release.artifactURL, "\(PIAdaptorRelease.defaultPatchedBaseURL)/\(file)")
+            }
+        } catch {
+            XCTFail("ManifestArtifactsMatchPinnedChecksumsAndNames: \(error)")
+        }
+
+        // App 版本与内置 PI-adaptor 发布坐标必须同步：发布用的 IPA 里 App 显示 0.0.3、
+        // 内置发布却还是 0.0.2 时，GitHub API 限流会让“安装 0.0.3”实际下发 0.0.2。
         var url = URL(fileURLWithPath: #filePath)
         for _ in 0..<6 { url.deleteLastPathComponent() }
         url.appendPathComponent("apps/ios/PI-IOS.xcodeproj/project.pbxproj")

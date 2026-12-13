@@ -7,12 +7,20 @@ final class SessionRequestKeyStoreTests: XCTestCase {
     private var fileURL: URL { directory.appendingPathComponent("requests.json") }
     private var store: SessionRequestKeyStore { SessionRequestKeyStore(fileURL: fileURL) }
 
-    override func setUpWithError() throws {
+    override func setUpWithError() throws { try createFixture() }
+    override func tearDownWithError() throws { try removeFixture() }
+
+    private func resetFixture() throws {
+        try removeFixture()
+        try createFixture()
+    }
+
+    private func createFixture() throws {
         directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
     }
 
-    override func tearDownWithError() throws {
+    private func removeFixture() throws {
         try FileManager.default.removeItem(at: directory)
     }
 
@@ -23,7 +31,17 @@ final class SessionRequestKeyStoreTests: XCTestCase {
         SessionRequestIdentity(hostID: host, sessionID: session, itemID: item, action: action)
     }
 
-    func testTimeoutAndRestartReusePendingKeyForEveryAction() throws {
+    func testRetriesKeepOriginalKeyAndAdmissionUntilAckAcrossRestart() throws {
+        XCTAssertNoThrow(try checkTimeoutAndRestartReusePendingKeyForEveryAction())
+        try resetFixture()
+        XCTAssertNoThrow(try checkSessionCreationRetryReusesKeyUntilAcknowledged())
+        try resetFixture()
+        XCTAssertNoThrow(try checkAcknowledgementRetiresKeysForEveryActionAcrossRestart())
+        try resetFixture()
+        XCTAssertNoThrow(try checkRetryPreservesOriginalAdmissionEvenAfterRestartAndRunningStateChanges())
+    }
+
+    private func checkTimeoutAndRestartReusePendingKeyForEveryAction() throws {
         let actions: [SessionRequestAction] = [
             .turn(text: "fixture message"), .approval(decision: .allowOnce, permissionMode: nil),
             .contract(decision: .approve, permissionMode: .ask),
@@ -37,7 +55,18 @@ final class SessionRequestKeyStoreTests: XCTestCase {
         }
     }
 
-    func testSessionCreationRetryReusesKeyUntilAcknowledged() throws {
+    func testSteeringKeyIsScopedToTurnAndNeverReusesSendKey() throws {
+        let action = SessionRequestAction.steer(text: "literal guidance")
+        let request = identity(item: "turn-a", action: action)
+        let first = try store.prepare(request)
+        XCTAssertEqual(try SessionRequestKeyStore(fileURL: fileURL).prepare(request), first)
+        for other in [identity(item: "turn-b", action: action), identity(item: "turn-a", action: .turn(text: "literal guidance"))] {
+            XCTAssertNotEqual(try store.prepare(other).idempotencyKey, first.idempotencyKey, "\(other)")
+        }
+        XCTAssertFalse(try String(contentsOf: fileURL, encoding: .utf8).contains("literal guidance"))
+    }
+
+    private func checkSessionCreationRetryReusesKeyUntilAcknowledged() throws {
         let params = RACPSessionCreateParams(projectId: "project-1", providerId: "provider-1", modelId: "model-1")
         let request = identity(session: "project-1", action: .sessionCreate(params))
         let attempt = try store.prepare(request)
@@ -46,7 +75,20 @@ final class SessionRequestKeyStoreTests: XCTestCase {
         XCTAssertNotEqual(try store.prepare(request).idempotencyKey, attempt.idempotencyKey)
     }
 
-    func testHostSessionAndItemIdentityRemainsDistinctWithSeparators() throws {
+    func testRequestKeysDistinguishScopePayloadAndExactWireBytes() throws {
+        XCTAssertNoThrow(try checkHostSessionAndItemIdentityRemainsDistinctWithSeparators())
+        try resetFixture()
+        XCTAssertNoThrow(try checkChangedTextGetsNewKeyAndOriginalPendingTextStillRetries())
+        try resetFixture()
+        XCTAssertNoThrow(try checkRequestEqualityTracksV1WireBytesAndOriginalSpellingRetries())
+        try resetFixture()
+        XCTAssertNoThrow(try checkChangedDecisionContractOrPermissionGetsNewKey())
+    }
+
+    private func checkHostSessionAndItemIdentityRemainsDistinctWithSeparators() throws {
+        for request in [identity(host: ""), identity(session: "")] {
+            XCTAssertThrowsError(try store.prepare(request), "\(request)")
+        }
         let requests = [identity(), identity(host: "other-host"), identity(session: "other-session"),
                         identity(item: "item-one"), identity(item: "item-two")]
         let keys = try requests.map { try store.prepare($0).idempotencyKey }
@@ -56,14 +98,14 @@ final class SessionRequestKeyStoreTests: XCTestCase {
         XCTAssertNotEqual(try store.prepare(first).idempotencyKey, try store.prepare(second).idempotencyKey)
     }
 
-    func testChangedTextGetsNewKeyAndOriginalPendingTextStillRetries() throws {
+    private func checkChangedTextGetsNewKeyAndOriginalPendingTextStillRetries() throws {
         let original = try store.prepare(identity())
         let edited = try store.prepare(identity(action: .turn(text: "different fixture message")))
         XCTAssertNotEqual(original.idempotencyKey, edited.idempotencyKey)
         XCTAssertEqual(try store.prepare(identity()), original)
     }
 
-    func testRequestEqualityTracksV1WireBytesAndOriginalSpellingRetries() throws {
+    private func checkRequestEqualityTracksV1WireBytesAndOriginalSpellingRetries() throws {
         let decomposed = "e\u{0301}"
         let composed = "\u{00e9}"
         XCTAssertEqual(decomposed, composed, "The spellings must be canonically equivalent")
@@ -93,7 +135,7 @@ final class SessionRequestKeyStoreTests: XCTestCase {
         }
     }
 
-    func testChangedDecisionContractOrPermissionGetsNewKey() throws {
+    private func checkChangedDecisionContractOrPermissionGetsNewKey() throws {
         let actions: [SessionRequestAction] = [
             .approval(decision: .allowOnce, permissionMode: nil),
             .approval(decision: .deny, permissionMode: nil),
@@ -107,7 +149,7 @@ final class SessionRequestKeyStoreTests: XCTestCase {
         XCTAssertEqual(Set(keys).count, actions.count)
     }
 
-    func testAcknowledgementRetiresKeysForEveryActionAcrossRestart() throws {
+    private func checkAcknowledgementRetiresKeysForEveryActionAcrossRestart() throws {
         let actions: [SessionRequestAction] = [.turn(text: "fixture"),
                                                .contract(decision: .approve, permissionMode: .ask), .approval(decision: .deny, permissionMode: nil)]
         for action in actions {
@@ -118,7 +160,13 @@ final class SessionRequestKeyStoreTests: XCTestCase {
         }
     }
 
-    func testLateDuplicateAcknowledgementCannotRetireNewAttempt() throws {
+    func testAckRetiresOnlyItsOwnPendingAttempt() throws {
+        XCTAssertNoThrow(try checkLateDuplicateAcknowledgementCannotRetireNewAttempt())
+        try resetFixture()
+        XCTAssertNoThrow(try checkAcknowledgementDoesNotClearOtherHostsOrActions())
+    }
+
+    private func checkLateDuplicateAcknowledgementCannotRetireNewAttempt() throws {
         let first = try store.prepare(identity())
         try store.acknowledge(first)
         let next = try store.prepare(identity())
@@ -126,7 +174,7 @@ final class SessionRequestKeyStoreTests: XCTestCase {
         XCTAssertEqual(try store.prepare(identity()), next)
     }
 
-    func testAcknowledgementDoesNotClearOtherHostsOrActions() throws {
+    private func checkAcknowledgementDoesNotClearOtherHostsOrActions() throws {
         let original = try store.prepare(identity())
         let otherHost = try store.prepare(identity(host: "other"))
         let otherAction = try store.prepare(identity(action: .turn(text: "other")))
@@ -135,7 +183,7 @@ final class SessionRequestKeyStoreTests: XCTestCase {
         XCTAssertEqual(try store.prepare(identity(action: .turn(text: "other"))), otherAction)
     }
 
-    func testRetryPreservesOriginalAdmissionEvenAfterRestartAndRunningStateChanges() throws {
+    private func checkRetryPreservesOriginalAdmissionEvenAfterRestartAndRunningStateChanges() throws {
         let first = try store.prepare(identity(), admission: nil)
         XCTAssertEqual(try store.prepare(identity(), admission: .queue), first)
         try store.acknowledge(first)
@@ -144,20 +192,22 @@ final class SessionRequestKeyStoreTests: XCTestCase {
         XCTAssertEqual(queued.admission, .queue)
     }
 
-    func testMissingStorageFailsBeforeAnyKeyCanBeReturned() {
+    func testInvalidStorageNeverIssuesAKeyOrReplacesExistingBytes() throws {
+        checkMissingStorageFailsBeforeAnyKeyCanBeReturned()
+        try resetFixture()
+        XCTAssertNoThrow(try checkUnsupportedSchemaOrCorruptRecordsLeaveTheFileIntact())
+        try resetFixture()
+        XCTAssertNoThrow(try checkDuplicateJSONKeysIncludingEscapedAliasesFailClosed())
+    }
+
+    private func checkMissingStorageFailsBeforeAnyKeyCanBeReturned() {
         XCTAssertThrowsError(try SessionRequestKeyStore(fileURL: nil).prepare(identity()))
         let invalidURL = directory.appendingPathComponent("missing/requests.json")
         XCTAssertThrowsError(try SessionRequestKeyStore(fileURL: invalidURL).prepare(identity()))
     }
 
-    func testCorruptFileFailsClosedAndIsNotOverwritten() throws {
-        let corrupt = Data("not-json-fixture".utf8)
-        try corrupt.write(to: fileURL)
-        XCTAssertThrowsError(try store.prepare(identity()))
-        XCTAssertEqual(try Data(contentsOf: fileURL), corrupt)
-    }
-
-    func testUnsupportedSchemaOrCorruptRecordsLeaveTheFileIntact() throws {
+    private func checkUnsupportedSchemaOrCorruptRecordsLeaveTheFileIntact() throws {
+        try assertBadFileIsPreserved(Data("not-json-fixture".utf8), label: "malformed JSON")
         try assertBadFileIsPreserved(Data(#"{"version":99,"pending":{}}"#.utf8))
         let digest = String(repeating: "a", count: 64)
         let other = String(repeating: "b", count: 64)
@@ -177,7 +227,7 @@ final class SessionRequestKeyStoreTests: XCTestCase {
         }
     }
 
-    func testDuplicateJSONKeysIncludingEscapedAliasesFailClosed() throws {
+    private func checkDuplicateJSONKeysIncludingEscapedAliasesFailClosed() throws {
         let digest = String(repeating: "a", count: 64)
         let escaped = "\\u0061" + String(digest.dropFirst())
         let record = #"{"fingerprint":"\#(digest)","idempotencyKey":"request_one"}"#
@@ -195,7 +245,15 @@ final class SessionRequestKeyStoreTests: XCTestCase {
         XCTAssertEqual(try Data(contentsOf: fileURL), data, label)
     }
 
-    func testPreparationAttributeFailureBlocksBothNewAndPersistedKey() throws {
+    func testPreparationAndAcknowledgementRespectDurableCommitBoundary() throws {
+        XCTAssertNoThrow(try checkPreparationAttributeFailureBlocksBothNewAndPersistedKey())
+        try resetFixture()
+        XCTAssertNoThrow(try checkCommittedAcknowledgementIgnoresAttributeFailure())
+        try resetFixture()
+        XCTAssertNoThrow(try checkAcknowledgementFailureIsNotReportedAsSuccessfulRetirement())
+    }
+
+    private func checkPreparationAttributeFailureBlocksBothNewAndPersistedKey() throws {
         let failing = SessionRequestKeyStore(fileURL: fileURL, setResourceValues: { _ in throw AttributeFailure.fixture })
         XCTAssertThrowsError(try failing.prepare(identity()))
         let persisted = try Data(contentsOf: fileURL)
@@ -206,7 +264,7 @@ final class SessionRequestKeyStoreTests: XCTestCase {
         XCTAssertEqual(try store.prepare(identity()), recovered)
     }
 
-    func testCommittedAcknowledgementIgnoresAttributeFailure() throws {
+    private func checkCommittedAcknowledgementIgnoresAttributeFailure() throws {
         let attempt = try store.prepare(identity())
         let failing = SessionRequestKeyStore(fileURL: fileURL, setResourceValues: { _ in throw AttributeFailure.fixture })
         XCTAssertNoThrow(try failing.acknowledge(attempt))
@@ -218,7 +276,7 @@ final class SessionRequestKeyStoreTests: XCTestCase {
         XCTAssertEqual(try store.prepare(identity()), next)
     }
 
-    func testAcknowledgementFailureIsNotReportedAsSuccessfulRetirement() throws {
+    private func checkAcknowledgementFailureIsNotReportedAsSuccessfulRetirement() throws {
         let attempt = try store.prepare(identity())
         let original = try Data(contentsOf: fileURL)
         try FileManager.default.removeItem(at: fileURL)
@@ -241,12 +299,13 @@ final class SessionRequestKeyStoreTests: XCTestCase {
         XCTAssertEqual(Set(keys).count, 1)
     }
 
-    func testEmptyHostOrSessionCannotAllocateUnscopedKey() {
-        XCTAssertThrowsError(try store.prepare(identity(host: "")))
-        XCTAssertThrowsError(try store.prepare(identity(session: "")))
+    func testPersistedIdentitySurvivesSnapshotRebuildWithoutStoringPayload() throws {
+        XCTAssertNoThrow(try checkDiskContainsOnlyDigestsRandomKeysAndAdmission())
+        try resetFixture()
+        XCTAssertNoThrow(try checkSnapshotRebuildDoesNotDiscardPendingRequestIdentity())
     }
 
-    func testDiskContainsOnlyDigestsRandomKeysAndAdmission() throws {
+    private func checkDiskContainsOnlyDigestsRandomKeysAndAdmission() throws {
         _ = try store.prepare(identity(item: "item-fixture", action: .approval(decision: .allowOnce, permissionMode: nil)))
         let object = try XCTUnwrap(JSONSerialization.jsonObject(with: Data(contentsOf: fileURL)) as? [String: Any])
         XCTAssertEqual(Set(object.keys), ["version", "pending"])
@@ -265,7 +324,7 @@ final class SessionRequestKeyStoreTests: XCTestCase {
         }
     }
 
-    func testSnapshotRebuildDoesNotDiscardPendingRequestIdentity() throws {
+    private func checkSnapshotRebuildDoesNotDiscardPendingRequestIdentity() throws {
         let request = identity(item: "item-fixture", action: .approval(decision: .allowOnce, permissionMode: nil))
         let attempt = try store.prepare(request)
         let model = SessionViewModel()

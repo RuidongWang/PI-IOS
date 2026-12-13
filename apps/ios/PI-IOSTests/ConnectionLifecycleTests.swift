@@ -1,4 +1,5 @@
 import Foundation
+import PIHistoryTestSupport
 import XCTest
 import PIiOSCore
 import PIiOSNet
@@ -7,7 +8,12 @@ import PIiOSNet
 
 @MainActor
 final class ConnectionLifecycleTests: XCTestCase {
-    func testLatePortFailureCannotDisconnectReplacementHost() async {
+    func testHostReplacementInvalidatesLateConnectionAndCatalogResults() async {
+        await checkLatePortFailureCannotDisconnectReplacementHost()
+        await checkForegroundCatalogReusesFreshRestoreSnapshotAndRejectsStaleGenerations()
+    }
+
+    private func checkLatePortFailureCannotDisconnectReplacementHost() async {
         let model = ConnectionModel()
         let first = UUID(), second = UUID()
         model.cacheHostID = first
@@ -32,7 +38,7 @@ final class ConnectionLifecycleTests: XCTestCase {
         XCTAssertNotEqual(remote.detail, local.detail)
     }
 
-    func testForegroundCatalogReusesFreshRestoreSnapshotAndRejectsStaleGenerations() async {
+    private func checkForegroundCatalogReusesFreshRestoreSnapshotAndRejectsStaleGenerations() async {
         let model = ConnectionModel()
         let host = makeHost()
         let client = makeDisconnectedClient()
@@ -57,7 +63,15 @@ final class ConnectionLifecycleTests: XCTestCase {
         XCTAssertFalse(model.hasCurrentCatalog(since: resumeStartedAt))
     }
 
-    func testDisconnectInvalidatesActiveAndCandidateBeforeDelayedFlush() async throws {
+    func testCandidatePromotionRespectsDisconnectCancellationAndPriorRouteState() async {
+        await assertAsyncNoThrow(checkDisconnectInvalidatesActiveAndCandidateBeforeDelayedFlush)
+        await checkCandidateFailureDoesNotForceDroppedOldClientOnline()
+        await assertAsyncNoThrow(checkCancellationAfterCandidatePointerExchangeCannotRestoreOnline)
+        await checkOldSSHFailureBeforePromotionBlocksCandidate()
+        await assertAsyncNoThrow(checkPromotingDirectReplacesPendingSSHCatalogRefresh)
+    }
+
+    private func checkDisconnectInvalidatesActiveAndCandidateBeforeDelayedFlush() async throws {
         let model = ConnectionModel()
         let host = makeHost()
         let oldClient = makeDisconnectedClient()
@@ -80,7 +94,7 @@ final class ConnectionLifecycleTests: XCTestCase {
         await disconnect.value
     }
 
-    func testCandidateFailureDoesNotForceDroppedOldClientOnline() async {
+    private func checkCandidateFailureDoesNotForceDroppedOldClientOnline() async {
         let model = ConnectionModel()
         let host = makeHost()
         let oldClient = makeDisconnectedClient()
@@ -102,7 +116,7 @@ final class ConnectionLifecycleTests: XCTestCase {
         await candidate.stop()
     }
 
-    func testCancellationAfterCandidatePointerExchangeCannotRestoreOnline() async throws {
+    private func checkCancellationAfterCandidatePointerExchangeCannotRestoreOnline() async throws {
         let model = ConnectionModel()
         let host = makeHost()
         let oldClient = makeDisconnectedClient()
@@ -127,7 +141,7 @@ final class ConnectionLifecycleTests: XCTestCase {
         XCTAssertEqual(model.connectionStatus.phase, .offline)
     }
 
-    func testOldSSHFailureBeforePromotionBlocksCandidate() async {
+    private func checkOldSSHFailureBeforePromotionBlocksCandidate() async {
         let model = ConnectionModel()
         let host = makeHost()
         let oldClient = makeDisconnectedClient()
@@ -149,7 +163,7 @@ final class ConnectionLifecycleTests: XCTestCase {
         await candidate.stop()
     }
 
-    func testPromotingDirectReplacesPendingSSHCatalogRefresh() async throws {
+    private func checkPromotingDirectReplacesPendingSSHCatalogRefresh() async throws {
         let model = ConnectionModel()
         let host = makeHost()
         let ssh = makeDisconnectedClient()
@@ -243,7 +257,13 @@ final class ConnectionLifecycleTests: XCTestCase {
         XCTAssertEqual(KeychainStore.loadDirectTLSTrustPin(hostID: host.id), original)
     }
 
-    func testRetryBootstrapDirectDoesNotRunInstallOrPair() async throws {
+    func testDirectRetryCommitsTrustOnlyForSuccessfulCurrentValidation() async {
+        await assertAsyncNoThrow(checkRetryBootstrapDirectDoesNotRunInstallOrPair)
+        await assertAsyncNoThrow(checkDirectPinIsCommittedOnlyAfterValidationAndFailurePreservesOldPin)
+        await assertAsyncNoThrow(checkDiscardedDirectRetryCannotOverwriteTheSavedPin)
+    }
+
+    private func checkRetryBootstrapDirectDoesNotRunInstallOrPair() async throws {
         let model = ConnectionModel()
         let host = makeHost()
         let outcome = makeInstallOutcome(host: host)
@@ -275,7 +295,7 @@ final class ConnectionLifecycleTests: XCTestCase {
         XCTAssertEqual(events, ["clear:\(outcome.attemptId)", "close"])
     }
 
-    func testDirectPinIsCommittedOnlyAfterValidationAndFailurePreservesOldPin() async throws {
+    private func checkDirectPinIsCommittedOnlyAfterValidationAndFailurePreservesOldPin() async throws {
         let model = ConnectionModel()
         let host = makeHost()
         defer {
@@ -313,7 +333,12 @@ final class ConnectionLifecycleTests: XCTestCase {
         )
     }
 
-    func testDirectEndpointChangeRequiresReconnectAndSSHOnlyClearsTrustBeforeClose() async throws {
+    func testRouteChangesAndAbandonedValidationClearOnlyMatchingTrust() async {
+        await assertAsyncNoThrow(checkDirectEndpointChangeRequiresReconnectAndSSHOnlyClearsTrustBeforeClose)
+        await checkLeavingPendingDirectClearsOnlyMatchingTrustWithoutConfirmingSSHOnly()
+    }
+
+    private func checkDirectEndpointChangeRequiresReconnectAndSSHOnlyClearsTrustBeforeClose() async throws {
         let record = makeHost()
         var changed = HostDraft(record: record)
         changed.directEndpoint = "wss://changed.example:9443/v1/racp/ws"
@@ -335,7 +360,7 @@ final class ConnectionLifecycleTests: XCTestCase {
         XCTAssertEqual(events, ["clear:\(outcome.attemptId)", "close"])
     }
 
-    func testLeavingPendingDirectClearsOnlyMatchingTrustWithoutConfirmingSSHOnly() async {
+    private func checkLeavingPendingDirectClearsOnlyMatchingTrustWithoutConfirmingSSHOnly() async {
         let record = makeHost()
         let model = ConnectionModel()
         let outcome = makeInstallOutcome(host: record)
@@ -353,7 +378,7 @@ final class ConnectionLifecycleTests: XCTestCase {
         XCTAssertEqual(model.installOutcome(hostID: record.id, attemptId: outcome.attemptId)?.requiresSSHOnlyConfirmation, true)
     }
 
-    func testDiscardedDirectRetryCannotOverwriteTheSavedPin() async throws {
+    private func checkDiscardedDirectRetryCannotOverwriteTheSavedPin() async throws {
         let record = makeHost()
         let model = ConnectionModel()
         let outcome = makeInstallOutcome(host: record)

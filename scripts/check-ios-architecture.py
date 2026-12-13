@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Fail when iOS package layers depend upward or import UI frameworks."""
+"""Check iOS layer imports, Core transport references and process launch APIs."""
 
 from __future__ import annotations
 
@@ -57,24 +57,36 @@ def imports(files: list[Path]) -> set[str]:
     }
 
 
+TRANSPORT = re.compile(r"\b(?:URLSession|NSURLConnection|NWConnection|NWListener)\b")
+SUBPROCESS = re.compile(r"\b(?:Process|NSTask)\s*[.(]|\b(?:posix_spawnp?|popen|system)\s*\(")
+
+
+def violations(source: str, core: bool) -> set[str]:
+    code = without_comments_and_strings(source)
+    blocked = {"UIKit", "SwiftUI", "AppKit", "PI_IOS"}
+    if core:
+        blocked.update({"PIiOSNet", "Network", "FoundationNetworking", "NetworkExtension", "CFNetwork"})
+    problems = {f"must not import {m}" for m in IMPORT.findall(code)
+                if m in blocked or (core and m.startswith("NIO"))}
+    if core and TRANSPORT.search(code):
+        problems.add("move transport to PIiOSNet")
+    if SUBPROCESS.search(code):
+        problems.add("must not launch system processes")
+    return problems
+
+
 def main(argv: list[str]) -> int:
     root = Path(argv[1] if len(argv) > 1 else ".").resolve()
     sources = root / "apps/ios/PIiOSKit/Sources"
-    rules = [
-        (sources / "PIiOSCore", {"PIiOSNet", "PI_IOS"}, "PIiOSCore"),
-        (sources / "PIiOSNet", {"PI_IOS"}, "PIiOSNet"),
-    ]
     problems: list[str] = []
-    for directory, forbidden_modules, label in rules:
-        files = [path for path in directory.rglob("*.swift") if path.is_file()]
+    for label in ("PIiOSCore", "PIiOSNet"):
+        directory = sources / label
+        files = sorted(directory.rglob("*.swift"))
         if not files:
             problems.append(f"{label} has no Swift sources in {directory}")
-            continue
-        modules = imports(files)
-        for module in sorted(modules & forbidden_modules):
-            problems.append(f"{label} must not import upward module {module}")
-        for module in sorted(modules & {"UIKit", "SwiftUI"}):
-            problems.append(f"{label} must not import UI framework {module}")
+        for path in files:
+            for problem in sorted(violations(path.read_text(), label == "PIiOSCore")):
+                problems.append(f"{path.relative_to(root)}: {problem}")
     if problems:
         for problem in problems:
             print(f"iOS architecture violation: {problem}", file=sys.stderr)

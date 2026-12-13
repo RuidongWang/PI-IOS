@@ -2,7 +2,7 @@ import XCTest
 @testable import PIiOSCore
 
 final class ProjectRegistrationTests: XCTestCase {
-    func testBrowseEntriesTreatMissingKindAsDirectory() throws {
+    func testDirectoryBrowsingValidatesPathsAndResolvesParentAndName() throws {
         let entries = ProjectDirectoryRules.entries(
             from: [
                 .object([
@@ -25,68 +25,26 @@ final class ProjectRegistrationTests: XCTestCase {
 
         XCTAssertEqual(entries.map(\.name), ["alpha", "beta", "notes.txt"])
         XCTAssertEqual(entries.map(\.isDirectory), [true, true, false])
-    }
 
-    func testBrowseEntriesRejectEscapingAndMalformedPaths() {
-        let entries = ProjectDirectoryRules.entries(
-            from: [
-                .object(["name": .string("ok"), "path": .string("/srv/ok")]),
-                .object(["name": .string("../escape"), "path": .string("/srv/../escape")]),
-                .object(["name": .string("other"), "path": .string("/other")]),
-                .object(["name": .string("bad\nname"), "path": .string("/srv/bad\nname")]),
-            ],
-            currentPath: "/srv/"
-        )
-        XCTAssertEqual(entries.map(\.name), ["ok"])
-    }
+        do {
+            let entries = ProjectDirectoryRules.entries(
+                from: [
+                    .object(["name": .string("ok"), "path": .string("/srv/ok")]),
+                    .object(["name": .string("../escape"), "path": .string("/srv/../escape")]),
+                    .object(["name": .string("other"), "path": .string("/other")]),
+                    .object(["name": .string("bad\nname"), "path": .string("/srv/bad\nname")]),
+                ],
+                currentPath: "/srv/"
+            )
+            XCTAssertEqual(entries.map(\.name), ["ok"])
+        }
 
-    func testParentAndDefaultNameHandleRootAndTrailingSlash() {
         XCTAssertEqual(ProjectDirectoryRules.parent(of: "/home/ubuntu/"), "/home")
         XCTAssertEqual(ProjectDirectoryRules.parent(of: "/home"), "/")
         XCTAssertNil(ProjectDirectoryRules.parent(of: "/"))
         XCTAssertEqual(ProjectDirectoryRules.defaultProjectName(for: "/home/ubuntu/"), "ubuntu")
         XCTAssertEqual(ProjectDirectoryRules.defaultProjectName(for: "/"), "root")
-    }
 
-    func testProjectNameDraftSeedsAndRefreshesOnlyUntouchedSuggestions() {
-        var draft = ProjectNameDraft()
-
-        draft.suggestIfNeeded(for: "/srv/desktop/")
-        XCTAssertEqual(draft.text, "desktop")
-        XCTAssertEqual(draft.suggestedPath, "/srv/desktop")
-        XCTAssertFalse(draft.isUserEdited)
-
-        draft.suggestIfNeeded(for: "/srv/mobile")
-        XCTAssertEqual(draft.text, "mobile")
-    }
-
-    func testProjectNameDraftPreservesEditsIncludingAnIntentionallyClearedName() {
-        for (name, paths) in [("Team workspace", ["/srv/mobile", "/"]), ("  ", ["/srv/mobile"])] {
-            var draft = ProjectNameDraft()
-            draft.suggestIfNeeded(for: "/srv/desktop")
-            draft.edit(name)
-            for path in paths { draft.suggestIfNeeded(for: path) }
-            XCTAssertEqual(draft.text, name, "edited name \(String(reflecting: name))")
-            XCTAssertTrue(draft.isUserEdited)
-        }
-        XCTAssertEqual(
-            ProjectRegistrationRules.validate(name: "  ", path: "/srv/mobile", existing: []),
-            .emptyName
-        )
-    }
-
-    func testProjectNameDraftDoesNotReseedTheSameCanonicalPath() {
-        var draft = ProjectNameDraft()
-        draft.suggestIfNeeded(for: "/srv/desktop")
-        draft.edit("Custom")
-
-        draft.suggestIfNeeded(for: "/srv/desktop/")
-
-        XCTAssertEqual(draft.text, "Custom")
-        XCTAssertEqual(draft.suggestedPath, "/srv/desktop")
-    }
-
-    func testBrowseResponseUsesHostParentAndOmitsItAtRoot() throws {
         let nested = try JSONDecoder().decode(
             RACPProjectBrowseResult.self,
             from: Data(
@@ -102,7 +60,48 @@ final class ProjectRegistrationTests: XCTestCase {
         XCTAssertNil(root.parent)
     }
 
-    func testProjectNameValidationAllowsKnownPathAndRejectsOtherDuplicate() {
+    func testNameSuggestionsRefreshOnlyForNewPathsAndUntouchedDrafts() {
+        var draft = ProjectNameDraft()
+
+        draft.suggestIfNeeded(for: "/srv/desktop/")
+        XCTAssertEqual(draft.text, "desktop")
+        XCTAssertEqual(draft.suggestedPath, "/srv/desktop")
+        XCTAssertFalse(draft.isUserEdited)
+
+        draft.suggestIfNeeded(for: "/srv/mobile")
+        XCTAssertEqual(draft.text, "mobile")
+
+        for (name, paths) in [("Team workspace", ["/srv/mobile", "/"]), ("  ", ["/srv/mobile"])] {
+            var draft = ProjectNameDraft()
+            draft.suggestIfNeeded(for: "/srv/desktop")
+            draft.edit(name)
+            for path in paths { draft.suggestIfNeeded(for: path) }
+            XCTAssertEqual(draft.text, name, "edited name \(String(reflecting: name))")
+            XCTAssertTrue(draft.isUserEdited)
+        }
+        XCTAssertEqual(
+            ProjectRegistrationRules.validate(name: "  ", path: "/srv/mobile", existing: []),
+            .emptyName
+        )
+
+        do {
+            var draft = ProjectNameDraft()
+            draft.suggestIfNeeded(for: "/srv/desktop")
+            draft.edit("Custom")
+
+            draft.suggestIfNeeded(for: "/srv/desktop/")
+
+            XCTAssertEqual(draft.text, "Custom")
+            XCTAssertEqual(draft.suggestedPath, "/srv/desktop")
+        }
+    }
+
+    func testDuplicateNameValidationUsesKnownPathOrServerReceipt() {
+        checkProjectNameValidationAllowsKnownPathAndRejectsOtherDuplicate()
+        checkUnresolvedPathNameConflictCanBeVerifiedByServerReceipt()
+    }
+
+    private func checkProjectNameValidationAllowsKnownPathAndRejectsOtherDuplicate() {
         let existing = [
             ProjectRegistrationTarget(
                 projectId: "1",
@@ -158,7 +157,7 @@ final class ProjectRegistrationTests: XCTestCase {
         )
     }
 
-    func testUnresolvedPathNameConflictCanBeVerifiedByServerReceipt() {
+    private func checkUnresolvedPathNameConflictCanBeVerifiedByServerReceipt() {
         let existing = [
             ProjectRegistrationTarget(
                 projectId: "1",
@@ -200,7 +199,7 @@ final class ProjectRegistrationTests: XCTestCase {
         )
     }
 
-    func testProjectRegisterReceiptAppendsOrUpdatesInPlace() {
+    func testRegistrationUpdatesProjectsInPlaceWithAllSessionCounts() {
         let existing = [
             RACPProjectSummary(id: "one", label: "One", archived: false),
             RACPProjectSummary(id: "two", label: "Two", archived: false),
@@ -221,9 +220,7 @@ final class ProjectRegistrationTests: XCTestCase {
             ProjectCatalogRules.upsert(refreshed, in: previous),
             [refreshed, previous[1]]
         )
-    }
 
-    func testProjectSessionCountIncludesEveryServerSessionAndKeepsZero() {
         let sessions = [
             RACPSessionSummary(id: "one", title: "One", projectId: "p1"),
             RACPSessionSummary(id: "two", title: "Two", projectId: "p1"),

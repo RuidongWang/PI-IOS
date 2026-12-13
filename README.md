@@ -6,7 +6,7 @@
 
 > **手机是遥控器，服务器是工作台。**
 
-PI-IOS 是一个 iOS 原生客户端（iOS 17+，当前版本 `0.1.1`），用来遥控运行在自己 Linux 服务器上的 **PI-adaptor** Agent Host。
+PI-IOS 是一个 iOS 原生客户端（iOS 17+，当前版本 `0.1.2`），用来遥控运行在自己 Linux 服务器上的 **PI-adaptor** Agent Host。
 
 模型请求、工具执行与文件读写都发生在服务器侧；手机只负责「看」「批」「发消息」「配置」。
 SSH 凭证、主机指纹、设备令牌、直连证书指纹、模型 API Key 与离线缓存密钥只存本机 Keychain（`ThisDeviceOnly`，不参与 iCloud 同步）。
@@ -26,7 +26,7 @@ SSH 凭证、主机指纹、设备令牌、直连证书指纹、模型 API Key �
 ### 安装与升级
 
 - 从手机把 PI-adaptor 安装到空服务器：按服务端 `uname -m` 选择 `linux-x64` / `linux-arm64` 发布包、校验 SHA-256、解包并原子切换 `~/.pi-adaptor/current`。
-- 引导安装选择与当前 PI-IOS 兼容的最新稳定版。PI-adaptor 发布说明可用独立一行 `<!-- pi-ios-min-version: 0.1.1 -->` 声明最低 App 版本。没有声明时，最低 App 版本与 Host 版本相同。无法拉取线上发布清单时，回退到客户端内嵌摘要校验的 `0.1.1` 版本。
+- 引导安装选择与当前 PI-IOS 兼容的最新稳定版。PI-adaptor 发布说明可用独立一行 `<!-- pi-ios-min-version: 0.1.2 -->` 声明最低 App 版本。没有声明时，最低 App 版本与 Host 版本相同。无法拉取线上发布清单时，回退到客户端内嵌摘要校验的 `0.1.2` 版本。
 - 安装时可一并配置直连参数；未请求配置直连时，保留现有服务的直连设置，不会在新装时默认开启直连。安装会自动生成并启动 `pi-adaptor.service`（systemd user unit），支持失败重试、重新授权 sudo、强制重装以及查看 `.bootstrap` 安装日志。
 - 安装前检查磁盘版本和 systemd 服务的运行版本（通过当前服务实例的启动日志核实，无法确认版本时会提示并暂停安装）。
 
@@ -39,12 +39,22 @@ SSH 凭证、主机指纹、设备令牌、直连证书指纹、模型 API Key �
 - 固定在滚动区上方的审批卡片：工具权限审批（允许一次 / 本会话允许 / 拒绝，超大参数可分片读取审阅完整参数后再放行）与 Plan / Goal 契约审批（批准 / 驳回）。
 - 工具调用按轮次折叠，大结果按有界预览展示；支持长历史分页加载、阅读位置记忆与完整正文复制。
 
+#### 会话体验
+
+- **默认设置**：在「设置 → 本机偏好 → 会话默认设置」为当前服务器选择默认模型和「每次询问」或「全自动」。只影响新会话；未设置或服务器不允许全自动时使用「每次询问」。
+- **列表状态**：侧栏和项目页统一显示空闲、运行中、待处理或排队中；支持 `sessionActivity` 的 PI-adaptor 会推送变化，不用先打开会话。离线时显示「状态未同步」。
+- **引导当前任务**：执行期间输入一段文字，点「引导当前任务」，PI-adaptor 会在同一轮的下一次模型推理前交给 Agent。不会取消正在执行的工具，也不会跳过审批。普通发送仍排入下一轮。需要 PI-adaptor 支持 `turnSteering`。
+- **提示词增强**：点发送键旁的 ✨，用当前会话配置的模型和内置指令改写草稿。只提交草稿文字，不附带历史或附件；可预览、替换或保留原文，不会自动发送。需要 PI-adaptor 支持 `promptEnhancement`。
+- **会话加载**：选择会话后先进入页面，有本机预览时先显示；新版 PI-adaptor 会复用未变化的历史解析结果。若回复超出内联预览大小，点「查看完整回复」按需读取原文并渲染。
+- **Markdown 表格**：宽表可左右滑动。单元格支持自动换行和 `<br>` 显式换行，行高随字号和该行最高的单元格调整。
+- **数学公式**由 SwiftMath 在本机排版。会话正文和「查看完整回复」都支持行内公式（`$x^2$`、`\(x^2\)`）和独立公式（`$$…$$`、`\[…\]`）。宽公式可左右滑动，复制整条回复会保留 LaTeX 源码。
+
 ### 模型服务
 
 - 支持 4 种线路协议预设：`OpenAI Chat Completions`（`openai-completions`）、`OpenAI Responses`（`openai-responses`）、`Anthropic Messages`（`anthropic-messages`）、`Google Generative AI`（`google-generative-ai`）。`http://localhost:8080` 指运行 PI-adaptor 的服务器本机。远程 HTTP 模型服务由管理员在 PI-adaptor 的 `allowedHttpProviderOrigins` 中按地址和端口开启。
 - 从服务器探测可用模型，显示并可编辑 context、最大输出与思考档位；支持导入 / 删除 Host v2 provider 与管理默认模型。
 - 设置 → 服务器 → 模型服务 → 模型元数据内置 `https://models.dev/api.json` 快照，可手动更新到本机缓存；更新只影响之后获取或导入模型的默认参数，不改写已保存的模型配置。
-- provider API Key 只存本机 Keychain，导入、发送与探测时随请求一次性传给 Host，服务端不落盘。
+- provider API Key 只存本机 Keychain。导入、发送、探测或显式提示词增强需要密钥时随请求一次性传给 Host，服务端不落盘。
 
 ### 能力
 
@@ -110,7 +120,7 @@ flowchart LR
 
 ### Host
 
-PI-adaptor 是 Node 22 + TypeScript 的 Host。`0.1.1` 安装包使用 `@earendil-works/pi-coding-agent@1.7.0` 执行模型调用与工具。
+PI-adaptor 是 Node 22 + TypeScript 的 Host。`0.1.2` 安装包使用 `@earendil-works/pi-coding-agent@1.7.0` 执行模型调用与工具。
 进程内只有一套 `HostService`：RACP 2.0 方法、会话与轮次、审批门禁、事件游标、幂等、媒体附件、Skill 与扩展目录、设备与权限。
 对外有两个监听：
 
@@ -134,13 +144,13 @@ flowchart LR
     subgraph Phone["iPhone · PI-IOS"]
         Form["模型服务表单<br/>API Key 输入"]
         KC[("Keychain<br/>dev.piios.providerkey")]
-        Send["发送 turn"]
+        Send["发送 turn / 增强草稿"]
         Probe["模型探测"]
         Delete["删除 provider"]
     end
 
     subgraph Host["PI-adaptor · Linux 服务器"]
-        RACP["HostService<br/>turn/start · provider/discover"]
+        RACP["HostService<br/>turn/start · session/enhance-prompt · provider/discover"]
         Mem["仅本次请求内存"]
         Agent["Agent 运行时"]
         Meta[("providers.json<br/>仅元数据")]
@@ -151,7 +161,7 @@ flowchart LR
     Form -->|"导入 / 编辑成功后写入"| KC
     KC -->|"按 hostUUID + providerId 读取"| Send
     Delete -->|"删除对应记录"| KC
-    Send -->|"RACP · turn/start"| RACP
+    Send -->|"RACP · turn/start 或 session/enhance-prompt"| RACP
     Probe -->|"RACP · provider/discover"| RACP
     RACP --> Mem
     Mem --> Agent
@@ -159,7 +169,7 @@ flowchart LR
     RACP -.->|"create / update 仅写元数据"| Meta
 ```
 
-正常流程下，模型 API Key 只存 iOS Keychain（`dev.piios.providerkey` 服务下按服务器与 provider 隔离，`ThisDeviceOnly`、不参与 iCloud 同步），不写入 `state-v1.json`；发送时按 `selectedProviderId` 读取一次，作为 `turn/start.apiKey` 随 RACP 传给 Host。Host 的 `ProviderStore` 只保存 provider 元数据，`create` / `update` 收到的 `apiKey` 校验后丢弃；旧版 `~/.pi-adaptor/data/providers/secrets/` 会在启动时清理。模型探测 `provider/discover` 同样只在请求内携带临时 key。`providerSeedFile` 仅用于测试 / bootstrap，会在服务器保留明文 key，生产不要启用。换设备时 Keychain 不会同步或迁移，需要在新设备上重新填写。
+正常流程下，模型 API Key 只存 iOS Keychain（`dev.piios.providerkey` 服务下按服务器与 provider 隔离，`ThisDeviceOnly`、不参与 iCloud 同步），不写入 `state-v1.json`；发送消息或请求增强时按当前会话的 provider 读取一次，连同服务和地址绑定随对应的 RACP 请求传给 Host。Host 的 `ProviderStore` 只保存 provider 元数据，`create` / `update` 收到的 `apiKey` 校验后丢弃；旧版 `~/.pi-adaptor/data/providers/secrets/` 会在启动时清理。模型探测 `provider/discover` 同样只在请求内携带临时 key。`providerSeedFile` 仅用于测试 / bootstrap，会在服务器保留明文 key，生产不要启用。换设备时 Keychain 不会同步或迁移，需要在新设备上重新填写。
 
 ---
 
@@ -223,21 +233,16 @@ pnpm start -- --pair        # 打印一次性配对令牌（ppt2.…）
 ## 构建与测试
 
 ```sh
-# Host 类型检查与单元测试
-pnpm --dir apps/pi-adaptor typecheck
-pnpm --dir apps/pi-adaptor test
+# 单例（Host / SwiftPM / 状态文件 / App 或 UI）
+python3 scripts/pi-one.py test/serial-queue.test.ts -t 'runs submissions in order and continues after a rejected job'
+python3 scripts/pi-one.py HostV2WireTests/testMethodInventoryIncludesEveryV2Family
+python3 scripts/pi-one.py state
+python3 scripts/pi-one.py PI-IOSUITests/UIRegressionSuiteTests/testG01EmptyState
 
-# iOS SPM 领域与传输层测试（PIiOSCoreTests + PIiOSNetTests）
-DEVELOPER_DIR=/Applications/Xcode.app/Contents/Developer \
-  swift test --package-path apps/ios/PIiOSKit
-
-# 串行增量编译 / App 单测 / 离线 UI 回归（共享 DerivedData 锁）
 bash scripts/pi-build.sh
-bash scripts/pi-test.sh PI-IOSTests
-bash scripts/pi-test.sh PI-IOSUITests
+bash scripts/pi-verify-all.sh --all  # 全量离线回归
 
-# 全量离线验证（L1 + L2 + L2b + L3）
-bash scripts/pi-verify-all.sh
+git config --local core.hooksPath .githooks  # 可选：提交前检查暂存区，与 CI 一致
 
 # 历史 Bug 随机回归，每次生成新种子并打印完整重放命令
 python3 scripts/test-historical-regressions.py
@@ -263,19 +268,19 @@ bash scripts/check-secrets.sh
 
 | 添加服务器 | 安装 PI-adaptor | 切换 Host | 设置 |
 |---|---|---|---|
-| <img src="assets/demo/server-setup.png" alt="添加服务器" width="180"> | <img src="assets/demo/host-install.png" alt="安装 PI-adaptor" width="180"> | <img src="assets/demo/host-switcher.png" alt="切换 Host" width="180"> | <img src="assets/demo/settings.png" alt="设置" width="180"> |
+| <img src="assets/demo/server-setup.webp" alt="添加服务器" width="180"> | <img src="assets/demo/host-install.webp" alt="安装 PI-adaptor" width="180"> | <img src="assets/demo/host-switcher.webp" alt="切换 Host" width="180"> | <img src="assets/demo/settings.webp" alt="设置" width="180"> |
 
 ### 项目与会话交互
 
 | 项目与会话 | 项目详情 | Markdown 回复 | 工具调用展开 |
 |---|---|---|---|
-| <img src="assets/demo/projects.png" alt="项目与会话" width="180"> | <img src="assets/demo/project-detail.png" alt="项目详情" width="180"> | <img src="assets/demo/markdown-reply.png" alt="Markdown 回复" width="180"> | <img src="assets/demo/tools-expanded.png" alt="工具调用展开" width="180"> |
+| <img src="assets/demo/projects.webp" alt="项目与会话" width="180"> | <img src="assets/demo/project-detail.webp" alt="项目详情" width="180"> | <img src="assets/demo/markdown-reply.webp" alt="Markdown 回复" width="180"> | <img src="assets/demo/tools-expanded.webp" alt="工具调用展开" width="180"> |
 
 ### 审批、模型与 Skill
 
 | 审批工具调用 | 全局 Skill | 模型服务 | 模型服务详情 |
 |---|---|---|---|
-| <img src="assets/demo/tool-approval.png" alt="审批工具调用" width="180"> | <img src="assets/demo/skills.png" alt="全局 Skill" width="180"> | <img src="assets/demo/model-services.png" alt="模型服务" width="180"> | <img src="assets/demo/model-provider-detail.png" alt="模型服务详情" width="180"> |
+| <img src="assets/demo/tool-approval.webp" alt="审批工具调用" width="180"> | <img src="assets/demo/skills.webp" alt="全局 Skill" width="180"> | <img src="assets/demo/model-services.webp" alt="模型服务" width="180"> | <img src="assets/demo/model-provider-detail.webp" alt="模型服务详情" width="180"> |
 
 ---
 

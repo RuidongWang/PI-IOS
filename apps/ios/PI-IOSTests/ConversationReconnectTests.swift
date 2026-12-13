@@ -1,4 +1,5 @@
 import Foundation
+import PIHistoryTestSupport
 import XCTest
 import PIiOSCore
 import PIiOSNet
@@ -7,7 +8,14 @@ import PIiOSNet
 
 @MainActor
 final class ConversationReconnectTests: XCTestCase {
-    func testModelCheckContextChangesWhenTheSameConnectionRecovers() throws {
+    func testRebindingDistinguishesSameHostRecoveryFromHostReplacement() async {
+        XCTAssertNoThrow(try checkModelCheckContextChangesWhenTheSameConnectionRecovers())
+        await assertAsyncNoThrow(checkPreserveViewAcrossSameHostBindKeepsLiveViewAndMarksAttachmentStale)
+        await checkReconnectSourcesDoNotTriggerOpeningPreviewForSameOrUnboundSession()
+        await assertAsyncNoThrow(checkSetCurrentHostPreservesViewOnSameHostAndClearsOnDifferentHost)
+    }
+
+    private func checkModelCheckContextChangesWhenTheSameConnectionRecovers() throws {
         let connection = ConnectionModel(cacheStoreOverride: SessionCacheStore(offlineCacheLimit: 200, fileURL: nil))
         let session = connection.session
         session.installViewForTesting(.empty, sessionId: "s")
@@ -26,7 +34,7 @@ final class ConversationReconnectTests: XCTestCase {
         XCTAssertEqual(connection.modelAvailabilityContextKey, secondCheck)
     }
 
-    func testPreserveViewAcrossSameHostBindKeepsLiveViewAndMarksAttachmentStale() async throws {
+    private func checkPreserveViewAcrossSameHostBindKeepsLiveViewAndMarksAttachmentStale() async throws {
         let controller = SessionController(requestKeys: SessionRequestKeyStore(fileURL: nil))
         let firstClient = makeDisconnectedClient()
         let summary = try makeSummary(id: "sess-1", projectId: "proj-1", title: "Active Session")
@@ -75,7 +83,7 @@ final class ConversationReconnectTests: XCTestCase {
         await secondClient.stop()
     }
 
-    func testReconnectSourcesDoNotTriggerOpeningPreviewForSameOrUnboundSession() async {
+    private func checkReconnectSourcesDoNotTriggerOpeningPreviewForSameOrUnboundSession() async {
         let controller = SessionController(requestKeys: SessionRequestKeyStore(fileURL: nil))
         let client = makeDisconnectedClient()
         controller.bind(client: nil, online: false)
@@ -93,7 +101,7 @@ final class ConversationReconnectTests: XCTestCase {
         await client.stop()
     }
 
-    func testSetCurrentHostPreservesViewOnSameHostAndClearsOnDifferentHost() async throws {
+    private func checkSetCurrentHostPreservesViewOnSameHostAndClearsOnDifferentHost() async throws {
         let hostA = HostRecord(
             id: UUID(),
             name: "Host A",

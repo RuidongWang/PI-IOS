@@ -17,7 +17,7 @@ final class SessionFlowPolicyTests: XCTestCase {
 
     // MARK: - 排队快照合并（AC-13.1）
 
-    func testQueuedTurnParseReadsTextAndAttachmentCount() {
+    func testQueuedTurnPresentationUsesSnapshotOrLocalContentNotIdentifiers() {
         let parsed = QueuedTurn.parse([
             .object(["id": .string("turn_q1"), "text": .string("  补充磁盘检查  "), "attachmentCount": .number(2)]),
             .object(["id": .string("turn_q2"), "input": .object(["text": .string("嵌套正文")])]),
@@ -30,17 +30,13 @@ final class SessionFlowPolicyTests: XCTestCase {
         XCTAssertEqual(parsed[1].text, "嵌套正文")
         XCTAssertNil(parsed[2].text, "纯空白正文按缺省处理")
         XCTAssertEqual(parsed[2].attachmentCount, 3)
-    }
 
-    func testQueuedTurnDisplayTextNeverFallsBackToBareIdentifier() {
         XCTAssertEqual(QueuedTurn(id: "turn_1", text: "看看内存").displayText, "看看内存")
         XCTAssertEqual(QueuedTurn(id: "turn_2", attachmentCount: 2).displayText, "2 张图片")
         let bare = QueuedTurn(id: "turn_3")
         XCTAssertFalse(bare.displayText.isEmpty)
         XCTAssertFalse(bare.displayText.contains("turn_3"), "缺正文时不得显示裸 id")
-    }
 
-    func testQueueSnapshotMergePreservesLocalTextAndAttachmentCount() {
         let viewModel = SessionViewModel()
         viewModel.applySnapshot(snapshot(queuedTurns: []), replayComplete: true)
         // 发送排队后的即时本地反馈：RACPClient 在 startTurn 返回时记录正文。
@@ -57,24 +53,24 @@ final class SessionFlowPolicyTests: XCTestCase {
         XCTAssertEqual(merged[0].text, "补充磁盘检查")
         XCTAssertEqual(merged[0].attachmentCount, 2)
         XCTAssertEqual(merged[0].displayText, "补充磁盘检查")
-    }
 
-    func testQueueSnapshotServerTextWinsAndMissingTurnsAreDropped() {
-        let viewModel = SessionViewModel()
-        viewModel.applySnapshot(snapshot(queuedTurns: []), replayComplete: true)
-        viewModel.recordQueuedTurn(id: "turn_q1", text: "本地正文")
-        viewModel.recordQueuedTurn(id: "turn_q2", text: "本地旧项")
+        do {
+            let viewModel = SessionViewModel()
+            viewModel.applySnapshot(snapshot(queuedTurns: []), replayComplete: true)
+            viewModel.recordQueuedTurn(id: "turn_q1", text: "本地正文")
+            viewModel.recordQueuedTurn(id: "turn_q2", text: "本地旧项")
 
-        viewModel.applySnapshot(
-            snapshot(queuedTurns: [
-                .object(["id": .string("turn_q1"), "text": .string("服务端正文")]),
-            ], sequence: 12),
-            replayComplete: true
-        )
+            viewModel.applySnapshot(
+                snapshot(queuedTurns: [
+                    .object(["id": .string("turn_q1"), "text": .string("服务端正文")]),
+                ], sequence: 12),
+                replayComplete: true
+            )
 
-        let merged = QueuedTurn.parse(viewModel.queuedTurns)
-        XCTAssertEqual(merged.map(\.id), ["turn_q1"], "不在快照里的排队项必须丢弃")
-        XCTAssertEqual(merged[0].text, "服务端正文", "服务端给了正文时以服务端为准")
+            let merged = QueuedTurn.parse(viewModel.queuedTurns)
+            XCTAssertEqual(merged.map(\.id), ["turn_q1"], "不在快照里的排队项必须丢弃")
+            XCTAssertEqual(merged[0].text, "服务端正文", "服务端给了正文时以服务端为准")
+        }
     }
 
     // MARK: - 发送意图冻结（U11）
@@ -97,7 +93,13 @@ final class SessionFlowPolicyTests: XCTestCase {
         )
     }
 
-    func testSendIntentMatchesUnchangedState() {
+    func testFrozenSendMatchesOnlyTheSameTargetAndDraftIgnoringAttachmentOrder() {
+        checkSendIntentMatchesUnchangedState()
+        checkSendIntentUsesProtocolBytesButIgnoresAttachmentOrder()
+        checkSendIntentRejectsAnyChangedTargetOrDraftPart()
+    }
+
+    private func checkSendIntentMatchesUnchangedState() {
         let frozen = intent()
         XCTAssertTrue(frozen.matches(
             hostID: "host-a",
@@ -120,7 +122,7 @@ final class SessionFlowPolicyTests: XCTestCase {
         XCTAssertFalse(frozen.isSameSession(hostID: "host-a", sessionID: "s2"))
     }
 
-    func testSendIntentUsesProtocolBytesButIgnoresAttachmentOrder() {
+    private func checkSendIntentUsesProtocolBytesButIgnoresAttachmentOrder() {
         let decomposed = "e\u{0301}"
         let composed = "\u{00e9}"
         let frozen = intent(hostID: decomposed, sessionID: decomposed, bindingKey: decomposed,
@@ -148,7 +150,7 @@ final class SessionFlowPolicyTests: XCTestCase {
                                      selectionGeneration: frozen.selectionGeneration))
     }
 
-    func testSendIntentRejectsAnyChangedTargetOrDraftPart() {
+    private func checkSendIntentRejectsAnyChangedTargetOrDraftPart() {
         let frozen = intent()
         let current = (
             hostID: "host-a",

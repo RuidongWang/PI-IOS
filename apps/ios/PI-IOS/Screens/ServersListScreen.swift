@@ -21,20 +21,13 @@ struct ServersListScreen: View {
     @State private var pendingRevokeRequest: PIDestructiveRequest?
 
     var body: some View {
-        ScrollView {
-            VStack(alignment: .leading, spacing: PISpacing.s24) {
-                hostsSection
-                if let host = model.currentHost {
-                    currentConnectionSection(host)
-                }
-                capabilitySection
+        SettingsPage(title: "服务器") {
+            hostsSection
+            if let host = model.currentHost {
+                currentConnectionSection(host)
             }
-            .padding(.horizontal, PIMetrics.pageMargin)
-            .padding(.top, PISpacing.s16)
-            .padding(.bottom, PISpacing.s32)
+            capabilitySection
         }
-        .piPageBackground()
-        .piDetailNavBar("服务器")
         // 契约 §4：撤销配对走统一的破坏性确认（八类之一）。
         // 之前这里只设置了请求却没有消费它的弹层——点「撤销本机配对」不会有任何反应。
         .piDestructiveConfirmation(request: $pendingRevokeRequest) { request in
@@ -122,12 +115,13 @@ struct ServersListScreen: View {
                     )
                     .accessibilityIdentifier("servers.disconnect")
                 } else {
+                    let reason = connectDisabledReason(host)
                     PIListRow(
                         title: "连接",
-                        subtitle: connectDisabledReason(host),
+                        subtitle: reason,
                         icon: "bolt",
                         iconTint: PIColor.accent,
-                        isEnabled: connectDisabledReason(host) == nil,
+                        isEnabled: reason == nil,
                         showsChevron: true,
                         showsDivider: true,
                         action: { Task { await model.setCurrentHost(id: host.id) } }
@@ -164,30 +158,18 @@ struct ServersListScreen: View {
     // MARK: - 模型与能力
 
     private var capabilitySection: some View {
-        VStack(alignment: .leading, spacing: PISpacing.s8) {
-            PISectionHeader(text: "模型与能力")
-            PIGroup {
-                PIListRow(
-                    title: "模型服务",
-                    subtitle: "本机 · \(model.currentModelProviders.count) 个服务",
-                    icon: "cpu",
-                    iconTint: PIColor.accent,
-                    showsChevron: true,
-                    showsDivider: true,
-                    action: { push(.models) }
-                )
-                .accessibilityIdentifier("servers.models")
-                PIListRow(
-                    title: "全局 Skill",
-                    subtitle: "服务器 · \(model.currentHost?.pairedAt == nil ? "连接后可读取" : "已安装")",
-                    icon: "sparkles",
-                    iconTint: PIColor.accent,
-                    showsChevron: true,
-                    showsDivider: false,
-                    action: { push(.skills) }
-                )
-                .accessibilityIdentifier("servers.skills")
-            }
+        PIGroup("模型与能力") {
+            SettingsLinkRow(
+                title: "模型服务", icon: "cpu",
+                subtitle: "本机 · \(model.currentModelProviders.count) 个服务"
+            ) { push(.models) }
+            .accessibilityIdentifier("servers.models")
+            SettingsLinkRow(
+                title: "全局 Skill", icon: "sparkles",
+                subtitle: "服务器 · \(model.currentHost?.pairedAt == nil ? "连接后可读取" : "已安装")",
+                showsDivider: false
+            ) { push(.skills) }
+            .accessibilityIdentifier("servers.skills")
         }
     }
 

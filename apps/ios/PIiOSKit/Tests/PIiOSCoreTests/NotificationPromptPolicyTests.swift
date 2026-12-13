@@ -19,7 +19,7 @@ final class NotificationPromptPolicyTests: XCTestCase {
 
     // MARK: - 何时该问
 
-    func testPromptRequiresResumableWorkAndRespectsUserChoice() {
+    func testPromptAndDeliveryRespectOptOutAndResumableWork() {
         XCTAssertEqual(NotificationPromptPolicy.decision(context(status: .notDetermined, hasResumableWork: false)),
                        .hidden, "首次启动还没有可继续的会话时不能弹解释，更不能弹系统授权")
         XCTAssertEqual(NotificationPromptPolicy.decision(context(status: .notDetermined)), .explain)
@@ -38,11 +38,7 @@ final class NotificationPromptPolicyTests: XCTestCase {
                 "系统已有结论（\(status)）时不能重复询问"
             )
         }
-    }
 
-    // MARK: - 设置页动作
-
-    func testSettingsAndDeliveryRespectExplicitOptOutAfterSystemAuthorization() {
         for status: LocalNotificationAuthorizationStatus in [.authorized, .provisional, .ephemeral] {
             XCTAssertTrue(NotificationPromptPolicy.settingsEnabled(preference: nil, status: status))
             XCTAssertFalse(NotificationPromptPolicy.settingsEnabled(preference: false, status: status))
@@ -58,17 +54,15 @@ final class NotificationPromptPolicyTests: XCTestCase {
 
     // MARK: - 文案真实性
 
-    /// quiet-v2：解释卡只剩一行标题。断言它说清「要不要开」、不承诺后台推送、
-    /// 不把产品解释搬进 UI。
-    func testExplanationIsOneLineWithoutBackgroundPushPromise() {
+    func testExplanationAndPreferenceKeysStayStable() {
+        // quiet-v2：解释卡只剩一行标题。断言它说清「要不要开」、不承诺后台推送、
+        // 不把产品解释搬进 UI。
         let title = NotificationPromptPolicy.explanationTitle
         XCTAssertFalse(title.isEmpty)
         XCTAssertLessThanOrEqual(title.count, 20, "一行标题不超过 20 字")
         XCTAssertFalse(title.contains("\n"), "解释卡只有一行")
         XCTAssertFalse(title.contains("推送"), "不能把本地回前台提示说成推送")
-    }
 
-    func testDefaultsKeysAreStable() {
         // App 侧用 @AppStorage 固定这两个 key；改名等于丢失用户选择，测试锁住。
         XCTAssertEqual(
             NotificationPromptPolicy.userEnabledDefaultsKey,

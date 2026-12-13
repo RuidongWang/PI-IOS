@@ -152,6 +152,10 @@ struct UITestFixture {
         case "online-running-tool-turn": return onlineRunningToolTurn()
         case "online-interleaved-tool-turn": return onlineInterleavedToolTurn()
         case "online-markdown-message": return onlineMarkdownMessage()
+        case "online-markdown-wide-table": return onlineWideMarkdownTable()
+        case "online-markdown-row-height": return onlineMarkdownRowHeight()
+        case "online-markdown-truncated": return onlineTruncatedMarkdown()
+        case "online-session-experience": return onlineSessionExperience()
         case "online-long-history-pending-approval": return onlineLongHistoryPendingApproval()
         case "online-project-lifecycle":
             var fixture = onlineProjectLifecycle()
@@ -739,6 +743,63 @@ struct UITestFixture {
             ])),
         ]
         fixture.sessionSnapshots[summary.id] = snapshot
+        return fixture
+    }
+
+    private static func onlineWideMarkdownTable() -> Self {
+        var fixture = onlineMarkdownMessage()
+        let text = #"""
+        | 指令 | 详情 | 结论 | 后续 |
+        | --- | --- | --- | --- |
+        | `printf value | wc -c` | 这是一段需要在手机屏幕上自然换行的长说明。它的末尾也必须完整显示。 | alpha \| beta | 表格最右列 |
+        | ls | 正常 | 完成 | 下一行 | 额外列末尾 |
+        """#
+        fixture.sessionSnapshots["S1"]?.items = [item("markdown-wide-table", role: "assistant", text: text)]
+        return fixture
+    }
+
+    private static func onlineMarkdownRowHeight() -> Self {
+        var fixture = onlineMarkdownMessage()
+        let text = """
+        | 任务说明 | 状态 |
+        | --- | --- |
+        | 单行基准 | 正常 |
+        | 右列多行 | 收到<br>处理中<br>已完成 |
+        | 这个单元格包含**加粗说明**、`iOS 17` 和中文标点，需要按列宽自动换行，不能裁切自然换行的末尾。 | 检查 |
+        | 第一行<br>第二行<br/>第三行<br />最后一行完整可见 | 完成 |
+        """
+        fixture.sessionSnapshots["S1"]?.items = [item("markdown-row-height", role: "assistant", text: text)]
+        return fixture
+    }
+
+    static let fullMarkdownReplyFixture = """
+    | 项目 | 结果 |
+    | --- | --- |
+    | 首行 | 已完成 |
+    | 末行 | 完整表格的末行 |
+    """
+
+    private static func onlineTruncatedMarkdown() -> Self {
+        var fixture = onlineMarkdownMessage()
+        let id = "markdown-truncated"
+        let preview = fullMarkdownReplyFixture.split(separator: "\n").dropLast().joined(separator: "\n") + "\n…"
+        fixture.sessionSnapshots["S1"]?.items = [RACPItem(id: id, payload: .object([
+            "id": .string(id), "role": .string("assistant"), "itemType": .string("message"),
+            "text": .string(preview), "textByteLength": .number(Double(fullMarkdownReplyFixture.utf8.count)),
+        ]))]
+        return fixture
+    }
+
+    private static func onlineSessionExperience() -> Self {
+        var fixture = onlineModelConfig()
+        if let catalog = fixture.catalog {
+            var info = catalog.info
+            info.allowedPermissionModes = [.ask, .auto]
+            info.capabilities = .object(["promptEnhancement": .bool(true)])
+            fixture.catalog = Catalog(projects: catalog.projects, sessions: catalog.sessions, info: info)
+        }
+        fixture.supportsFixtureSessionCreation = true
+        fixture.sessionOpenBehavior = (2_500, nil)
         return fixture
     }
 

@@ -23,72 +23,40 @@ final class ProviderDeletionOutcomeTests: XCTestCase {
 
     // MARK: - 回执 → 统一结果
 
-    func testSuccessReceiptMapsToSuccess() {
+    func testDeletionReceiptsClearLocalStateOnlyForCompletedOutcomes() {
         let moved = ProviderDefaultMove.moved(providerId: targetProviderID, modelId: "model/a")
-        let receipt = ProviderRemoveReceipt.success(
-            summary(effect: .deleted, defaultMoved: moved)
-        )
-        guard case .success(let parsed) = ProviderDeletionOutcome(receipt: receipt) else {
-            return XCTFail("成功回执应映射为 .success")
-        }
-        XCTAssertEqual(parsed?.defaultMoved, moved)
-    }
-
-    func testNotFoundFailureMapsToIdempotentAlreadyAbsent() {
-        let outcome = ProviderDeletionOutcome(receipt: .failure(.notFound))
-        XCTAssertEqual(outcome, .alreadyAbsent)
-        XCTAssertTrue(outcome.isCompleted)
-        XCTAssertTrue(outcome.removesLocalRecord)
-        XCTAssertTrue(outcome.clearsLocalKey)
-        XCTAssertFalse(outcome.keepsRecoveryContext)
-        XCTAssertFalse(outcome.needsAttention)
-    }
-
-    func testUnsuccessfulReceiptsKeepRecoveryContext() {
-        let cases: [(ProviderRemoveReceipt, ProviderDeletionOutcome)] = [
-            (.failure(.removeFailed), .failure(.removeFailed)),
-            (.unparseable(reason: "no marker"), .unparseable(reason: "no marker")),
+        let deleted = summary(effect: .deleted, defaultMoved: moved)
+        let cases: [(ProviderRemoveReceipt, ProviderDeletionOutcome, Bool)] = [
+            (.success(deleted), .success(summary: deleted), true),
+            (.failure(.notFound), .alreadyAbsent, true),
+            (.failure(.removeFailed), .failure(.removeFailed), false),
+            (.unparseable(reason: "no marker"), .unparseable(reason: "no marker"), false),
+            (.defaultTransferOrderUnknown(removedProviderId: providerID, secretCleared: true),
+             .defaultTransferOrderUnknown(removedProviderId: providerID, secretCleared: true), true),
         ]
-        for (receipt, expected) in cases {
+        for (receipt, expected, completed) in cases {
             let outcome = ProviderDeletionOutcome(receipt: receipt)
             XCTAssertEqual(outcome, expected, "\(receipt)")
-            XCTAssertFalse(outcome.isCompleted, "\(receipt)")
-            XCTAssertFalse(outcome.removesLocalRecord, "\(receipt)")
-            XCTAssertFalse(outcome.clearsLocalKey, "\(receipt)")
-            XCTAssertTrue(outcome.keepsRecoveryContext, "\(receipt)")
+            assertCleanup(outcome, completed: completed)
+            if case .success(let parsed) = outcome { XCTAssertEqual(parsed?.defaultMoved, moved) }
+            if case .defaultTransferOrderUnknown = expected { XCTAssertTrue(outcome.needsAttention) }
+            if expected == .alreadyAbsent { XCTAssertFalse(outcome.needsAttention) }
         }
-    }
-
-    func testDefaultTransferOrderUnknownIsCompletedButNeedsAttention() {
-        let receipt = ProviderRemoveReceipt.defaultTransferOrderUnknown(
-            removedProviderId: providerID,
-            secretCleared: true
-        )
-        let outcome = ProviderDeletionOutcome(receipt: receipt)
-        XCTAssertEqual(
-            outcome,
-            .defaultTransferOrderUnknown(removedProviderId: providerID, secretCleared: true)
-        )
-        XCTAssertTrue(outcome.isCompleted)
-        XCTAssertTrue(outcome.removesLocalRecord)
-        XCTAssertTrue(outcome.needsAttention)
-        XCTAssertFalse(outcome.keepsRecoveryContext)
-    }
-
-    func testBlockedOutcomeNeverClearsLocalState() {
         for reason in [ProviderDeletionBlockReason.offline, .hostChanged] {
-            let outcome = ProviderDeletionOutcome.blocked(reason)
-            XCTAssertFalse(outcome.isCompleted)
-            XCTAssertTrue(outcome.keepsRecoveryContext)
-            // The blocked path must never remove the local mapping or key.
-            XCTAssertFalse(outcome.removesLocalRecord)
-            XCTAssertFalse(outcome.clearsLocalKey)
+            assertCleanup(.blocked(reason), completed: false)
         }
+    }
+
+    private func assertCleanup(_ outcome: ProviderDeletionOutcome, completed: Bool) {
+        XCTAssertEqual(outcome.isCompleted, completed, "\(outcome)")
+        XCTAssertEqual(outcome.removesLocalRecord, completed, "\(outcome)")
+        XCTAssertEqual(outcome.clearsLocalKey, completed, "\(outcome)")
+        XCTAssertEqual(outcome.keepsRecoveryContext, !completed, "\(outcome)")
     }
 
     // MARK: - 用户语言
 
-    func testSuccessPresentationExplainsAllThreeStages() {
+    func testCompletionMessagesDistinguishLegacyCleanupAbsenceAndDefaultMove() {
         let outcome = ProviderDeletionOutcome(receipt: .success(
             summary(
                 effect: .deleted,
@@ -111,36 +79,23 @@ final class ProviderDeletionOutcomeTests: XCTestCase {
         XCTAssertTrue(presentation.message.contains("默认模型已转给"))
         XCTAssertTrue(presentation.message.contains("本机记录已清理"))
         XCTAssertTrue(presentation.message.contains("本机密钥已清除"))
-    }
 
-    func testSuccessWithoutLegacyDoesNotClaimLegacyCleanup() {
-        let outcome = ProviderDeletionOutcome.success(summary: nil)
-        let presentation = ProviderDeletionPresenter.present(
-            outcome: outcome,
-            stages: ProviderDeletionStages(
-                v2Removed: true,
-                localRecordRemoved: true,
-                localKeyCleared: true
-            ),
-            providerName: "DeepSeek"
-        )
-        XCTAssertEqual(presentation.tone, .success)
-        XCTAssertTrue(presentation.message.contains("已从 PI-adaptor 删除"))
-        XCTAssertFalse(presentation.message.contains("旧版服务"))
-    }
+        let legacy = ProviderDeletionPresenter.present(outcome: .success(summary: nil), stages: stages, providerName: "DeepSeek")
+        XCTAssertEqual(legacy.tone, .success)
+        XCTAssertTrue(legacy.message.contains("已从 PI-adaptor 删除"))
+        XCTAssertFalse(legacy.message.contains("旧版服务"))
 
-    func testAlreadyAbsentPresentationUsesUserLanguage() {
-        let presentation = ProviderDeletionPresenter.present(
-            outcome: .alreadyAbsent,
-            stages: ProviderDeletionStages(v2AlreadyAbsent: true, localRecordRemoved: true, localKeyCleared: true),
-            providerName: "DeepSeek"
-        )
-        XCTAssertEqual(presentation.tone, .success)
-        XCTAssertTrue(presentation.message.contains("服务器上已不存在该记录"))
-        XCTAssertTrue(presentation.message.contains("原本已没有这条记录"))
-    }
+        do {
+            let presentation = ProviderDeletionPresenter.present(
+                outcome: .alreadyAbsent,
+                stages: ProviderDeletionStages(v2AlreadyAbsent: true, localRecordRemoved: true, localKeyCleared: true),
+                providerName: "DeepSeek"
+            )
+            XCTAssertEqual(presentation.tone, .success)
+            XCTAssertTrue(presentation.message.contains("服务器上已不存在该记录"))
+            XCTAssertTrue(presentation.message.contains("原本已没有这条记录"))
+        }
 
-    func testUnknownTransferOrderExplainsCleanupState() {
         for (secretCleared, message) in [(true, "默认模型因创建时间不可比未转移"), (false, "密钥未清除")] {
             let presentation = ProviderDeletionPresenter.present(
                 outcome: .defaultTransferOrderUnknown(removedProviderId: providerID, secretCleared: secretCleared),
@@ -151,9 +106,21 @@ final class ProviderDeletionOutcomeTests: XCTestCase {
             XCTAssertEqual(presentation.headline, "已删除模型服务「DeepSeek」", message)
             XCTAssertTrue(presentation.message.contains(message), "\(presentation.message)")
         }
+
+        XCTAssertEqual(
+            ProviderDeletionPresenter.summaryText(
+                summary(effect: .absent)
+            ),
+            "服务器上已不存在该记录；本机残留记录已清理，本次没有再次执行删除。"
+        )
+        let noRemaining = ProviderDeletionPresenter.summaryText(
+            summary(effect: .deleted, defaultMoved: .notMoved(reason: "no_remaining"), remainingEligible: 0)
+        )
+        XCTAssertTrue(noRemaining.contains("已无剩余模型服务"))
+        XCTAssertTrue(noRemaining.contains("当前已无可用模型服务"))
     }
 
-    func testFailedDeletionExplainsWhyLocalRecoveryContextWasKept() {
+    func testFailureMessagesExplainBlockedDeletionAndIncompleteRecovery() {
         let cases: [(ProviderDeletionOutcome, String)] = [
             (.failure(.removeFailed), ProviderRemoveFailureCode.removeFailed.displayMessage),
             (.unparseable(reason: "PI_HOST_REMOVED 的 JSON 无法解析"), "服务器回执无法解析"),
@@ -165,9 +132,7 @@ final class ProviderDeletionOutcomeTests: XCTestCase {
             XCTAssertTrue(presentation.message.contains(reason), presentation.message)
             XCTAssertTrue(presentation.message.contains("本机记录与密钥未改动"), reason)
         }
-    }
 
-    func testBlockedPresentationsAreDistinct() {
         let offline = ProviderDeletionPresenter.present(
             outcome: .blocked(.offline),
             stages: ProviderDeletionStages(),
@@ -184,9 +149,7 @@ final class ProviderDeletionOutcomeTests: XCTestCase {
         XCTAssertEqual(switched.tone, .failure)
         XCTAssertTrue(switched.message.contains("已切换"))
         XCTAssertNotEqual(offline.message, switched.message)
-    }
 
-    func testKeyClearFailureIsReportedInsteadOfPretendedSuccess() {
         let presentation = ProviderDeletionPresenter.present(
             outcome: .success(summary: summary(effect: .deleted)),
             stages: ProviderDeletionStages(
@@ -197,19 +160,5 @@ final class ProviderDeletionOutcomeTests: XCTestCase {
             providerName: "DeepSeek"
         )
         XCTAssertTrue(presentation.message.contains("本机密钥未能清除"))
-    }
-
-    func testSummaryTextKeepsExistingWordingForDefaultMove() {
-        XCTAssertEqual(
-            ProviderDeletionPresenter.summaryText(
-                summary(effect: .absent)
-            ),
-            "服务器上已不存在该记录；本机残留记录已清理，本次没有再次执行删除。"
-        )
-        let noRemaining = ProviderDeletionPresenter.summaryText(
-            summary(effect: .deleted, defaultMoved: .notMoved(reason: "no_remaining"), remainingEligible: 0)
-        )
-        XCTAssertTrue(noRemaining.contains("已无剩余模型服务"))
-        XCTAssertTrue(noRemaining.contains("当前已无可用模型服务"))
     }
 }

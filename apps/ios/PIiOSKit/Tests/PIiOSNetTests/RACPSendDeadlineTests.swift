@@ -1,5 +1,6 @@
 import Foundation
 import PIiOSCore
+import PIHistoryTestSupport
 import XCTest
 
 @testable import PIiOSNet
@@ -7,7 +8,14 @@ import XCTest
 /// Request deadlines must cover the send phase before a JSON-RPC waiter exists,
 /// and an abandoned write must close only the generation that owned that write.
 final class RACPSendDeadlineTests: XCTestCase {
-    func testStalledSendHonorsDeadlineAndAbandonsExactlyOnce() async throws {
+    func testStalledSendIsAbandonedOnceButResponseTimeoutPreservesSocket() async {
+        await assertAsyncNoThrow(checkStalledSendHonorsDeadlineAndAbandonsExactlyOnce)
+        await assertAsyncNoThrow(checkCancellationDuringStalledSendAbandonsOnce)
+        await assertAsyncNoThrow(checkResponseTimeoutAfterSuccessfulSendDoesNotAbandonSocket)
+        await assertAsyncNoThrow(checkOrdinaryResponseTimeoutDoesNotCloseSocket)
+    }
+
+    private func checkStalledSendHonorsDeadlineAndAbandonsExactlyOnce() async throws {
         let gate = UncooperativeSendGate()
         let abandoned = LockedCounter()
         let box = PendingRequest.testing(method: "turn/start")
@@ -34,7 +42,7 @@ final class RACPSendDeadlineTests: XCTestCase {
         gate.release()
     }
 
-    func testCancellationDuringStalledSendAbandonsOnce() async throws {
+    private func checkCancellationDuringStalledSendAbandonsOnce() async throws {
         let gate = UncooperativeSendGate()
         let abandoned = LockedCounter()
         let box = PendingRequest.testing(method: "turn/start")
@@ -61,7 +69,7 @@ final class RACPSendDeadlineTests: XCTestCase {
         gate.release()
     }
 
-    func testResponseTimeoutAfterSuccessfulSendDoesNotAbandonSocket() async throws {
+    private func checkResponseTimeoutAfterSuccessfulSendDoesNotAbandonSocket() async throws {
         let abandoned = LockedCounter()
         let box = PendingRequest.testing(method: "connection/ping")
         let started = ContinuousClock.now
@@ -81,7 +89,14 @@ final class RACPSendDeadlineTests: XCTestCase {
         XCTAssertEqual(abandoned.value, 0, "ordinary response timeout must not close a healthy socket")
     }
 
-    func testProgressExtendsIdleButCannotExceedAbsoluteCeiling() async throws {
+    func testProgressExtendsIdleOnlyWithinAbsoluteResponseBudget() async {
+        await assertAsyncNoThrow(checkProgressExtendsIdleButCannotExceedAbsoluteCeiling)
+        await assertAsyncNoThrow(checkProgressPathStartsResponseIdleAtSendBoundary)
+        XCTAssertEqual(racpResponseProgressCeiling, 120)
+        XCTAssertEqual(racpHeartbeatProgressCeiling, 60)
+    }
+
+    private func checkProgressExtendsIdleButCannotExceedAbsoluteCeiling() async throws {
         let progress = RACPReceiveProgress()
         let abandoned = LockedCounter()
         let feeder = Task {
@@ -114,7 +129,7 @@ final class RACPSendDeadlineTests: XCTestCase {
         feeder.cancel()
     }
 
-    func testProgressPathStartsResponseIdleAtSendBoundary() async throws {
+    private func checkProgressPathStartsResponseIdleAtSendBoundary() async throws {
         let progress = RACPReceiveProgress()
         let box = PendingRequest.testing(method: "session/history")
         let started = ContinuousClock.now
@@ -137,12 +152,13 @@ final class RACPSendDeadlineTests: XCTestCase {
         XCTAssertLessThan(elapsed, .seconds(2))
     }
 
-    func testProgressCeilingsRemain120And60Seconds() {
-        XCTAssertEqual(racpResponseProgressCeiling, 120)
-        XCTAssertEqual(racpHeartbeatProgressCeiling, 60)
+    func testDeadlineCancellationReleasesWaitersWithoutJoiningPhysicalWork() async {
+        await assertAsyncNoThrow(checkNetworkDeadlineDoesNotJoinUncooperativeOperation)
+        await assertAsyncNoThrow(checkCanceledDeadlineSkipsOperation)
+        await assertAsyncNoThrow(checkCancellationUnblocksOneNetworkWaiterAndPreservesThePhysicalResult)
     }
 
-    func testNetworkDeadlineDoesNotJoinUncooperativeOperation() async throws {
+    private func checkNetworkDeadlineDoesNotJoinUncooperativeOperation() async throws {
         let gate = UncooperativeSendGate()
         let started = ContinuousClock.now
         do {
@@ -161,7 +177,7 @@ final class RACPSendDeadlineTests: XCTestCase {
         gate.release()
     }
 
-    func testCanceledDeadlineSkipsOperation() async throws {
+    private func checkCanceledDeadlineSkipsOperation() async throws {
         let started = LockedCounter()
         let call = Task {
             withUnsafeCurrentTask { $0?.cancel() }
@@ -177,7 +193,7 @@ final class RACPSendDeadlineTests: XCTestCase {
         XCTAssertEqual(started.value, 0)
     }
 
-    func testCancellationUnblocksOneNetworkWaiterAndPreservesThePhysicalResult() async throws {
+    private func checkCancellationUnblocksOneNetworkWaiterAndPreservesThePhysicalResult() async throws {
         let result = NetworkResult<Int>()
         let canceled = expectation(description: "bounded waiter exits before physical completion")
         let owner = Task { try await result.wait(cancellable: false) }
@@ -208,7 +224,14 @@ final class RACPSendDeadlineTests: XCTestCase {
         XCTAssertEqual(replayed, 11)
     }
 
-    func testStalledNotificationSendClosesOriginalSocket() async throws {
+    func testStalledNotificationRawAndOrdinaryRequestsCloseTheOriginalGeneration() async {
+        await assertAsyncNoThrow(checkStalledNotificationSendClosesOriginalSocket)
+        await assertAsyncNoThrow(checkRawRequestWithStalledSendSettlesOnceAndClosesOriginalSocket)
+        await assertAsyncNoThrow(checkOrdinaryRequestStalledSendAbortsOriginalAndStateStreamRecovers)
+        await assertAsyncNoThrow(checkAbandonClosesCapturedGenerationOnly)
+    }
+
+    private func checkStalledNotificationSendClosesOriginalSocket() async throws {
         let socket = StallingSocket()
         let started = ContinuousClock.now
         let call = Task {
@@ -233,7 +256,7 @@ final class RACPSendDeadlineTests: XCTestCase {
         socket.releaseSend()
     }
 
-    func testRawRequestWithStalledSendSettlesOnceAndClosesOriginalSocket() async throws {
+    private func checkRawRequestWithStalledSendSettlesOnceAndClosesOriginalSocket() async throws {
         let socket = StallingSocket()
         let client = RACPClient(
             testingSocket: socket,
@@ -263,7 +286,7 @@ final class RACPSendDeadlineTests: XCTestCase {
         await client.stop()
     }
 
-    func testOrdinaryRequestStalledSendAbortsOriginalAndStateStreamRecovers() async throws {
+    private func checkOrdinaryRequestStalledSendAbortsOriginalAndStateStreamRecovers() async throws {
         let original = StallingSocket(scripted: true)
         let replacement = StallingSocket(scripted: true)
         let client = makeReconnectingClient(original: original, replacement: replacement)
@@ -310,7 +333,13 @@ final class RACPSendDeadlineTests: XCTestCase {
         await observer.value
     }
 
-    func testOrdinaryAndRawSendFailureSettleOnceWithoutPendingLeak() async throws {
+    func testSendFailureAndCompetingResolutionsSettlePendingRequestsOnce() async {
+        await assertAsyncNoThrow(checkOrdinaryAndRawSendFailureSettleOnceWithoutPendingLeak)
+        await assertAsyncNoThrow(checkSendFailureAndLateResolutionResumeWaiterExactlyOnce)
+        await assertAsyncNoThrow(checkConcurrentResolutionKeepsFirstResult)
+    }
+
+    private func checkOrdinaryAndRawSendFailureSettleOnceWithoutPendingLeak() async throws {
         for raw in [false, true] {
             let original = StallingSocket(scripted: true, throwOnFault: true)
             let replacement = StallingSocket(scripted: true)
@@ -354,7 +383,7 @@ final class RACPSendDeadlineTests: XCTestCase {
         }
     }
 
-    func testSendFailureAndLateResolutionResumeWaiterExactlyOnce() async throws {
+    private func checkSendFailureAndLateResolutionResumeWaiterExactlyOnce() async throws {
         let box = PendingRequest.testing(method: "turn/start")
         let completed = LockedCounter()
         let abandoned = LockedCounter()
@@ -382,7 +411,7 @@ final class RACPSendDeadlineTests: XCTestCase {
         XCTAssertEqual(abandoned.value, 1)
     }
 
-    func testOrdinaryResponseTimeoutDoesNotCloseSocket() async throws {
+    private func checkOrdinaryResponseTimeoutDoesNotCloseSocket() async throws {
         let socket = CountingSocket()
         let client = RACPClient(
             testingSocket: socket,
@@ -404,7 +433,7 @@ final class RACPSendDeadlineTests: XCTestCase {
         await client.stop()
     }
 
-    func testAbandonClosesCapturedGenerationOnly() async throws {
+    private func checkAbandonClosesCapturedGenerationOnly() async throws {
         let oldSocket = CountingSocket()
         let newSocket = CountingSocket()
         let gate = UncooperativeSendGate()
@@ -439,7 +468,7 @@ final class RACPSendDeadlineTests: XCTestCase {
         gate.release()
     }
 
-    func testConcurrentResolutionKeepsFirstResult() async throws {
+    private func checkConcurrentResolutionKeepsFirstResult() async throws {
         let box = PendingRequest.testing(method: "session/get")
         let call = Task {
             try await box.wait(

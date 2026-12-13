@@ -1,5 +1,6 @@
 import Combine
 import Foundation
+import PIHistoryTestSupport
 import XCTest
 import PIiOSCore
 import PIiOSNet
@@ -7,7 +8,13 @@ import PIiOSNet
 
 @MainActor
 final class SessionPerformanceRepairTests: XCTestCase {
-    func testReopeningReadOnlySessionDoesNotReuseItsOldAttachment() async throws {
+    func testRepeatedDestinationsReuseOnlyValidSelectionsAndAttachments() async {
+        await assertAsyncNoThrow(checkReopeningReadOnlySessionDoesNotReuseItsOldAttachment)
+        checkPrepareSameDestinationDoesNotInvalidateSelectionTwice()
+        await checkSameTargetSharesAttachEvenWhileOutgoingFlushIsPaused()
+    }
+
+    private func checkReopeningReadOnlySessionDoesNotReuseItsOldAttachment() async throws {
         let session = SessionController()
         var snapshot = RACPSessionView.empty
         snapshot.sessionId = "native"
@@ -25,7 +32,7 @@ final class SessionPerformanceRepairTests: XCTestCase {
         XCTAssertEqual(session.sendAdmission, .start)
     }
 
-    func testPrepareSameDestinationDoesNotInvalidateSelectionTwice() {
+    private func checkPrepareSameDestinationDoesNotInvalidateSelectionTwice() {
         let session = SessionController()
         session.prepareToOpen(sessionId: "a")
         let generation = session.attachmentSelectionGeneration
@@ -35,7 +42,7 @@ final class SessionPerformanceRepairTests: XCTestCase {
         XCTAssertGreaterThan(session.attachmentSelectionGeneration, generation)
     }
 
-    func testSameTargetSharesAttachEvenWhileOutgoingFlushIsPaused() async {
+    private func checkSameTargetSharesAttachEvenWhileOutgoingFlushIsPaused() async {
         let session = SessionController()
         session.bind(client: makeDisconnectedClient(), online: true)
         let entered = expectation(description: "outgoing flush")
@@ -60,7 +67,12 @@ final class SessionPerformanceRepairTests: XCTestCase {
         XCTAssertTrue(session.isAttaching)
     }
 
-    func testRefreshBurstSharesReadAndAwaitsOneFollowUpWithoutPublishingIdenticalView() async {
+    func testRefreshCoalescingNeverOverwritesNewSelection() async {
+        await checkRefreshBurstSharesReadAndAwaitsOneFollowUpWithoutPublishingIdenticalView()
+        await checkRefreshCannotOverwriteNewSelectionAfterPausedRead()
+    }
+
+    private func checkRefreshBurstSharesReadAndAwaitsOneFollowUpWithoutPublishingIdenticalView() async {
         let session = SessionController()
         session.bind(client: makeDisconnectedClient(), online: true)
         let gate = PerformanceAsyncGate()
@@ -88,7 +100,7 @@ final class SessionPerformanceRepairTests: XCTestCase {
         XCTAssertEqual(publications, 0)
     }
 
-    func testRefreshCannotOverwriteNewSelectionAfterPausedRead() async {
+    private func checkRefreshCannotOverwriteNewSelectionAfterPausedRead() async {
         let session = SessionController()
         session.bind(client: makeDisconnectedClient(), online: true)
         let gate = PerformanceAsyncGate()
@@ -221,7 +233,7 @@ final class SessionPerformanceRepairTests: XCTestCase {
         XCTAssertEqual(entries.first(where: { $0.id == "reply" })?.text, "new answer")
     }
 
-    func testOptimisticUserEchoAppearsImmediatelyAndIsReplacedByServerItem() {
+    func testOptimisticEchoFollowsSessionAndTurnThroughStreamingAndReconciliation() {
         let old = item("old-user", role: "user", text: "hello", turn: nil)
         var pending = [echo(id: "local-user-turn1", session: "s", turn: "turn1", text: "hello",
                              baseline: ["old-user"])]
@@ -238,48 +250,46 @@ final class SessionPerformanceRepairTests: XCTestCase {
         merged = SessionController.mergePendingUserEchoes(&pending, into: [old, server], sessionID: "s")
         XCTAssertEqual(merged.map(\.id), ["old-user", "srv-user"])
         XCTAssertTrue(pending.isEmpty)
-    }
 
-    func testOptimisticEchoMatchesServerUserMessageWithoutTurnID() {
-        var pending = [echo(id: "local-user-1", session: "s", turn: "turn1", text: "hello",
-                             baseline: ["old-user"])]
-        let server = item("srv-user", role: "user", text: " hello ", turn: nil)
-        let merged = SessionController.mergePendingUserEchoes(&pending, into: [server], sessionID: "s")
-        XCTAssertEqual(merged.map(\.id), ["srv-user"])
-        XCTAssertTrue(pending.isEmpty)
-    }
+        do {
+            var pending = [echo(id: "local-user-1", session: "s", turn: "turn1", text: "hello",
+                                 baseline: ["old-user"])]
+            let server = item("srv-user", role: "user", text: " hello ", turn: nil)
+            let merged = SessionController.mergePendingUserEchoes(&pending, into: [server], sessionID: "s")
+            XCTAssertEqual(merged.map(\.id), ["srv-user"])
+            XCTAssertTrue(pending.isEmpty)
+        }
 
-    func testQueuedOrCanceledTurnDoesNotCreateTranscriptEcho() {
         XCTAssertFalse(SessionController.shouldEchoSend(status: "queued", queued: true))
         XCTAssertFalse(SessionController.shouldEchoSend(status: nil, queued: true))
         XCTAssertFalse(SessionController.shouldEchoSend(status: "canceled", queued: false))
         XCTAssertFalse(SessionController.shouldEchoSend(status: "failed", queued: false))
         XCTAssertFalse(SessionController.shouldEchoSend(status: "running", queued: false, isRetry: true))
         XCTAssertTrue(SessionController.shouldEchoSend(status: "running", queued: false))
-    }
 
-    func testOptimisticEchoIsSessionScopedAndDoesNotDuplicateOnRefresh() {
-        var pending = [echo(id: "local-user-1", session: "a", turn: "turn1", text: "hello",
-                             baseline: [])]
-        let other = SessionController.mergePendingUserEchoes(&pending, into: [], sessionID: "b")
-        XCTAssertTrue(other.isEmpty)
-        XCTAssertEqual(pending.count, 1)
+        do {
+            var pending = [echo(id: "local-user-1", session: "a", turn: "turn1", text: "hello",
+                                 baseline: [])]
+            let other = SessionController.mergePendingUserEchoes(&pending, into: [], sessionID: "b")
+            XCTAssertTrue(other.isEmpty)
+            XCTAssertEqual(pending.count, 1)
 
-        var first = SessionController.mergePendingUserEchoes(&pending, into: [], sessionID: "a")
-        first = SessionController.mergePendingUserEchoes(&pending, into: first, sessionID: "a")
-        XCTAssertEqual(first.map(\.id), ["local-user-1"])
-        XCTAssertEqual(pending.count, 1)
-    }
+            var first = SessionController.mergePendingUserEchoes(&pending, into: [], sessionID: "a")
+            first = SessionController.mergePendingUserEchoes(&pending, into: first, sessionID: "a")
+            XCTAssertEqual(first.map(\.id), ["local-user-1"])
+            XCTAssertEqual(pending.count, 1)
+        }
 
-    func testOptimisticEchoStaysBeforeAssistantItemAlreadyStreaming() {
-        let old = item("old-user", role: "user", text: "hello", turn: nil)
-        let streaming = item("active-assistant", role: "assistant", text: "working", turn: "turn1")
-        var pending = [echo(id: "local-user-turn1", session: "s", turn: "turn1", text: "hello",
-                             baseline: ["old-user"], anchor: "old-user")]
-        let merged = SessionController.mergePendingUserEchoes(
-            &pending, into: [old, streaming], sessionID: "s"
-        )
-        XCTAssertEqual(merged.map(\.id), ["old-user", "local-user-turn1", "active-assistant"])
+        do {
+            let old = item("old-user", role: "user", text: "hello", turn: nil)
+            let streaming = item("active-assistant", role: "assistant", text: "working", turn: "turn1")
+            var pending = [echo(id: "local-user-turn1", session: "s", turn: "turn1", text: "hello",
+                                 baseline: ["old-user"], anchor: "old-user")]
+            let merged = SessionController.mergePendingUserEchoes(
+                &pending, into: [old, streaming], sessionID: "s"
+            )
+            XCTAssertEqual(merged.map(\.id), ["old-user", "local-user-turn1", "active-assistant"])
+        }
     }
 
     private func echo(id: String, session: String, turn: String, text: String,

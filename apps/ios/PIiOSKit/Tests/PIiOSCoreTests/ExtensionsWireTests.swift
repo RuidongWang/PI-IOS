@@ -24,31 +24,27 @@ final class ExtensionsWireTests: XCTestCase {
         }
     }
 
-    func testUnrunAndDisabledAreNotAnEmptySuccessfulSnapshot() throws {
-        let result = try JSONDecoder().decode(RACPSessionExtensions.self, from: Data(#"{"hostId":"h","sessionId":"s","configRevision":"c","userLoadingEnabled":false,"runningTurnId":null,"latestAttempt":null,"previousCompleted":null}"#.utf8))
-        XCTAssertNil(result.latestAttempt)
-        XCTAssertFalse(result.userLoadingEnabled)
-        XCTAssertEqual(result.latestLabel, "尚未运行")
-        XCTAssertEqual(RACPMethod.extensionList.rawValue, "extension/list")
-        XCTAssertEqual(RACPMethod.sessionExtensions.rawValue, "session/extensions")
-    }
+    func testSnapshotStateAndHistoryDistinguishUnrunUnknownAndCurrentTurns() throws {
+        do {
+            let result = try JSONDecoder().decode(RACPSessionExtensions.self, from: Data(#"{"hostId":"h","sessionId":"s","configRevision":"c","userLoadingEnabled":false,"runningTurnId":null,"latestAttempt":null,"previousCompleted":null}"#.utf8))
+            XCTAssertNil(result.latestAttempt)
+            XCTAssertFalse(result.userLoadingEnabled)
+            XCTAssertEqual(result.latestLabel, "尚未运行")
+            XCTAssertEqual(RACPMethod.extensionList.rawValue, "extension/list")
+            XCTAssertEqual(RACPMethod.sessionExtensions.rawValue, "session/extensions")
+        } catch {
+            XCTFail("UnrunAndDisabledAreNotAnEmptySuccessfulSnapshot: \(error)")
+        }
 
-    func testUnknownRuntimeStatesAndDiagnosticStagesRemainDecodable() throws {
-        let item = try JSONDecoder().decode(RACPExtensionRuntimeEntry.self, from: Data(#"{"id":"e","name":"Future","configuredVersion":null,"loadState":"future-state","skipReason":"future-reason","registeredTools":[],"activeTools":[],"registeredCommands":[],"mobileInvocable":false,"diagnostics":[{"stage":"future-stage","severity":"notice","code":"NEW","message":"detail","occurredAt":"2026-11-12T12:00:00Z"}]}"#.utf8))
-        XCTAssertEqual(item.loadState, "future-state")
-        XCTAssertEqual(item.diagnostics.first?.stage, "future-stage")
-        XCTAssertEqual(try JSONDecoder().decode(RACPExtensionRuntimeEntry.self, from: JSONEncoder().encode(item)), item)
-    }
+        do {
+            let item = try JSONDecoder().decode(RACPExtensionRuntimeEntry.self, from: Data(#"{"id":"e","name":"Future","configuredVersion":null,"loadState":"future-state","skipReason":"future-reason","registeredTools":[],"activeTools":[],"registeredCommands":[],"mobileInvocable":false,"diagnostics":[{"stage":"future-stage","severity":"notice","code":"NEW","message":"detail","occurredAt":"2026-11-12T12:00:00Z"}]}"#.utf8))
+            XCTAssertEqual(item.loadState, "future-state")
+            XCTAssertEqual(item.diagnostics.first?.stage, "future-stage")
+            XCTAssertEqual(try JSONDecoder().decode(RACPExtensionRuntimeEntry.self, from: JSONEncoder().encode(item)), item)
+        } catch {
+            XCTFail("UnknownRuntimeStatesAndDiagnosticStagesRemainDecodable: \(error)")
+        }
 
-    func testEnvelopeIdentityMustMatchExtensionEvent() throws {
-        let valid = try event(session: "s", turn: "t")
-        XCTAssertEqual(valid.extensionSnapshot?.id, "snap")
-        XCTAssertNil(try event(session: "other", turn: "t").extensionSnapshot)
-        XCTAssertNil(try event(session: "s", turn: "other").extensionSnapshot)
-        XCTAssertNil(try event(session: "s", turn: "t", scope: "host").extensionSnapshot)
-    }
-
-    func testHistoryLabelsUseCurrentTurnAndConfigurationRatherThanDate() throws {
         let snapshot = try XCTUnwrap(try event(session: "s", turn: "t").extensionSnapshot)
         var result = RACPSessionExtensions(hostId: "h", sessionId: "s", configRevision: "c", userLoadingEnabled: true,
                                            runningTurnId: "t", latestAttempt: snapshot, previousCompleted: nil)
@@ -57,6 +53,14 @@ final class ExtensionsWireTests: XCTestCase {
         XCTAssertEqual(result.latestLabel, "最近一轮加载结果")
         result.configRevision = "changed"
         XCTAssertEqual(result.latestLabel, "此前配置的加载结果")
+    }
+
+    func testEnvelopeIdentityMustMatchExtensionEvent() throws {
+        let valid = try event(session: "s", turn: "t")
+        XCTAssertEqual(valid.extensionSnapshot?.id, "snap")
+        XCTAssertNil(try event(session: "other", turn: "t").extensionSnapshot)
+        XCTAssertNil(try event(session: "s", turn: "other").extensionSnapshot)
+        XCTAssertNil(try event(session: "s", turn: "t", scope: "host").extensionSnapshot)
     }
 
     private func event(session: String, turn: String, scope: String = "session") throws -> RACPEvent {

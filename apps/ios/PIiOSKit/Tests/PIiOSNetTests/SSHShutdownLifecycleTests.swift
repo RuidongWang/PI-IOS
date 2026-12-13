@@ -1,6 +1,7 @@
 import Foundation
 import NIOCore
 import NIOPosix
+import PIHistoryTestSupport
 import XCTest
 
 @testable import PIiOSNet
@@ -9,7 +10,14 @@ import XCTest
 /// OPEN → CLOSING → CLOSED ordering used in production without any SSH
 /// credentials, so they also run under SWIFTNIO_STRICT=1.
 final class SSHShutdownLifecycleTests: XCTestCase {
-    func testConcurrentCloseJoinsOneShutdownAndRejectsSubmissions() async throws {
+    func testShutdownSharesCompletionWithoutSelfJoinAndRespectsTransportOwnership() async {
+        await assertAsyncNoThrow(checkConcurrentCloseJoinsOneShutdownAndRejectsSubmissions)
+        await assertAsyncNoThrow(checkReaderRequestedCloseDoesNotJoinItself)
+        await assertAsyncNoThrow(checkBorrowedConnectionDoesNotCloseSuppliedTransport)
+        await assertAsyncNoThrow(checkOwnedConnectionClosesSocketOnceThenTransport)
+    }
+
+    private func checkConcurrentCloseJoinsOneShutdownAndRejectsSubmissions() async throws {
         let fixture = try await LocalChannelFixture.make()
         let transport = fixture.transport
 
@@ -29,7 +37,7 @@ final class SSHShutdownLifecycleTests: XCTestCase {
         await fixture.shutdown()
     }
 
-    func testReaderRequestedCloseDoesNotJoinItself() async throws {
+    private func checkReaderRequestedCloseDoesNotJoinItself() async throws {
         let fixture = try await LocalChannelFixture.make()
         let gate = AsyncGate()
         XCTAssertTrue(
@@ -54,7 +62,7 @@ final class SSHShutdownLifecycleTests: XCTestCase {
         await reader.value
     }
 
-    func testBorrowedConnectionDoesNotCloseSuppliedTransport() async throws {
+    private func checkBorrowedConnectionDoesNotCloseSuppliedTransport() async throws {
         let fixture = try await LocalChannelFixture.make()
         let socket = CountingSocket()
         let connection = RACPConnection(
@@ -73,7 +81,7 @@ final class SSHShutdownLifecycleTests: XCTestCase {
         await fixture.shutdown()
     }
 
-    func testOwnedConnectionClosesSocketOnceThenTransport() async throws {
+    private func checkOwnedConnectionClosesSocketOnceThenTransport() async throws {
         let fixture = try await LocalChannelFixture.make()
         let socket = CountingSocket()
         let connection = RACPConnection(
@@ -95,7 +103,14 @@ final class SSHShutdownLifecycleTests: XCTestCase {
         await fixture.shutdown()
     }
 
-    func testCloseForcesChannelWhenCloseFrameFlushStalls() async throws {
+    func testSocketCloseSendsOneFrameAndAvoidsReaderSelfJoinEvenWhenStalled() async {
+        await assertAsyncNoThrow(checkCloseForcesChannelWhenCloseFrameFlushStalls)
+        await assertAsyncNoThrow(checkReaderRequestedWebSocketCloseDoesNotJoinItself)
+        await assertAsyncNoThrow(checkConcurrentSocketCloseWritesOneCloseFrameAndJoinsOneCompletion)
+        await assertAsyncNoThrow(checkPeerTerminationRequestsCleanupWithoutJoiningReader)
+    }
+
+    private func checkCloseForcesChannelWhenCloseFrameFlushStalls() async throws {
         let fixture = try await LoopbackWebSocketFixture.make(closeGrace: 0.05)
         try await fixture.clientChannel.pipeline.addHandler(
             StallOutboundWritesHandler(),
@@ -109,7 +124,7 @@ final class SSHShutdownLifecycleTests: XCTestCase {
         await fixture.shutdown()
     }
 
-    func testReaderRequestedWebSocketCloseDoesNotJoinItself() async throws {
+    private func checkReaderRequestedWebSocketCloseDoesNotJoinItself() async throws {
         let fixture = try await LoopbackWebSocketFixture.make(closeGrace: 0.02)
         let returned = XCTestExpectation(description: "reader-initiated socket close returned")
         let start = AsyncGate()
@@ -133,7 +148,7 @@ final class SSHShutdownLifecycleTests: XCTestCase {
         await fixture.shutdown()
     }
 
-    func testConcurrentSocketCloseWritesOneCloseFrameAndJoinsOneCompletion() async throws {
+    private func checkConcurrentSocketCloseWritesOneCloseFrameAndJoinsOneCompletion() async throws {
         let fixture = try await LoopbackWebSocketFixture.make(closeGrace: 0.02)
         let closeFrames = LockedCounter()
         try await fixture.clientChannel.pipeline.addHandler(
@@ -155,7 +170,7 @@ final class SSHShutdownLifecycleTests: XCTestCase {
         await fixture.shutdown()
     }
 
-    func testPeerTerminationRequestsCleanupWithoutJoiningReader() async throws {
+    private func checkPeerTerminationRequestsCleanupWithoutJoiningReader() async throws {
         let fixture = try await LoopbackWebSocketFixture.make(
             closeGrace: 0.02,
             closeAfterUpgrade: true
@@ -173,7 +188,13 @@ final class SSHShutdownLifecycleTests: XCTestCase {
         await fixture.shutdown()
     }
 
-    func testLocalCloseRemainsUserCancel() async throws {
+    func testCloseReasonPreservesFirstLocalAbortOrRemoteTermination() async {
+        await assertAsyncNoThrow(checkLocalCloseRemainsUserCancel)
+        await assertAsyncNoThrow(checkAbortRecordsTransportInterruptedInsteadOfUserCancel)
+        await assertAsyncNoThrow(checkRemoteCloseTerminationWinsOverLaterLocalCancel)
+    }
+
+    private func checkLocalCloseRemainsUserCancel() async throws {
         let fixture = try await LoopbackWebSocketFixture.make(closeGrace: 0.02)
 
         await fixture.socket.close()
@@ -183,7 +204,7 @@ final class SSHShutdownLifecycleTests: XCTestCase {
         await fixture.shutdown()
     }
 
-    func testAbortRecordsTransportInterruptedInsteadOfUserCancel() async throws {
+    private func checkAbortRecordsTransportInterruptedInsteadOfUserCancel() async throws {
         let fixture = try await LoopbackWebSocketFixture.make(closeGrace: 0.02)
 
         await fixture.socket.abort(.transportAborted)
@@ -193,7 +214,7 @@ final class SSHShutdownLifecycleTests: XCTestCase {
         await fixture.shutdown()
     }
 
-    func testRemoteCloseTerminationWinsOverLaterLocalCancel() async throws {
+    private func checkRemoteCloseTerminationWinsOverLaterLocalCancel() async throws {
         let fixture = try await LoopbackWebSocketFixture.make(
             closeGrace: 0.02,
             closeFrameAfterUpgrade: (code: 1008, reason: "device revoked")
@@ -213,7 +234,12 @@ final class SSHShutdownLifecycleTests: XCTestCase {
         await fixture.shutdown()
     }
 
-    func testCloseOwnerRemainsJoinableUntilPhysicalChannelCloses() async throws {
+    func testPhysicalCloseControlsJoinabilityAndSealsTheEventLoop() async {
+        await assertAsyncNoThrow(checkCloseOwnerRemainsJoinableUntilPhysicalChannelCloses)
+        await assertAsyncNoThrow(checkCloseAfterSealedLifecycleDoesNotScheduleOnShutdownLoop)
+    }
+
+    private func checkCloseOwnerRemainsJoinableUntilPhysicalChannelCloses() async throws {
         let fixture = try await LoopbackWebSocketFixture.make(closeGrace: 0.001)
         let entered = XCTestExpectation(description: "event loop deliberately blocked")
         let unblock = DispatchSemaphore(value: 0)
@@ -301,7 +327,7 @@ final class SSHShutdownLifecycleTests: XCTestCase {
         XCTAssertLessThan(started.duration(to: .now), .seconds(60))
     }
 
-    func testCloseAfterSealedLifecycleDoesNotScheduleOnShutdownLoop() async throws {
+    private func checkCloseAfterSealedLifecycleDoesNotScheduleOnShutdownLoop() async throws {
         let fixture = try await LoopbackWebSocketFixture.make(closeGrace: 0.02)
         fixture.lifecycle.removeChild(fixture.socket.lifecycleID)
         await fixture.lifecycle.close()

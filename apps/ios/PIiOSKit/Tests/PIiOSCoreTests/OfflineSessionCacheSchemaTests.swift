@@ -9,7 +9,12 @@ final class OfflineSessionCacheSchemaTests: XCTestCase {
     private let clientA = UUID(uuidString: "11111111-1111-1111-1111-111111111111")!
     private let base = Date(timeIntervalSince1970: 1_700_000_000)
 
-    func testDocumentRoundTripPreservesItemsCursorApprovalsAndDraft() throws {
+    func testCurrentAndLegacyDocumentsRoundTripWithoutLoss() {
+        XCTAssertNoThrow(try checkDocumentRoundTripPreservesItemsCursorApprovalsAndDraft())
+        XCTAssertNoThrow(try checkLegacyEntriesOnlyFileDecodesAndUpgradesWithoutDataLoss())
+    }
+
+    private func checkDocumentRoundTripPreservesItemsCursorApprovalsAndDraft() throws {
         let snapshot = OfflineSessionCacheSnapshot(
             entries: [entry("itm_1", session: "ses_1", host: hostA, offset: 1, turnId: "turn:turn_1")],
             cursors: [
@@ -52,7 +57,7 @@ final class OfflineSessionCacheSchemaTests: XCTestCase {
         XCTAssertEqual(decoded.snapshot.cachedSession(hostID: hostA, sessionID: "ses_1")?.draft?.idempotencyKey, "turn_stable")
     }
 
-    func testLegacyEntriesOnlyFileDecodesAndUpgradesWithoutDataLoss() throws {
+    private func checkLegacyEntriesOnlyFileDecodesAndUpgradesWithoutDataLoss() throws {
         struct LegacyDocument: Encodable {
             let version = 1
             let entries: [OfflineSessionCacheEntry]
@@ -75,7 +80,13 @@ final class OfflineSessionCacheSchemaTests: XCTestCase {
         XCTAssertEqual(upgraded.version, OfflineSessionCacheDocument.currentVersion)
     }
 
-    func testHostIsolationCoversEveryTable() {
+    func testSchemaAppliesHostIsolationDeduplicationAndRetentionAcrossTables() {
+        checkHostIsolationCoversEveryTable()
+        checkCursorAndDraftDeduplicatePerHostAndSession()
+        checkPruningAppliesTwentySessionsAndTwoHundredItemsAcrossSchema()
+    }
+
+    private func checkHostIsolationCoversEveryTable() {
         let snapshot = OfflineSessionCacheSnapshot(
             entries: [
                 entry("itm_1", session: "ses_1", host: hostA, offset: 0, text: "A"),
@@ -108,7 +119,7 @@ final class OfflineSessionCacheSchemaTests: XCTestCase {
         XCTAssertNil(snapshot.cachedSession(hostID: nil, sessionID: "ses_1"))
     }
 
-    func testCachedApprovalsAreNeverActionableAndCarryStatusRevision() {
+    func testCachedApprovalsAreReadOnlyAndFollowAuthoritativeRevisions() {
         let card = approval(
             "ap_1",
             session: "ses_1",
@@ -123,9 +134,7 @@ final class OfflineSessionCacheSchemaTests: XCTestCase {
         XCTAssertEqual(card.status, "pending")
         XCTAssertTrue(card.offlineStatusText.contains("离线只读"))
         XCTAssertTrue(card.offlineStatusText.contains("可能已过期"))
-    }
 
-    func testReplacingSessionWithAuthoritativeSnapshotClearsVanishedApprovals() {
         var snapshot = OfflineSessionCacheSnapshot(
             approvals: [
                 approval("ap_old", session: "ses_1", host: hostA, offset: 0, revision: 1),
@@ -141,9 +150,20 @@ final class OfflineSessionCacheSchemaTests: XCTestCase {
             "keep me",
             "权威快照替换审批与游标时不能误删用户草稿"
         )
+
+        let newest = approval("ap", session: "ses_1", host: hostA, offset: 0, revision: 2)
+        let older = approval("ap", session: "ses_1", host: hostA, offset: 1, revision: 1)
+        var legacy = older
+        legacy.revision = nil
+        legacy.createdAt = older.createdAt.addingTimeInterval(1)
+        for values in [[newest, older, legacy], [legacy, older, newest]] {
+            let snapshot = OfflineSessionCacheSnapshot(approvals: values)
+            XCTAssertEqual(snapshot.cachedSession(hostID: hostA, sessionID: "ses_1")?.approvals, [newest])
+            XCTAssertEqual(OfflineSessionCachePolicy.prunedSnapshot(snapshot, offlineCacheLimit: nil).approvals, [newest])
+        }
     }
 
-    func testCursorAndDraftDeduplicatePerHostAndSession() {
+    private func checkCursorAndDraftDeduplicatePerHostAndSession() {
         let cursors = OfflineSessionCachePolicy.deduplicatedCursors([
             cursor("ses_1", host: hostA, sequence: 1),
             cursor("ses_1", host: hostA, sequence: 2),
@@ -167,20 +187,7 @@ final class OfflineSessionCacheSchemaTests: XCTestCase {
         )
     }
 
-    func testDiskProjectionKeepsHighestKnownApprovalRevisionAcrossInputOrders() {
-        let newest = approval("ap", session: "ses_1", host: hostA, offset: 0, revision: 2)
-        let older = approval("ap", session: "ses_1", host: hostA, offset: 1, revision: 1)
-        var legacy = older
-        legacy.revision = nil
-        legacy.createdAt = older.createdAt.addingTimeInterval(1)
-        for values in [[newest, older, legacy], [legacy, older, newest]] {
-            let snapshot = OfflineSessionCacheSnapshot(approvals: values)
-            XCTAssertEqual(snapshot.cachedSession(hostID: hostA, sessionID: "ses_1")?.approvals, [newest])
-            XCTAssertEqual(OfflineSessionCachePolicy.prunedSnapshot(snapshot, offlineCacheLimit: nil).approvals, [newest])
-        }
-    }
-
-    func testPruningAppliesTwentySessionsAndTwoHundredItemsAcrossSchema() {
+    private func checkPruningAppliesTwentySessionsAndTwoHundredItemsAcrossSchema() {
         var snapshot = OfflineSessionCacheSnapshot()
         for sessionIndex in 0..<25 {
             let sessionID = "ses_\(sessionIndex)"
@@ -221,7 +228,7 @@ final class OfflineSessionCacheSchemaTests: XCTestCase {
         })
     }
 
-    func testWriteAndDraftLeaseRequireCurrentClientGenerationAndHost() {
+    func testWriteLeasesRequireMatchingGenerationHostAndSessionBytes() {
         let lease = OfflineSessionCacheWriteLease(
             clientID: clientA,
             connectionGeneration: 7,
@@ -242,9 +249,7 @@ final class OfflineSessionCacheSchemaTests: XCTestCase {
         }
         XCTAssertFalse(lease.isCurrent(clientID: clientA, connectionGeneration: 7, hostID: hostA, sessionID: "ses_2"),
                        "会话变更阻止提交会话快照，但仍允许原 Host 的草稿提交")
-    }
 
-    func testWriteLeasesDoNotEquateByteDistinctSessionIDs() {
         let first = OfflineSessionCacheWriteLease(
             clientID: clientA, connectionGeneration: 7, hostID: hostA, sessionID: "e\u{0301}"
         )
@@ -256,7 +261,7 @@ final class OfflineSessionCacheSchemaTests: XCTestCase {
         XCTAssertTrue(first.isCurrentHost(clientID: clientA, connectionGeneration: 7, hostID: hostA))
     }
 
-    func testNewSchemaColumnsContainNoCredentialFields() {
+    func testDiskProjectionExcludesCredentialsAndRedactsApprovalPayloads() {
         XCTAssertEqual(
             CacheFieldPolicy.violations(inFields: OfflineSessionCacheSchema.allColumns),
             []
@@ -266,9 +271,7 @@ final class OfflineSessionCacheSchemaTests: XCTestCase {
             1,
             "幂等键可以缓存；API Key/设备令牌/配对令牌不可以"
         )
-    }
 
-    func testOpaqueApprovalPayloadIsRedactedBeforeCaching() {
         let payload = JSONValue.object([
             "id": .string("apr_1"),
             "summary": .string("safe summary"),

@@ -4,24 +4,26 @@ import XCTest
 final class ConnectionDiagnosticsTests: XCTestCase {
     // MARK: - systemd unit 状态
 
-    func testParsesUnitStates() throws {
-        let cases: [(activeState: String, unitFileState: String, isActive: Bool)] = [
-            ("active", "enabled", true),
-            ("inactive", "disabled", false),
-            ("failed", "enabled", false),
-        ]
-        for (activeState, unitFileState, isActive) in cases {
-            let snapshot = try AdaptorUnitSnapshotParser.parse(
-                "LoadState=loaded\nActiveState=\(activeState)\nUnitFileState=\(unitFileState)"
-            )
-            XCTAssertEqual(snapshot.loadState, "loaded", activeState)
-            XCTAssertEqual(snapshot.activeState, activeState, activeState)
-            XCTAssertEqual(snapshot.unitFileState, unitFileState, activeState)
-            XCTAssertEqual(snapshot.isActive, isActive, activeState)
+    func testUnitParserHandlesFormattingAndRequiresNamedFields() {
+        do {
+            let cases: [(activeState: String, unitFileState: String, isActive: Bool)] = [
+                ("active", "enabled", true),
+                ("inactive", "disabled", false),
+                ("failed", "enabled", false),
+            ]
+            for (activeState, unitFileState, isActive) in cases {
+                let snapshot = try AdaptorUnitSnapshotParser.parse(
+                    "LoadState=loaded\nActiveState=\(activeState)\nUnitFileState=\(unitFileState)"
+                )
+                XCTAssertEqual(snapshot.loadState, "loaded", activeState)
+                XCTAssertEqual(snapshot.activeState, activeState, activeState)
+                XCTAssertEqual(snapshot.unitFileState, unitFileState, activeState)
+                XCTAssertEqual(snapshot.isActive, isActive, activeState)
+            }
+        } catch {
+            XCTFail("ParsesUnitStates: \(error)")
         }
-    }
 
-    func testParsesUnitFieldsAcrossOrderNoiseAndWhitespace() {
         let inputs = [
             """
             WantedBy=default.target
@@ -43,9 +45,7 @@ final class ConnectionDiagnosticsTests: XCTestCase {
                 XCTFail("\(String(reflecting: input)): \(error)")
             }
         }
-    }
 
-    func testEmptyOrMissingUnitFieldsReportTheirName() {
         let cases = [
             ("LoadState=loaded\nActiveState=active", "UnitFileState"),
             ("LoadState=loaded\nActiveState=\nUnitFileState=enabled", "ActiveState"),
@@ -59,7 +59,7 @@ final class ConnectionDiagnosticsTests: XCTestCase {
 
     // MARK: - 连接失败分类
 
-    func testOfflineTakesPrecedence() {
+    func testFailureClassificationRespectsOfflineCodeAndHTTPPrecedence() {
         XCTAssertEqual(
             ConnectionFailureClassifier.classify(
                 code: "RATE_LIMITED",
@@ -69,9 +69,7 @@ final class ConnectionDiagnosticsTests: XCTestCase {
             ),
             .offline
         )
-    }
 
-    func testRACPAndSSHCodeClassification() {
         let cases: [(String, ConnectionFailureKind)] = [
             ("racp.UNAUTHORIZED", .authentication), ("racp.RATE_LIMITED", .rateLimit),
             ("racp.AGENT_UNAVAILABLE", .remoteUnavailable), ("racp.PROTOCOL_MISMATCH", .protocolViolation),
@@ -82,37 +80,33 @@ final class ConnectionDiagnosticsTests: XCTestCase {
         for (code, expected) in cases {
             XCTAssertEqual(ConnectionFailureClassifier.classify(code: code), expected, code)
         }
-    }
 
-    func testEveryHTTPServerFailureHasAFixedClassification() {
         for status in 500...599 {
             let expected: ConnectionFailureKind = status == 504 ? .timeout : .remoteUnavailable
             XCTAssertEqual(ConnectionFailureClassifier.classify(httpStatus: status), expected)
         }
-    }
 
-    func testHTTPStatusInTransportReasonUsesSameClassification() {
-        let cases: [(Int, ConnectionFailureKind)] = [
-            (401, .authentication), (403, .authentication),
-            (402, .insufficientBalance), (408, .timeout),
-            (429, .rateLimit), (500, .remoteUnavailable),
-            (503, .remoteUnavailable), (504, .timeout), (599, .remoteUnavailable),
-        ]
-        for (status, expected) in cases {
-            XCTAssertEqual(ConnectionFailureClassifier.classify(httpStatus: status), expected, "HTTP \(status)")
-            for prefix in ["HTTP", "HTTP/1.1", "HTTP/2", "HTTP status"] {
-                let kind = ConnectionFailureClassifier.classify(
-                    message: "\(prefix) \(status): PRIVATE_SERVER_DETAIL"
-                )
-                XCTAssertEqual(kind, expected, "\(prefix) \(status)")
-                XCTAssertEqual(kind.userMessage, expected.userMessage)
-                XCTAssertFalse(kind.userMessage.contains("PRIVATE_SERVER_DETAIL"))
+        do {
+            let cases: [(Int, ConnectionFailureKind)] = [
+                (401, .authentication), (403, .authentication),
+                (402, .insufficientBalance), (408, .timeout),
+                (429, .rateLimit), (500, .remoteUnavailable),
+                (503, .remoteUnavailable), (504, .timeout), (599, .remoteUnavailable),
+            ]
+            for (status, expected) in cases {
+                XCTAssertEqual(ConnectionFailureClassifier.classify(httpStatus: status), expected, "HTTP \(status)")
+                for prefix in ["HTTP", "HTTP/1.1", "HTTP/2", "HTTP status"] {
+                    let kind = ConnectionFailureClassifier.classify(
+                        message: "\(prefix) \(status): PRIVATE_SERVER_DETAIL"
+                    )
+                    XCTAssertEqual(kind, expected, "\(prefix) \(status)")
+                    XCTAssertEqual(kind.userMessage, expected.userMessage)
+                    XCTAssertFalse(kind.userMessage.contains("PRIVATE_SERVER_DETAIL"))
+                }
             }
+            XCTAssertEqual(ConnectionFailureClassifier.classify(message: "request id 503"), .unknown)
         }
-        XCTAssertEqual(ConnectionFailureClassifier.classify(message: "request id 503"), .unknown)
-    }
 
-    func testStructuredStatusTakesPrecedenceOverUntrustedMessage() {
         XCTAssertEqual(
             ConnectionFailureClassifier.classify(
                 code: "TLS_ERROR", httpStatus: 403, message: "DNS timeout"
@@ -121,13 +115,20 @@ final class ConnectionDiagnosticsTests: XCTestCase {
         )
     }
 
-    func testRemoteUnavailableGuidanceUsesPIAdaptorName() {
+    func testRACPDisplayUsesBusinessCodesAndNeverServerText() {
+        checkRemoteUnavailableGuidanceUsesPIAdaptorName()
+        checkRACPDisplayUsesFixedMessagesForKnownCodes()
+        XCTAssertNoThrow(try checkUnknownRACPWireCodesNeverEchoServerText())
+        XCTAssertNoThrow(try checkNumericWireCodePrefersBusinessCodeFromData())
+    }
+
+    private func checkRemoteUnavailableGuidanceUsesPIAdaptorName() {
         let message = ConnectionFailureKind.remoteUnavailable.userMessage
         XCTAssertTrue(message.contains("PI-adaptor"))
         XCTAssertFalse(message.contains("pi-host"))
     }
 
-    func testRACPDisplayUsesFixedMessagesForKnownCodes() {
+    private func checkRACPDisplayUsesFixedMessagesForKnownCodes() {
         let cases: [(RACPErrorCode, String)] = [
             (.unauthorized, ConnectionFailureKind.authentication.userMessage),
             (.forbidden, ConnectionFailureKind.authentication.userMessage),
@@ -155,7 +156,7 @@ final class ConnectionDiagnosticsTests: XCTestCase {
         }
     }
 
-    func testUnknownRACPWireCodesNeverEchoServerText() throws {
+    private func checkUnknownRACPWireCodesNeverEchoServerText() throws {
         let rawCodes = [
             "FUTURE_SERVER_CODE", "", "PRIVATE_CANARY_WITHOUT_SECRET_PREFIX",
             "Authorization: Bearer PRIVATE_CANARY_TOKEN",
@@ -190,7 +191,7 @@ final class ConnectionDiagnosticsTests: XCTestCase {
         )
     }
 
-    func testNumericWireCodePrefersBusinessCodeFromData() throws {
+    private func checkNumericWireCodePrefersBusinessCodeFromData() throws {
         func decode(_ json: String) throws -> RACPErrorBody {
             try JSONDecoder().decode(RACPErrorBody.self, from: Data(json.utf8))
         }
@@ -223,7 +224,7 @@ final class ConnectionDiagnosticsTests: XCTestCase {
         )
     }
 
-    func testAllConnectionCategoriesDiscardUntrustedReasonText() {
+    func testTransportClassificationUsesSafeGuidanceEvenForUnknownErrors() {
         let cases: [(String, String, ConnectionFailureKind)] = [
             ("DNS_FAILURE", "getaddrinfo failed", .dns),
             ("TLS_FAILURE", "SSL certificate problem", .tls),
@@ -248,24 +249,22 @@ final class ConnectionDiagnosticsTests: XCTestCase {
             ConnectionFailureClassifier.classify(message: "PRIVATE_SERVER_DETAIL").userMessage,
             ConnectionFailureKind.unknown.userMessage
         )
-    }
 
-    func testNetworkMessagesClassification() {
-        let cases: [(String, ConnectionFailureKind)] = [
-            ("curl: (6) Could not resolve host: example.invalid", .dns),
-            ("SSL certificate problem: self-signed certificate", .tls),
-            ("A server with the specified hostname could not be found.", .dns),
-            ("Operation timed out after 10 seconds", .timeout),
-            ("connect: Connection refused", .remoteUnavailable),
-            ("HTTP 401 Unauthorized", .authentication), ("HTTP 429 Too Many Requests", .rateLimit),
-            ("The Internet connection appears to be offline.", .offline),
-        ]
-        for (message, expected) in cases {
-            XCTAssertEqual(ConnectionFailureClassifier.classify(message: message), expected, message)
+        do {
+            let cases: [(String, ConnectionFailureKind)] = [
+                ("curl: (6) Could not resolve host: example.invalid", .dns),
+                ("SSL certificate problem: self-signed certificate", .tls),
+                ("A server with the specified hostname could not be found.", .dns),
+                ("Operation timed out after 10 seconds", .timeout),
+                ("connect: Connection refused", .remoteUnavailable),
+                ("HTTP 401 Unauthorized", .authentication), ("HTTP 429 Too Many Requests", .rateLimit),
+                ("The Internet connection appears to be offline.", .offline),
+            ]
+            for (message, expected) in cases {
+                XCTAssertEqual(ConnectionFailureClassifier.classify(message: message), expected, message)
+            }
         }
-    }
 
-    func testClassifiedMessageNeverEchoesTransportDetails() {
         let canary = "Authorization: Bearer SECRET_CANARY_TOKEN_123456"
         let kind = ConnectionFailureClassifier.classify(
             code: "ssh.authenticationFailed",
@@ -275,21 +274,21 @@ final class ConnectionDiagnosticsTests: XCTestCase {
         XCTAssertEqual(kind, .authentication)
         XCTAssertFalse(kind.userMessage.contains("SECRET_CANARY_TOKEN_123456"))
         XCTAssertFalse(kind.userMessage.contains(canary))
-    }
 
-    func testUnknownFailureIsRetrySafeAndDoesNotEchoDetail() {
-        let kind = ConnectionFailureClassifier.classify(
-            message: "token=SECRET_CANARY_TOKEN_123456"
-        )
+        do {
+            let kind = ConnectionFailureClassifier.classify(
+                message: "token=SECRET_CANARY_TOKEN_123456"
+            )
 
-        XCTAssertEqual(kind, .unknown)
-        XCTAssertFalse(kind.isRetryable)
-        XCTAssertFalse(kind.userMessage.contains("SECRET_CANARY_TOKEN_123456"))
+            XCTAssertEqual(kind, .unknown)
+            XCTAssertFalse(kind.isRetryable)
+            XCTAssertFalse(kind.userMessage.contains("SECRET_CANARY_TOKEN_123456"))
+        }
     }
 
     // MARK: - 诊断文本脱敏
 
-    func testRedactorRemovesCredentialShapes() {
+    func testRedactionRemovesCredentialsWithoutHidingOrdinaryGuidance() {
         let canary = "SECRET_CANARY"
         let begin = "-----BEGIN " + "OPENSSH PRIVATE KEY-----"
         let end = "-----END " + "OPENSSH PRIVATE KEY-----"
@@ -312,11 +311,11 @@ final class ConnectionDiagnosticsTests: XCTestCase {
         XCTAssertTrue(redacted.contains("[已隐藏配对令牌]"))
         XCTAssertTrue(redacted.contains("[已隐藏 API Key]"))
         XCTAssertTrue(redacted.contains("[已隐藏私钥]"))
-    }
 
-    func testRedactorLeavesOrdinaryGuidanceReadable() {
-        let input = "认证失败：请检查用户名、密码或私钥后重试。"
+        do {
+            let input = "认证失败：请检查用户名、密码或私钥后重试。"
 
-        XCTAssertEqual(ConnectionDiagnosticRedactor.redact(input), input)
+            XCTAssertEqual(ConnectionDiagnosticRedactor.redact(input), input)
+        }
     }
 }

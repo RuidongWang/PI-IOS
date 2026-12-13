@@ -661,6 +661,7 @@ extension ConnectionModel {
         if let pending = catalogRefreshTask { return pending }
         let connection = connectionGeneration
         let generation = catalogGeneration
+        catalogActivityDuringLoad.removeAll(keepingCapacity: true)
         catalogLoadStage = .projects
         let task = Task { @MainActor [weak self] in
             guard let self else { return false }
@@ -668,6 +669,7 @@ extension ConnectionModel {
                 if self.catalogGeneration == generation {
                     self.catalogRefreshTask = nil
                     self.catalogLoadStage = nil
+                    self.catalogActivityDuringLoad.removeAll(keepingCapacity: true)
                 }
             }
             return await self.performCatalogRefresh(connection: connection, generation: generation)
@@ -691,7 +693,7 @@ extension ConnectionModel {
             else { return false }
             catalogRefreshedAt = .now
             projects = remoteProjects
-            sessions = remoteSessions
+            sessions = sessionsMergingActivity(remoteSessions)
             hasLoadedCatalog = true
             catalogError = nil
             lastError = nil
@@ -753,6 +755,7 @@ extension ConnectionModel {
         catalogRefreshTask?.cancel()
         catalogRefreshTask = nil
         catalogLoadStage = nil
+        catalogActivityDuringLoad.removeAll(keepingCapacity: true)
         catalogSnapshotDuringRestore = false
         catalogRefreshedAt = nil
     }
@@ -766,20 +769,20 @@ extension ConnectionModel {
         projectId: String?,
         providerId: String? = nil,
         modelId: String? = nil,
-        thinkingLevel: String? = nil
+        thinkingLevel: String? = nil,
+        permissionMode: RACPPermissionMode? = nil
     ) async throws -> RACPSessionSummary {
-        if let created = try fixtureCreateSessionIfApplicable(title: title, projectID: projectId) {
-            return created
-        }
-        guard let client, let hostID = cacheHostID, state.isOnline else { throw RACPClientError.notConnected }
-        let connection = connectionGeneration
         let params = RACPSessionCreateParams(
             title: title,
             projectId: projectId,
             providerId: providerId,
             modelId: modelId,
-            thinkingLevel: thinkingLevel.flatMap(RACPThinkingLevel.init(rawValue:))
+            thinkingLevel: thinkingLevel.flatMap(RACPThinkingLevel.init(rawValue:)),
+            permissionMode: permissionMode
         )
+        if let created = try fixtureCreateSessionIfApplicable(params) { return created }
+        guard let client, let hostID = cacheHostID, state.isOnline else { throw RACPClientError.notConnected }
+        let connection = connectionGeneration
         let attempt = try requestKeys.prepare(SessionRequestIdentity(
             hostID: hostID.uuidString,
             sessionID: projectId ?? "no-project",
@@ -961,6 +964,7 @@ extension ConnectionModel {
             if needsCatalog { startCatalogRefresh() }
             state = sanitizedState
             session.setOnline(sanitizedState.isOnline)
+            if !sanitizedState.isOnline { legacySessionListActivity = nil }
             // 日志：连接时间轴。成功/失败带耗时与稳定分类；重连尝试只记 debug，避免刷屏。
             switch sanitizedState {
             case .online:
@@ -1000,6 +1004,8 @@ extension ConnectionModel {
                 lastError = nil
                 catalogSnapshotDuringRestore = false
                 await session.refreshView(source: "connectionOnline")
+                guard self.client === client, connectionGeneration == generation else { return }
+                updateLegacySessionActivity()
                 scheduleCacheSessionState()
             } else {
                 cancelHostCatalogRefresh()
@@ -1013,11 +1019,15 @@ extension ConnectionModel {
         case .ready(let serverInfo):
             info = serverInfo
         case .hostCatalogLoading(let stage):
-            if !state.isOnline { catalogLoadStage = stage }
+            if !state.isOnline {
+                if stage == .projects { catalogActivityDuringLoad.removeAll(keepingCapacity: true) }
+                catalogLoadStage = stage
+            }
         case .hostSnapshot(let remoteProjects, let remoteSessions):
             catalogRefreshedAt = .now
             projects = remoteProjects
-            sessions = remoteSessions
+            sessions = sessionsMergingActivity(remoteSessions)
+            catalogActivityDuringLoad.removeAll(keepingCapacity: true)
             hasLoadedCatalog = true
             catalogError = nil
             if !state.isOnline {
@@ -1026,6 +1036,10 @@ extension ConnectionModel {
             }
             reconcileOfflineCache(with: remoteSessions)
         case .hostChanged(let change):
+            if change.reason == .sessionActivityChanged {
+                applySessionActivity(change)
+                return
+            }
             if state.isOnline {
                 catalogRefreshedAt = nil
                 scheduleHostCatalogRefresh(client: client, generation: generation)
@@ -1036,7 +1050,10 @@ extension ConnectionModel {
         case .sessionChanged:
             guard let receipt = await client.beginSessionChangeConsumption() else { return }
             await session.refreshView(source: "sessionEvent")
-            scheduleCacheSessionState()
+            if self.client === client, connectionGeneration == generation {
+                updateLegacySessionActivity()
+                scheduleCacheSessionState()
+            }
             await client.finishSessionChangeConsumption(receipt)
 #if DEBUG
         case .event(let event):

@@ -341,15 +341,7 @@ public struct ModelsDevCatalog: Sendable {
 
     private var entries: [Entry]
 
-    public static let shared: ModelsDevCatalog = {
-        guard let url = Bundle.module.url(forResource: "models.dev.api", withExtension: "json"),
-              let data = try? Data(contentsOf: url),
-              let catalog = try? ModelsDevCatalog(data: data)
-        else {
-            return ModelsDevCatalog(entries: [])
-        }
-        return catalog
-    }()
+    public static let shared = bundledData().flatMap { try? ModelsDevCatalog(data: $0) } ?? ModelsDevCatalog.empty
 
     public init(data: Data) throws {
         entries = []
@@ -419,12 +411,11 @@ public struct ModelsDevCatalog: Sendable {
         entries.isEmpty
     }
 
-    /// App 内置的 models.dev 快照。资源只在 PIiOSCore 的模块 bundle 内，
-    /// 传输层需要更新目录时通过这个入口读取，不直接暴露 Bundle。
+    /// 内置快照用 `xz -6 -k models.dev.api.json` 生成。调用方仍读取原始 JSON。
     public static func bundledData() -> Data? {
-        guard let url = Bundle.module.url(forResource: "models.dev.api", withExtension: "json")
-        else { return nil }
-        return try? Data(contentsOf: url)
+        guard let url = Bundle.module.url(forResource: "models.dev.api.json", withExtension: "xz"),
+              let compressed = try? NSData(contentsOf: url, options: .mappedIfSafe) else { return nil }
+        return try? compressed.decompressed(using: .lzma) as Data
     }
 
     public func match(modelId: String) -> (profile: ModelsDevProfile, providerKey: String)? {

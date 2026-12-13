@@ -17,6 +17,7 @@ extension ConversationScreen {
         let allowsAttachments = session.sendAdmission.isAllowed
         return VStack(alignment: .leading, spacing: PISpacing.s8) {
             composerModelAvailabilityNotice
+            steeringAction
             if isReadingPhotos {
                 ProgressView("正在处理图片 \(photoReadCompletedCount)/\(photoReadTotalCount)",
                              value: Double(photoReadCompletedCount), total: Double(max(1, photoReadTotalCount)))
@@ -174,11 +175,13 @@ extension ConversationScreen {
                     .disabled(!session.sendAdmission.isAllowed || session.attachedSessionId == nil)
                     .accessibilityLabel("给 Agent 的指令")
                     .accessibilityIdentifier("conversation.composer")
+                promptEnhancementButton
                 Button {
                     if showsAbortButton {
                         Task { await session.interrupt() }
                     } else {
                         guard !isSubmitting, let intent = session.makeSendIntent() else { return }
+                        cancelPromptEnhancement()
                         let submission = UUID()
                         submissionID = submission
                         scrollToBottomRequest &+= 1
@@ -235,6 +238,7 @@ extension ConversationScreen {
                 .keyboardShortcut(.return, modifiers: .command)
                 .accessibilityIdentifier(showsAbortButton ? "conversation.interrupt" : "conversation.send")
                 .accessibilityLabel(isSubmitting ? "正在提交" : (showsAbortButton ? "中止" : "发送"))
+                .accessibilityHint(!showsAbortButton && session.isTurnRunning ? "排入下一轮，不会修改当前任务" : "")
             }
             .padding(.leading, 6)
             .padding(.trailing, 6)

@@ -115,7 +115,7 @@ public enum ModelsDevCatalogStoreError: Error, Equatable, LocalizedError, Sendab
 /// models.dev 目录的运行时快照。
 ///
 /// - 启动时优先读取 `Application Support/PIiOS/models.dev.api.json`；
-///   没有缓存或缓存损坏时回退到 App 内置的 `models.dev.api.json`。
+///   没有缓存或缓存损坏时才加载 App 内置快照。
 /// - 设置页手动更新会重新下载、校验并原子写入缓存，成功后立即替换当前目录。
 /// - 目录只影响之后获取/导入模型时的默认参数，不改写已经保存的 provider 记录。
 @MainActor
@@ -285,14 +285,7 @@ public final class ModelsDevCatalogStore: ObservableObject {
         }.value
 
         loadGeneration &+= 1
-        apply(
-            LoadResult(
-                catalog: result.catalog,
-                source: .bundled,
-                updatedAt: nil,
-                warning: result.warning
-            )
-        )
+        apply(result)
     }
 
     // MARK: - 加载
@@ -308,32 +301,13 @@ public final class ModelsDevCatalogStore: ObservableObject {
         cacheDirectory: URL?,
         bundledData: Data?
     ) -> LoadResult {
-        let bundled = loadBundled(bundledData)
-        guard let cacheDirectory else {
-            return LoadResult(
-                catalog: bundled.catalog,
-                source: .bundled,
-                updatedAt: nil,
-                warning: bundled.warning
-            )
-        }
-
+        guard let cacheDirectory else { return loadBundled(bundledData) }
         let cacheURL = cacheDirectory.appendingPathComponent(cacheFileName, isDirectory: false)
-        guard let data = try? Data(contentsOf: cacheURL) else {
-            return LoadResult(
-                catalog: bundled.catalog,
-                source: .bundled,
-                updatedAt: nil,
-                warning: bundled.warning
-            )
-        }
+        guard let data = try? Data(contentsOf: cacheURL) else { return loadBundled(bundledData) }
         guard let catalog = try? ModelsDevCatalog(data: data), !catalog.isEmpty else {
-            return LoadResult(
-                catalog: bundled.catalog,
-                source: .bundled,
-                updatedAt: nil,
-                warning: "本机模型目录缓存不可用，已使用内置快照。"
-            )
+            var fallback = loadBundled(bundledData)
+            fallback.warning = "本机模型目录缓存不可用，已使用内置快照。"
+            return fallback
         }
 
         let metadata = readMetadata(from: cacheDirectory)
@@ -347,23 +321,14 @@ public final class ModelsDevCatalogStore: ObservableObject {
         )
     }
 
-    private nonisolated static func loadBundled(
-        _ injected: Data?
-    ) -> (catalog: ModelsDevCatalog, warning: String?) {
-        let data: Data?
-        if let injected {
-            data = injected
-        } else {
-            data = ModelsDevCatalog.bundledData()
-        }
-
-        guard let data else {
-            return (ModelsDevCatalog.empty, "内置模型目录不可用。")
+    private nonisolated static func loadBundled(_ injected: Data?) -> LoadResult {
+        guard let data = injected ?? ModelsDevCatalog.bundledData() else {
+            return LoadResult(catalog: .empty, source: .bundled, warning: "内置模型目录不可用。")
         }
         guard let catalog = try? ModelsDevCatalog(data: data), !catalog.isEmpty else {
-            return (ModelsDevCatalog.empty, "内置模型目录无法解析。")
+            return LoadResult(catalog: .empty, source: .bundled, warning: "内置模型目录无法解析。")
         }
-        return (catalog, nil)
+        return LoadResult(catalog: catalog, source: .bundled)
     }
 
     private nonisolated static func readMetadata(

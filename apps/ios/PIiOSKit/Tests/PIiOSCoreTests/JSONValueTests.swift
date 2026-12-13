@@ -3,7 +3,7 @@ import XCTest
 @testable import PIiOSCore
 
 final class JSONValueTests: XCTestCase {
-    func testEqualityPreservesWireStringAndObjectKeySpelling() {
+    func testWireEqualityComparesAllStringAndKeyBytes() {
         let decomposed = "e\u{0301}"
         let composed = "\u{00e9}"
         XCTAssertNotEqual(JSONValue.string(decomposed), .string(composed))
@@ -12,9 +12,7 @@ final class JSONValueTests: XCTestCase {
             JSONValue.object(["command": .array([.string(decomposed)])]),
             .object(["command": .array([.string(composed)])])
         )
-    }
 
-    func testEqualityChecksLargeStringsThroughTheirLastByte() {
         let prefix = String(repeating: "0123456789abcdef", count: 4_096) + "\u{0000}"
         let output = prefix + "a\u{0301}\u{0327}"
         let reordered = prefix + "a\u{0327}\u{0301}"

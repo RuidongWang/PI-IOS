@@ -4,14 +4,14 @@ import Foundation
 
 /// 会话消息里模型最常返回的块级 Markdown 结构。
 ///
-/// 只做「显示得出来」所需要的那一小撮语法（标题、段落、列表、代码块、引用、表格、分隔线），
-/// 不追求完整 CommonMark：链接、粗体、斜体、行内代码等行内语法交给
-/// `AttributedString(markdown:)` 处理，这里只负责切块。
+/// 只识别常见的块级语法。行内公式要先于 `AttributedString(markdown:)` 提取，
+/// 避免 LaTeX 的反斜杠、下划线等被当作 Markdown 语法。
 public enum MarkdownBlock: Equatable, Sendable {
     case heading(level: Int, text: String)
     case paragraph(text: String)
     case list(items: [MarkdownListItem])
     case codeBlock(language: String?, code: String)
+    case math(MarkdownFormula)
     case quote(text: String)
     case table(header: [String], rows: [[String]])
     case thematicBreak
@@ -66,6 +66,12 @@ public enum MarkdownParser {
                 continue
             }
 
+            if let math = displayMath(lines: lines, startingAt: index) {
+                blocks.append(.math(math.formula))
+                index = math.next
+                continue
+            }
+
             if let heading = heading(from: trimmed) {
                 blocks.append(.heading(level: heading.level, text: heading.text))
                 index += 1
@@ -102,7 +108,7 @@ public enum MarkdownParser {
 
             let (paragraph, next) = paragraph(lines: lines, startingAt: index)
             if !paragraph.isEmpty {
-                blocks.append(.paragraph(text: paragraph))
+                appendParagraph(paragraph, to: &blocks)
             }
             index = max(next, index + 1)
         }
@@ -205,20 +211,21 @@ public enum MarkdownParser {
     private static func table(lines: [String], startingAt index: Int) -> (block: MarkdownBlock, next: Int)? {
         let headerLine = lines[index].trimmingCharacters(in: .whitespaces)
         guard headerLine.contains("|"), index + 1 < lines.count else { return nil }
-        let header = splitRow(headerLine)
-        guard !header.isEmpty, isTableSeparator(lines[index + 1], columnCount: header.count) else { return nil }
+        guard let header = splitRow(headerLine), !header.isEmpty,
+              isTableSeparator(lines[index + 1], columnCount: header.count) else { return nil }
 
         var rows: [[String]] = []
         var cursor = index + 2
         while cursor < lines.count {
             let trimmed = lines[cursor].trimmingCharacters(in: .whitespaces)
-            guard !trimmed.isEmpty, trimmed.contains("|") else { break }
-            var cells = splitRow(trimmed)
+            guard trimmed.contains("|"), fenceOpening(trimmed) == nil,
+                  heading(from: trimmed) == nil, !trimmed.hasPrefix(">"),
+                  listMarker(in: lines[cursor]) == nil, var cells = splitRow(trimmed) else { break }
             if cells.count < header.count {
                 cells += Array(repeating: "", count: header.count - cells.count)
-            } else if cells.count > header.count {
-                cells = Array(cells.prefix(header.count))
             }
+            // Model-generated rows can be wider than the header. Keep their cells;
+            // the renderer supplies blank headers rather than silently dropping data.
             rows.append(cells)
             cursor += 1
         }
@@ -226,20 +233,92 @@ public enum MarkdownParser {
     }
 
     private static func isTableSeparator(_ line: String, columnCount: Int) -> Bool {
-        let cells = splitRow(line.trimmingCharacters(in: .whitespaces))
-        guard cells.count == columnCount, !cells.isEmpty else { return false }
+        let trimmed = line.trimmingCharacters(in: .whitespaces)
+        let cells = splitRow(trimmed) ?? [trimmed]
+        guard cells.count == columnCount else { return false }
         return cells.allSatisfy { cell in
-            !cell.isEmpty && cell.contains("-") && cell.allSatisfy { $0 == "-" || $0 == ":" }
+            let dashes = cell.trimmingCharacters(in: CharacterSet(charactersIn: ":"))
+            return !dashes.isEmpty && dashes.allSatisfy { $0 == "-" }
         }
     }
 
-    private static func splitRow(_ line: String) -> [String] {
-        var content = line
-        if content.hasPrefix("|") { content.removeFirst() }
-        if content.hasSuffix("|") { content.removeLast() }
-        return content
-            .split(separator: "|", omittingEmptySubsequences: false)
-            .map { $0.trimmingCharacters(in: .whitespaces) }
+    /// 只跳过成对的等长反引号；流式输出中未闭合的代码不应吞掉后面的列或公式。
+    static func codeSpanEnds(in characters: [Character]) -> [Int: Int] {
+        var nextRunEnd: [Int: Int] = [:]
+        var codeEnd: [Int: Int] = [:]
+        var cursor = characters.count
+        while cursor > 0 {
+            cursor -= 1
+            guard characters[cursor] == "`" else { continue }
+            let end = cursor + 1
+            while cursor > 0, characters[cursor - 1] == "`" { cursor -= 1 }
+            let length = end - cursor
+            codeEnd[cursor] = nextRunEnd[length]
+            // If the first backtick is escaped, the remainder can still open a span.
+            if length > 1 { codeEnd[cursor + 1] = nextRunEnd[length - 1] }
+            nextRunEnd[length] = end
+        }
+
+        return codeEnd
+    }
+
+    /// 公式中也可能有竖线，如绝对值、范数、条件概率。
+    private static func splitRow(_ line: String) -> [String]? {
+        let characters = Array(line)
+        let codeEnd = codeSpanEnds(in: characters)
+        var cursor = 0
+        var cells: [String] = []
+        var cell = ""
+        var lastSeparator: Int?
+        while cursor < characters.count {
+            let character = characters[cursor]
+            if let end = formulaEnd(in: characters, at: cursor) ?? linkDestinationEnd(in: characters, at: cursor) {
+                cell += characters[cursor..<end]
+                cursor = end
+            } else if character == "\\", cursor + 1 < characters.count {
+                cell.append(character)
+                cell.append(characters[cursor + 1])
+                cursor += 2
+            } else if let end = codeEnd[cursor] {
+                // In a table, an escaped pipe in code is still a literal pipe.
+                cell += String(characters[cursor..<end]).replacingOccurrences(of: "\\|", with: "|")
+                cursor = end
+            } else if character == "<", let end = tableBreakEnd(in: characters, at: cursor) {
+                // A physical newline ends the source row. Models instead use <br>
+                // in cells; escaped markup and code spans were consumed above.
+                cell.append("\n")
+                cursor = end
+            } else if character == "|" {
+                if cursor != 0 { cells.append(cell.trimmingCharacters(in: .whitespaces)) }
+                cell = ""
+                lastSeparator = cursor
+                cursor += 1
+            } else {
+                cell.append(character)
+                cursor += 1
+                // An unmatched run must be consumed as a whole, not as shorter openers.
+                if character == "`" {
+                    while cursor < characters.count, characters[cursor] == "`" {
+                        cell.append(characters[cursor])
+                        cursor += 1
+                    }
+                }
+            }
+        }
+        guard let lastSeparator else { return nil }
+        if lastSeparator < characters.count - 1 { cells.append(cell.trimmingCharacters(in: .whitespaces)) }
+        return cells.isEmpty ? [""] : cells
+    }
+
+    private static func tableBreakEnd(in characters: [Character], at start: Int) -> Int? {
+        guard start + 3 < characters.count,
+              characters[start + 1] == "b" || characters[start + 1] == "B",
+              characters[start + 2] == "r" || characters[start + 2] == "R" else { return nil }
+        var end = start + 3
+        while end < characters.count, characters[end] == " " || characters[end] == "\t" { end += 1 }
+        if end < characters.count, characters[end] == "/" { end += 1 }
+        guard end < characters.count, characters[end] == ">" else { return nil }
+        return end + 1
     }
 
     // MARK: 列表
@@ -335,6 +414,7 @@ public enum MarkdownParser {
     /// 当前行是否开启一个新的块（不含普通段落文本）。
     private static func startsBlock(_ trimmed: String, lines: [String], at index: Int) -> Bool {
         if fenceOpening(trimmed) != nil { return true }
+        if (trimmed.hasPrefix("$$") || trimmed.hasPrefix(#"\["#)), displayMath(lines: lines, startingAt: index) != nil { return true }
         if heading(from: trimmed) != nil { return true }
         if isThematicBreak(trimmed) { return true }
         if trimmed.hasPrefix(">") { return true }

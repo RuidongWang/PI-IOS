@@ -1,4 +1,5 @@
 import Foundation
+import PIHistoryTestSupport
 import XCTest
 
 @testable import PIiOSCore
@@ -72,7 +73,13 @@ final class BootstrapRunnerTests: XCTestCase {
         ObjectIdentifier(value as AnyObject)
     }
 
-    func testHappyPathUsesOneTransportForPollingPairingAndVerification() async throws {
+    func testSuccessfulBootstrapReusesTransportAcrossPollingAndDirectValidation() async {
+        await assertAsyncNoThrow(checkHappyPathUsesOneTransportForPollingPairingAndVerification)
+        await assertAsyncNoThrow(checkKeepTransportOpenPreservesBootstrapSSHForDirectValidation)
+        await assertAsyncNoThrow(checkPairingFileCanAppearAfterInitialPollWithoutLosingTheAttempt)
+    }
+
+    private func checkHappyPathUsesOneTransportForPollingPairingAndVerification() async throws {
         let transport = MockBootstrapTransport(
             responses: [
                 BootstrapRemoteCommand.probe: [
@@ -148,7 +155,7 @@ final class BootstrapRunnerTests: XCTestCase {
         }
     }
 
-    func testKeepTransportOpenPreservesBootstrapSSHForDirectValidation() async throws {
+    private func checkKeepTransportOpenPreservesBootstrapSSHForDirectValidation() async throws {
         let transport = MockBootstrapTransport(
             responses: [
                 BootstrapRemoteCommand.probe: [
@@ -229,7 +236,13 @@ final class BootstrapRunnerTests: XCTestCase {
         XCTAssertEqual(pairing.callCount, 0)
     }
 
-    func testPairingCallbackFailureWritesFailureMarkerAndReturnsTypedFailure() async throws {
+    func testPairingFailuresRejectLegacyTokenAndPreserveFailureMarker() async {
+        await assertAsyncNoThrow(checkPairingCallbackFailureWritesFailureMarkerAndReturnsTypedFailure)
+        await assertAsyncNoThrow(checkDefaultRunnerRejectsLegacyPPT1WithoutCallingPairer)
+        await assertAsyncNoThrow(checkPairingCallbackDeadlinePreservesFailureMarkerAndCancellationCleanup)
+    }
+
+    private func checkPairingCallbackFailureWritesFailureMarkerAndReturnsTypedFailure() async throws {
         let transport = MockBootstrapTransport(
             responses: [
                 BootstrapRemoteCommand.probe: [
@@ -269,7 +282,7 @@ final class BootstrapRunnerTests: XCTestCase {
         XCTAssertEqual(transport.count(for: BootstrapRemoteCommand.writePairingOK), 0)
     }
 
-    func testDefaultRunnerRejectsLegacyPPT1WithoutCallingPairer() async throws {
+    private func checkDefaultRunnerRejectsLegacyPPT1WithoutCallingPairer() async throws {
         let transport = MockBootstrapTransport(
             responses: [
                 BootstrapRemoteCommand.probe: [
@@ -324,7 +337,7 @@ final class BootstrapRunnerTests: XCTestCase {
         XCTAssertEqual(pairing.callCount, 0)
     }
 
-    func testPairingCallbackDeadlinePreservesFailureMarkerAndCancellationCleanup() async throws {
+    private func checkPairingCallbackDeadlinePreservesFailureMarkerAndCancellationCleanup() async throws {
         for cancelParent in [false, true] {
             let transport = MockBootstrapTransport(responses: [
                 BootstrapRemoteCommand.probe: [SSHExecResult(
@@ -371,7 +384,13 @@ final class BootstrapRunnerTests: XCTestCase {
         }
     }
 
-    func testVerificationCallbackFailureWritesFailureMarker() async throws {
+    func testVerificationFailureIncludesRuntimeIdentityOrVersionMismatch() async {
+        await assertAsyncNoThrow(checkVerificationCallbackFailureWritesFailureMarker)
+        await assertAsyncNoThrow(checkRuntimeNameMismatchReturnsFailureDetail)
+        await assertAsyncNoThrow(checkRuntimeVersionMismatchReturnsFailureDetail)
+    }
+
+    private func checkVerificationCallbackFailureWritesFailureMarker() async throws {
         let transport = MockBootstrapTransport(
             responses: [
                 BootstrapRemoteCommand.probe: [
@@ -417,7 +436,7 @@ final class BootstrapRunnerTests: XCTestCase {
         XCTAssertEqual(verifier.callCount, 1)
     }
 
-    func testRuntimeNameMismatchReturnsFailureDetail() async throws {
+    private func checkRuntimeNameMismatchReturnsFailureDetail() async throws {
         let result = try await runVerificationFailure(
             serverInfo: RACPServerInfo(
                 protocolVersion: "2.0.0",
@@ -437,7 +456,7 @@ final class BootstrapRunnerTests: XCTestCase {
         XCTAssertTrue(failure.detail?.contains("43871") ?? false)
     }
 
-    func testRuntimeVersionMismatchReturnsFailureDetail() async throws {
+    private func checkRuntimeVersionMismatchReturnsFailureDetail() async throws {
         let result = try await runVerificationFailure(
             serverInfo: RACPServerInfo(
                 protocolVersion: "2.0.0",
@@ -505,7 +524,7 @@ final class BootstrapRunnerTests: XCTestCase {
         return try await runner.run(configuration: try configuration())
     }
 
-    func testPairingFileCanAppearAfterInitialPollWithoutLosingTheAttempt() async throws {
+    private func checkPairingFileCanAppearAfterInitialPollWithoutLosingTheAttempt() async throws {
         let empty = SSHExecResult(exitStatus: 0, stdout: Data(), stderr: Data())
         let transport = MockBootstrapTransport(
             responses: [
@@ -551,7 +570,12 @@ final class BootstrapRunnerTests: XCTestCase {
         XCTAssertEqual(pairing.callCount, 1)
     }
 
-    func testStalledProgressEmitsARecoverablePointOnlyOnce() async throws {
+    func testStallAndOverallDeadlineReportRecoveryAndCancellation() async {
+        await assertAsyncNoThrow(checkStalledProgressEmitsARecoverablePointOnlyOnce)
+        await assertAsyncNoThrow(checkOverallTimeoutRequestsRemoteCancellation)
+    }
+
+    private func checkStalledProgressEmitsARecoverablePointOnlyOnce() async throws {
         let transport = MockBootstrapTransport(
             responses: [
                 BootstrapRemoteCommand.probe: [
@@ -597,7 +621,7 @@ final class BootstrapRunnerTests: XCTestCase {
         XCTAssertEqual(stalls.count, 1)
     }
 
-    func testOverallTimeoutRequestsRemoteCancellation() async throws {
+    private func checkOverallTimeoutRequestsRemoteCancellation() async throws {
         let transport = MockBootstrapTransport(
             responses: [
                 BootstrapRemoteCommand.probe: [

@@ -1,11 +1,17 @@
 import Foundation
 import PIiOSCore
+import PIHistoryTestSupport
 import XCTest
 
 @testable import PIiOSNet
 
 final class RACPInboundAckTests: XCTestCase {
-    func testSessionAckResponseIsConsumedWhileReceiveLoopContinues() async throws {
+    func testReceiveLoopAcknowledgesSessionAndWrappedEvents() async {
+        await assertAsyncNoThrow(checkSessionAckResponseIsConsumedWhileReceiveLoopContinues)
+        await assertAsyncNoThrow(checkV2WrappedEventEnvelopeIsDecodedAndAcknowledged)
+    }
+
+    private func checkSessionAckResponseIsConsumedWhileReceiveLoopContinues() async throws {
         let socket = AckingSocket()
         let client = RACPClient(
             testingSocket: socket,
@@ -38,7 +44,12 @@ final class RACPInboundAckTests: XCTestCase {
         pump.cancel()
     }
 
-    func testLateAckFromReplacedSubscriptionNeverUsesNewSubscriptionID() async throws {
+    func testReplacedOrClosedSubscriptionsCannotReceiveNewAcknowledgements() async {
+        await assertAsyncNoThrow(checkLateAckFromReplacedSubscriptionNeverUsesNewSubscriptionID)
+        await assertAsyncNoThrow(checkTerminalClosedNoticeEmitsErrorAndClosesSubscription)
+    }
+
+    private func checkLateAckFromReplacedSubscriptionNeverUsesNewSubscriptionID() async throws {
         let socket = AckingSocket()
         let client = RACPClient(
             testingSocket: socket,
@@ -68,7 +79,7 @@ final class RACPInboundAckTests: XCTestCase {
 
     /// v2 PI-adaptor 把事件包在 `params.event` 里（见冻结 golden 的 `events/event`）。
     /// 客户端必须解包后再归约并按 durable sequence ACK，否则实时流会被静默丢弃。
-    func testV2WrappedEventEnvelopeIsDecodedAndAcknowledged() async throws {
+    private func checkV2WrappedEventEnvelopeIsDecodedAndAcknowledged() async throws {
         let socket = AckingSocket()
         let client = RACPClient(
             testingSocket: socket,
@@ -93,7 +104,7 @@ final class RACPInboundAckTests: XCTestCase {
         pump.cancel()
     }
 
-    func testTerminalClosedNoticeEmitsErrorAndClosesSubscription() async throws {
+    private func checkTerminalClosedNoticeEmitsErrorAndClosesSubscription() async throws {
         let socket = TerminalClosingSocket()
         let client = RACPClient(
             testingSocket: socket,

@@ -55,6 +55,8 @@ enum SettingsRoute: Hashable {
     case cacheLimit
     /// 更新提醒开关。
     case updateReminders
+    /// 当前服务器上新会话使用的本机默认设置。
+    case sessionDefaults
 
     /// 这个路由的直接父级。`nil` 表示它是设置根的一级目录。
     var parent: SettingsRoute? {
@@ -67,7 +69,7 @@ enum SettingsRoute: Hashable {
             return .servers
         case .modelsCatalog, .adaptorProviders:
             return .models
-        case .appearance, .colorTheme, .cacheLimit, .updateReminders:
+        case .appearance, .colorTheme, .cacheLimit, .updateReminders, .sessionDefaults:
             return .preferences
         }
     }
@@ -101,6 +103,7 @@ enum SettingsRoute: Hashable {
         case .colorTheme: return "color-theme"
         case .cacheLimit: return "cache-limit"
         case .updateReminders: return "update-reminders"
+        case .sessionDefaults: return "session-defaults"
         }
     }
 }

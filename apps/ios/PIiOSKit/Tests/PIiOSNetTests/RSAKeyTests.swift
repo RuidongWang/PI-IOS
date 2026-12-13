@@ -6,7 +6,7 @@ import NIOSSH
 /// 这些用例直接打 PI-IOS 对 swift-nio-ssh 的 RSA 补丁（`Vendor/swift-nio-ssh`）：
 /// 上游 0.15.1 既没有 RSA 私钥签名，也没有 rsa-sha2-* 主机密钥，所以必须有测试盯着。
 final class RSAKeyTests: XCTestCase {
-    func testRSASignaturesVerifyOnlyWithTheExpectedMessageAndAlgorithm() {
+    func testRSAKeyMaterialRoundTripsVerifiesSignaturesAndRejectsInvalidParameters() throws {
         let sha256Message = Data("pi-ios-userauth-payload".utf8)
         let sha512Message = Data("rsa-sha2-512".utf8)
         let cases: [(algorithm: NIOSSHRSASignatureAlgorithm, message: Data, mismatchedMessage: Data)] = [
@@ -24,9 +24,7 @@ final class RSAKeyTests: XCTestCase {
                 XCTFail("\(label): \(error)")
             }
         }
-    }
 
-    func testRSAKeySizesAndOpenSSHPublicKeyRoundTrips() {
         for (fixture, bits) in [("rsa2048_none", 2048), ("rsa3072_none", 3072)] {
             do {
                 let key = try makePrivateKey(fixture: fixture)
@@ -38,9 +36,7 @@ final class RSAKeyTests: XCTestCase {
                 XCTFail("\(fixture): \(error)")
             }
         }
-    }
 
-    func testInvalidPrimeAndOversizedDERLengthAreRejected() throws {
         let fields = try RSAFields(openSSHPrivateKey: SSHFixture.text("rsa2048_none.key"))
         for invalid in [Data(), Data([0]), Data([1])] {
             XCTAssertThrowsError(try NIOSSHRSAPrivateKey(

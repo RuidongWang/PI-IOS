@@ -42,6 +42,29 @@ grep_excludes=(
 )
 
 status=0
+index=false
+case ${1-} in
+  --index)
+    index=true
+    fixtures='apps/ios/PIiOSKit/Tests/PIiOSNetTests/Fixtures/*.key'
+    # Only exclude the nine checked-in key fixtures if paths, modes and blob IDs match.
+    fixture_set=$(git ls-files --stage -- "$fixtures" | git hash-object --stdin)
+    paths=(.)
+    if [[ $fixture_set == 3109af1368fc0c1345097c8ae398665b279198bd ]]; then
+      paths+=(":!$fixtures")
+    fi
+    # Scan exactly what would be committed, including force-added, ignored files.
+    forbidden=$(git ls-files --cached -- AGENTS.md docs/ apps/ios/design/ .pi/ .claude/ '*.local.md' \
+      ':(glob)**/session-cache.sqlite' ':(glob)**/session-cache.sqlite-*' \
+      '.env' '*/.env' '.env.*' '*/.env.*' ':!.env.example' ':!*/.env.example' '*.seed.json')
+    if [[ -n $forbidden ]]; then
+      printf 'Local-only paths in index:\n%s\n' "$forbidden" >&2
+      status=1
+    fi
+    ;;
+  '') ;;
+  *) printf 'Usage: %s [--index]\n' "$0" >&2; exit 2 ;;
+esac
 
 # scan <kind> <pattern> [skip-pattern]
 # skip-pattern 用于滤掉刻意保留的假阳性（测试用示例路径等）。
@@ -51,7 +74,14 @@ scan() {
   local skip="${3:-}"
   local hits
 
-  if command -v rg >/dev/null 2>&1; then
+  if $index; then
+    local rc=0
+    hits=$(git grep --cached -IEn --no-color -e "$pattern" -- "${paths[@]}") || rc=$?
+    if (( rc > 1 )); then exit "$rc"; fi
+    if [[ -n $skip && -n $hits ]]; then
+      hits=$(printf '%s\n' "$hits" | grep -vE -e "$skip") || [[ $? == 1 ]]
+    fi
+  elif command -v rg >/dev/null 2>&1; then
     if hits=$(rg --no-heading --color=never -Hn -e "$pattern" "${rg_flags[@]}" .); then
       :
     else
@@ -97,7 +127,7 @@ scan 'PEM 私钥' '-----BEGIN [A-Z ]*PRIVATE KEY-----[[:space:]]*$'
 scan '本机路径' '/Users/[A-Za-z0-9._-]+/' '/Users/(me|user|shared)/'
 
 if [[ $status -ne 0 ]]; then
-  echo "✗ 发现疑似凭证或本机身份信息：请删除/轮换，或替换为占位符（见 docs/qa/2026-10-31-deepseek-live-test.md §4）" >&2
+  echo '✗ 检查失败：移除本地文件或敏感值，已泄露的凭据需轮换。' >&2
   exit 1
 fi
 echo "✓ 未发现疑似凭证或本机身份信息"

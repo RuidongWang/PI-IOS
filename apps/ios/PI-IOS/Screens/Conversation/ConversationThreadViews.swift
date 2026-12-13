@@ -647,10 +647,7 @@ private struct ConversationRowContentView: View {
                     // Agent 输出几乎都是 Markdown（表格、围栏代码块、粗体、列表），
                     // 纯 Text 会把标记原样画出来；用户气泡保持纯文本，避免把用户输入的
                     // `*`、`_` 当成语法解释。
-                    PIMarkdownView(
-                        text: item.text ?? item.kind ?? "条目",
-                        identifier: "conversation.agentMessage.\(item.id)"
-                    )
+                    ConversationAssistantMarkdown(item: item)
                     if let status = item.status {
                         Text(status)
                             .font(PIFont.meta)

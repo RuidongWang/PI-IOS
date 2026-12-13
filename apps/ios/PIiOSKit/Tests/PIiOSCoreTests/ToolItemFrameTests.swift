@@ -55,69 +55,43 @@ final class ToolItemFrameTests: XCTestCase {
         return model
     }
 
-    /// `tool.completed` 必须把 `result.content[].text` 渲染成卡片正文，并保留工具名与状态。
-    func testToolCompletedFrameCarriesToolNameAndResultBody() throws {
-        let model = model()
-        _ = model.applyEvents([
-            try toolStarted(sequence: 1),
-            try toolUpdated(sequence: 2, delta: "hello-from-tool"),
-            try toolCompleted(
-                sequence: 3,
-                status: "completed",
-                result: #"{"content":[{"type":"text","text":"hello-from-tool"}],"details":null}"#
-            ),
-        ])
+    func testCompletedToolFramesExposeResultNameAndCommittedPreviewID() throws {
+        // `tool.completed` 必须把 `result.content[].text` 渲染成卡片正文，并保留工具名与状态。
+        do {
+            let model = model()
+            _ = model.applyEvents([
+                try toolStarted(sequence: 1),
+                try toolUpdated(sequence: 2, delta: "hello-from-tool"),
+                try toolCompleted(
+                    sequence: 3,
+                    status: "completed",
+                    result: #"{"content":[{"type":"text","text":"hello-from-tool"}],"details":null}"#
+                ),
+            ])
 
-        let item = try XCTUnwrap(model.item(id: "call_1"))
-        XCTAssertEqual(item.toolName, "bash", "后续帧不带 toolName，就地更新不得把它丢掉")
-        XCTAssertEqual(item.status, "completed")
-        XCTAssertEqual(item.text, "hello-from-tool")
-    }
+            let item = try XCTUnwrap(model.item(id: "call_1"))
+            XCTAssertEqual(item.toolName, "bash", "后续帧不带 toolName，就地更新不得把它丢掉")
+            XCTAssertEqual(item.status, "completed")
+            XCTAssertEqual(item.text, "hello-from-tool")
+        } catch {
+            XCTFail("ToolCompletedFrameCarriesToolNameAndResultBody: \(error)")
+        }
 
-    func testToolPreviewReadsTheCommittedHistoryItemID() throws {
-        let model = model()
-        _ = model.applyEvents([
-            try toolStarted(sequence: 1),
-            try toolCompleted(sequence: 2, status: "completed", result: #"{"text":"preview","textByteLength":500000,"historyItemId":"native_1"}"#),
-        ])
-        let item = try XCTUnwrap(model.item(id: "call_1"))
-        XCTAssertEqual(item.historyItemID, "native_1")
-        XCTAssertEqual(item.historyTextByteLength, 500_000)
-        XCTAssertEqual(item.text, "preview")
-    }
+        do {
+            let model = model()
+            _ = model.applyEvents([
+                try toolStarted(sequence: 1),
+                try toolCompleted(sequence: 2, status: "completed", result: #"{"text":"preview","textByteLength":500000,"historyItemId":"native_1"}"#),
+            ])
+            let item = try XCTUnwrap(model.item(id: "call_1"))
+            XCTAssertEqual(item.historyItemID, "native_1")
+            XCTAssertEqual(item.historyTextByteLength, 500_000)
+            XCTAssertEqual(item.text, "preview")
+        } catch {
+            XCTFail("ToolPreviewReadsTheCommittedHistoryItemID: \(error)")
+        }
 
-    /// `tool.updated` 的 `delta` 是追加文本（契约 §7.2），必须累计到同一条卡片正文上。
-    func testToolUpdatedDeltasAccumulateOnTheCardBody() throws {
-        let model = model()
-        _ = model.applyEvents([
-            try toolStarted(sequence: 1),
-            try toolUpdated(sequence: 2, delta: "line 1\\n"),
-            try toolUpdated(sequence: 3, delta: "line 2\\n"),
-        ])
-
-        let item = try XCTUnwrap(model.item(id: "call_1"))
-        XCTAssertEqual(item.text, "line 1\nline 2\n")
-        XCTAssertEqual(model.items.count, 1, "同 id 的工具帧只产生一行")
-    }
-
-    /// 工具被拒 / 未执行时 `result` 为空对象，此时必须保留已经流式到达的正文，
-    /// 不能把卡片重新变空。
-    func testToolCompletedWithEmptyResultKeepsStreamedBody() throws {
-        let model = model()
-        _ = model.applyEvents([
-            try toolStarted(sequence: 1),
-            try toolUpdated(sequence: 2, delta: "partial output"),
-            try toolCompleted(sequence: 3, status: "failed", result: "{}"),
-        ])
-
-        let item = try XCTUnwrap(model.item(id: "call_1"))
-        XCTAssertEqual(item.text, "partial output")
-        XCTAssertEqual(item.status, "failed")
-        XCTAssertEqual(item.toolName, "bash")
-    }
-
-    /// 结果形状容错：字符串结果、`content[]` 多分片都要能读出正文。
-    func testToolResultShapeTolerance() throws {
+        // 结果形状容错：字符串结果、`content[]` 多分片都要能读出正文。
         let single = model()
         _ = single.applyEvents([try toolCompleted(sequence: 1, status: "completed", result: #"{"content":"boom"}"#)])
         XCTAssertEqual(single.item(id: "call_1")?.text, "boom")
@@ -133,9 +107,43 @@ final class ToolItemFrameTests: XCTestCase {
         XCTAssertEqual(multi.item(id: "call_1")?.text, "ab")
     }
 
-    /// 卡片在运行中（尚无正文）时不得被当成「服务器没有返回正文」的完成态：
-    /// 归约结果里该条目的 `text` 必须仍是 `nil`，而不是空串之外的猜造内容。
-    func testRunningToolItemHasNoBodyYet() throws {
+    func testStreamingBodyAccumulatesDeltasAndSurvivesEmptyCompletion() throws {
+        // `tool.updated` 的 `delta` 是追加文本（契约 §7.2），必须累计到同一条卡片正文上。
+        do {
+            let model = model()
+            _ = model.applyEvents([
+                try toolStarted(sequence: 1),
+                try toolUpdated(sequence: 2, delta: "line 1\\n"),
+                try toolUpdated(sequence: 3, delta: "line 2\\n"),
+            ])
+
+            let item = try XCTUnwrap(model.item(id: "call_1"))
+            XCTAssertEqual(item.text, "line 1\nline 2\n")
+            XCTAssertEqual(model.items.count, 1, "同 id 的工具帧只产生一行")
+        } catch {
+            XCTFail("ToolUpdatedDeltasAccumulateOnTheCardBody: \(error)")
+        }
+
+        // 工具被拒 / 未执行时 `result` 为空对象，此时必须保留已经流式到达的正文，
+        // 不能把卡片重新变空。
+        do {
+            let model = model()
+            _ = model.applyEvents([
+                try toolStarted(sequence: 1),
+                try toolUpdated(sequence: 2, delta: "partial output"),
+                try toolCompleted(sequence: 3, status: "failed", result: "{}"),
+            ])
+
+            let item = try XCTUnwrap(model.item(id: "call_1"))
+            XCTAssertEqual(item.text, "partial output")
+            XCTAssertEqual(item.status, "failed")
+            XCTAssertEqual(item.toolName, "bash")
+        } catch {
+            XCTFail("ToolCompletedWithEmptyResultKeepsStreamedBody: \(error)")
+        }
+
+        // 卡片在运行中（尚无正文）时不得被当成「服务器没有返回正文」的完成态：
+        // 归约结果里该条目的 `text` 必须仍是 `nil`，而不是空串之外的猜造内容。
         let model = model()
         _ = model.applyEvents([try toolStarted(sequence: 1)])
 

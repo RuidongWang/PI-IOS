@@ -5,7 +5,14 @@ import XCTest
 final class ToolCallGroupingTests: XCTestCase {
     // MARK: - 分组
 
-    func testConsecutiveToolsFoldWithCountAndSummaryBeforeFinalReply() {
+    func testToolRunsFoldInterleavedContentUntilTheFinalReply() {
+        checkConsecutiveToolsFoldWithCountAndSummaryBeforeFinalReply()
+        checkRunningTurnIsFoldableBeforeFinalReplyArrives()
+        checkInterleavedMessagesAndToolRunsFoldBeforeFinalReply()
+        checkMessageAfterToolIsNotFinalReplyWhenMoreToolsFollow()
+    }
+
+    private func checkConsecutiveToolsFoldWithCountAndSummaryBeforeFinalReply() {
         let cases = [
             ([tool("t1")], ["t1"], "1 次工具调用", "bash"),
             ([tool("t1"), tool("t2"), tool("t3", name: "grep")], ["t1", "t2", "t3"], "3 次工具调用", "bash ×2、grep"),
@@ -24,7 +31,7 @@ final class ToolCallGroupingTests: XCTestCase {
         }
     }
 
-    func testRunningTurnIsFoldableBeforeFinalReplyArrives() {
+    private func checkRunningTurnIsFoldableBeforeFinalReplyArrives() {
         let rows = ToolCallGroupingPolicy.rows(for: [
             user("u1"),
             tool("t1", status: "running"),
@@ -39,7 +46,7 @@ final class ToolCallGroupingTests: XCTestCase {
         XCTAssertTrue(group.isRunning)
     }
 
-    func testInterleavedMessagesAndToolRunsFoldBeforeFinalReply() {
+    private func checkInterleavedMessagesAndToolRunsFoldBeforeFinalReply() {
         let cases: [(String, [RACPItem], [String], Int, Int)] = [
             ("前置及过渡消息", [message("m1", text: "先看一下磁盘"), tool("t1"), message("m2", text: "再看内存"), tool("t2")],
              ["m1", "t1", "m2", "t2"], 2, 2),
@@ -60,7 +67,7 @@ final class ToolCallGroupingTests: XCTestCase {
         }
     }
 
-    func testMessageAfterToolIsNotFinalReplyWhenMoreToolsFollow() {
+    private func checkMessageAfterToolIsNotFinalReplyWhenMoreToolsFollow() {
         let rows = ToolCallGroupingPolicy.rows(for: [
             user("u1"),
             tool("t1"),
@@ -77,9 +84,16 @@ final class ToolCallGroupingTests: XCTestCase {
 
     // MARK: - 空行
 
+    func testBlankMessagesRespectRoleAndAttachments() {
+        checkBlankIntermediateMessageNeverBecomesAnEmptyRow()
+        checkBlankTrailingMessageDoesNotBecomeAnEmptyFinalReply()
+        checkBlankUserMessageStaysVisible()
+        checkAttachmentOnlyMessageIsKept()
+    }
+
     /// 回归：Host 在一轮的纯工具步骤里会推正文为空/纯空白的 assistant 条目。
     /// 这类条目在组内只会渲染出「右侧复制按钮 + 一整块空白」，看起来就是一条空行。
-    func testBlankIntermediateMessageNeverBecomesAnEmptyRow() {
+    private func checkBlankIntermediateMessageNeverBecomesAnEmptyRow() {
         let rows = ToolCallGroupingPolicy.rows(for: [
             user("u1"),
             tool("t1"),
@@ -97,7 +111,7 @@ final class ToolCallGroupingTests: XCTestCase {
         XCTAssertEqual(group.messageCount, 0)
     }
 
-    func testBlankTrailingMessageDoesNotBecomeAnEmptyFinalReply() {
+    private func checkBlankTrailingMessageDoesNotBecomeAnEmptyFinalReply() {
         let rows = ToolCallGroupingPolicy.rows(for: [
             user("u1"),
             tool("t1"),
@@ -111,7 +125,7 @@ final class ToolCallGroupingTests: XCTestCase {
         XCTAssertEqual(group.items.map(\.id), ["t1"])
     }
 
-    func testBlankUserMessageStaysVisible() {
+    private func checkBlankUserMessageStaysVisible() {
         let rows = ToolCallGroupingPolicy.rows(for: [
             user("u1"),
             user("u2", text: "   "),
@@ -122,7 +136,7 @@ final class ToolCallGroupingTests: XCTestCase {
     }
 
     /// 附件是可见内容：正文为空但有附件的条目必须保留，不能被当成空行丢掉。
-    func testAttachmentOnlyMessageIsKept() {
+    private func checkAttachmentOnlyMessageIsKept() {
         let attachment: [String: JSONValue] = [
             "id": .string("a1"),
             "sessionId": .string("s1"),
@@ -155,7 +169,14 @@ final class ToolCallGroupingTests: XCTestCase {
         XCTAssertEqual(group.items.map(\.id), ["t1", "m-attach"])
     }
 
-    func testTurnWithoutToolCallsDoesNotCreateGroup() {
+    func testGroupsStayStableWithinTurnsAndRespectLegacyBoundaries() {
+        checkTurnWithoutToolCallsDoesNotCreateGroup()
+        checkEachTurnGetsItsOwnStableGroup()
+        checkGroupIDStaysStableFromFirstToolThroughFinalReply()
+        checkLeadingHistoryFragmentKeepsLegacyGrouping()
+    }
+
+    private func checkTurnWithoutToolCallsDoesNotCreateGroup() {
         let rows = ToolCallGroupingPolicy.rows(for: [
             user("u1"),
             message("m1", text: "先说明一下"),
@@ -165,7 +186,7 @@ final class ToolCallGroupingTests: XCTestCase {
         XCTAssertEqual(rows.map(\.id), ["u1", "m1", "final"])
     }
 
-    func testEachTurnGetsItsOwnStableGroup() {
+    private func checkEachTurnGetsItsOwnStableGroup() {
         let rows = ToolCallGroupingPolicy.rows(for: [
             user("u1"),
             tool("t1"),
@@ -183,7 +204,7 @@ final class ToolCallGroupingTests: XCTestCase {
         XCTAssertEqual(rows[4].id, "tool-group:turn:u2")
     }
 
-    func testGroupIDStaysStableFromFirstToolThroughFinalReply() {
+    private func checkGroupIDStaysStableFromFirstToolThroughFinalReply() {
         let one = ToolCallGroupingPolicy.rows(for: [user("u1"), tool("t1")])
         let two = ToolCallGroupingPolicy.rows(for: [user("u1"), tool("t1"), tool("t2")])
         let three = ToolCallGroupingPolicy.rows(for: [
@@ -199,7 +220,7 @@ final class ToolCallGroupingTests: XCTestCase {
         XCTAssertEqual(resumed[1].id, "tool-group:turn:u1")
     }
 
-    func testLeadingHistoryFragmentKeepsLegacyGrouping() {
+    private func checkLeadingHistoryFragmentKeepsLegacyGrouping() {
         // 没有用户消息锚点的历史片段（分页截断）沿用旧规则。
         XCTAssertEqual(
             ToolCallGroupingPolicy.rows(for: [tool("t1")]).map(\.id),
@@ -218,7 +239,7 @@ final class ToolCallGroupingTests: XCTestCase {
         XCTAssertEqual(rows[2].id, "tool-group:b1")
     }
 
-    func testToolNamesAreCappedAndFallsBackToGenericLabel() {
+    func testToolVariantsProduceBoundedNamesAndLocalizedStatusByPriority() {
         let group = ToolCallGroup(items: [
             tool("1", name: "bash"),
             tool("2", name: "grep"),
@@ -228,9 +249,7 @@ final class ToolCallGroupingTests: XCTestCase {
         ])
 
         XCTAssertEqual(group.toolSummary, "bash、grep、read 等")
-    }
 
-    func testGroupStatusPrefersRunningThenFailure() {
         XCTAssertEqual(
             ToolCallGroup(items: [tool("1"), tool("2", status: "running")]).statusSummary,
             "运行中"
@@ -243,9 +262,24 @@ final class ToolCallGroupingTests: XCTestCase {
             ToolCallGroup(items: [tool("1", status: "cancelled"), tool("2")]).statusSummary,
             "已取消"
         )
+
+        for type in ["tool", "tool_call", "toolResult"] {
+            let item = RACPItem(id: type, payload: .object([
+                "id": .string(type),
+                "itemType": .string(type),
+            ]))
+            XCTAssertTrue(item.isToolItem, "\(type) 应识别为工具条目")
+        }
+
+        XCTAssertEqual(ToolStatusPresentation.label(for: "completed"), "已完成")
+        XCTAssertEqual(ToolStatusPresentation.label(for: "running"), "运行中")
+        XCTAssertEqual(ToolStatusPresentation.label(for: "failed"), "失败")
+        XCTAssertEqual(ToolStatusPresentation.label(for: "cancelled"), "已取消")
+        XCTAssertEqual(ToolStatusPresentation.label(for: "custom-state"), "custom-state")
+        XCTAssertNil(ToolStatusPresentation.label(for: nil))
     }
 
-    func testAnchorMapsItemsInsideGroupToFirstItem() {
+    func testRowIndexTracksGroupAnchorsAcrossReplacementAndPrepend() {
         let rows = ToolCallGroupingPolicy.rows(for: [
             tool("t1"), tool("t2"), tool("t3"), message("final"),
         ])
@@ -253,58 +287,37 @@ final class ToolCallGroupingTests: XCTestCase {
         XCTAssertEqual(ToolCallGroupingPolicy.anchorItemID(for: "t2", in: rows), "t1")
         XCTAssertEqual(ToolCallGroupingPolicy.anchorItemID(for: "final", in: rows), "final")
         XCTAssertEqual(ToolCallGroupingPolicy.anchorItemID(for: "missing", in: rows), "missing")
-    }
 
-    func testRowIndexMatchesLegacyAnchorForEveryOriginalItem() {
-        let items = [
-            user("u1"),
-            tool("t1"),
-            message("m1"),
-            tool("t2"),
-            message("final1"),
-            tool("solo"),
-            message("final2"),
-            tool("a1"), tool("a2"),
-            message("legacy-mid"),
-            tool("b1"), tool("b2"),
-            message("legacy-final"),
-        ]
-        let rows = ToolCallGroupingPolicy.rows(for: items)
-        let index = ConversationRowIndex(rows: rows)
+        do {
+            let items = [
+                user("u1"),
+                tool("t1"),
+                message("m1"),
+                tool("t2"),
+                message("final1"),
+                tool("solo"),
+                message("final2"),
+                tool("a1"), tool("a2"),
+                message("legacy-mid"),
+                tool("b1"), tool("b2"),
+                message("legacy-final"),
+            ]
+            let rows = ToolCallGroupingPolicy.rows(for: items)
+            let index = ConversationRowIndex(rows: rows)
 
-        XCTAssertEqual(index.indexedItemCount, items.count)
-        XCTAssertEqual(index.rows, rows)
-        XCTAssertEqual(index.anchors.count, items.count)
-        for item in items {
-            XCTAssertEqual(
-                index.anchorItemID(for: item.id),
-                ToolCallGroupingPolicy.anchorItemID(for: item.id, in: rows),
-                "item \(item.id) 的锚点必须与旧线性查找一致"
-            )
-        }
-        XCTAssertEqual(index.anchorItemID(for: "missing"), "missing")
-    }
-
-    func testRowIndexCoversLargeMixedHistoryInOnePass() {
-        for count in [1_000, 5_000, 10_000] {
-            let items = mixedHistory(count: count)
-            let index = ConversationRowIndex(items: items)
-
-            XCTAssertEqual(index.indexedItemCount, count)
-            XCTAssertEqual(index.anchors.count, count)
-            XCTAssertEqual(index.rows.reduce(0) { partial, row in
-                switch row {
-                case .item: return partial + 1
-                case let .toolGroup(group): return partial + group.items.count
-                }
-            }, count)
+            XCTAssertEqual(index.indexedItemCount, items.count)
+            XCTAssertEqual(index.rows, rows)
+            XCTAssertEqual(index.anchors.count, items.count)
             for item in items {
-                XCTAssertNotNil(index.anchors[item.id], "N=\(count) 时 item \(item.id) 必须有锚点")
+                XCTAssertEqual(
+                    index.anchorItemID(for: item.id),
+                    ToolCallGroupingPolicy.anchorItemID(for: item.id, in: rows),
+                    "item \(item.id) 的锚点必须与旧线性查找一致"
+                )
             }
+            XCTAssertEqual(index.anchorItemID(for: "missing"), "missing")
         }
-    }
 
-    func testRowIndexReplacementDropsStaleAnchors() {
         let first = ConversationRowIndex(items: [
             user("u1"),
             tool("old-tool"),
@@ -320,9 +333,7 @@ final class ToolCallGroupingTests: XCTestCase {
         XCTAssertNil(second.anchors["old-tool"])
         XCTAssertEqual(second.anchorItemID(for: "old-tool"), "old-tool")
         XCTAssertEqual(second.anchorItemID(for: "new-tool"), "new-tool")
-    }
 
-    func testRowIndexKeepsGroupedAnchorAcrossPagePrepend() {
         let oldPage = [
             tool("page-tool-1"),
             tool("page-tool-2"),
@@ -344,19 +355,33 @@ final class ToolCallGroupingTests: XCTestCase {
         XCTAssertTrue(newIndex.rows.contains { $0.anchorItemID == expectedAnchor })
     }
 
-    func testToolItemTypeVariantsAreRecognized() throws {
-        for type in ["tool", "tool_call", "toolResult"] {
-            let item = RACPItem(id: type, payload: .object([
-                "id": .string(type),
-                "itemType": .string(type),
-            ]))
-            XCTAssertTrue(item.isToolItem, "\(type) 应识别为工具条目")
+    func testRowIndexCoversLargeMixedHistoryInOnePass() {
+        for count in [1_000, 5_000, 10_000] {
+            let items = mixedHistory(count: count)
+            let index = ConversationRowIndex(items: items)
+
+            XCTAssertEqual(index.indexedItemCount, count)
+            XCTAssertEqual(index.anchors.count, count)
+            XCTAssertEqual(index.rows.reduce(0) { partial, row in
+                switch row {
+                case .item: return partial + 1
+                case let .toolGroup(group): return partial + group.items.count
+                }
+            }, count)
+            for item in items {
+                XCTAssertNotNil(index.anchors[item.id], "N=\(count) 时 item \(item.id) 必须有锚点")
+            }
         }
     }
 
     // MARK: - 上下文压缩
 
-    func testCompactionBreaksTheToolGroupAndStaysVisible() {
+    func testCompactionRemainsVisibleAndReportsNestedOrTopLevelTokenCounts() {
+        checkCompactionBreaksTheToolGroupAndStaysVisible()
+        checkCompactionTokenCountReadsTopLevelAndNestedShapes()
+    }
+
+    private func checkCompactionBreaksTheToolGroupAndStaysVisible() {
         let compaction = compaction("compact-1")
         let rows = ToolCallGroupingPolicy.rows(for: [
             user("u1"),
@@ -378,7 +403,7 @@ final class ToolCallGroupingTests: XCTestCase {
         }, "压缩标记不能被折叠进工具组")
     }
 
-    func testCompactionTokenCountReadsTopLevelAndNestedShapes() {
+    private func checkCompactionTokenCountReadsTopLevelAndNestedShapes() {
         XCTAssertEqual(compaction("top", tokensBefore: 48_000).compactionTokensBefore, 48_000)
         let nested = RACPItem(id: "nested", payload: .object([
             "id": .string("nested"),
@@ -387,17 +412,6 @@ final class ToolCallGroupingTests: XCTestCase {
         ]))
         XCTAssertTrue(nested.isCompactionItem)
         XCTAssertEqual(nested.compactionTokensBefore, 12_000)
-    }
-
-    // MARK: - 状态文案
-
-    func testStatusLabelsAreLocalized() {
-        XCTAssertEqual(ToolStatusPresentation.label(for: "completed"), "已完成")
-        XCTAssertEqual(ToolStatusPresentation.label(for: "running"), "运行中")
-        XCTAssertEqual(ToolStatusPresentation.label(for: "failed"), "失败")
-        XCTAssertEqual(ToolStatusPresentation.label(for: "cancelled"), "已取消")
-        XCTAssertEqual(ToolStatusPresentation.label(for: "custom-state"), "custom-state")
-        XCTAssertNil(ToolStatusPresentation.label(for: nil))
     }
 
     // MARK: - Helpers

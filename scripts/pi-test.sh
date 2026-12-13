@@ -2,9 +2,7 @@
 # 串行化的 App 单测与 UI 测试入口（与 pi-build.sh 共用 DerivedData 锁）。
 #
 # 用法：
-#   bash scripts/pi-test.sh                                  # 默认功能 UI
-#   bash scripts/pi-test.sh PI-IOSTests                       # App 单测
-#   bash scripts/pi-test.sh PI-IOSUITests/UIRegressionSuiteTests
+#   bash scripts/pi-test.sh --all PI-IOSTests                 # 全部 App 单测
 #   bash scripts/pi-test.sh PI-IOSUITests/UIRegressionSuiteTests/testG01EmptyState
 #   bash scripts/pi-test.sh PI-IOSUITests/VisualReviewUITests   # 按需截图
 #   PI_SIM_UDID=<udid> bash scripts/pi-test.sh <only-testing>
@@ -16,7 +14,14 @@ set -uo pipefail
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 UDID="${PI_SIM_UDID:-08BEDA92-4CC5-4423-8D70-17A73BCA19C8}"
-TARGET="${1:-PI-IOSUITests}"
+if [[ $# == 2 && $1 == --all && $2 =~ ^PI-IOS(UI)?Tests$ ]]; then
+  TARGET=$2
+elif [[ $# == 1 && ( $1 =~ ^PI-IOS(UI)?Tests/[[:alnum:]_]+/test[[:alnum:]_]+$ || $1 == PI-IOSUITests/VisualReviewUITests ) ]]; then
+  TARGET=$1
+else
+  printf 'Expected PI-IOS[UI]Tests/Class/testMethod or --all PI-IOS[UI]Tests\n' >&2
+  exit 2
+fi
 LOG="${PI_TEST_LOG:-/tmp/pi-uitest.log}"
 RESULT="${PI_TEST_RESULT:-/tmp/pi-uitest.xcresult}"
 

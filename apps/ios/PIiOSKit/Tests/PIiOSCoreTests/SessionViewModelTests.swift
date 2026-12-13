@@ -4,7 +4,15 @@ import XCTest
 
 /// 契约 §3.2 / §6；spec AC-14.1 / AC-14.2 / AC-14.5 / AC-14.6。
 final class SessionViewModelTests: XCTestCase {
-    func testSnapshotRebuildClearsExpiredCursorWithoutDroppingCurrentView() {
+    func testSnapshotReplacementResetsOnlyInvalidOrSwitchedSessionState() {
+        checkSnapshotRebuildClearsExpiredCursorWithoutDroppingCurrentView()
+        checkAC14_2_snapshotReplacesWholeViewAndDropsDraft()
+        checkAC14_2_epochChangeRequiresSnapshotRebuild()
+        checkSessionSwitchResetDropsPriorApprovalsCursorAndDraft()
+        checkFix4_staleEpochReplayDoesNotForceRebuildOrDropDraft()
+    }
+
+    private func checkSnapshotRebuildClearsExpiredCursorWithoutDroppingCurrentView() {
         let model = SessionViewModel()
         let item = RACPItem(
             id: "item-1",
@@ -22,7 +30,7 @@ final class SessionViewModelTests: XCTestCase {
         XCTAssertEqual(model.items.first?.id, "item-1")
     }
 
-    func testAC14_4_changedDraftTextRotatesKeyButIdenticalTextKeepsIt() {
+    func testAC14_4_actionIdentityFollowsDraftTextAndRebuiltCardRevision() {
         let model = SessionViewModel()
         model.beginDraft(idempotencyKey: "draft-fixture", text: "fixture")
         model.updateDraft(text: "fixture")
@@ -36,26 +44,26 @@ final class SessionViewModelTests: XCTestCase {
         model.beginDraft(idempotencyKey: "utf8-fixture", text: "e\u{0301}")
         model.updateDraft(text: "\u{00e9}")
         XCTAssertNotEqual(model.draft?.idempotencyKey, "utf8-fixture")
-    }
 
-    func testAC14_4_decisionsUseRebuiltCardRevisionAndNeverSessionRevision() {
-        let model = SessionViewModel()
-        for revision in [2, 9] {
-            model.applySnapshot(
-                RACPSnapshot(
-                    cursor: RACPCursor(epoch: "fixture", sequence: revision), revision: 1000,
-                    pendingApprovals: [approval("approval", revision: revision)]
-                ), replayComplete: false
-            )
-            XCTAssertEqual(model.expectedRevisionForApproval(id: "approval"), revision)
+        do {
+            let model = SessionViewModel()
+            for revision in [2, 9] {
+                model.applySnapshot(
+                    RACPSnapshot(
+                        cursor: RACPCursor(epoch: "fixture", sequence: revision), revision: 1000,
+                        pendingApprovals: [approval("approval", revision: revision)]
+                    ), replayComplete: false
+                )
+                XCTAssertEqual(model.expectedRevisionForApproval(id: "approval"), revision)
+            }
+            model.applySnapshot(RACPSnapshot(cursor: RACPCursor(epoch: "fixture", sequence: 20), revision: 2000), replayComplete: true)
+            XCTAssertNil(model.expectedRevisionForApproval(id: "approval"))
         }
-        model.applySnapshot(RACPSnapshot(cursor: RACPCursor(epoch: "fixture", sequence: 20), revision: 2000), replayComplete: true)
-        XCTAssertNil(model.expectedRevisionForApproval(id: "approval"))
     }
 
     // MARK: - 去重与游标（AC-14.1）
 
-    func testAC14_1_deduplicatesItemsByID() {
+    func testAC14_1_reducerDeduplicatesIDsAndSequencesWithoutAssumingContiguity() {
         let viewModel = SessionViewModel()
         viewModel.applySnapshot(
             RACPSnapshot(cursor: RACPCursor(epoch: "ep_7f", sequence: 314), revision: 22, items: [item("itm_1", text: "a"), item("itm_2", text: "b")]),
@@ -80,9 +88,60 @@ final class SessionViewModelTests: XCTestCase {
             XCTFail("应正常应用事件：\(outcome)")
         }
         XCTAssertEqual(viewModel.cursor, RACPCursor(epoch: "ep_7f", sequence: 317))
+
+        do {
+            let viewModel = SessionViewModel()
+            viewModel.applySnapshot(
+                RACPSnapshot(cursor: RACPCursor(epoch: "ep_7f", sequence: 314), revision: 1),
+                replayComplete: true
+            )
+
+            let duplicate = viewModel.applyEvents([RACPEvent(sequence: 314, epoch: "ep_7f", item: item("itm_old", text: "dup"))])
+            XCTAssertEqual(duplicate, .applied(appended: 0, updated: 0, ignored: 1))
+            XCTAssertEqual(viewModel.items, [])
+            XCTAssertEqual(viewModel.cursor?.sequence, 314)
+
+            viewModel.applyEvents([RACPEvent(sequence: 315, epoch: "ep_7f", item: item("itm_1", text: "x"))])
+            let expired = viewModel.applyEvents([RACPEvent(sequence: 300, epoch: "ep_7f", item: item("itm_2", text: "stale"))])
+            XCTAssertEqual(expired, .applied(appended: 0, updated: 0, ignored: 1))
+            XCTAssertEqual(viewModel.items.map(\.id), ["itm_1"])
+            XCTAssertEqual(viewModel.cursor?.sequence, 315)
+        }
+
+        do {
+            // `sequence` 是全局持久游标（契约 §3.2）：本会话订阅只会收到本会话事件，
+            // 其它会话/主机事件的序号会穿插进来。因此「本会话序号跳号」是常态，
+            // 不得据此触发重建；真正的缺口由服务端 CURSOR_EXPIRED 告知。
+            let viewModel = SessionViewModel()
+            viewModel.applySnapshot(
+                RACPSnapshot(
+                    cursor: RACPCursor(epoch: "ep_7f", sequence: 100),
+                    revision: 1,
+                    items: [item("itm_0", text: "baseline")]
+                ),
+                replayComplete: true
+            )
+
+            let outcome = viewModel.applyEvents([
+                RACPEvent(sequence: 101, epoch: "ep_7f", item: item("itm_1", text: "first")),
+                RACPEvent(sequence: 103, epoch: "ep_7f", item: item("itm_3", text: "gap")),
+            ])
+
+            XCTAssertEqual(outcome, .applied(appended: 2, updated: 0, ignored: 0))
+            XCTAssertEqual(viewModel.items.map(\.id), ["itm_0", "itm_1", "itm_3"])
+            XCTAssertEqual(viewModel.cursor?.sequence, 103, "跳号事件仍按顺序推进游标")
+        }
     }
 
-    func testAssistantCompletionKeepsTheNativeCopyReference() throws {
+    func testAC14_1_wireItemsAndEventsProjectCanonicalContentAndNativeReference() {
+        XCTAssertNoThrow(try checkAssistantCompletionKeepsTheNativeCopyReference())
+        XCTAssertNoThrow(try checkAC14_1_decodesEventFrameAndItemPayloadVerbatim())
+        checkAC14_1_itemAccessorsAreOptionalForUnknownPayloads()
+        checkHostItemSummaryProjectsCanonicalMessageContent()
+        XCTAssertNoThrow(try checkHostMessageEventAndDeltaProjectToSameCanonicalRow())
+    }
+
+    private func checkAssistantCompletionKeepsTheNativeCopyReference() throws {
         let model = SessionViewModel()
         let frames = [
             #"{"kind":"item.delta","epoch":"fixture","sequence":1,"payload":{"itemId":"stream","itemType":"message","delta":"streamed text"}}"#,
@@ -97,26 +156,7 @@ final class SessionViewModelTests: XCTestCase {
         XCTAssertEqual(item.historyTextByteLength, 300_000)
     }
 
-    func testAC14_1_ignoresStaleAndDuplicateSequences() {
-        let viewModel = SessionViewModel()
-        viewModel.applySnapshot(
-            RACPSnapshot(cursor: RACPCursor(epoch: "ep_7f", sequence: 314), revision: 1),
-            replayComplete: true
-        )
-
-        let duplicate = viewModel.applyEvents([RACPEvent(sequence: 314, epoch: "ep_7f", item: item("itm_old", text: "dup"))])
-        XCTAssertEqual(duplicate, .applied(appended: 0, updated: 0, ignored: 1))
-        XCTAssertEqual(viewModel.items, [])
-        XCTAssertEqual(viewModel.cursor?.sequence, 314)
-
-        viewModel.applyEvents([RACPEvent(sequence: 315, epoch: "ep_7f", item: item("itm_1", text: "x"))])
-        let expired = viewModel.applyEvents([RACPEvent(sequence: 300, epoch: "ep_7f", item: item("itm_2", text: "stale"))])
-        XCTAssertEqual(expired, .applied(appended: 0, updated: 0, ignored: 1))
-        XCTAssertEqual(viewModel.items.map(\.id), ["itm_1"])
-        XCTAssertEqual(viewModel.cursor?.sequence, 315)
-    }
-
-    func testAC14_1_decodesEventFrameAndItemPayloadVerbatim() throws {
+    private func checkAC14_1_decodesEventFrameAndItemPayloadVerbatim() throws {
         let json = """
         {"sequence":315,"epoch":"ep_7f","type":"item.updated","item":{
           "id":"itm_1","kind":"message","role":"assistant","text":"hi","toolName":"shell","status":"ok","extra":{"n":1}
@@ -142,7 +182,7 @@ final class SessionViewModelTests: XCTestCase {
         XCTAssertEqual(roundTrip.value(at: ["item", "extra", "n"])?.intValue, 1)
     }
 
-    func testAC14_1_itemAccessorsAreOptionalForUnknownPayloads() {
+    private func checkAC14_1_itemAccessorsAreOptionalForUnknownPayloads() {
         let bare = RACPItem(id: "itm_bare", payload: .object(["id": .string("itm_bare")]))
         XCTAssertNil(bare.kind)
         XCTAssertNil(bare.role)
@@ -151,7 +191,7 @@ final class SessionViewModelTests: XCTestCase {
         XCTAssertNil(bare.status)
     }
 
-    func testHostItemSummaryProjectsCanonicalMessageContent() {
+    private func checkHostItemSummaryProjectsCanonicalMessageContent() {
         let item = RACPItem(
             id: "msg_1",
             payload: .object([
@@ -175,7 +215,7 @@ final class SessionViewModelTests: XCTestCase {
         XCTAssertEqual(item.turnId, "turn_1")
     }
 
-    func testHostMessageEventAndDeltaProjectToSameCanonicalRow() throws {
+    private func checkHostMessageEventAndDeltaProjectToSameCanonicalRow() throws {
         let start = try JSONDecoder().decode(
             RACPEvent.self,
             from: Data(
@@ -209,7 +249,7 @@ final class SessionViewModelTests: XCTestCase {
 
     // MARK: - 快照整体替换（AC-14.2）
 
-    func testAC14_2_snapshotReplacesWholeViewAndDropsDraft() {
+    private func checkAC14_2_snapshotReplacesWholeViewAndDropsDraft() {
         let viewModel = SessionViewModel()
         viewModel.applySnapshot(
             RACPSnapshot(
@@ -246,7 +286,7 @@ final class SessionViewModelTests: XCTestCase {
         XCTAssertNil(viewModel.item(id: "itm_1"))
     }
 
-    func testAC14_2_epochChangeRequiresSnapshotRebuild() {
+    private func checkAC14_2_epochChangeRequiresSnapshotRebuild() {
         let viewModel = SessionViewModel()
         viewModel.applySnapshot(
             RACPSnapshot(cursor: RACPCursor(epoch: "ep_7f", sequence: 314), revision: 22, items: [item("itm_1", text: "a")]),
@@ -260,7 +300,14 @@ final class SessionViewModelTests: XCTestCase {
         XCTAssertEqual(viewModel.cursor?.epoch, "ep_7f", "游标只在快照重建后更新")
     }
 
-    func testSnapshotActiveTurnSurvivesEmptyActiveItems() {
+    func testActiveTurnFollowsStartAndPromotionNotQueuedReceipts() {
+        checkSnapshotActiveTurnSurvivesEmptyActiveItems()
+        checkTurnLifecyclePromotesQueuedTurnAndIgnoresLateOldCompletion()
+        checkQueuedTurnDoesNotBecomeActiveUntilStartedEvent()
+        XCTAssertNoThrow(try checkTurnLifecycleSupportsContractNestedTurnPayloadAndClearsActiveItems())
+    }
+
+    private func checkSnapshotActiveTurnSurvivesEmptyActiveItems() {
         let viewModel = SessionViewModel()
         viewModel.applySnapshot(
             RACPSnapshot(
@@ -275,7 +322,7 @@ final class SessionViewModelTests: XCTestCase {
         XCTAssertEqual(viewModel.activeTurnId, "turn_waiting")
     }
 
-    func testTurnLifecyclePromotesQueuedTurnAndIgnoresLateOldCompletion() {
+    private func checkTurnLifecyclePromotesQueuedTurnAndIgnoresLateOldCompletion() {
         let viewModel = SessionViewModel()
         viewModel.applySnapshot(
             RACPSnapshot(
@@ -316,7 +363,7 @@ final class SessionViewModelTests: XCTestCase {
         XCTAssertEqual(viewModel.activeTurnId, "turn_q")
     }
 
-    func testQueuedTurnDoesNotBecomeActiveUntilStartedEvent() {
+    private func checkQueuedTurnDoesNotBecomeActiveUntilStartedEvent() {
         let viewModel = SessionViewModel()
         viewModel.applySnapshot(
             RACPSnapshot(
@@ -353,31 +400,7 @@ final class SessionViewModelTests: XCTestCase {
         XCTAssertTrue(viewModel.queuedTurns.isEmpty)
     }
 
-    func testAC14_1_sequenceGapInGlobalCursorDoesNotForceRebuild() {
-        // `sequence` 是全局持久游标（契约 §3.2）：本会话订阅只会收到本会话事件，
-        // 其它会话/主机事件的序号会穿插进来。因此「本会话序号跳号」是常态，
-        // 不得据此触发重建；真正的缺口由服务端 CURSOR_EXPIRED 告知。
-        let viewModel = SessionViewModel()
-        viewModel.applySnapshot(
-            RACPSnapshot(
-                cursor: RACPCursor(epoch: "ep_7f", sequence: 100),
-                revision: 1,
-                items: [item("itm_0", text: "baseline")]
-            ),
-            replayComplete: true
-        )
-
-        let outcome = viewModel.applyEvents([
-            RACPEvent(sequence: 101, epoch: "ep_7f", item: item("itm_1", text: "first")),
-            RACPEvent(sequence: 103, epoch: "ep_7f", item: item("itm_3", text: "gap")),
-        ])
-
-        XCTAssertEqual(outcome, .applied(appended: 2, updated: 0, ignored: 0))
-        XCTAssertEqual(viewModel.items.map(\.id), ["itm_0", "itm_1", "itm_3"])
-        XCTAssertEqual(viewModel.cursor?.sequence, 103, "跳号事件仍按顺序推进游标")
-    }
-
-    func testTurnLifecycleSupportsContractNestedTurnPayloadAndClearsActiveItems() throws {
+    private func checkTurnLifecycleSupportsContractNestedTurnPayloadAndClearsActiveItems() throws {
         let viewModel = SessionViewModel()
         let activeItem = try RACPItem(payload: .object([
             "id": .string("msg_active"),
@@ -418,7 +441,14 @@ final class SessionViewModelTests: XCTestCase {
         XCTAssertTrue(viewModel.activeItems.isEmpty, "Active items must be cleared when turn settles")
     }
 
-    func testSnapshotAtOrAfterCompletionDoesNotReviveSettledTurn() {
+    func testCompletedTurnsStaySettledAcrossSnapshotsEpochsAndLateReceipts() {
+        checkSnapshotAtOrAfterCompletionDoesNotReviveSettledTurn()
+        checkCompletedTurnStaysSettledAfterNewIdleSnapshotAndLateReceipts()
+        checkCompletionWindowBoundsLateReceiptProjectionAcrossBusySession()
+        checkCompletedTurnDoesNotReviveAcrossStaleEpochRebuild()
+    }
+
+    private func checkSnapshotAtOrAfterCompletionDoesNotReviveSettledTurn() {
         let viewModel = SessionViewModel()
         viewModel.applySnapshot(
             RACPSnapshot(
@@ -447,7 +477,14 @@ final class SessionViewModelTests: XCTestCase {
         XCTAssertNil(viewModel.activeTurnId, "快照游标已经越过终态，不得用陈旧的 activeTurn 复活轮次")
     }
 
-    func testTurnFailuresFollowTheAcceptedEventAndResetWithSession() {
+    func testTerminalEventsUpdateOnlyMatchingActiveStateAndPreserveHistory() {
+        checkTurnFailuresFollowTheAcceptedEventAndResetWithSession()
+        checkUnrelatedTerminalReceiptDoesNotClearUnscopedActiveItems()
+        checkTurnCompletionClearsOnlyActiveProjectionNotMergedVisibleItems()
+        checkTerminalTurnEventClearsMatchingAndOrphanActiveItemsWhenActiveTurnIdIsNil()
+    }
+
+    private func checkTurnFailuresFollowTheAcceptedEventAndResetWithSession() {
         let viewModel = SessionViewModel()
         let event = RACPEvent(sequence: 3, epoch: "ep_failure", payload: .object([
             "kind": .string("turn.failed"),
@@ -465,7 +502,7 @@ final class SessionViewModelTests: XCTestCase {
         XCTAssertNil(viewModel.lastTurnFailure)
     }
 
-    func testCompletedTurnStaysSettledAfterNewIdleSnapshotAndLateReceipts() {
+    private func checkCompletedTurnStaysSettledAfterNewIdleSnapshotAndLateReceipts() {
         let model = SessionViewModel()
         let turnID = "turn-fast"
         let epoch = "ep_turn"
@@ -498,7 +535,7 @@ final class SessionViewModelTests: XCTestCase {
         XCTAssertEqual(model.item(id: "answer")?.text, "final")
     }
 
-    func testCompletionWindowBoundsLateReceiptProjectionAcrossBusySession() {
+    private func checkCompletionWindowBoundsLateReceiptProjectionAcrossBusySession() {
         let model = SessionViewModel()
         let initialGeneration = model.turnCompletionGeneration
         for index in 0..<128 { model.recordSettledTurn(id: "turn-\(index)") }
@@ -515,7 +552,7 @@ final class SessionViewModelTests: XCTestCase {
         XCTAssertFalse(model.canProjectTurnReceipt(since: recentGeneration))
     }
 
-    func testUnrelatedTerminalReceiptDoesNotClearUnscopedActiveItems() {
+    private func checkUnrelatedTerminalReceiptDoesNotClearUnscopedActiveItems() {
         let model = SessionViewModel()
         model.applySnapshot(.init(cursor: .init(epoch: "epoch", sequence: 1), revision: 1,
                                   activeItems: [item("answer", text: "streaming")]), replayComplete: true)
@@ -523,7 +560,7 @@ final class SessionViewModelTests: XCTestCase {
         XCTAssertEqual(model.activeItems.map(\.id), ["answer"])
     }
 
-    func testCompletedTurnDoesNotReviveAcrossStaleEpochRebuild() {
+    private func checkCompletedTurnDoesNotReviveAcrossStaleEpochRebuild() {
         let viewModel = SessionViewModel()
         viewModel.applySnapshot(
             RACPSnapshot(
@@ -552,7 +589,15 @@ final class SessionViewModelTests: XCTestCase {
         XCTAssertNil(viewModel.activeTurnId, "跨 epoch 重建不得复活本会话已经完成的轮次")
     }
 
-    func testInitialItemDeltaAppliesDeltaTextEvenWhenItemNotYetInIndex() throws {
+    func testAC14_2_snapshotAndStreamingProjectionMergeItemsByIdentityInOrder() {
+        XCTAssertNoThrow(try checkInitialItemDeltaAppliesDeltaTextEvenWhenItemNotYetInIndex())
+        XCTAssertNoThrow(try checkAC14_2_decodesContractSnapshotShape())
+        XCTAssertNoThrow(try checkAC14_2_snapshotDropsDuplicateItemIds())
+        checkSnapshotMergesActiveItemsByIDWithoutLosingStreamingContent()
+        checkSnapshotDeduplicatesActiveOnlyIDsAndKeepsTheirOriginalOrder()
+    }
+
+    private func checkInitialItemDeltaAppliesDeltaTextEvenWhenItemNotYetInIndex() throws {
         let viewModel = SessionViewModel()
         viewModel.applySnapshot(
             RACPSnapshot(cursor: RACPCursor(epoch: "ep_delta", sequence: 50), revision: 1),
@@ -584,7 +629,7 @@ final class SessionViewModelTests: XCTestCase {
         XCTAssertEqual(viewModel.items.first?.text, "Hello ")
     }
 
-    func testSessionSwitchResetDropsPriorApprovalsCursorAndDraft() {
+    private func checkSessionSwitchResetDropsPriorApprovalsCursorAndDraft() {
         let viewModel = SessionViewModel()
         viewModel.applySnapshot(
             RACPSnapshot(
@@ -612,7 +657,7 @@ final class SessionViewModelTests: XCTestCase {
         XCTAssertTrue(viewModel.expiredApprovalIds.isEmpty)
     }
 
-    func testAC14_2_decodesContractSnapshotShape() throws {
+    private func checkAC14_2_decodesContractSnapshotShape() throws {
         let json = """
         {
           "cursor": { "epoch": "ep_7f", "sequence": 314 },
@@ -637,7 +682,7 @@ final class SessionViewModelTests: XCTestCase {
         XCTAssertTrue(viewModel.lastReplayComplete)
     }
 
-    func testAC14_2_snapshotDropsDuplicateItemIds() throws {
+    private func checkAC14_2_snapshotDropsDuplicateItemIds() throws {
         let json = """
         {"cursor":{"epoch":"ep_1","sequence":1},"revision":1,
          "items":[{"id":"itm_1","text":"first"},{"id":"itm_1","text":"second"}]}
@@ -651,7 +696,13 @@ final class SessionViewModelTests: XCTestCase {
 
     // MARK: - 审批卡（AC-14.5 / AC-14.6）
 
-    func testAC14_5_pendingApprovalsRebuiltFromSnapshotAndStaleMarked() {
+    func testAC14_5_snapshotReconcilesPendingAndExpiredApprovals() {
+        checkAC14_5_pendingApprovalsRebuiltFromSnapshotAndStaleMarked()
+        checkFix5_reappearingApprovalIsNoLongerMarkedExpired()
+        checkFix20_newlyExpiredApprovalIsReportedOnce()
+    }
+
+    private func checkAC14_5_pendingApprovalsRebuiltFromSnapshotAndStaleMarked() {
         let viewModel = SessionViewModel()
         viewModel.applySnapshot(
             RACPSnapshot(
@@ -687,7 +738,7 @@ final class SessionViewModelTests: XCTestCase {
 
     // MARK: - 审查返工（fix 4 / 5）
 
-    func testFix4_staleEpochReplayDoesNotForceRebuildOrDropDraft() {
+    private func checkFix4_staleEpochReplayDoesNotForceRebuildOrDropDraft() {
         let viewModel = SessionViewModel()
         viewModel.applySnapshot(
             RACPSnapshot(cursor: RACPCursor(epoch: "ep_7f", sequence: 314), revision: 22, items: [item("itm_1", text: "a")]),
@@ -709,7 +760,7 @@ final class SessionViewModelTests: XCTestCase {
         XCTAssertEqual(viewModel.items.map(\.id), ["itm_9"])
     }
 
-    func testFix5_reappearingApprovalIsNoLongerMarkedExpired() {
+    private func checkFix5_reappearingApprovalIsNoLongerMarkedExpired() {
         let viewModel = SessionViewModel()
         viewModel.applySnapshot(
             RACPSnapshot(
@@ -739,7 +790,7 @@ final class SessionViewModelTests: XCTestCase {
         XCTAssertEqual(viewModel.expectedRevisionForApproval(id: "ap_a"), 7)
     }
 
-    func testSnapshotMergesActiveItemsByIDWithoutLosingStreamingContent() {
+    private func checkSnapshotMergesActiveItemsByIDWithoutLosingStreamingContent() {
         let viewModel = SessionViewModel()
         viewModel.applySnapshot(
             RACPSnapshot(
@@ -775,7 +826,7 @@ final class SessionViewModelTests: XCTestCase {
         XCTAssertEqual(viewModel.item(id: "answer")?.text, "partial continues")
     }
 
-    func testSnapshotDeduplicatesActiveOnlyIDsAndKeepsTheirOriginalOrder() {
+    private func checkSnapshotDeduplicatesActiveOnlyIDsAndKeepsTheirOriginalOrder() {
         let viewModel = SessionViewModel()
         viewModel.applySnapshot(
             RACPSnapshot(
@@ -797,7 +848,7 @@ final class SessionViewModelTests: XCTestCase {
         XCTAssertEqual(viewModel.item(id: "history")?.text, "active replacement")
     }
 
-    func testTurnCompletionClearsOnlyActiveProjectionNotMergedVisibleItems() {
+    private func checkTurnCompletionClearsOnlyActiveProjectionNotMergedVisibleItems() {
         let viewModel = SessionViewModel()
         viewModel.applySnapshot(
             RACPSnapshot(
@@ -826,7 +877,7 @@ final class SessionViewModelTests: XCTestCase {
         XCTAssertEqual(viewModel.item(id: "answer")?.text, "completed body")
     }
 
-    func testTerminalTurnEventClearsMatchingAndOrphanActiveItemsWhenActiveTurnIdIsNil() {
+    private func checkTerminalTurnEventClearsMatchingAndOrphanActiveItemsWhenActiveTurnIdIsNil() {
         let viewModel = SessionViewModel()
         viewModel.applyEvents([
             RACPEvent(
@@ -870,33 +921,33 @@ final class SessionViewModelTests: XCTestCase {
         RACPItem(id: id, payload: .object(["id": .string(id), "text": .string(text)]))
     }
 
-    /// 修复：工具的审批是实时 session 事件（不是历史条目）。客户端若不归约
-    /// `approval.requested`，卡片永远不出现，工具调用会一直等一个无法做出的决定。
-    func testLiveApprovalRequestedEventSurfacesCard() {
+    func testLiveAndAlreadyResolvedApprovalsUpdateOnlyMatchingCards() {
+        // 修复：工具的审批是实时 session 事件（不是历史条目）。客户端若不归约
+        // `approval.requested`，卡片永远不出现，工具调用会一直等一个无法做出的决定。
         let model = SessionViewModel()
         let outcome = model.applyEvents([approvalEvent(kind: "approval.requested", sequence: 31, id: "ap_live", revision: 4)])
         XCTAssertEqual(outcome, .applied(appended: 0, updated: 0, ignored: 0))
         XCTAssertEqual(model.pendingApprovals.map(\.id), ["ap_live"])
         XCTAssertEqual(model.expectedRevisionForApproval(id: "ap_live"), 4)
-    }
 
-    func testLiveApprovalResolvedEventRemovesCard() {
-        let model = SessionViewModel()
-        model.applyEvents([approvalEvent(kind: "approval.requested", sequence: 31, id: "ap_live", revision: 1)])
-        XCTAssertEqual(model.pendingApprovals.count, 1)
-        model.applyEvents([approvalEvent(kind: "approval.resolved", sequence: 32, id: "ap_live", revision: 1)])
-        XCTAssertTrue(model.pendingApprovals.isEmpty)
-    }
+        do {
+            let model = SessionViewModel()
+            model.applyEvents([approvalEvent(kind: "approval.requested", sequence: 31, id: "ap_live", revision: 1)])
+            XCTAssertEqual(model.pendingApprovals.count, 1)
+            model.applyEvents([approvalEvent(kind: "approval.resolved", sequence: 32, id: "ap_live", revision: 1)])
+            XCTAssertTrue(model.pendingApprovals.isEmpty)
+        }
 
-    func testAlreadyResolvedReceiptRemovesOnlyMatchingApproval() {
-        let model = SessionViewModel()
-        model.applyEvents([approvalEvent(kind: "approval.requested", sequence: 31, id: "first", revision: 1),
-                           approvalEvent(kind: "approval.requested", sequence: 32, id: "second", revision: 2)])
-        model.markApprovalExpired(id: "first")
-        model.removeResolvedApproval(id: "first")
-        model.removeResolvedApproval(id: "first")
-        XCTAssertEqual(model.pendingApprovals.map(\.id), ["second"])
-        XCTAssertFalse(model.expiredApprovalIds.contains("first"))
+        do {
+            let model = SessionViewModel()
+            model.applyEvents([approvalEvent(kind: "approval.requested", sequence: 31, id: "first", revision: 1),
+                               approvalEvent(kind: "approval.requested", sequence: 32, id: "second", revision: 2)])
+            model.markApprovalExpired(id: "first")
+            model.removeResolvedApproval(id: "first")
+            model.removeResolvedApproval(id: "first")
+            XCTAssertEqual(model.pendingApprovals.map(\.id), ["second"])
+            XCTAssertFalse(model.expiredApprovalIds.contains("first"))
+        }
     }
 
     private func approvalEvent(kind: String, sequence: Int, id: String, revision: Int) -> RACPEvent {
@@ -926,7 +977,7 @@ final class SessionViewModelTests: XCTestCase {
     /// 返工复审新增：同一张卡消失只上报一次。
     ///
     /// 重复 attach / 重建时，界面若把累计过期集合当作「新失效」上报，会反复弹同一条提示。
-    func testFix20_newlyExpiredApprovalIsReportedOnce() {
+    private func checkFix20_newlyExpiredApprovalIsReportedOnce() {
         let viewModel = SessionViewModel()
         viewModel.applySnapshot(
             RACPSnapshot(

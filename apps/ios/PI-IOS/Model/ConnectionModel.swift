@@ -40,6 +40,8 @@ final class ConnectionModel: ObservableObject {
     @Published var catalogError: String?
     var isRefreshingCatalog: Bool { catalogLoadStage != nil }
     var catalogRefreshTask: Task<Bool, Never>?
+    var catalogActivityDuringLoad: [Data: RACPSessionActivity] = [:]
+    @Published var legacySessionListActivity: LegacySessionListActivity?
     var catalogSnapshotDuringRestore = false
     var catalogRefreshedAt: ContinuousClock.Instant?
     @Published var isTesting = false
@@ -77,6 +79,7 @@ final class ConnectionModel: ObservableObject {
             updateCacheContext()
             invalidateCatalogLoads()
             cancelHostCatalogRefresh()
+            legacySessionListActivity = nil
         }
     }
     /// 连接代次只读快照。异步回调用它在完成时确认「发起时的连接仍是当前连接」，
@@ -194,7 +197,8 @@ final class ConnectionModel: ObservableObject {
             )
         }
         session.onSessionWillChange = { [weak self] in
-            await self?.flushPendingCacheWrites()
+            guard let self, self.hasPendingCacheMutations else { return }
+            await self.flushPendingCacheWrites()
         }
         // Key 不落服务器：send 前按当前 host 从本机 Keychain 取一次，仅随
         // turn/start 透传；闭包不缓存 key、不写日志，读取失败返回 nil，由服务端

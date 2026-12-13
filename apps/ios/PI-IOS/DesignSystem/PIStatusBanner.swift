@@ -112,20 +112,6 @@ struct PIEmptyState: View {
     var actionIdentifier: String? = nil
     var icon: String = "tray"
 
-    init(
-        title: String,
-        actionTitle: String? = nil,
-        action: (() -> Void)? = nil,
-        actionIdentifier: String? = nil,
-        icon: String = "tray"
-    ) {
-        self.title = title
-        self.actionTitle = actionTitle
-        self.action = action
-        self.actionIdentifier = actionIdentifier
-        self.icon = icon
-    }
-
     var body: some View {
         VStack(alignment: .leading, spacing: PISpacing.s16) {
             HStack(spacing: PISpacing.s12) {

@@ -6,7 +6,13 @@ final class UIResponsivenessProbeTests: XCTestCase {
         XCTAssertNotNil(UUID(uuidString: PIBuildIdentity.current))
     }
 
-    func testOnlyOneProbeIsPendingAndDelayIsReportedOnce() {
+    func testStallReportingRequiresCurrentPendingProbeAndDelayedMainProgress() {
+        checkOnlyOneProbeIsPendingAndDelayIsReportedOnce()
+        checkInactiveAndPreviousSceneCallbacksCannotReportAStall()
+        checkRecentMainProgressCanCoexistWithAnUnrelatedDisplayGap()
+    }
+
+    private func checkOnlyOneProbeIsPendingAndDelayIsReportedOnce() {
         let probe = UIResponsivenessProbe()
         probe.start(now: 0)
         guard case .dispatch(let id) = probe.tick(now: 0) else { return XCTFail("missing probe") }
@@ -17,7 +23,7 @@ final class UIResponsivenessProbeTests: XCTestCase {
         guard case .dispatch = probe.tick(now: 0.7) else { return XCTFail("next probe missing") }
     }
 
-    func testInactiveAndPreviousSceneCallbacksCannotReportAStall() {
+    private func checkInactiveAndPreviousSceneCallbacksCannotReportAStall() {
         let probe = UIResponsivenessProbe()
         XCTAssertEqual(probe.tick(now: 5), .idle)
         probe.start(now: 5)
@@ -32,7 +38,7 @@ final class UIResponsivenessProbeTests: XCTestCase {
         XCTAssertNotNil(probe.acknowledge(current, now: 60.1))
     }
 
-    func testRecentMainProgressCanCoexistWithAnUnrelatedDisplayGap() {
+    private func checkRecentMainProgressCanCoexistWithAnUnrelatedDisplayGap() {
         let probe = UIResponsivenessProbe()
         probe.start(now: 0)
         guard case .dispatch(let id) = probe.tick(now: 8) else { return XCTFail() }

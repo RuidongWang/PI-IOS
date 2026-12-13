@@ -81,6 +81,87 @@ final class MarkdownMessageUITests: XCTestCase {
         XCTAssertNotNil(app.waitForClipboard { $0 == self.originalUserText }, "必须复制 user 的非空原始正文")
     }
 
+    func testWideTablePreservesVerticalAndHorizontalOverflow() {
+        app.terminate()
+        app.launchEnvironment["PI_IOS_UI_FIXTURE_SCENARIO"] = "online-markdown-wide-table"
+        app.launch()
+        XCTAssertTrue(app.buttons["sidebar.session.S1"].waitForExistence(timeout: 8))
+        openSession()
+        XCTAssertTrue(app.staticTexts["左右滑动查看完整表格"].waitForExistence(timeout: 5))
+        XCTAssertTrue(app.staticTexts["printf value | wc -c"].exists)
+        let longCell = app.staticTexts.matching(NSPredicate(format: "label CONTAINS %@", "它的末尾也必须完整显示")).firstMatch
+        XCTAssertTrue(longCell.exists)
+        XCTAssertGreaterThan(longCell.frame.height, 28, "长表格单元格必须按实际换行撑高")
+        let table = app.scrollViews["conversation.timeline"].scrollViews.firstMatch
+        let last = app.staticTexts["额外列末尾"]
+        for _ in 0..<5 where !last.isHittable { table.swipeLeft() }
+        XCTAssertTrue(last.isHittable, "横向滚动必须能到达表头没有声明的最后一列")
+        XCTAssertTrue(app.staticTexts["表格最右列"].exists)
+        let screenshot = XCTAttachment(screenshot: app.screenshot())
+        screenshot.name = "wide-markdown-table-right-edge"
+        screenshot.lifetime = .keepAlways
+        add(screenshot)
+    }
+
+    func testTableRowsFitWrappedTextAndExplicitBreaksThroughLastLine() {
+        checkTableRowHeights(accessibilitySize: false)
+    }
+
+    func testTableRowsFitAtLargestAccessibilitySize() {
+        checkTableRowHeights(accessibilitySize: true)
+    }
+
+    private func checkTableRowHeights(accessibilitySize: Bool) {
+        app.terminate()
+        if accessibilitySize {
+            app.launchArguments += ["-UIPreferredContentSizeCategoryName", "UICTContentSizeCategoryAccessibilityXXXL"]
+        }
+        app.launchEnvironment["PI_IOS_UI_FIXTURE_SCENARIO"] = "online-markdown-row-height"
+        app.launch()
+        XCTAssertTrue(app.buttons["sidebar.session.S1"].waitForExistence(timeout: 8))
+        openSession()
+
+        let reference = app.staticTexts["单行基准"]
+        let wrapped = app.staticTexts.matching(NSPredicate(format: "label CONTAINS %@", "自然换行的末尾")).firstMatch
+        let final = app.staticTexts.matching(NSPredicate(format: "label CONTAINS %@", "最后一行完整可见")).firstMatch
+        let table = app.scrollViews["conversation.timeline"].scrollViews.firstMatch
+        let right = table.staticTexts.matching(NSPredicate(format: "label CONTAINS %@", "处理中")).firstMatch
+        XCTAssertTrue(final.waitForExistence(timeout: 5))
+        XCTAssertTrue(reference.exists && wrapped.exists && right.exists)
+        let shot = XCTAttachment(screenshot: app.screenshot())
+        shot.name = accessibilitySize ? "markdown-table-row-height-AX5" : "markdown-table-row-height"
+        shot.lifetime = .keepAlways
+        add(shot)
+
+        let line = reference.frame.height
+        XCTAssertGreaterThan(line, accessibilitySize ? 30 : 0, "验收时应实际采用指定的动态字号")
+        XCTAssertGreaterThanOrEqual(right.frame.height, line * 3, "非首列的换行也要撑高整行")
+        XCTAssertGreaterThanOrEqual(wrapped.frame.minY - right.frame.maxY, 22, "右侧最高单元格不能被下一行覆盖")
+        XCTAssertGreaterThanOrEqual(wrapped.frame.height, line * 3, "长说明必须换行，不能省略末尾")
+        XCTAssertGreaterThanOrEqual(final.frame.minY - wrapped.frame.maxY, 22, "相邻数据行要各自保留上下内边距")
+        XCTAssertGreaterThanOrEqual(final.frame.height, line * 4, "四行内容须获得至少四行高度")
+        XCTAssertGreaterThanOrEqual(table.frame.maxY - final.frame.maxY, 11, "最后一行与表格底边之间应保留内边距")
+        XCTAssertFalse(final.label.lowercased().contains("<br"))
+    }
+
+    func testFullReplyLoadsTheMissingTableRowsOnDemand() {
+        app.terminate()
+        app.launchEnvironment["PI_IOS_UI_FIXTURE_SCENARIO"] = "online-markdown-truncated"
+        app.launch()
+        XCTAssertTrue(app.buttons["sidebar.session.S1"].waitForExistence(timeout: 8))
+        openSession()
+        let full = app.buttons["conversation.fullReply.markdown-truncated"]
+        XCTAssertTrue(full.waitForExistence(timeout: 5))
+        let tail = app.staticTexts["完整表格的末行"]
+        XCTAssertFalse(tail.exists)
+        full.tap()
+        XCTAssertTrue(app.navigationBars["完整回复"].waitForExistence(timeout: 5))
+        XCTAssertTrue(tail.waitForExistence(timeout: 5))
+        app.buttons["关闭"].tap()
+        XCTAssertTrue(full.waitForExistence(timeout: 5))
+        XCTAssertFalse(tail.exists)
+    }
+
     /// 无正文不等于 kind、工具名或占位文案。当前若返回非空值，应将实际 UI 表现
     /// 交回 Lead 修 Screen，测试不得把显示 fallback 错认为原始正文。
     func testEmptyToolCopyDoesNotInventRawBody() {

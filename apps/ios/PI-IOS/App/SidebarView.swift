@@ -651,7 +651,7 @@ struct SidebarView: View {
         let hostID = model.currentHost?.id
         let binding = hostID.flatMap { model.sessionBinding(hostID: $0, sessionID: session.id) }
         let title = model.sessionDisplayTitle(for: session, hostID: hostID)
-        let isCurrent = connection.session.attachedSessionId == session.id
+        let isCurrent = (connection.session.openingSessionID ?? connection.session.attachedSessionId) == session.id
         let isPinned = binding?.isPinned == true
         return HStack(spacing: PISpacing.s8) {
             if isPinned {
@@ -927,20 +927,7 @@ struct SidebarView: View {
         _ session: RACPSessionSummary,
         binding: StoredSessionBinding?
     ) -> String {
-        let status = session.status?.lowercased() ?? ""
-        var parts: [String] = []
-        if status.contains("running") || status.contains("working") {
-            parts.append("运行中")
-        } else if status.contains("waiting")
-                    || status.contains("approval")
-                    || status.contains("input")
-                    || status.contains("pending") {
-            parts.append("待处理")
-        } else if status == "idle" {
-            parts.append("空闲")
-        } else {
-            parts.append(session.status ?? "空闲")
-        }
+        var parts = [connection.sessionListStatus(session).text]
         if let messageCount = binding?.messageCount {
             parts.append("\(messageCount) 条")
         }
@@ -949,43 +936,15 @@ struct SidebarView: View {
 
     /// 运行中 / 待处理的会话在侧边栏给一个状态色；其余保持元信息灰。
     private func sessionStatusTint(_ session: RACPSessionSummary) -> Color? {
-        let status = session.status?.lowercased() ?? ""
-        if status.contains("running") || status.contains("working") {
-            return PIColor.success
+        switch connection.sessionListStatus(session) {
+        case .running: PIColor.success
+        case .pending, .queued: PIColor.warning
+        default: nil
         }
-        if status.contains("waiting")
-            || status.contains("approval")
-            || status.contains("input")
-            || status.contains("pending") {
-            return PIColor.warning
-        }
-        return nil
     }
 
     private func openSession(_ session: RACPSessionSummary) {
-        guard !connection.sessionActionInFlight else { return }
-        if let projectID = session.projectId {
-            model.rememberProject(projectID)
-        }
-        model.rememberSession(session.id)
-        // 已在当前会话时直接进入会话页：重复 attach 会无谓地重放历史，
-        // 长会话下表现为点了没反应。
-        if connection.session.openingSessionID == nil,
-           connection.session.attachedSessionId == session.id,
-           connection.session.view.sessionId == session.id {
-            model.switchRoot(.conversation)
-            model.closeSidebar()
-            return
-        }
-        connection.session.prepareToOpen(sessionId: session.id)
-        model.switchRoot(.conversation)
-        model.closeSidebar()
-        Task {
-            guard !connection.sessionActionInFlight,
-                  model.lastSessionId == session.id,
-                  connection.session.openingSessionID == session.id else { return }
-            await connection.session.attach(sessionId: session.id, source: "sidebar")
-        }
+        model.openCatalogSession(session, source: "sidebar")
     }
 
     private func archiveSession(_ target: SessionDeletionTarget) {

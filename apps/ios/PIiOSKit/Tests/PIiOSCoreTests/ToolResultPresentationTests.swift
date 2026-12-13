@@ -3,7 +3,7 @@ import XCTest
 @testable import PIiOSCore
 
 final class ToolResultPresentationTests: XCTestCase {
-    func testPreviewHonorsDefaultByteLimitAndReportsTruncation() {
+    func testPreviewAndSummaryRespectByteLimitsAndMeaningfulText() {
         let limit = 32 * 1024
         let prefix = String(repeating: "a", count: limit - 1)
         let cases: [(String, String, String, Bool)] = [
@@ -19,30 +19,28 @@ final class ToolResultPresentationTests: XCTestCase {
             XCTAssertEqual(view.isTruncated, truncated, scenario)
             XCTAssertEqual(view.truncationNotice != nil, truncated, scenario)
         }
-    }
 
-    func testSummarySkipsFencesAndBlankLinesBeforeFirstMeaningfulLine() {
-        let fenced = "\n\n```bash\n$ ls -la\n```\nfirst real line\nsecond line"
-        let cases: [(String, String, Int?, String?)] = [
-            ("fenced", fenced, nil, "$ ls -la"),
-            ("fenced with truncation", fenced, 3, "$ l…"),
-            ("leading whitespace", "\n  \n  hello world  \nsecond", nil, "hello world"),
-            ("empty", "", nil, nil),
-            ("whitespace only", "   \n\n", nil, nil),
-            ("zero characters", "ok", 0, nil),
-            ("long line", String(repeating: "a", count: 200), 20, String(repeating: "a", count: 20) + "…"),
-        ]
-        for (scenario, text, limit, expected) in cases {
-            let view = ToolResultPresentation(text: text)
-            if let limit {
-                XCTAssertEqual(view.summary(maxCharacters: limit), expected, scenario)
-            } else {
-                XCTAssertEqual(view.summary(), expected, scenario)
+        do {
+            let fenced = "\n\n```bash\n$ ls -la\n```\nfirst real line\nsecond line"
+            let cases: [(String, String, Int?, String?)] = [
+                ("fenced", fenced, nil, "$ ls -la"),
+                ("fenced with truncation", fenced, 3, "$ l…"),
+                ("leading whitespace", "\n  \n  hello world  \nsecond", nil, "hello world"),
+                ("empty", "", nil, nil),
+                ("whitespace only", "   \n\n", nil, nil),
+                ("zero characters", "ok", 0, nil),
+                ("long line", String(repeating: "a", count: 200), 20, String(repeating: "a", count: 20) + "…"),
+            ]
+            for (scenario, text, limit, expected) in cases {
+                let view = ToolResultPresentation(text: text)
+                if let limit {
+                    XCTAssertEqual(view.summary(maxCharacters: limit), expected, scenario)
+                } else {
+                    XCTAssertEqual(view.summary(), expected, scenario)
+                }
             }
         }
-    }
 
-    func testSummaryStaysWithinFourKiBForWholeGraphemes() {
         let accents = String(repeating: "\u{0301}", count: 2048)
         let oversizedGrapheme = ToolResultPresentation(text: "a" + accents + "\nnext line")
         XCTAssertNil(oversizedGrapheme.summary())

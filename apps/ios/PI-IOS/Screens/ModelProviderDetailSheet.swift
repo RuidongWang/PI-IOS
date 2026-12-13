@@ -13,11 +13,10 @@ struct ModelProviderDetailSheet: View {
     @EnvironmentObject private var catalogStore: ModelsDevCatalogStore
     @Environment(\.dismiss) private var dismiss
 
-    let provider: StoredModelProvider
+    @State private(set) var snapshot: StoredModelProvider
     let host: HostRecord
     let onDeleted: (ProviderDeletionNotice) -> Void
 
-    @State private var snapshot: StoredModelProvider
     @State private var isDeleting = false
     /// 契约 §4：破坏性确认统一请求。
     @State private var pendingDeleteRequest: PIDestructiveRequest?
@@ -29,17 +28,6 @@ struct ModelProviderDetailSheet: View {
     @State private var editingModel: ModelEditTarget?
     @State private var refetchPresentation: RefetchPresentation?
     @State private var statusMessage: String?
-
-    init(
-        provider: StoredModelProvider,
-        host: HostRecord,
-        onDeleted: @escaping (ProviderDeletionNotice) -> Void
-    ) {
-        self.provider = provider
-        self.host = host
-        self.onDeleted = onDeleted
-        _snapshot = State(initialValue: provider)
-    }
 
     private var canUpdate: Bool {
         connection.state.isOnline
@@ -353,15 +341,7 @@ struct ModelProviderDetailSheet: View {
                 apiKey: apiKey,
                 protocol: wireProtocol
             )
-            let normalized = discovered.map { item -> DiscoveredModel in
-                var copy = item
-                copy.modelId = ECMAScriptString.trim(copy.modelId)
-                return copy
-            }
-            let resolved = ModelConfigurationResolver.resolve(
-                normalized,
-                catalog: catalogStore.catalog
-            )
+            let resolved = catalogStore.resolve(discovered)
             guard model.canApplyProviderOperation(operation) else {
                 errorMessage = "PI-adaptor 在获取过程中已切换，请重试。"
                 return
@@ -397,7 +377,6 @@ struct ModelProviderDetailSheet: View {
             return "当前 PI-adaptor 不支持更新或已切换，请在原 PI-adaptor 上重试。"
         }
         guard !isSaving else { return "正在保存，请稍候。" }
-        let requiresV2Confirmation = false
         let intent = ProviderSaveIntent(
             kind: .update(providerId: snapshot.providerId),
             hostID: host.id,
@@ -413,15 +392,6 @@ struct ModelProviderDetailSheet: View {
         keyWarning = nil
         defer { isSaving = false }
         do {
-            if requiresV2Confirmation {
-                let providers = try await connection.listAdaptorProviders()
-                guard providers.contains(where: { $0.id == snapshot.providerId }) else {
-                    return "服务器未确认这条旧记录的 v2 镜像；为避免误更新，本机记录未改动。"
-                }
-                guard model.canApplyProviderOperation(operation) else {
-                    return "PI-adaptor 在保存过程中已切换：本次修改未提交，请到原 PI-adaptor 上重试。"
-                }
-            }
             let updated = try await connection.updateAdaptorProvider(
                 id: snapshot.providerId,
                 input: intent.updateInput()
@@ -438,14 +408,11 @@ struct ModelProviderDetailSheet: View {
                 baseUrl: updated.baseUrl,
                 models: updated.models.map { wire in
                     var spec = ProviderUpdateComposer.modelSpec(wire)
-                    let previous = snapshot.models.first { $0.id.utf8.elementsEqual(wire.id.utf8) }?.providerSpec
-                    spec.contextWindowSource = previous?.contextWindowSource
-                    spec.maxTokensSource = previous?.maxTokensSource
+                    // 回执只带部分能力；保留本机已知、服务端没有返回的字段。
+                    let previous = snapshot.models.first { $0.id.utf8.elementsEqual(wire.id.utf8) }
                     spec.thinkingProtocol = previous?.thinkingProtocol
                     spec.supportsReasoningEffort = previous?.supportsReasoningEffort
                     spec.supportsDocuments = previous?.supportsDocuments
-                    spec.availableForSubagents = previous?.availableForSubagents
-                    spec.nativeWebSearch = previous?.nativeWebSearch
                     return spec
                 },
                 // 只传「本次明确想设的默认」：nil 表示不动默认。是否回退到首项由
@@ -458,7 +425,7 @@ struct ModelProviderDetailSheet: View {
                 input: createInput,
                 providerId: updated.id,
                 serverDefaultSet: false
-            ) else {
+            ), var saved = model.storedProvider(hostID: snapshot.hostID, providerId: updated.id) else {
                 return "服务器已更新，但本机记录保存失败。请稍后重新打开详情页核对。"
             }
             if let key = intent.keychainAPIKey {
@@ -471,32 +438,10 @@ struct ModelProviderDetailSheet: View {
                     keyWarning = "服务器已更新，但本机密钥保存失败：发送时服务器会拒绝，请重新填写 API Key。"
                 }
             }
-            snapshot = StoredModelProvider(
-                providerId: updated.id,
-                hostID: snapshot.hostID,
-                name: updated.name,
-                baseURL: updated.baseUrl,
-                apiStyle: updated.protocolName,
-                models: updated.models.map { wire in
-                    // 复用上面已合并过扩展能力的 createInput 模型；否则连续
-                    // 保存时 previous 会从丢失字段的 snapshot 读取，把
-                    // thinkingProtocol / supportsReasoningEffort /
-                    // supportsDocuments 覆盖成 nil。
-                    var spec = ProviderUpdateComposer.modelSpec(wire)
-                    if let merged = createInput.models.first(where: { $0.id.utf8.elementsEqual(wire.id.utf8) }) {
-                        spec = merged
-                    }
-                    return StoredModelBinding(spec: spec)
-                },
-                // 以本机记录为准：若原默认模型已被移出清单，AppModel 会把默认项
-                // 转移到剩余模型；这里不能继续用请求里的旧值，否则详情页与
-                // 设置页的「默认模型」会各说各话。
-                defaultModelId: model.storedProvider(
-                    hostID: snapshot.hostID,
-                    providerId: updated.id
-                )?.defaultModelId,
-                importedAt: snapshot.importedAt
-            )
+            // 复用已合并扩展能力和默认项的本机记录。详情页沿用首次导入时间和线路协议。
+            saved.importedAt = snapshot.importedAt
+            saved.apiStyle = updated.protocolName
+            snapshot = saved
             resultMessage = "已更新 \(updated.models.count) 个模型。"
             return nil
         } catch {
@@ -545,75 +490,39 @@ private struct ModelEditTarget: Identifiable {
     var id: Data { binding.idBytes }
 }
 
-private struct ProviderServiceEditSheet: View {
+/// 三种编辑表单都在保存期间锁定，失败留在原页，成功才关闭。
+private struct ProviderEditSheet<Fields: View>: View {
     @Environment(\.dismiss) private var dismiss
-    let hasStoredKey: Bool
-    let save: (String, String, String?) async -> String?
-
-    @State private var name: String
-    @State private var baseURL: String
-    @State private var apiKey = ""
     @State private var isSaving = false
     @State private var errorMessage: String?
 
-    init(
-        name: String,
-        baseURL: String,
-        hasStoredKey: Bool,
-        save: @escaping (String, String, String?) async -> String?
-    ) {
-        self.hasStoredKey = hasStoredKey
-        self.save = save
-        _name = State(initialValue: name)
-        _baseURL = State(initialValue: baseURL)
-    }
+    let title: String
+    let saveTitle: String
+    let saveIdentifier: String
+    var canSave = true
+    var keyboardDismissal: ScrollDismissesKeyboardMode = .automatic
+    let save: () async -> String?
+    @ViewBuilder let fields: () -> Fields
 
     var body: some View {
         NavigationStack {
             ScrollView {
                 VStack(alignment: .leading, spacing: PISpacing.s16) {
-                    PIGroup("服务信息") {
-                        VStack(alignment: .leading, spacing: PISpacing.s16) {
-                            PIFormField(label: "服务名称") {
-                                TextField("服务名称", text: $name)
-                                    .accessibilityIdentifier("models.provider.editName")
-                            }
-                            PIFormField(label: "Base URL") {
-                                TextField("http://localhost:8080", text: $baseURL)
-                                    .keyboardType(.URL)
-                                    .textInputAutocapitalization(.never)
-                                    .autocorrectionDisabled()
-                                    .accessibilityIdentifier("models.provider.editBaseURL")
-                            }
-                            if let warning = EndpointPolicy.hostCompatibilityWarning(baseUrl: baseURL) {
-                                PIInlineMessage(kind: .warning, text: warning)
-                            }
-                            PIFormField(label: "新 API Key") {
-                                SecureField(hasStoredKey ? "留空保持不变" : "sk-…", text: $apiKey)
-                                    .textInputAutocapitalization(.never)
-                                    .autocorrectionDisabled()
-                                    .accessibilityIdentifier("models.provider.editAPIKey")
-                            }
-                        }
-                        .padding(PISpacing.s16)
-                    }
+                    fields()
                     if let errorMessage {
                         PIInlineMessage(kind: .danger, text: errorMessage)
                     }
-                    PIPrimaryButton(
-                        title: isSaving ? "正在保存…" : "保存服务信息",
-                        isEnabled: !isSaving
-                    ) {
+                    PIPrimaryButton(title: isSaving ? "正在保存…" : saveTitle, isEnabled: canSave && !isSaving) {
                         Task { await submit() }
                     }
-                    .accessibilityIdentifier("models.provider.saveService")
-                    .disabled(isSaving)
+                    .accessibilityIdentifier(saveIdentifier)
                 }
                 .padding(.horizontal, PIMetrics.pageMargin)
                 .padding(.vertical, PISpacing.s16)
             }
             .piPageBackground()
-            .piDetailNavBar("编辑服务信息")
+            .piDetailNavBar(title)
+            .scrollDismissesKeyboard(keyboardDismissal)
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
                     Button("取消") { dismiss() }.disabled(isSaving)
@@ -624,9 +533,10 @@ private struct ProviderServiceEditSheet: View {
     }
 
     private func submit() async {
+        guard canSave, !isSaving else { return }
         isSaving = true
         defer { isSaving = false }
-        if let error = await save(name, baseURL, apiKey.isEmpty ? nil : apiKey) {
+        if let error = await save() {
             errorMessage = error
         } else {
             dismiss()
@@ -634,8 +544,48 @@ private struct ProviderServiceEditSheet: View {
     }
 }
 
+private struct ProviderServiceEditSheet: View {
+    @State var name: String
+    @State var baseURL: String
+    @State private var apiKey = ""
+    let hasStoredKey: Bool
+    let save: (String, String, String?) async -> String?
+
+    var body: some View {
+        ProviderEditSheet(
+            title: "编辑服务信息", saveTitle: "保存服务信息", saveIdentifier: "models.provider.saveService",
+            save: { await save(name, baseURL, apiKey.isEmpty ? nil : apiKey) }
+        ) {
+            PIGroup("服务信息") {
+                VStack(alignment: .leading, spacing: PISpacing.s16) {
+                    PIFormField(label: "服务名称") {
+                        TextField("服务名称", text: $name)
+                            .accessibilityIdentifier("models.provider.editName")
+                    }
+                    PIFormField(label: "Base URL") {
+                        TextField("http://localhost:8080", text: $baseURL)
+                            .keyboardType(.URL)
+                            .textInputAutocapitalization(.never)
+                            .autocorrectionDisabled()
+                            .accessibilityIdentifier("models.provider.editBaseURL")
+                    }
+                    if let warning = EndpointPolicy.hostCompatibilityWarning(baseUrl: baseURL) {
+                        PIInlineMessage(kind: .warning, text: warning)
+                    }
+                    PIFormField(label: "新 API Key") {
+                        SecureField(hasStoredKey ? "留空保持不变" : "sk-…", text: $apiKey)
+                            .textInputAutocapitalization(.never)
+                            .autocorrectionDisabled()
+                            .accessibilityIdentifier("models.provider.editAPIKey")
+                    }
+                }
+                .padding(PISpacing.s16)
+            }
+        }
+    }
+}
+
 private struct ProviderModelEditSheet: View {
-    @Environment(\.dismiss) private var dismiss
     let isDefault: Bool
     let save: (ProviderModelSpec, Bool) async -> String?
 
@@ -647,8 +597,6 @@ private struct ProviderModelEditSheet: View {
     @State private var defaultThinkingLevel: String
     @State private var supportsImages: Bool
     @State private var makeDefault: Bool
-    @State private var isSaving = false
-    @State private var errorMessage: String?
 
     init(
         spec: ProviderModelSpec,
@@ -668,105 +616,69 @@ private struct ProviderModelEditSheet: View {
     }
 
     var body: some View {
-        NavigationStack {
-            ScrollView {
+        ProviderEditSheet(
+            title: "编辑模型", saveTitle: "保存这个模型", saveIdentifier: "models.provider.saveModel",
+            keyboardDismissal: .immediately, save: { await save(editedSpec, makeDefault) }
+        ) {
+            PIGroup("模型参数") {
                 VStack(alignment: .leading, spacing: PISpacing.s16) {
-                    PIGroup("模型参数") {
-                        VStack(alignment: .leading, spacing: PISpacing.s16) {
-                            PIFormField(label: "模型 ID") {
-                                Text(modelID)
-                                    .font(PIFont.codeMono)
-                                    .foregroundStyle(PIColor.text2)
-                                    .frame(maxWidth: .infinity, alignment: .leading)
-                            }
-                            PIFormField(label: "显示名") {
-                                TextField("模型显示名", text: $displayName)
-                                    .accessibilityIdentifier("models.provider.editDisplayName")
-                            }
-                            HStack(spacing: PISpacing.s12) {
-                                PIFormField(label: "上下文") {
-                                    TextField("128000", text: $contextWindow)
-                                        .keyboardType(.numberPad)
-                                        .accessibilityIdentifier("models.provider.contextWindow")
-                                }
-                                PIFormField(label: "输出上限") {
-                                    TextField("16384", text: $maxTokens)
-                                        .keyboardType(.numberPad)
-                                        .accessibilityIdentifier("models.provider.maxTokens")
-                                }
-                            }
-                            PIThinkingLevelsPicker(
-                                title: "思考档位",
-                                selection: $thinkingLevels,
-                                identifier: "models.provider.thinkingLevels"
-                            )
-                            PIThinkingLevelPicker(
-                                title: "默认思考档位",
-                                selection: $defaultThinkingLevel,
-                                options: thinkingLevels,
-                                identifier: "models.provider.defaultThinkingLevel"
-                            )
-                            Toggle("支持图片输入", isOn: $supportsImages)
-                                .font(PIFont.body)
-                                .tint(PIColor.accent)
-                                .accessibilityIdentifier("models.provider.supportsImages")
-                            if !isDefault {
-                                Toggle("设为默认", isOn: $makeDefault)
-                                    .font(PIFont.body)
-                                    .tint(PIColor.accent)
-                                    .accessibilityIdentifier("models.provider.makeDefault")
-                            }
+                    PIFormField(label: "模型 ID") {
+                        Text(modelID)
+                            .font(PIFont.codeMono)
+                            .foregroundStyle(PIColor.text2)
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                    }
+                    PIFormField(label: "显示名") {
+                        TextField("模型显示名", text: $displayName)
+                            .accessibilityIdentifier("models.provider.editDisplayName")
+                    }
+                    HStack(spacing: PISpacing.s12) {
+                        PIFormField(label: "上下文") {
+                            TextField("128000", text: $contextWindow)
+                                .keyboardType(.numberPad)
+                                .accessibilityIdentifier("models.provider.contextWindow")
                         }
-                        .padding(PISpacing.s16)
+                        PIFormField(label: "输出上限") {
+                            TextField("16384", text: $maxTokens)
+                                .keyboardType(.numberPad)
+                                .accessibilityIdentifier("models.provider.maxTokens")
+                        }
                     }
-                    if let errorMessage {
-                        PIInlineMessage(kind: .danger, text: errorMessage)
+                    ThinkingLevelFields(
+                        levels: $thinkingLevels,
+                        defaultLevel: $defaultThinkingLevel,
+                        identifierPrefix: "models.provider"
+                    )
+                    Toggle("支持图片输入", isOn: $supportsImages)
+                        .font(PIFont.body)
+                        .tint(PIColor.accent)
+                        .accessibilityIdentifier("models.provider.supportsImages")
+                    if !isDefault {
+                        Toggle("设为默认", isOn: $makeDefault)
+                            .font(PIFont.body)
+                            .tint(PIColor.accent)
+                            .accessibilityIdentifier("models.provider.makeDefault")
                     }
-                    PIPrimaryButton(
-                        title: isSaving ? "正在保存…" : "保存这个模型",
-                        isEnabled: !isSaving
-                    ) {
-                        Task { await submit() }
-                    }
-                    .accessibilityIdentifier("models.provider.saveModel")
-                    .disabled(isSaving)
                 }
-                .padding(.horizontal, PIMetrics.pageMargin)
-                .padding(.vertical, PISpacing.s16)
+                .padding(PISpacing.s16)
             }
-            .piPageBackground()
-            .piDetailNavBar("编辑模型")
-            .scrollDismissesKeyboard(.immediately)
-            .toolbar {
-                ToolbarItem(placement: .cancellationAction) {
-                    Button("取消") { dismiss() }.disabled(isSaving)
-                }
-            }
-            .disabled(isSaving)
-            .onChange(of: thinkingLevels) { _, levels in
-                if !levels.contains(defaultThinkingLevel) { defaultThinkingLevel = "" }
-            }
+        }
+        .onChange(of: thinkingLevels) { _, levels in
+            if !levels.contains(defaultThinkingLevel) { defaultThinkingLevel = "" }
         }
     }
 
-    private func submit() async {
-        let spec = ProviderModelSpec(
+    private var editedSpec: ProviderModelSpec {
+        let alias = displayName.trimmingCharacters(in: .whitespacesAndNewlines)
+        return ProviderModelSpec(
             id: modelID,
             contextWindow: Int(contextWindow.trimmingCharacters(in: .whitespacesAndNewlines)) ?? -1,
             maxTokens: Int(maxTokens.trimmingCharacters(in: .whitespacesAndNewlines)) ?? -1,
             thinkingLevels: thinkingLevels,
             defaultThinkingLevel: defaultThinkingLevel.isEmpty ? nil : defaultThinkingLevel,
-            alias: displayName.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-                ? nil : displayName.trimmingCharacters(in: .whitespacesAndNewlines),
+            alias: alias.isEmpty ? nil : alias,
             supportsImages: supportsImages
         )
-        isSaving = true
-        defer { isSaving = false }
-        if let error = await save(spec, makeDefault) {
-            errorMessage = error
-        } else {
-            dismiss()
-        }
     }
 }
 
@@ -785,21 +697,9 @@ private struct RefetchPresentation: Identifiable {
 }
 
 private struct RefetchModelsSheet: View {
-    @Environment(\.dismiss) private var dismiss
-    @State private var candidates: [RefetchCandidate]
-    let save: ([ProviderModelSpec]) async -> String?
-
+    @State var candidates: [RefetchCandidate]
     @State private var filter = ""
-    @State private var isSaving = false
-    @State private var errorMessage: String?
-
-    init(
-        candidates: [RefetchCandidate],
-        save: @escaping ([ProviderModelSpec]) async -> String?
-    ) {
-        self.save = save
-        _candidates = State(initialValue: candidates)
-    }
+    let save: ([ProviderModelSpec]) async -> String?
 
     private var visible: [RefetchCandidate] {
         let query = filter.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
@@ -815,70 +715,51 @@ private struct RefetchModelsSheet: View {
     }
 
     var body: some View {
-        NavigationStack {
-            ScrollView {
-                VStack(alignment: .leading, spacing: PISpacing.s16) {
-                    Text("已有模型保持原参数；新模型默认勾选。")
-                        .font(PIFont.caption)
-                        .foregroundStyle(PIColor.text2)
-                        .fixedSize(horizontal: false, vertical: true)
-                    TextField("搜索模型 ID 或名称", text: $filter)
-                        .textInputAutocapitalization(.never)
-                        .autocorrectionDisabled()
-                        .piFieldChrome()
-                        .accessibilityIdentifier("models.refetch.filter")
-                    PIGroup("模型清单（\(candidates.count)）") {
-                        ForEach(Array(visible.enumerated()), id: \.element.id) { index, candidate in
-                            Toggle(isOn: binding(for: candidate.id)) {
-                                VStack(alignment: .leading, spacing: PISpacing.s4) {
-                                    HStack(spacing: PISpacing.s8) {
-                                        Text(candidate.spec.alias ?? candidate.spec.id)
-                                            .font(PIFont.listTitle)
-                                        if candidate.isNew {
-                                            Text("新增")
-                                                .font(PIFont.meta)
-                                                .foregroundStyle(PIColor.text2)
-                                                .accessibilityIdentifier("models.refetch.new.\(candidate.spec.id)")
-                                        }
-                                    }
-                                    Text(candidate.spec.id)
-                                        .font(PIFont.codeMono)
-                                        .foregroundStyle(PIColor.text2)
-                                    Text("\(candidate.spec.contextWindow) ctx · \(candidate.spec.maxTokens) output")
+        let selected = selectedSpecs
+        ProviderEditSheet(
+            title: "重新获取模型", saveTitle: "保存 \(selected.count) 个模型",
+            saveIdentifier: "models.refetch.save", canSave: !selected.isEmpty,
+            save: { await save(selected) }
+        ) {
+            Text("已有模型保持原参数；新模型默认勾选。")
+                .font(PIFont.caption)
+                .foregroundStyle(PIColor.text2)
+                .fixedSize(horizontal: false, vertical: true)
+            TextField("搜索模型 ID 或名称", text: $filter)
+                .textInputAutocapitalization(.never)
+                .autocorrectionDisabled()
+                .piFieldChrome()
+                .accessibilityIdentifier("models.refetch.filter")
+            PIGroup("模型清单（\(candidates.count)）") {
+                let rows = visible
+                ForEach(Array(rows.enumerated()), id: \.element.id) { index, candidate in
+                    Toggle(isOn: binding(for: candidate.id)) {
+                        VStack(alignment: .leading, spacing: PISpacing.s4) {
+                            HStack(spacing: PISpacing.s8) {
+                                Text(candidate.spec.alias ?? candidate.spec.id)
+                                    .font(PIFont.listTitle)
+                                if candidate.isNew {
+                                    Text("新增")
                                         .font(PIFont.meta)
-                                        .foregroundStyle(PIColor.text3)
+                                        .foregroundStyle(PIColor.text2)
+                                        .accessibilityIdentifier("models.refetch.new.\(candidate.spec.id)")
                                 }
                             }
-                            .tint(PIColor.accent)
-                            .accessibilityIdentifier("models.refetch.toggle.\(candidate.spec.id)")
-                            .padding(.horizontal, PISpacing.s16)
-                            .padding(.vertical, PISpacing.s12)
-                            if index < visible.count - 1 { PIRowDivider() }
+                            Text(candidate.spec.id)
+                                .font(PIFont.codeMono)
+                                .foregroundStyle(PIColor.text2)
+                            Text("\(candidate.spec.contextWindow) ctx · \(candidate.spec.maxTokens) output")
+                                .font(PIFont.meta)
+                                .foregroundStyle(PIColor.text3)
                         }
                     }
-                    if let errorMessage {
-                        PIInlineMessage(kind: .danger, text: errorMessage)
-                    }
-                    PIPrimaryButton(
-                        title: isSaving ? "正在保存…" : "保存 \(selectedSpecs.count) 个模型",
-                        isEnabled: !isSaving && !selectedSpecs.isEmpty
-                    ) {
-                        Task { await submit() }
-                    }
-                    .accessibilityIdentifier("models.refetch.save")
-                    .disabled(isSaving || selectedSpecs.isEmpty)
-                }
-                .padding(.horizontal, PIMetrics.pageMargin)
-                .padding(.vertical, PISpacing.s16)
-            }
-            .piPageBackground()
-            .piDetailNavBar("重新获取模型")
-            .toolbar {
-                ToolbarItem(placement: .cancellationAction) {
-                    Button("取消") { dismiss() }.disabled(isSaving)
+                    .tint(PIColor.accent)
+                    .accessibilityIdentifier("models.refetch.toggle.\(candidate.spec.id)")
+                    .padding(.horizontal, PISpacing.s16)
+                    .padding(.vertical, PISpacing.s12)
+                    if index < rows.count - 1 { PIRowDivider() }
                 }
             }
-            .disabled(isSaving)
         }
     }
 
@@ -890,15 +771,5 @@ private struct RefetchModelsSheet: View {
                 candidates[index].isSelected = value
             }
         )
-    }
-
-    private func submit() async {
-        isSaving = true
-        defer { isSaving = false }
-        if let error = await save(selectedSpecs) {
-            errorMessage = error
-        } else {
-            dismiss()
-        }
     }
 }

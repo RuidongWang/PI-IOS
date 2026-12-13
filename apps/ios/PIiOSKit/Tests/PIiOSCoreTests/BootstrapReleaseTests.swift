@@ -6,36 +6,38 @@ final class BootstrapReleaseTests: XCTestCase {
     private let digest = String(repeating: "0123456789abcdef", count: 4)
     private let artifactName = "pi-adaptor-2.0.1-linux-x64.tar.gz"
 
-    func testReleaseCoordinatesForBothPublishedLinuxTargets() throws {
-        let x64 = try XCTUnwrap(
-            PIAdaptorRelease(version: "2.0.1", target: .linuxX64)
-        )
-        XCTAssertEqual(x64.repository, "RuidongWang/PI-adaptor")
-        XCTAssertEqual(x64.version, "2.0.1")
-        XCTAssertEqual(x64.releaseTag, "pi-adaptor-v2.0.1")
-        XCTAssertEqual(x64.bundleDirectoryName, "pi-adaptor-2.0.1-linux-x64")
-        XCTAssertEqual(x64.artifactName, artifactName)
-        XCTAssertEqual(x64.serverName, "pi-adaptor")
-        XCTAssertEqual(x64.unitName, "pi-adaptor.service")
-        XCTAssertEqual(x64.minimumNodeVersion, "22.19.0")
-        XCTAssertEqual(
-            x64.artifactURL,
-            "https://github.com/RuidongWang/PI-adaptor/releases/download/pi-adaptor-v2.0.1/\(artifactName)"
-        )
-        XCTAssertEqual(
-            x64.checksumURL,
-            "https://github.com/RuidongWang/PI-adaptor/releases/download/pi-adaptor-v2.0.1/\(artifactName).sha256"
-        )
+    func testPublishedAndPatchedTargetsRequireSafePinnedCoordinates() throws {
+        do {
+            let x64 = try XCTUnwrap(
+                PIAdaptorRelease(version: "2.0.1", target: .linuxX64)
+            )
+            XCTAssertEqual(x64.repository, "RuidongWang/PI-adaptor")
+            XCTAssertEqual(x64.version, "2.0.1")
+            XCTAssertEqual(x64.releaseTag, "pi-adaptor-v2.0.1")
+            XCTAssertEqual(x64.bundleDirectoryName, "pi-adaptor-2.0.1-linux-x64")
+            XCTAssertEqual(x64.artifactName, artifactName)
+            XCTAssertEqual(x64.serverName, "pi-adaptor")
+            XCTAssertEqual(x64.unitName, "pi-adaptor.service")
+            XCTAssertEqual(x64.minimumNodeVersion, "22.19.0")
+            XCTAssertEqual(
+                x64.artifactURL,
+                "https://github.com/RuidongWang/PI-adaptor/releases/download/pi-adaptor-v2.0.1/\(artifactName)"
+            )
+            XCTAssertEqual(
+                x64.checksumURL,
+                "https://github.com/RuidongWang/PI-adaptor/releases/download/pi-adaptor-v2.0.1/\(artifactName).sha256"
+            )
 
-        let arm64 = try XCTUnwrap(
-            PIAdaptorRelease(version: "v2.0.1", target: .linuxArm64)
-        )
-        XCTAssertEqual(arm64.version, "2.0.1")
-        XCTAssertEqual(arm64.bundleDirectoryName, "pi-adaptor-2.0.1-linux-arm64")
-        XCTAssertEqual(arm64.artifactName, "pi-adaptor-2.0.1-linux-arm64.tar.gz")
-    }
+            let arm64 = try XCTUnwrap(
+                PIAdaptorRelease(version: "v2.0.1", target: .linuxArm64)
+            )
+            XCTAssertEqual(arm64.version, "2.0.1")
+            XCTAssertEqual(arm64.bundleDirectoryName, "pi-adaptor-2.0.1-linux-arm64")
+            XCTAssertEqual(arm64.artifactName, "pi-adaptor-2.0.1-linux-arm64.tar.gz")
+        } catch {
+            XCTFail("ReleaseCoordinatesForBothPublishedLinuxTargets: \(error)")
+        }
 
-    func testReleaseInitializersRejectUnsafeCoordinatesAndChecksums() {
         XCTAssertNil(PIAdaptorRelease(version: "", target: .linuxX64))
         XCTAssertNil(PIAdaptorRelease(version: "v", target: .linuxX64))
         XCTAssertNil(PIAdaptorRelease(version: "2.0.1/other", target: .linuxX64))
@@ -67,9 +69,7 @@ final class BootstrapReleaseTests: XCTestCase {
                 pinnedChecksum: "not-a-digest"
             )
         )
-    }
 
-    func testSelfHostedPatchedReleasePinsBothArchitectureChecksums() throws {
         XCTAssertEqual(
             PIAdaptorRelease.defaultPatchedBaseURL,
             "https://github.com/RuidongWang/PI-adaptor/releases/download/\(PIAdaptorRelease.patchedReleaseTag)"
@@ -87,15 +87,13 @@ final class BootstrapReleaseTests: XCTestCase {
         XCTAssertEqual(x64.target, .linuxX64)
     }
 
-    func testChecksumNormalizationAcceptsOnlyFullSha256() {
+    func testChecksumMustBeCompleteAndMatchTheArtifactAndRelease() {
         XCTAssertEqual(PIAdaptorRelease.normalizeChecksum(" \(digest.uppercased())\n"), digest)
         XCTAssertNil(PIAdaptorRelease.normalizeChecksum(String(digest.dropLast())))
         XCTAssertNil(PIAdaptorRelease.normalizeChecksum(digest + "0"))
         XCTAssertNil(PIAdaptorRelease.normalizeChecksum(String(digest.dropLast()) + "g"))
         XCTAssertNil(PIAdaptorRelease.normalizeChecksum(""))
-    }
 
-    func testChecksumFileReadsOnlyTheMatchingArtifact() {
         XCTAssertEqual(
             PIAdaptorRelease.parseChecksumFile("\(digest.uppercased())  \(artifactName)\n", artifactName: artifactName),
             digest
@@ -118,9 +116,7 @@ final class BootstrapReleaseTests: XCTestCase {
                 artifactName: artifactName
             )
         )
-    }
 
-    func testChecksumComparisonAndVersionMatchingFailClosed() {
         let tampered = String(digest.dropLast()) + "e"
         XCTAssertTrue(PIAdaptorRelease.checksumMatches(digest.uppercased(), digest))
         XCTAssertFalse(PIAdaptorRelease.checksumMatches(tampered, digest))

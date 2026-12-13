@@ -3,19 +3,21 @@ import XCTest
 @testable import PIiOSCore
 
 final class BootstrapDirectTrustTests: XCTestCase {
-    func testValidTrustMetadataParsesStrictly() throws {
-        let trust = try BootstrapDirectTrust.parse(
-            data: Data(validJSON.utf8),
-            expectedAttemptId: "boot_test"
-        )
-        XCTAssertEqual(trust.schemaVersion, 1)
-        XCTAssertEqual(trust.hostId, "host_uuid")
-        XCTAssertEqual(trust.certificateSHA256, String(repeating: "a", count: 64))
-        XCTAssertEqual(trust.attemptId, "boot_test")
-        XCTAssertLessThan(trust.notBefore, trust.notAfter)
-    }
+    func testTrustAcceptsOnlyExactAttemptScopedMetadata() throws {
+        do {
+            let trust = try BootstrapDirectTrust.parse(
+                data: Data(validJSON.utf8),
+                expectedAttemptId: "boot_test"
+            )
+            XCTAssertEqual(trust.schemaVersion, 1)
+            XCTAssertEqual(trust.hostId, "host_uuid")
+            XCTAssertEqual(trust.certificateSHA256, String(repeating: "a", count: 64))
+            XCTAssertEqual(trust.attemptId, "boot_test")
+            XCTAssertLessThan(trust.notBefore, trust.notAfter)
+        } catch {
+            XCTFail("ValidTrustMetadataParsesStrictly: \(error)")
+        }
 
-    func testWrongAttemptPinShapeExtraFieldOversizeAndInvalidUTF8AreRejected() throws {
         XCTAssertThrowsError(try BootstrapDirectTrust.parse(
             data: Data(validJSON.utf8), expectedAttemptId: "older_attempt"
         ))

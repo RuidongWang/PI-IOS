@@ -154,31 +154,16 @@ public enum ProviderRemoveFailureCode: Equatable, Sendable {
     case responseInvalid
     case unknown(String)
 
+    private static let known: [Self] = [
+        .invalidRequest, .payloadTooLarge, .adminUnavailable, .adminBusy, .timeout, .importFailed,
+        .notFound, .resultUnknown, .removeFailed, .secretNotCleared, .defaultTransferFailed,
+        .defaultTransferUnknown, .defaultOrderUndecidable, .defaultTransferOrderUnknown,
+        .pluginOwned, .snapshotUnstable, .forgetFailed, .targetStillExists, .unsupportedOp,
+        .responseTooLarge, .responseInvalid,
+    ]
+
     public init(raw: String) {
-        switch raw {
-        case "INVALID_REQUEST": self = .invalidRequest
-        case "PAYLOAD_TOO_LARGE": self = .payloadTooLarge
-        case "ADMIN_UNAVAILABLE": self = .adminUnavailable
-        case "ADMIN_BUSY": self = .adminBusy
-        case "TIMEOUT": self = .timeout
-        case "IMPORT_FAILED": self = .importFailed
-        case "NOT_FOUND": self = .notFound
-        case "RESULT_UNKNOWN": self = .resultUnknown
-        case "REMOVE_FAILED": self = .removeFailed
-        case "SECRET_NOT_CLEARED": self = .secretNotCleared
-        case "DEFAULT_TRANSFER_FAILED": self = .defaultTransferFailed
-        case "DEFAULT_TRANSFER_UNKNOWN": self = .defaultTransferUnknown
-        case "DEFAULT_ORDER_UNDECIDABLE": self = .defaultOrderUndecidable
-        case "DEFAULT_TRANSFER_ORDER_UNKNOWN": self = .defaultTransferOrderUnknown
-        case "PLUGIN_OWNED": self = .pluginOwned
-        case "SNAPSHOT_UNSTABLE": self = .snapshotUnstable
-        case "FORGET_FAILED": self = .forgetFailed
-        case "TARGET_STILL_EXISTS": self = .targetStillExists
-        case "UNSUPPORTED_OP": self = .unsupportedOp
-        case "RESPONSE_TOO_LARGE": self = .responseTooLarge
-        case "RESPONSE_INVALID": self = .responseInvalid
-        default: self = .unknown(raw)
-        }
+        self = Self.known.first { $0.rawValue == raw } ?? .unknown(raw)
     }
 
     public var rawValue: String {

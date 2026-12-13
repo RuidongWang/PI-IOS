@@ -66,6 +66,10 @@ extension SessionController {
         attachedSessionId = sessionId
         attachedBindGeneration = bindGeneration
         runningTurnId = snapshot.runningTurnId
+        permissionMode = snapshot.summary?.permissionMode ?? .ask
+        selectedProviderId = snapshot.summary?.providerId
+        selectedModelId = snapshot.summary?.modelId
+        thinkingLevel = snapshot.summary?.thinkingLevel.flatMap(RACPThinkingLevel.init(rawValue:))
         lastError = nil
         if snapshot.hasMoreHistory,
            let pages = UITestFixture.current?.earlierHistoryPages[sessionId],
@@ -93,6 +97,27 @@ extension SessionController {
               view.sessionId == sessionID
         else { return nil }
         return await loadFixtureEarlierHistory(sessionID: sessionID)
+#else
+        nil
+#endif
+    }
+
+    func fixtureHistoryTextIfApplicable(itemID: String) -> String? {
+#if DEBUG
+        guard client == nil, isOnline, openingSessionID == nil, attachedSessionId == "S1",
+              itemID == "markdown-truncated",
+              ProcessInfo.processInfo.environment["PI_IOS_UI_FIXTURE_SCENARIO"] == "online-markdown-truncated" else { return nil }
+        return UITestFixture.fullMarkdownReplyFixture
+#else
+        return nil
+#endif
+    }
+
+    func fixturePromptEnhancementIfApplicable(_ draft: String) async throws -> String? {
+#if DEBUG
+        guard client == nil, ProcessInfo.processInfo.environment["PI_IOS_UI_FIXTURE_SCENARIO"] == "online-session-experience" else { return nil }
+        try await Task.sleep(for: .milliseconds(250))
+        return "请明确完成这项任务：\(draft)"
 #else
         nil
 #endif

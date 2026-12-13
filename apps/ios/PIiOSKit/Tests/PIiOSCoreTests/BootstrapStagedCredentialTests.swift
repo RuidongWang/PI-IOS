@@ -1,58 +1,61 @@
 import Foundation
+import PIHistoryTestSupport
 import XCTest
 
 @testable import PIiOSCore
 
 final class BootstrapStagedCredentialTests: XCTestCase {
-    func testRecoveryEnumeratesOnlyAttemptScopedPDT2RecordsForHost() throws {
-        let hostID = UUID(uuidString: "AAAAAAAA-AAAA-AAAA-AAAA-AAAAAAAAAAAA")!
-        let otherHostID = UUID(uuidString: "BBBBBBBB-BBBB-BBBB-BBBB-BBBBBBBBBBBB")!
-        let staged = try XCTUnwrap(
-            BootstrapStagedCredential(
+    func testOnlyValidAttemptScopedCredentialsCanBeStagedAndRecovered() {
+        do {
+            let hostID = UUID(uuidString: "AAAAAAAA-AAAA-AAAA-AAAA-AAAAAAAAAAAA")!
+            let otherHostID = UUID(uuidString: "BBBBBBBB-BBBB-BBBB-BBBB-BBBBBBBBBBBB")!
+            let staged = try XCTUnwrap(
+                BootstrapStagedCredential(
+                    hostID: hostID,
+                    attemptId: "ios-attempt-1",
+                    targetPort: 43_871,
+                    deviceId: "dev_staged",
+                    deviceToken: "pdt2." + "test",
+                    createdAt: Date(timeIntervalSince1970: 1_800_000_000)
+                )
+            )
+            let account = BootstrapStagedCredential.account(
                 hostID: hostID,
-                attemptId: "ios-attempt-1",
-                targetPort: 43_871,
-                deviceId: "dev_staged",
-                deviceToken: "pdt2." + "test",
-                createdAt: Date(timeIntervalSince1970: 1_800_000_000)
+                attemptId: staged.attemptId
             )
-        )
-        let account = BootstrapStagedCredential.account(
-            hostID: hostID,
-            attemptId: staged.attemptId
-        )
-        let data = try JSONEncoder().encode(staged)
+            let data = try JSONEncoder().encode(staged)
 
-        let other = try XCTUnwrap(
-            BootstrapStagedCredential(
+            let other = try XCTUnwrap(
+                BootstrapStagedCredential(
+                    hostID: otherHostID,
+                    attemptId: "ios-attempt-2",
+                    targetPort: 43_872,
+                    deviceId: "dev_other",
+                    deviceToken: "pdt2." + "test"
+                )
+            )
+            let otherAccount = BootstrapStagedCredential.account(
                 hostID: otherHostID,
-                attemptId: "ios-attempt-2",
-                targetPort: 43_872,
-                deviceId: "dev_other",
-                deviceToken: "pdt2." + "test"
+                attemptId: other.attemptId
             )
-        )
-        let otherAccount = BootstrapStagedCredential.account(
-            hostID: otherHostID,
-            attemptId: other.attemptId
-        )
-        let otherData = try JSONEncoder().encode(other)
+            let otherData = try JSONEncoder().encode(other)
 
-        let recovered = BootstrapStagedCredential.recoverable(
-            from: [
-                (account: account, data: data),
-                (account: otherAccount, data: otherData),
-                (account: "host-token:\(hostID.uuidString.lowercased())", data: data),
-                (account: account + "-tampered", data: data),
-            ],
-            expectedHostID: hostID
-        )
-        XCTAssertEqual(recovered, [staged])
-        XCTAssertEqual(recovered.first?.targetPort, 43_871)
-        XCTAssertEqual(recovered.first?.attemptId, "ios-attempt-1")
-    }
+            let recovered = BootstrapStagedCredential.recoverable(
+                from: [
+                    (account: account, data: data),
+                    (account: otherAccount, data: otherData),
+                    (account: "host-token:\(hostID.uuidString.lowercased())", data: data),
+                    (account: account + "-tampered", data: data),
+                ],
+                expectedHostID: hostID
+            )
+            XCTAssertEqual(recovered, [staged])
+            XCTAssertEqual(recovered.first?.targetPort, 43_871)
+            XCTAssertEqual(recovered.first?.attemptId, "ios-attempt-1")
+        } catch {
+            XCTFail("RecoveryEnumeratesOnlyAttemptScopedPDT2RecordsForHost: \(error)")
+        }
 
-    func testStagingRejectsLegacyTokenAndUnsafeAttempt() {
         let hostID = UUID()
         XCTAssertNil(
             BootstrapStagedCredential(
@@ -74,7 +77,12 @@ final class BootstrapStagedCredentialTests: XCTestCase {
         )
     }
 
-    func testPromotedStagingIsClearedWithoutRevokeAcrossRecoveryAttempts() async throws {
+    func testRecoveryRevokesOnlyCredentialsNotPromotedToPrimary() async {
+        await assertAsyncNoThrow(checkPromotedStagingIsClearedWithoutRevokeAcrossRecoveryAttempts)
+        XCTAssertNoThrow(try checkDifferentOrMissingPrimaryRevokesStagedCredential())
+    }
+
+    private func checkPromotedStagingIsClearedWithoutRevokeAcrossRecoveryAttempts() async throws {
         let staged = try XCTUnwrap(
             BootstrapStagedCredential(
                 hostID: UUID(),
@@ -118,7 +126,7 @@ final class BootstrapStagedCredentialTests: XCTestCase {
         XCTAssertEqual(secondClearCount, 2)
     }
 
-    func testDifferentOrMissingPrimaryRevokesStagedCredential() throws {
+    private func checkDifferentOrMissingPrimaryRevokesStagedCredential() throws {
         let staged = try XCTUnwrap(
             BootstrapStagedCredential(
                 hostID: UUID(),

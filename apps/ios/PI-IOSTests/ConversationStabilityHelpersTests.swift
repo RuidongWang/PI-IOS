@@ -35,13 +35,11 @@ final class ConversationStabilityHelpersTests: XCTestCase {
         XCTAssertEqual(ConversationPreviewWindow.range(count: 3_500, anchorIndex: 2_500, limit: 160).count, 160)
     }
 
-    func testRestoreConfirmationUsesTheSwiftUIVisualOrigin() {
+    func testVisibleAnchorAndRestorationUseMatchingViewportGeometry() {
         XCTAssertTrue(ConversationViewportGeometry.isAnchorAlignedAtViewportTop(measuredMinY: 0))
         XCTAssertTrue(ConversationViewportGeometry.isAnchorAlignedAtViewportTop(measuredMinY: 1.5))
         XCTAssertFalse(ConversationViewportGeometry.isAnchorAlignedAtViewportTop(measuredMinY: 20))
-    }
 
-    func testFirstVisibleBreaksEqualTopCoordinatesByItemID() {
         let row = CGRect(x: 0, y: 10, width: 150, height: 40)
         let lowerRow = row.offsetBy(dx: 0, dy: 1)
         let entries = [("B", row), ("C", row), ("A", row), ("0", lowerRow)]
@@ -49,9 +47,7 @@ final class ConversationStabilityHelpersTests: XCTestCase {
             let frames = Dictionary(uniqueKeysWithValues: order)
             XCTAssertEqual(ConversationViewportGeometry.firstVisibleItemID(frames: frames, viewportBottom: 200), "A")
         }
-    }
 
-    func testFirstVisibleAgreesWithRestoreAlignmentAtViewportBoundary() {
         let cases: [(CGFloat, CGFloat, CGFloat)] = [
             (-107.666667, 107.666668, 0),
             (-106.166667, 107.666667, 1.5),
@@ -65,9 +61,7 @@ final class ConversationStabilityHelpersTests: XCTestCase {
             XCTAssertEqual(ConversationViewportGeometry.firstVisibleItemID(frames: frames, viewportBottom: 600),
                            "16", "The previous row must be excluded with anchor y=\(anchorY)")
         }
-    }
 
-    func testRestoreContentOffsetMatchesTheConfirmedViewportGeometry() {
         let adjustedTopInset: CGFloat = 20
         let anchorContentMinY: CGFloat = 180
         let contentOffsetY = ConversationViewportGeometry.restoreContentOffsetY(
@@ -83,7 +77,7 @@ final class ConversationStabilityHelpersTests: XCTestCase {
         )
     }
 
-    func testPagingContentTopExcludesTheRowTopSpacing() {
+    func testPagingAndRestoreFailurePreserveReadingPositionUntilApplied() {
         let viewportY = ConversationViewportGeometry.viewportMinY(
             contentMinY: ConversationViewportGeometry.pagingContentMinY(
                 anchorMinY: 359,
@@ -106,16 +100,12 @@ final class ConversationStabilityHelpersTests: XCTestCase {
             112,
             "the offset must move with the 12pt spacer so the preserved item keeps its visual top"
         )
-    }
 
-    func testOnlyAnAppliedPagingCorrectionMayReplaceTheReadingPosition() {
         XCTAssertTrue(ConversationPagingPositionOutcome.applied.recordsVisiblePosition)
         XCTAssertTrue(ConversationPagingPositionOutcome.notInserted.recordsVisiblePosition)
         XCTAssertFalse(ConversationPagingPositionOutcome.unapplied.recordsVisiblePosition)
         XCTAssertFalse(ConversationPagingPositionOutcome.cancelled.recordsVisiblePosition)
-    }
 
-    func testRestoreTimeoutOffersRetryWithoutReplacingTheSavedPosition() {
         XCTAssertTrue(ConversationRestoreOutcome.timedOut.preservesSavedPosition)
         XCTAssertTrue(ConversationRestoreOutcome.timedOut.offersLocalRetry)
         XCTAssertFalse(ConversationRestoreOutcome.confirmed.preservesSavedPosition)

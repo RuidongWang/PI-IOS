@@ -532,7 +532,7 @@ extension RACPClient {
 
     /// 契约 §2.2：10 秒内完成 `connection/initialize` + `notifications/initialized`。
     func handshake() async throws {
-        let params = RACPInitializeParams(
+        let params = RACPV2InitializeParams(
             client: RACPClientInfo(version: configuration.clientVersion)
         )
         let result: JSONValue = try await withNetworkDeadline(
@@ -542,7 +542,7 @@ extension RACPClient {
             try await self.requestJSON(.initialize, params: params, timeout: 10)
         }
         let info = try RACPInitializeResult.decoded(from: result).serverInfo()
-        guard info.protocolVersion == RACPInitializeParams.protocolVersion else {
+        guard info.protocolVersion == params.protocolVersion else {
             throw RACPClientError.protocolMismatch("协议版本 \(info.protocolVersion)")
         }
         serverInfo = info

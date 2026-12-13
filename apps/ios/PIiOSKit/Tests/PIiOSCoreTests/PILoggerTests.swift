@@ -22,14 +22,22 @@ final class PILoggerTests: XCTestCase {
     private var root: URL!
     private var logsURL: URL!
 
-    override func setUpWithError() throws {
+    override func setUpWithError() throws { try createFixture() }
+    override func tearDownWithError() throws { try removeFixture() }
+
+    private func resetFixture() throws {
+        try removeFixture()
+        try createFixture()
+    }
+
+    private func createFixture() throws {
         root = FileManager.default.temporaryDirectory
             .appendingPathComponent("pilogger-tests-\(UUID().uuidString)", isDirectory: true)
         try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
         logsURL = root.appendingPathComponent("logs", isDirectory: true)
     }
 
-    override func tearDownWithError() throws {
+    private func removeFixture() throws {
         try? FileManager.default.removeItem(at: root)
     }
 
@@ -70,7 +78,15 @@ final class PILoggerTests: XCTestCase {
 
     // MARK: - AC-L2 等级过滤
 
-    func testLevelFilteringMatchesConfiguredLevel() {
+    func testConfigurationGatesNewRecordsAndKeepsPendingHistory() throws {
+        checkLevelFilteringMatchesConfiguredLevel()
+        try resetFixture()
+        checkDisabledLoggingDropsNewRecordsButKeepsExistingOnes()
+        try resetFixture()
+        XCTAssertNoThrow(try checkConfigureKeepsPendingBatchOnDisk())
+    }
+
+    private func checkLevelFilteringMatchesConfiguredLevel() {
         let cases: [(PILogLevel, [PILogLevel])] = [
             (.debug, [.debug, .info, .warn]),
             (.info, [.info, .warn]),
@@ -116,7 +132,7 @@ final class PILoggerTests: XCTestCase {
         logger.setWriteObserverForTesting(nil)
     }
 
-    func testDisabledLoggingDropsNewRecordsButKeepsExistingOnes() {
+    private func checkDisabledLoggingDropsNewRecordsButKeepsExistingOnes() {
         let logger = makeLogger()
         logger.log(level: .info, category: "Enabled", message: "关闭前")
         logger.flushSync()
@@ -133,7 +149,7 @@ final class PILoggerTests: XCTestCase {
         XCTAssertFalse(export.contains("关闭后"), "关闭日志后不得产生新记录")
     }
 
-    func testConfigureKeepsPendingBatchOnDisk() throws {
+    private func checkConfigureKeepsPendingBatchOnDisk() throws {
         let logger = makeLogger()
         logger.log(level: .info, category: "Pending", message: "排刷前")
 
@@ -148,7 +164,13 @@ final class PILoggerTests: XCTestCase {
 
     // MARK: - AC-L3 时间格式
 
-    func testFormatterRendersAllFourTimeFormatsExactly() {
+    func testTimeFormatAppliesToNewAndExistingRecords() throws {
+        checkFormatterRendersAllFourTimeFormatsExactly()
+        try resetFixture()
+        checkChangingTimeFormatRerendersExistingRecords()
+    }
+
+    private func checkFormatterRendersAllFourTimeFormatsExactly() {
         let date = Self.fixedDate
 
         XCTAssertEqual(
@@ -188,7 +210,17 @@ final class PILoggerTests: XCTestCase {
 
     // MARK: - AC-L4 落盘与重启
 
-    func testWritesFrozenJSONLSchemaAndSurvivesRelaunch() throws {
+    func testJSONLFormatRoundTripsEscapesAndOptionalLegacySourceFields() throws {
+        XCTAssertNoThrow(try checkWritesFrozenJSONLSchemaAndSurvivesRelaunch())
+        try resetFixture()
+        XCTAssertNoThrow(try checkJSONLKeepsNewlinesAndQuotesInsideMessage())
+        try resetFixture()
+        XCTAssertNoThrow(try checkLegacyJSONLWithoutSourceFieldsDecodesAndExportsOldFormat())
+        try resetFixture()
+        XCTAssertNoThrow(try checkJSONLSourceFieldsAreOptionalAndRoundTrip())
+    }
+
+    private func checkWritesFrozenJSONLSchemaAndSurvivesRelaunch() throws {
         let logger = makeLogger()
         logger.log(level: .info, category: "Persist", message: "第一条")
         logger.log(level: .warn, category: "Persist", message: "second line")
@@ -225,7 +257,7 @@ final class PILoggerTests: XCTestCase {
         XCTAssertLessThan(firstRange.lowerBound, secondRange.lowerBound, "导出顺序应为旧→新")
     }
 
-    func testJSONLKeepsNewlinesAndQuotesInsideMessage() throws {
+    private func checkJSONLKeepsNewlinesAndQuotesInsideMessage() throws {
         let logger = makeLogger()
         let message = "第一行 \"引号\"\n第二行"
         logger.log(level: .info, category: "Escape", message: message)
@@ -272,7 +304,15 @@ final class PILoggerTests: XCTestCase {
 
     // MARK: - AC-L5 导出格式
 
-    func testExportUsesFrozenHeaderAndRendersEmptyAndStoredContents() {
+    func testExportIncludesAllReadableRecordsWithStableHeader() throws {
+        checkExportUsesFrozenHeaderAndRendersEmptyAndStoredContents()
+        try resetFixture()
+        XCTAssertNoThrow(try checkExportBeyondFiveHundredIncludesFirstAndLastRecords())
+        try resetFixture()
+        XCTAssertNoThrow(try checkExportSkipsInvalidUTF8LineWithoutDroppingWholeFile())
+    }
+
+    private func checkExportUsesFrozenHeaderAndRendersEmptyAndStoredContents() {
         let logger = makeLogger()
         let metadata = makeMetadata(configuration: epochConfiguration(level: .warn))
         let header = [
@@ -304,7 +344,7 @@ final class PILoggerTests: XCTestCase {
         XCTAssertEqual(logger.exportText(metadata: metadata), expected)
     }
 
-    func testExportBeyondFiveHundredIncludesFirstAndLastRecords() throws {
+    private func checkExportBeyondFiveHundredIncludesFirstAndLastRecords() throws {
         let totalRecords = 520
         let logger = makeLogger()
         for index in 1...totalRecords {
@@ -324,7 +364,7 @@ final class PILoggerTests: XCTestCase {
         XCTAssertLessThan(firstRange.lowerBound, lastRange.lowerBound)
     }
 
-    func testChangingTimeFormatRerendersExistingRecords() {
+    private func checkChangingTimeFormatRerendersExistingRecords() {
         let logger = makeLogger()
         logger.log(level: .info, category: "Switch", message: "旧记录")
         logger.flushSync()
@@ -347,7 +387,13 @@ final class PILoggerTests: XCTestCase {
 
     // MARK: - AC-L11 轮转
 
-    func testRotationKeepsAtMostMaxFileCountAndDropsOldestContent() throws {
+    func testRotationHonorsSingleAndMultipleFileLimits() throws {
+        XCTAssertNoThrow(try checkRotationKeepsAtMostMaxFileCountAndDropsOldestContent())
+        try resetFixture()
+        XCTAssertNoThrow(try checkMaxFileCountOneKeepsSingleCurrentFile())
+    }
+
+    private func checkRotationKeepsAtMostMaxFileCountAndDropsOldestContent() throws {
         let maxFileBytes = 300
         let totalRecords = 40
         let logger = makeLogger(maxFileBytes: maxFileBytes)
@@ -384,7 +430,7 @@ final class PILoggerTests: XCTestCase {
         XCTAssertGreaterThanOrEqual(try XCTUnwrap(messages.first), 2, "至少最旧一条已被淘汰")
     }
 
-    func testMaxFileCountOneKeepsSingleCurrentFile() throws {
+    private func checkMaxFileCountOneKeepsSingleCurrentFile() throws {
         let logger = makeLogger(maxFileBytes: 120, maxFileCount: 1)
         for index in 1...10 {
             logger.log(level: .info, category: "Small", message: "m\(index)")
@@ -399,7 +445,15 @@ final class PILoggerTests: XCTestCase {
         )
     }
 
-    func testRecentRecordsDefaultReturnsEveryRecordBeyondFiveHundred() {
+    func testRecentAndRelaunchedHistoryApplyOnlyExplicitLimits() throws {
+        checkRecentRecordsDefaultReturnsEveryRecordBeyondFiveHundred()
+        try resetFixture()
+        checkStoredRecordsAfterRelaunchDefaultReturnsEveryRecordBeyondFiveHundred()
+        try resetFixture()
+        checkStoredRecordsReturnsOldestToNewestLimitedSlice()
+    }
+
+    private func checkRecentRecordsDefaultReturnsEveryRecordBeyondFiveHundred() {
         let totalRecords = 560
         let logger = makeLogger()
         for index in 1...totalRecords {
@@ -423,7 +477,7 @@ final class PILoggerTests: XCTestCase {
         XCTAssertTrue(logger.recentRecords(limit: -1).isEmpty)
     }
 
-    func testStoredRecordsAfterRelaunchDefaultReturnsEveryRecordBeyondFiveHundred() {
+    private func checkStoredRecordsAfterRelaunchDefaultReturnsEveryRecordBeyondFiveHundred() {
         let totalRecords = 540
         let logger = makeLogger()
         for index in 1...totalRecords {
@@ -442,7 +496,7 @@ final class PILoggerTests: XCTestCase {
         XCTAssertEqual(records.last?.message, "disk-0540")
     }
 
-    func testStoredRecordsReturnsOldestToNewestLimitedSlice() {
+    private func checkStoredRecordsReturnsOldestToNewestLimitedSlice() {
         let logger = makeLogger()
         for index in 1...5 {
             logger.log(level: .info, category: "Recent", message: "r\(index)")
@@ -454,7 +508,7 @@ final class PILoggerTests: XCTestCase {
         XCTAssertTrue(logger.storedRecords(limit: -1).isEmpty)
     }
 
-    func testExportSkipsInvalidUTF8LineWithoutDroppingWholeFile() throws {
+    private func checkExportSkipsInvalidUTF8LineWithoutDroppingWholeFile() throws {
         let logger = makeLogger()
         logger.log(level: .info, category: "Corrupt", message: "有效行")
         logger.flushSync()
@@ -471,7 +525,13 @@ final class PILoggerTests: XCTestCase {
         XCTAssertTrue(export.contains("记录条数：1"))
     }
 
-    func testExportSnapshotDefersConcurrentWritesToNextBatch() {
+    func testExportUsesBoundedSnapshotUnderConcurrentWrites() throws {
+        checkExportSnapshotDefersConcurrentWritesToNextBatch()
+        try resetFixture()
+        checkExportReturnsBoundedSnapshotWithContinuousProducer()
+    }
+
+    private func checkExportSnapshotDefersConcurrentWritesToNextBatch() {
         let logger = makeLogger()
         let probe = ConcurrentExportProbe(maximumPasses: 8)
         logger.setWriteObserverForTesting { _ in
@@ -496,7 +556,7 @@ final class PILoggerTests: XCTestCase {
         XCTAssertTrue(nextExport.contains("concurrent-8"))
     }
 
-    func testExportReturnsBoundedSnapshotWithContinuousProducer() {
+    private func checkExportReturnsBoundedSnapshotWithContinuousProducer() {
         let logger = makeLogger()
         let probe = ContinuousExportProbe()
         logger.setWriteObserverForTesting { _ in
@@ -580,7 +640,7 @@ final class PILoggerTests: XCTestCase {
     }
 
     /// 旧 JSONL 没有 f/fn/ln：整行仍可解码（source = nil），导出保持旧格式。
-    func testLegacyJSONLWithoutSourceFieldsDecodesAndExportsOldFormat() throws {
+    private func checkLegacyJSONLWithoutSourceFieldsDecodesAndExportsOldFormat() throws {
         try FileManager.default.createDirectory(at: logsURL, withIntermediateDirectories: true)
         let legacyLine = #"{"t":1794231992123,"l":"warn","c":"Legacy","m":"旧日志无来源"}"# + "\n"
         try legacyLine.write(
@@ -601,7 +661,7 @@ final class PILoggerTests: XCTestCase {
     }
 
     /// 只有捕获到来源的 warn 行才写 f/fn/ln；source 为 nil 时保持旧的 JSON 字段集合。
-    func testJSONLSourceFieldsAreOptionalAndRoundTrip() throws {
+    private func checkJSONLSourceFieldsAreOptionalAndRoundTrip() throws {
         let logger = makeLogger()
         let source = PILogSource(
             file: "PIiOSCore/Diagnostics/PILogging.swift",
@@ -629,8 +689,16 @@ final class PILoggerTests: XCTestCase {
         XCTAssertNil(records[1].source)
     }
 
+    func testMergeIdentityIncludesSourceAndRejectsDelimiterCollisions() throws {
+        checkMergeDistinguishesDifferentSourcesAndDeduplicatesSameSource()
+        try resetFixture()
+        checkMergeDeduplicatesOverlappingStoredAndRecentRecords()
+        try resetFixture()
+        checkMergeIdentityDoesNotCollideWhenFieldsContainDelimiter()
+    }
+
     /// 同一毫秒、同等级/分类/消息但来源不同：不得误合并，identity 也不得碰撞。
-    func testMergeDistinguishesDifferentSourcesAndDeduplicatesSameSource() {
+    private func checkMergeDistinguishesDifferentSourcesAndDeduplicatesSameSource() {
         let sourceA = PILogSource(file: "A.swift", function: "a()", line: 10)
         let sourceB = PILogSource(file: "B.swift", function: "b()", line: 20)
         let stored = [
@@ -682,50 +750,36 @@ final class PILoggerTests: XCTestCase {
 
     // MARK: - AC-L10 写盘线程
 
-    /// 常规路径：主线程 `log()` 只入队，写盘由后台串行队列执行。
-    func testAsyncFlushWritesOffMainThread() {
-        let logger = makeLogger()
-        let probe = WriteObserverProbe()
-        logger.setWriteObserverForTesting { probe.record($0) }
-
-        logger.log(level: .info, category: "Thread", message: "主线程只入队")
-        logger.flush()
-
-        XCTAssertTrue(probe.waitForWrite(timeout: 2), "后台写盘回调超时")
-        XCTAssertEqual(probe.capturedLines.count, 1)
-        XCTAssertFalse(probe.observedOnMainThread, "AC-L10：写盘不得在主线程执行")
-        logger.setWriteObserverForTesting(nil)
-    }
-
-    /// 显式同步路径：主线程调用 `flushSync()` 时，落盘也只在后台串行队列执行（AC-L10）。
     @MainActor
-    func testFlushSyncFromMainThreadWritesOffMainThread() {
-        let logger = makeLogger()
-        let probe = WriteObserverProbe()
-        logger.setWriteObserverForTesting { probe.record($0) }
+    func testAsyncAndBackgroundFlushWriteOffMainThread() throws {
+        enum Path: String, CaseIterable { case asyncFlush, mainSync, backgroundSync }
+        for path in Path.allCases {
+            if path != .asyncFlush { try resetFixture() }
+            let logger = makeLogger()
+            let probe = WriteObserverProbe()
+            logger.setWriteObserverForTesting { probe.record($0) }
+            defer { logger.setWriteObserverForTesting(nil) }
 
-        logger.log(level: .info, category: "Thread", message: "主线程 flushSync")
-        logger.flushSync()
-
-        XCTAssertEqual(probe.capturedLines.count, 1)
-        XCTAssertFalse(probe.observedOnMainThread, "AC-L10：主线程调用 flushSync 也不得在主线程落盘")
-        logger.setWriteObserverForTesting(nil)
-    }
-
-    /// 退后台路径：App 用 `Task.detached` 调 `flushSync()`，落盘仍不在主线程。
-    func testFlushSyncFromBackgroundThreadWritesOffMainThread() {
-        let logger = makeLogger()
-        let probe = WriteObserverProbe()
-        logger.setWriteObserverForTesting { probe.record($0) }
-
-        DispatchQueue.global(qos: .utility).async {
-            logger.log(level: .warn, category: "Thread", message: "后台落盘")
-            logger.flushSync()
+            switch path {
+            case .asyncFlush:
+                logger.log(level: .info, category: "Thread", message: "主线程只入队")
+                logger.flush()
+            case .mainSync:
+                logger.log(level: .info, category: "Thread", message: "主线程 flushSync")
+                logger.flushSync()
+            case .backgroundSync:
+                DispatchQueue.global(qos: .utility).async {
+                    logger.log(level: .warn, category: "Thread", message: "后台落盘")
+                    logger.flushSync()
+                }
+            }
+            // 主线程同步调用必须在返回前写完，不允许等待回调来掩盖异步返回。
+            if path != .mainSync {
+                XCTAssertTrue(probe.waitForWrite(timeout: 2), "\(path): 写盘回调超时")
+            }
+            XCTAssertEqual(probe.capturedLines.count, 1, path.rawValue)
+            XCTAssertFalse(probe.observedOnMainThread, "AC-L10：\(path) 不得在主线程落盘")
         }
-
-        XCTAssertTrue(probe.waitForWrite(timeout: 2), "后台 flushSync 写盘回调超时")
-        XCTAssertFalse(probe.observedOnMainThread)
-        logger.setWriteObserverForTesting(nil)
     }
 
     // MARK: - 卡顿阈值
@@ -753,9 +807,19 @@ final class PILoggerTests: XCTestCase {
 
     // MARK: - 日志页合并（磁盘快照 + 内存记录）
 
+    func testMergePreservesRelaunchHistoryStableOrderAndNewestSlice() throws {
+        checkMergeRelaunchKeepsStoredHistoryAndNewSessionRecords()
+        try resetFixture()
+        checkMergeDefaultReturnsEveryRecordBeyondFiveHundred()
+        try resetFixture()
+        checkMergeLimitKeepsNewestRecordsAndHandlesNonPositiveLimit()
+        try resetFixture()
+        checkMergeOrderIsStableForRecordsInTheSameMillisecond()
+    }
+
     /// 重启场景：磁盘是上一次运行的历史，内存只有本次运行的新记录，合并后两者都必须出现。
     /// 这里刻意让新进程的 sequence 从 1 开始，与磁盘级联兜底序号重叠（真实场景）。
-    func testMergeRelaunchKeepsStoredHistoryAndNewSessionRecords() {
+    private func checkMergeRelaunchKeepsStoredHistoryAndNewSessionRecords() {
         let stored = [
             makeRecord(sequence: 1, milliseconds: 1_000, message: "旧-1"),
             makeRecord(sequence: 2, milliseconds: 2_000, message: "旧-2"),
@@ -784,7 +848,7 @@ final class PILoggerTests: XCTestCase {
         XCTAssertEqual(diskOnly.map(\.message), ["关闭前 1", "关闭前 2"], "关闭日志后已有记录必须继续显示")
     }
 
-    func testMergeDefaultReturnsEveryRecordBeyondFiveHundred() {
+    private func checkMergeDefaultReturnsEveryRecordBeyondFiveHundred() {
         let stored = (1...320).map { index in
             makeRecord(
                 sequence: UInt64(index),
@@ -808,7 +872,7 @@ final class PILoggerTests: XCTestCase {
 
     /// 重叠去重：同一条记录既已落盘、又还在内存记录里时只能出现一次；
     /// 去重键含等级/分类/消息，同毫秒不同内容仍然是两条。
-    func testMergeDeduplicatesOverlappingStoredAndRecentRecords() {
+    private func checkMergeDeduplicatesOverlappingStoredAndRecentRecords() {
         let stored = [
             makeRecord(sequence: 1, milliseconds: 1_000, message: "第一条"),
             makeRecord(sequence: 2, milliseconds: 2_000, message: "第二条"),
@@ -846,7 +910,7 @@ final class PILoggerTests: XCTestCase {
         XCTAssertEqual(subMillisecond.count, 1, "去重按毫秒时间戳，亚毫秒差异不产生重复行")
     }
 
-    func testMergeIdentityDoesNotCollideWhenFieldsContainDelimiter() {
+    private func checkMergeIdentityDoesNotCollideWhenFieldsContainDelimiter() {
         let recent = [
             makeRecord(sequence: 1, milliseconds: 9_000, category: "A|B", message: "C"),
             makeRecord(sequence: 2, milliseconds: 9_000, category: "A", message: "B|C"),
@@ -859,7 +923,7 @@ final class PILoggerTests: XCTestCase {
     }
 
     /// 显式 limit：只保留最新 N 条；非正数返回空。
-    func testMergeLimitKeepsNewestRecordsAndHandlesNonPositiveLimit() {
+    private func checkMergeLimitKeepsNewestRecordsAndHandlesNonPositiveLimit() {
         let recent = (1...5).map { index in
             makeRecord(sequence: UInt64(index), milliseconds: Int64(index) * 1_000, message: "r\(index)")
         }
@@ -876,7 +940,7 @@ final class PILoggerTests: XCTestCase {
     }
 
     /// 顺序稳定性：同一输入重复合并逐条相等；同一毫秒保持输入顺序（磁盘在前、内存之后）。
-    func testMergeOrderIsStableForRecordsInTheSameMillisecond() {
+    private func checkMergeOrderIsStableForRecordsInTheSameMillisecond() {
         let stored = [makeRecord(sequence: 1, milliseconds: 9_000, message: "磁盘")]
         let recent = [
             makeRecord(sequence: 2, milliseconds: 9_000, message: "内存一"),

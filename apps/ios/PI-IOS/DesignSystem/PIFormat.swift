@@ -1,4 +1,5 @@
 import Foundation
+import PIiOSCore
 
 /// 展示层共享格式化：模型 token 数与会话状态文案。
 /// 多个页面共用同一份实现，避免同一规则出现多份可漂移的副本。
@@ -11,26 +12,27 @@ enum PIFormat {
     }
 }
 
-/// 服务器下发的是英文状态码，只在展示层翻译一次。
-enum SessionStatusDisplay {
-    static func text(_ status: String?) -> String {
-        guard let status else { return "空闲" }
-        let value = status.lowercased()
-        if value.contains("running") || value.contains("working") { return "运行中" }
-        if value.contains("waiting") || value.contains("approval")
-            || value.contains("input") || value.contains("pending") { return "待处理" }
-        if value == "idle" { return "空闲" }
-        return status
+/// 侧栏、项目列表、详情统计共用同一份状态含义。
+enum SessionStatusDisplay: Equatable {
+    case idle, running, pending, queued, offline
+
+    init(summary: RACPSessionSummary) {
+        switch summary.status?.lowercased() {
+        case "running", "working", "in_progress": self = .running
+        case "waiting", "approval", "input", "pending", "waiting_approval", "waiting_input": self = .pending
+        case "queued": self = .queued
+        case "idle", "completed", "failed", "interrupted", "canceled", "cancelled", "archived": self = .idle
+        default: self = summary.activeTurnId?.isEmpty == false ? .running : .idle
+        }
     }
 
-    static func isRunning(_ status: String?) -> Bool {
-        let value = status?.lowercased() ?? ""
-        return value.contains("running") || value.contains("working")
-    }
-
-    static func isPending(_ status: String?) -> Bool {
-        let value = status?.lowercased() ?? ""
-        return value.contains("waiting") || value.contains("approval")
-            || value.contains("input") || value.contains("pending")
+    var text: String {
+        switch self {
+        case .idle: "空闲"
+        case .running: "运行中"
+        case .pending: "待处理"
+        case .queued: "排队中"
+        case .offline: "状态未同步"
+        }
     }
 }

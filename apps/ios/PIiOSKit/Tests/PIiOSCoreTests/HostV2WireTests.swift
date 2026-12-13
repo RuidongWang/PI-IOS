@@ -18,18 +18,32 @@ final class HostV2WireTests: XCTestCase {
         XCTAssertTrue(provider.hasApiKey)
     }
 
-    func testMethodInventoryIncludesEveryV2Family() {
-        let methods = Set(RACPMethod.allCases.map(\.rawValue))
-        XCTAssertTrue(methods.contains("device/list"))
-        XCTAssertTrue(methods.contains("session/attach"))
-        XCTAssertTrue(methods.contains("provider/create"))
-        XCTAssertTrue(methods.contains("skill/install"))
-        XCTAssertTrue(methods.contains("attachment/complete"))
-        XCTAssertTrue(methods.contains("session/suggest-title"))
-        // 扩展 V1 的两个只读查询（契约 2.0.0 加法字段）。
-        XCTAssertTrue(methods.contains("extension/list"))
-        XCTAssertTrue(methods.contains("session/extensions"))
-        XCTAssertEqual(methods.count, 52)
+    func testMethodInventoryIncludesEveryV2Family() throws {
+        let api = URL(fileURLWithPath: #filePath).deletingLastPathComponent()
+            .appendingPathComponent("../../../../pi-adaptor/docs/api").standardizedFileURL
+        guard FileManager.default.fileExists(atPath: api.path) else {
+            throw XCTSkip("Host contract requires the pi-adaptor submodule")
+        }
+        typealias Object = [String: Any]
+        func document(_ name: String) throws -> Object {
+            let data = try Data(contentsOf: api.appendingPathComponent("pi-adaptor.\(name).json"))
+            return try XCTUnwrap(JSONSerialization.jsonObject(with: data) as? Object)
+        }
+        func method(_ definition: Object) throws -> String {
+            let properties = try XCTUnwrap(definition["properties"] as? [String: Object])
+            return try XCTUnwrap(properties["method"]?["const"] as? String)
+        }
+        let defs = try XCTUnwrap(document("schema")["$defs"] as? [String: Object])
+        let requests = try XCTUnwrap(defs["request"]?["oneOf"] as? [Object]).map(method)
+        let examples = try XCTUnwrap(document("golden")["requests"] as? [Object])
+        let golden = try examples.map { try XCTUnwrap($0["method"] as? String) }
+        XCTAssertEqual(requests.sorted(), golden.sorted())
+        XCTAssertEqual(requests.count, Set(requests).count)
+
+        let initialized = try method(XCTUnwrap(defs["initializedNotification"]))
+        // HostService also dispatches this optional method outside the request union.
+        let expected = Set(requests).union([initialized, "session/suggest-title"])
+        XCTAssertEqual(RACPMethod.allCases.map(\.rawValue).sorted(), expected.sorted())
     }
 
     /// v2 `turn/start` 的冻结响应体只有 `turn`（见 golden），不带 v1 的 `accepted`。

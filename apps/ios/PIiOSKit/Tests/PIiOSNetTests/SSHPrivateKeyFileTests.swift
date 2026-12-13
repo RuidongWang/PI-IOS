@@ -44,7 +44,14 @@ final class SSHPrivateKeyFileTests: XCTestCase {
 
     // MARK: 失败：不可读 / 空 / 过大
 
-    func testMissingFileIsReportedAsUnreadable() {
+    func testUnreadableOversizedPublicAndUnsupportedFilesFailBeforeUse() {
+        checkMissingFileIsReportedAsUnreadable()
+        checkFileSizeIsCheckedBeforeParsing()
+        checkPublicKeyFileIsRejectedWithHint()
+        checkUnsupportedPrivateKeyBytesAreRejected()
+    }
+
+    private func checkMissingFileIsReportedAsUnreadable() {
         let missing = fixtures.appendingPathComponent("definitely-not-here.key")
         XCTAssertThrowsError(try SSHPrivateKeyFileLoader.load(contentsOf: missing)) { error in
             guard case SSHPrivateKeyFileError.unreadable = error else {
@@ -54,7 +61,7 @@ final class SSHPrivateKeyFileTests: XCTestCase {
         }
     }
 
-    func testFileSizeIsCheckedBeforeParsing() {
+    private func checkFileSizeIsCheckedBeforeParsing() {
         let big = Data(repeating: 0x41, count: SSHPrivateKeyFileLoader.maxBytes + 1)
         let cases: [(name: String, bytes: Data, expected: SSHPrivateKeyFileError)] = [
             ("empty.key", Data(), .empty),
@@ -69,7 +76,7 @@ final class SSHPrivateKeyFileTests: XCTestCase {
 
     // MARK: 失败：选错文件类型
 
-    func testPublicKeyFileIsRejectedWithHint() {
+    private func checkPublicKeyFileIsRejectedWithHint() {
         XCTAssertThrowsError(try SSHPrivateKeyFileLoader.load(contentsOf: fixture("ed25519_none.key.pub"))) { error in
             guard case let SSHPrivateKeyFileError.unsupported(detail) = error else {
                 return XCTFail("应为 unsupported，实际 \(error)")
@@ -78,7 +85,7 @@ final class SSHPrivateKeyFileTests: XCTestCase {
         }
     }
 
-    func testUnsupportedPrivateKeyBytesAreRejected() {
+    private func checkUnsupportedPrivateKeyBytesAreRejected() {
         let ppk = Data("PuTTY-User-Key-File-3: ssh-rsa\n".utf8)
         let binary = Data([0xFF, 0xFE, 0x00, 0x01])
         // 用拼接而不是字面量：避免把整段私钥块当成疑似敏感内容被工具改写。

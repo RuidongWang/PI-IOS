@@ -1,5 +1,6 @@
 import Foundation
 import PIiOSCore
+import PIHistoryTestSupport
 import XCTest
 @testable import PIiOSNet
 
@@ -23,7 +24,14 @@ final class RACPTurnHistoryTests: XCTestCase {
         pump.cancel()
         await client.stop()
     }
-    func testAttachStagesMultiplePagesAndSuppressesReplayUntilOneFinalPublication() async throws {
+    func testAttachPublishesOnceAtReliableTurnBoundaryOrWarnsAtExhaustion() async {
+        await assertAsyncNoThrow(checkAttachStagesMultiplePagesAndSuppressesReplayUntilOneFinalPublication)
+        await assertAsyncNoThrow(checkAttachHidesIncompleteLeadingTurnWithoutPagingHistory)
+        await assertAsyncNoThrow(checkAttachStopsAtFirstUserInsteadOfWalkingWholeLegacyHistory)
+        await assertAsyncNoThrow(checkExhaustedInitialSnapshotWithoutTaskBoundaryWarnsAndKeepsOriginalItems)
+    }
+
+    private func checkAttachStagesMultiplePagesAndSuppressesReplayUntilOneFinalPublication() async throws {
         let socket = TurnHistorySocket()
         socket.queueAttach("session", items: [item("a3", role: "assistant", turnID: "turn-1")], hasMore: true)
         socket.queueHistory(before: "a3", [
@@ -67,7 +75,7 @@ final class RACPTurnHistoryTests: XCTestCase {
         await client.stop()
     }
 
-    func testAttachHidesIncompleteLeadingTurnWithoutPagingHistory() async throws {
+    private func checkAttachHidesIncompleteLeadingTurnWithoutPagingHistory() async throws {
         let socket = TurnHistorySocket()
         socket.queueAttach("session", items: [
             item("old-a", role: "assistant"),
@@ -97,7 +105,7 @@ final class RACPTurnHistoryTests: XCTestCase {
         await client.stop()
     }
 
-    func testAttachStopsAtFirstUserInsteadOfWalkingWholeLegacyHistory() async throws {
+    private func checkAttachStopsAtFirstUserInsteadOfWalkingWholeLegacyHistory() async throws {
         let socket = TurnHistorySocket()
         socket.queueAttach("session", items: [
             item("a-100", role: "assistant"),
@@ -185,7 +193,12 @@ final class RACPTurnHistoryTests: XCTestCase {
         await client.stop()
     }
 
-    func testBackfillFailureInvalidatesCandidateBlocksLateFramesAndAllowsFreshAttach() async throws {
+    func testFailedBackfillOrSubscribeInvalidatesCandidateBeforePublication() async {
+        await assertAsyncNoThrow(checkBackfillFailureInvalidatesCandidateBlocksLateFramesAndAllowsFreshAttach)
+        await assertAsyncNoThrow(checkSubscribeFailureAlsoInvalidatesCandidateWithoutPublishing)
+    }
+
+    private func checkBackfillFailureInvalidatesCandidateBlocksLateFramesAndAllowsFreshAttach() async throws {
         let socket = TurnHistorySocket()
         socket.queueAttach("session", items: [item("partial", role: "assistant", turnID: "turn-1")], hasMore: true)
         socket.queueAttach("session", items: [item("fresh-user", role: "user")], hasMore: false)
@@ -276,7 +289,14 @@ final class RACPTurnHistoryTests: XCTestCase {
         await client.stop()
     }
 
-    func testManualHistoryPublishesOnceAndFailedLaterPageLeavesNoPartialTurn() async throws {
+    func testManualHistoryPublishesOnlyCompleteAdvancingPages() async {
+        await assertAsyncNoThrow(checkManualHistoryPublishesOnceAndFailedLaterPageLeavesNoPartialTurn)
+        await assertAsyncNoThrow(checkManualHistoryWithNilTurnIDPagesPastNonUserPrefixAndTrimsOnlyIncompletePrefix)
+        await assertAsyncNoThrow(checkManualHistoryKeepsLeadingNonUserItemsWhenSessionStartIsReached)
+        await assertAsyncNoThrow(checkDuplicatePageFailsWithoutPrependOrPublication)
+    }
+
+    private func checkManualHistoryPublishesOnceAndFailedLaterPageLeavesNoPartialTurn() async throws {
         let socket = TurnHistorySocket()
         socket.queueAttach("session", items: [item("current-u", role: "user")], hasMore: true)
         socket.queueHistory(before: "current-u", [
@@ -324,7 +344,7 @@ final class RACPTurnHistoryTests: XCTestCase {
         await client.stop()
     }
 
-    func testManualHistoryWithNilTurnIDPagesPastNonUserPrefixAndTrimsOnlyIncompletePrefix() async throws {
+    private func checkManualHistoryWithNilTurnIDPagesPastNonUserPrefixAndTrimsOnlyIncompletePrefix() async throws {
         let socket = TurnHistorySocket()
         socket.queueAttach("session", items: [item("current-u", role: "user"), item("current-a", role: "assistant")], hasMore: true)
         socket.queueHistory(before: "current-u", [
@@ -354,7 +374,7 @@ final class RACPTurnHistoryTests: XCTestCase {
         await client.stop()
     }
 
-    func testManualHistoryKeepsLeadingNonUserItemsWhenSessionStartIsReached() async throws {
+    private func checkManualHistoryKeepsLeadingNonUserItemsWhenSessionStartIsReached() async throws {
         let socket = TurnHistorySocket()
         socket.queueAttach("session", items: [item("current-u", role: "user")], hasMore: true)
         socket.queueHistory(before: "current-u", [
@@ -380,7 +400,7 @@ final class RACPTurnHistoryTests: XCTestCase {
         await client.stop()
     }
 
-    func testDuplicatePageFailsWithoutPrependOrPublication() async throws {
+    private func checkDuplicatePageFailsWithoutPrependOrPublication() async throws {
         let socket = TurnHistorySocket()
         socket.queueAttach("session", items: [item("current-u", role: "user")], hasMore: true)
         socket.queueHistory(before: "current-u", [
@@ -450,7 +470,7 @@ final class RACPTurnHistoryTests: XCTestCase {
         await client.stop()
     }
 
-    func testSubscribeFailureAlsoInvalidatesCandidateWithoutPublishing() async throws {
+    private func checkSubscribeFailureAlsoInvalidatesCandidateWithoutPublishing() async throws {
         let socket = TurnHistorySocket()
         socket.queueAttach("session", items: [item("partial", role: "assistant")], hasMore: true)
         socket.subscribeErrors["session"] = "SERVER_INTERNAL"
@@ -476,15 +496,22 @@ final class RACPTurnHistoryTests: XCTestCase {
         await client.stop()
     }
 
-    func testSuccessfulOldReplayDeferCannotClearNewRebuildFlagOrBuffer() async throws {
-        try await assertReplayDeferOwnership(oldReplayFails: false)
+    func testOldReplayCannotClearNewRebuildFlagOrBufferRegardlessOfResult() async {
+        for oldReplayFails in [false, true] {
+            do {
+                try await assertReplayDeferOwnership(oldReplayFails: oldReplayFails)
+            } catch {
+                XCTFail("oldReplayFails=\(oldReplayFails): \(error)")
+            }
+        }
     }
 
-    func testFailedOldReplayDeferCannotClearNewRebuildFlagOrBuffer() async throws {
-        try await assertReplayDeferOwnership(oldReplayFails: true)
+    func testReplaySnapshotAfterNilAttachBackfillsWithoutAbortingSocket() async {
+        await assertAsyncNoThrow(checkReplaySnapshotBackfillsEvenWhenInitialAttachHadNoSnapshot)
+        await assertAsyncNoThrow(checkEpochRebuildAcceptsReplaySnapshotAfterInitialNilWithoutAbortingSocket)
     }
 
-    func testReplaySnapshotBackfillsEvenWhenInitialAttachHadNoSnapshot() async throws {
+    private func checkReplaySnapshotBackfillsEvenWhenInitialAttachHadNoSnapshot() async throws {
         let socket = TurnHistorySocket()
         socket.queueAttachWithoutSnapshot("session")
         socket.queueAttach(
@@ -515,7 +542,7 @@ final class RACPTurnHistoryTests: XCTestCase {
         await client.stop()
     }
 
-    func testEpochRebuildAcceptsReplaySnapshotAfterInitialNilWithoutAbortingSocket() async throws {
+    private func checkEpochRebuildAcceptsReplaySnapshotAfterInitialNilWithoutAbortingSocket() async throws {
         let socket = TurnHistorySocket()
         socket.queueAttach("session", items: [item("initial-u", role: "user")], hasMore: false)
         socket.queueAttachWithoutSnapshot("session")
@@ -563,7 +590,12 @@ final class RACPTurnHistoryTests: XCTestCase {
         await client.stop()
     }
 
-    func testSameGenerationQueuedReceiptIsRevokedWhenPublicationSuspensionInstalls() async throws {
+    func testSuspensionRevokesQueuedReceiptsAndSuppressesDirtyFinish() async {
+        await assertAsyncNoThrow(checkSameGenerationQueuedReceiptIsRevokedWhenPublicationSuspensionInstalls)
+        await assertAsyncNoThrow(checkFinishDuringPublicationSuspensionDoesNotYieldDirtyReceipt)
+    }
+
+    private func checkSameGenerationQueuedReceiptIsRevokedWhenPublicationSuspensionInstalls() async throws {
         let socket = TurnHistorySocket()
         socket.queueAttach("session", items: [item("a", role: "assistant", turnID: "turn")], hasMore: true)
         socket.queueHistory(before: "a", [
@@ -616,7 +648,7 @@ final class RACPTurnHistoryTests: XCTestCase {
         await client.stop()
     }
 
-    func testFinishDuringPublicationSuspensionDoesNotYieldDirtyReceipt() async throws {
+    private func checkFinishDuringPublicationSuspensionDoesNotYieldDirtyReceipt() async throws {
         let socket = TurnHistorySocket()
         socket.queueAttach("session", items: [item("a", role: "assistant", turnID: "turn")], hasMore: true)
         socket.queueHistory(before: "a", [
@@ -665,7 +697,7 @@ final class RACPTurnHistoryTests: XCTestCase {
         await client.stop()
     }
 
-    func testExhaustedInitialSnapshotWithoutTaskBoundaryWarnsAndKeepsOriginalItems() async throws {
+    private func checkExhaustedInitialSnapshotWithoutTaskBoundaryWarnsAndKeepsOriginalItems() async throws {
         let baseline = Set(PILog.shared.recentRecords().map(\.sequence))
         let socket = TurnHistorySocket()
         socket.queueAttach(

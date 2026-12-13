@@ -1,4 +1,5 @@
 import Foundation
+import PIHistoryTestSupport
 import XCTest
 
 @testable import PIiOSNet
@@ -6,7 +7,7 @@ import XCTest
 /// `DirectWebSocketOpenGate` 是 101 升级成功的唯一判据，必须做到：
 /// open / 失败 / 取消 三者只有第一个生效；迟到回调、并发结算与取消都不能让等待者悬挂。
 final class DirectWebSocketOpenGateTests: XCTestCase {
-    func testObservedOpenPreservesNegotiatedProtocolAcrossWaits() async {
+    func testOpenDeliversNegotiatedProtocolToEarlyAndLateWaiters() async throws {
         for negotiatedProtocol in [RACPWebSocket.subprotocol, nil] {
             let label = negotiatedProtocol ?? "no subprotocol"
             let gate = DirectWebSocketOpenGate()
@@ -17,9 +18,7 @@ final class DirectWebSocketOpenGateTests: XCTestCase {
             XCTAssertEqual(second, first, label)
             XCTAssertTrue(gate.didOpen, label)
         }
-    }
 
-    func testWaiterResumesWhenOpenArrivesLater() async throws {
         let gate = DirectWebSocketOpenGate()
         let waiter = Task { await gate.wait() }
         try await Task.sleep(for: .milliseconds(30))
@@ -28,26 +27,20 @@ final class DirectWebSocketOpenGateTests: XCTestCase {
         XCTAssertEqual(outcome, .opened(negotiatedProtocol: RACPWebSocket.subprotocol))
     }
 
-    func testCloseBeforeOpenSettlesFailureCategory() async {
-        // 101 之前收到非 1000 的 close（如 1008 device revoked）：只能失败，不能当成 open。
-        let gate = DirectWebSocketOpenGate()
-        gate.settleFailure(RACPConnectionError(category: .deviceRevoked))
-        let outcome = await gate.wait()
-        XCTAssertEqual(outcome, .failed(RACPConnectionError(category: .deviceRevoked)))
-        XCTAssertFalse(gate.didOpen)
-    }
+    func testOpenFailurePreservesCloseUpgradeAndTrustCategories() async {
+        // 101 之前收到非 1000 的 close 或升级失败，只能失败，不能当成 open。
+        let failures: [(RACPConnectionError, RACPConnectionError)] = [
+            (.init(category: .deviceRevoked), .init(category: .deviceRevoked)),
+            (DirectRACPWebSocket.connectionError(forHTTPStatus: 401), .init(category: .authentication, httpStatus: 401)),
+        ]
+        for (received, expected) in failures {
+            let gate = DirectWebSocketOpenGate()
+            gate.settleFailure(received)
+            let outcome = await gate.wait()
+            XCTAssertEqual(outcome, .failed(expected), "\(received)")
+            XCTAssertFalse(gate.didOpen, "\(received)")
+        }
 
-    func testUnauthorizedUpgradeUsesExistingHTTPStatusMapping() async {
-        let gate = DirectWebSocketOpenGate()
-        gate.settleFailure(DirectRACPWebSocket.connectionError(forHTTPStatus: 401))
-        let outcome = await gate.wait()
-        XCTAssertEqual(
-            outcome,
-            .failed(RACPConnectionError(category: .authentication, httpStatus: 401))
-        )
-    }
-
-    func testTLSTrustFailureWinsOverLaterTimeout() {
         // 契约 §4.2：已确定的 tlsTrust 不得被后续超时改写成 connectTimeout。
         let state = DirectRACPSessionState()
         state.recordTrustFailure()
@@ -55,7 +48,12 @@ final class DirectWebSocketOpenGateTests: XCTestCase {
         XCTAssertEqual(mapped.category, .tlsTrust)
     }
 
-    func testCancellationBeforeOpenSettlesCanceledAndNeverHangs() async throws {
+    func testCancellationResumesWaitersAndCannotBeOverwrittenByLateOpen() async {
+        await assertAsyncNoThrow(checkCancellationBeforeOpenSettlesCanceledAndNeverHangs)
+        await checkLateOpenAfterCancellationDoesNotOverrideSettledOutcome()
+    }
+
+    private func checkCancellationBeforeOpenSettlesCanceledAndNeverHangs() async throws {
         let gate = DirectWebSocketOpenGate()
         let waiter = Task { () -> DirectWebSocketOpenGate.Outcome in
             await withTaskCancellationHandler {
@@ -72,7 +70,7 @@ final class DirectWebSocketOpenGateTests: XCTestCase {
         XCTAssertFalse(gate.didOpen)
     }
 
-    func testLateOpenAfterCancellationDoesNotOverrideSettledOutcome() async {
+    private func checkLateOpenAfterCancellationDoesNotOverrideSettledOutcome() async {
         let gate = DirectWebSocketOpenGate()
         gate.settleCanceled()
         gate.settleOpen(negotiatedProtocol: RACPWebSocket.subprotocol)

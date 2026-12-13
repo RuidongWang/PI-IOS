@@ -7,6 +7,7 @@ public enum SessionRequestAction: Codable, Equatable, Sendable {
     case sessionCreate(RACPSessionCreateParams)
     case turn(text: String)
     case turnAttachments(text: String, attachmentIds: [String])
+    case steer(text: String)
     case approval(decision: RACPApprovalDecision, permissionMode: RACPPermissionMode?)
     case contract(decision: RACPContractDecision, permissionMode: RACPPermissionMode? = nil)
 
@@ -24,7 +25,8 @@ public enum SessionRequestAction: Codable, Equatable, Sendable {
                 && equalUTF8(left.context?.idempotencyKey, right.context?.idempotencyKey)
                 && left.context?.expectedRevision == right.context?.expectedRevision
                 && equalUTF8(left.context?.traceparent, right.context?.traceparent)
-        case let (.turn(left), .turn(right)):
+        case let (.turn(left), .turn(right)), let (.steer(left), .steer(right)):
+            // Same spelling under different operations still has a different identity.
             return equalUTF8(left, right)
         case let (.turnAttachments(left, leftIDs), .turnAttachments(right, rightIDs)):
             return equalUTF8(left, right) && equalOrderedUTF8(leftIDs, rightIDs)

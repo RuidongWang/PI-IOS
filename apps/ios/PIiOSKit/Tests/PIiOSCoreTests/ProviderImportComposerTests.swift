@@ -3,7 +3,14 @@ import XCTest
 @testable import PIiOSCore
 
 final class ProviderImportComposerTests: XCTestCase {
-    func testECMAScriptTrimUsesHostWhitespaceSetIncludingBOM() {
+    func testComposerNormalizesHostWhitespaceBeforeValidationAndModelResolution() {
+        checkECMAScriptTrimUsesHostWhitespaceSetIncludingBOM()
+        checkRawPayloadWithBOMTextFailsLocalValidation()
+        XCTAssertNoThrow(try checkComposerNormalizesBOMFromSafeFieldsAndModelText())
+        XCTAssertNoThrow(try checkBOMModelIDNormalizedBeforeResolutionPreservesCatalogCapabilities())
+    }
+
+    private func checkECMAScriptTrimUsesHostWhitespaceSetIncludingBOM() {
         let whitespace = "\u{0009}\u{000A}\u{000B}\u{000C}\u{000D}\u{0020}\u{00A0}"
             + "\u{1680}\u{2000}\u{200A}\u{2028}\u{2029}\u{202F}\u{205F}\u{3000}\u{FEFF}"
         XCTAssertEqual(ECMAScriptString.trim(whitespace + "model/a" + whitespace), "model/a")
@@ -14,7 +21,7 @@ final class ProviderImportComposerTests: XCTestCase {
         XCTAssertFalse(ECMAScriptString.isTrimmed("\u{FEFF}model/a"))
     }
 
-    func testRawPayloadWithBOMTextFailsLocalValidation() {
+    private func checkRawPayloadWithBOMTextFailsLocalValidation() {
         var input = Self.validInput()
         input.secretValue = "\u{FEFF}secret"
         input.models[0].id = "\u{FEFF}model/a"
@@ -28,7 +35,7 @@ final class ProviderImportComposerTests: XCTestCase {
         XCTAssertTrue(issues.contains { $0.path.hasSuffix(".models[0].alias") })
     }
 
-    func testComposerNormalizesBOMFromSafeFieldsAndModelText() throws {
+    private func checkComposerNormalizesBOMFromSafeFieldsAndModelText() throws {
         let base = ProviderModelSpec(
             id: "unused",
             contextWindow: 1,
@@ -71,7 +78,14 @@ final class ProviderImportComposerTests: XCTestCase {
         XCTAssertFalse(encoded.contains("\u{FEFF}"))
     }
 
-    func testComposerPreservesEmptyThinkingLevelsAndNullDefault() throws {
+    func testComposedProviderPreservesProtocolModelAndSelectionDefaults() {
+        XCTAssertNoThrow(try checkComposerPreservesEmptyThinkingLevelsAndNullDefault())
+        checkComposerAliasIsUsedOnlyWhenItDiffersFromModelID()
+        XCTAssertNoThrow(try checkComposerSetsFirstModelAsDefaultOnlyForFirstProvider())
+        XCTAssertNoThrow(try checkSupportedProtocolsComposeWithStableVendorKey())
+    }
+
+    private func checkComposerPreservesEmptyThinkingLevelsAndNullDefault() throws {
         let spec = ProviderImportComposer.modelSpec(from: ProviderModelDraftInput(
             base: Self.plainSpec,
             modelId: " gemini-3.8-flash-high ",
@@ -96,7 +110,7 @@ final class ProviderImportComposerTests: XCTestCase {
         XCTAssertTrue(encoded.contains("\"defaultThinkingLevel\":null"))
     }
 
-    func testComposerAliasIsUsedOnlyWhenItDiffersFromModelID() {
+    private func checkComposerAliasIsUsedOnlyWhenItDiffersFromModelID() {
         let cases: [(modelId: String, displayName: String, expected: String?)] = [
             ("model/a", "  Model A  ", "Model A"),
             ("model/a", " model/a ", nil),
@@ -118,7 +132,7 @@ final class ProviderImportComposerTests: XCTestCase {
         }
     }
 
-    func testComposerSetsFirstModelAsDefaultOnlyForFirstProvider() throws {
+    private func checkComposerSetsFirstModelAsDefaultOnlyForFirstProvider() throws {
         let first = Self.model(id: "first")
         let second = Self.model(id: "second")
 
@@ -147,7 +161,7 @@ final class ProviderImportComposerTests: XCTestCase {
         XCTAssertTrue(laterProvider.issues.isEmpty, "\(laterProvider.issues)")
     }
 
-    func testBOMModelIDNormalizedBeforeResolutionPreservesCatalogCapabilities() throws {
+    private func checkBOMModelIDNormalizedBeforeResolutionPreservesCatalogCapabilities() throws {
         let catalog = try ModelsDevCatalog(data: Data(#"{"google":{"name":"Google","models":{"gemini-3-pro":{"id":"gemini-3-pro","name":"Gemini","reasoning":true,"limit":{"context":1048576,"output":65536},"modalities":{"input":["text","image","pdf"]}}}}}"#.utf8))
         let models = [DiscoveredModel(modelId: "\u{FEFF}gemini-3-pro\u{FEFF}", displayName: "Gemini")]
             .map { discovered in
@@ -172,7 +186,7 @@ final class ProviderImportComposerTests: XCTestCase {
         XCTAssertEqual(composition.payload.defaultModel?.modelId, "gemini-3-pro")
     }
 
-    func testSupportedProtocolsComposeWithStableVendorKey() throws {
+    private func checkSupportedProtocolsComposeWithStableVendorKey() throws {
         let spec = ProviderModelSpec(
             id: "model-1",
             contextWindow: 128_000,

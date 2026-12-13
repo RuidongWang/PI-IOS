@@ -5,7 +5,7 @@ final class ForegroundResumePolicyTests: XCTestCase {
     private let hostA = UUID()
     private let hostB = UUID()
 
-    func testChangedSessionRowsUseRevisionsAndKnownApprovalState() {
+    func testUpdatesCompareRevisionsAndApprovalsOnlyWithinOneHost() {
         let cases: [(name: String, before: [String: ForegroundSessionState],
                      after: [String: ForegroundSessionState], changed: [String])] = [
             ("new session with unknown revision", [:], ["new": .init(revision: nil)], ["new"]),
@@ -43,95 +43,129 @@ final class ForegroundResumePolicyTests: XCTestCase {
         for entry in cases {
             XCTAssertEqual(compare(entry.before, entry.after), Set(entry.changed.map(reference)), entry.name)
         }
-    }
 
-    func testHostSwitchRejectsEvenIdenticalSessionIDs() {
         let baseline = ForegroundResumeSnapshot(hostID: hostA, sessions: ["a": .init(revision: 1)])
         let current = ForegroundResumeSnapshot(hostID: hostB, sessions: ["a": .init(revision: 2)])
         XCTAssertTrue(ForegroundResumePolicy.updates(baseline: baseline, current: current).isEmpty)
         XCTAssertNotEqual(reference("a"), HostSessionReference(hostID: hostB, sessionID: "a"))
     }
 
-    func testRepeatedActiveCallbacksConsumeBaselineAndNotifyOnlyOnce() throws {
+    func testOnlyTheCurrentHostAndCycleMayConsumeOrRestoreABaseline() throws {
+        do {
+            var tracker = ForegroundResumeTracker()
+            tracker.capture(ForegroundResumeSnapshot(hostID: hostA, sessions: [:]))
+            let ticket = try XCTUnwrap(tracker.beginResume())
+            XCTAssertNil(tracker.beginResume())
+            let current = ForegroundResumeSnapshot(hostID: hostA, sessions: ["a": .init(revision: 1)])
+            XCTAssertEqual(tracker.complete(ticket, current: current), [reference("a")])
+            XCTAssertTrue(tracker.complete(ticket, current: current).isEmpty)
+        } catch {
+            XCTFail("RepeatedActiveCallbacksConsumeBaselineAndNotifyOnlyOnce: \(error)")
+        }
+
+        do {
+            var tracker = ForegroundResumeTracker()
+            let baseline = ForegroundResumeSnapshot(hostID: hostA, sessions: [:])
+            tracker.capture(baseline)
+            let old = try XCTUnwrap(tracker.beginResume())
+            tracker.capture(baseline)
+            let current = ForegroundResumeSnapshot(hostID: hostA, sessions: ["a": .init(revision: 1)])
+            XCTAssertTrue(tracker.complete(old, current: current).isEmpty)
+            let next = try XCTUnwrap(tracker.beginResume())
+            XCTAssertEqual(tracker.complete(next, current: current), [reference("a")])
+        } catch {
+            XCTFail("NewBackgroundCycleInvalidatesOldInFlightCompletion: \(error)")
+        }
+
+        do {
+            var tracker = ForegroundResumeTracker()
+            tracker.capture(ForegroundResumeSnapshot(hostID: hostA, sessions: [:]))
+            let old = try XCTUnwrap(tracker.beginResume())
+            tracker.capture(nil)
+            XCTAssertNil(tracker.beginResume())
+            XCTAssertTrue(tracker.complete(old, current: ForegroundResumeSnapshot(
+                hostID: hostA, sessions: ["a": .init(revision: 1)]
+            )).isEmpty)
+        } catch {
+            XCTFail("IdentityInvalidationDiscardsInFlightAndPendingBaseline: \(error)")
+        }
+
+        do {
+            var tracker = ForegroundResumeTracker()
+            tracker.capture(ForegroundResumeSnapshot(hostID: hostA, sessions: [:]))
+            let ticket = try XCTUnwrap(tracker.beginResume())
+            tracker.capture(nil)
+            tracker.retry(ticket)
+            XCTAssertFalse(tracker.hasPendingResume)
+            XCTAssertNil(tracker.beginResume())
+        } catch {
+            XCTFail("InvalidatedFailureCannotResurrectBaseline: \(error)")
+        }
+
         var tracker = ForegroundResumeTracker()
         tracker.capture(ForegroundResumeSnapshot(hostID: hostA, sessions: [:]))
         let ticket = try XCTUnwrap(tracker.beginResume())
-        XCTAssertNil(tracker.beginResume())
-        let current = ForegroundResumeSnapshot(hostID: hostA, sessions: ["a": .init(revision: 1)])
-        XCTAssertEqual(tracker.complete(ticket, current: current), [reference("a")])
-        XCTAssertTrue(tracker.complete(ticket, current: current).isEmpty)
-    }
-
-    func testNewBackgroundCycleInvalidatesOldInFlightCompletion() throws {
-        var tracker = ForegroundResumeTracker()
-        let baseline = ForegroundResumeSnapshot(hostID: hostA, sessions: [:])
-        tracker.capture(baseline)
-        let old = try XCTUnwrap(tracker.beginResume())
-        tracker.capture(baseline)
-        let current = ForegroundResumeSnapshot(hostID: hostA, sessions: ["a": .init(revision: 1)])
-        XCTAssertTrue(tracker.complete(old, current: current).isEmpty)
-        let next = try XCTUnwrap(tracker.beginResume())
-        XCTAssertEqual(tracker.complete(next, current: current), [reference("a")])
-    }
-
-    func testIdentityInvalidationDiscardsInFlightAndPendingBaseline() throws {
-        var tracker = ForegroundResumeTracker()
-        tracker.capture(ForegroundResumeSnapshot(hostID: hostA, sessions: [:]))
-        let old = try XCTUnwrap(tracker.beginResume())
-        tracker.capture(nil)
-        XCTAssertNil(tracker.beginResume())
-        XCTAssertTrue(tracker.complete(old, current: ForegroundResumeSnapshot(
-            hostID: hostA, sessions: ["a": .init(revision: 1)]
+        XCTAssertTrue(tracker.complete(ticket, current: ForegroundResumeSnapshot(
+            hostID: hostB, sessions: ["a": .init(revision: 2)]
         )).isEmpty)
-    }
-
-    func testFailedResumeRetriesOriginalBaselineAndNotifiesOnlyOnce() throws {
-        var tracker = ForegroundResumeTracker()
-        let baseline = ForegroundResumeSnapshot(hostID: hostA, sessions: ["a": .init(revision: 1)])
-        tracker.capture(baseline)
-        let failed = try XCTUnwrap(tracker.beginResume())
-        XCTAssertNil(tracker.beginResume())
-        tracker.retry(failed)
+        tracker.retry(ticket)
         XCTAssertTrue(tracker.hasPendingResume)
-
-        let retried = try XCTUnwrap(tracker.beginResume())
-        XCTAssertNotEqual(failed.id, retried.id)
-        XCTAssertEqual(retried.baseline, baseline)
-        let current = ForegroundResumeSnapshot(hostID: hostA, sessions: ["a": .init(revision: 2)])
-        XCTAssertEqual(tracker.complete(retried, current: current), [reference("a")])
-        XCTAssertFalse(tracker.hasPendingResume)
-        XCTAssertNil(tracker.beginResume())
-        XCTAssertTrue(tracker.complete(retried, current: current).isEmpty)
+        XCTAssertNotNil(tracker.beginResume())
     }
 
-    func testFailureFollowedByAnotherBackgroundCycleKeepsEarliestBaseline() throws {
-        var tracker = ForegroundResumeTracker()
-        let original = ForegroundResumeSnapshot(hostID: hostA, sessions: ["a": .init(revision: 1)])
-        tracker.capture(original)
-        let failed = try XCTUnwrap(tracker.beginResume())
-        tracker.retry(failed)
-        let refreshed = ForegroundResumeSnapshot(hostID: hostA, sessions: ["a": .init(revision: 2)])
-        tracker.capture(refreshed)
+    func testRetriesPreserveOriginalBaselineAndIgnoreLateAttempts() throws {
+        do {
+            var tracker = ForegroundResumeTracker()
+            let baseline = ForegroundResumeSnapshot(hostID: hostA, sessions: ["a": .init(revision: 1)])
+            tracker.capture(baseline)
+            let failed = try XCTUnwrap(tracker.beginResume())
+            XCTAssertNil(tracker.beginResume())
+            tracker.retry(failed)
+            XCTAssertTrue(tracker.hasPendingResume)
 
-        let retried = try XCTUnwrap(tracker.beginResume())
-        XCTAssertEqual(retried.baseline, original)
-        XCTAssertEqual(tracker.complete(retried, current: refreshed), [reference("a")])
-    }
+            let retried = try XCTUnwrap(tracker.beginResume())
+            XCTAssertNotEqual(failed.id, retried.id)
+            XCTAssertEqual(retried.baseline, baseline)
+            let current = ForegroundResumeSnapshot(hostID: hostA, sessions: ["a": .init(revision: 2)])
+            XCTAssertEqual(tracker.complete(retried, current: current), [reference("a")])
+            XCTAssertFalse(tracker.hasPendingResume)
+            XCTAssertNil(tracker.beginResume())
+            XCTAssertTrue(tracker.complete(retried, current: current).isEmpty)
+        } catch {
+            XCTFail("FailedResumeRetriesOriginalBaselineAndNotifiesOnlyOnce: \(error)")
+        }
 
-    func testApprovalUpdateWithoutRevisionChangeSurvivesFailedResume() throws {
-        var tracker = ForegroundResumeTracker()
-        tracker.capture(ForegroundResumeSnapshot(hostID: hostA, sessions: [
-            "a": .init(revision: 1, pendingApprovalIDs: []),
-        ]))
-        let failed = try XCTUnwrap(tracker.beginResume())
-        tracker.retry(failed)
-        let retried = try XCTUnwrap(tracker.beginResume())
-        XCTAssertEqual(tracker.complete(retried, current: ForegroundResumeSnapshot(
-            hostID: hostA, sessions: ["a": .init(revision: 1, pendingApprovalIDs: ["pending"])]
-        )), [reference("a")])
-    }
+        do {
+            var tracker = ForegroundResumeTracker()
+            let original = ForegroundResumeSnapshot(hostID: hostA, sessions: ["a": .init(revision: 1)])
+            tracker.capture(original)
+            let failed = try XCTUnwrap(tracker.beginResume())
+            tracker.retry(failed)
+            let refreshed = ForegroundResumeSnapshot(hostID: hostA, sessions: ["a": .init(revision: 2)])
+            tracker.capture(refreshed)
 
-    func testLateCompletionAndFailureCannotReplaceRetryAttempt() throws {
+            let retried = try XCTUnwrap(tracker.beginResume())
+            XCTAssertEqual(retried.baseline, original)
+            XCTAssertEqual(tracker.complete(retried, current: refreshed), [reference("a")])
+        } catch {
+            XCTFail("FailureFollowedByAnotherBackgroundCycleKeepsEarliestBaseline: \(error)")
+        }
+
+        do {
+            var tracker = ForegroundResumeTracker()
+            tracker.capture(ForegroundResumeSnapshot(hostID: hostA, sessions: [
+                "a": .init(revision: 1, pendingApprovalIDs: []),
+            ]))
+            let failed = try XCTUnwrap(tracker.beginResume())
+            tracker.retry(failed)
+            let retried = try XCTUnwrap(tracker.beginResume())
+            XCTAssertEqual(tracker.complete(retried, current: ForegroundResumeSnapshot(
+                hostID: hostA, sessions: ["a": .init(revision: 1, pendingApprovalIDs: ["pending"])]
+            )), [reference("a")])
+        } catch {
+            XCTFail("ApprovalUpdateWithoutRevisionChangeSurvivesFailedResume: \(error)")
+        }
+
         var tracker = ForegroundResumeTracker()
         tracker.capture(ForegroundResumeSnapshot(hostID: hostA, sessions: [:]))
         let failed = try XCTUnwrap(tracker.beginResume())
@@ -144,62 +178,44 @@ final class ForegroundResumePolicyTests: XCTestCase {
         XCTAssertEqual(tracker.complete(retried, current: current), [reference("a")])
     }
 
-    func testOpenedSessionIsNotRemarkedByInFlightResume() throws {
-        var tracker = ForegroundResumeTracker()
-        tracker.capture(ForegroundResumeSnapshot(hostID: hostA, sessions: [
-            "a": .init(revision: 1), "b": .init(revision: 1),
-        ]))
-        let ticket = try XCTUnwrap(tracker.beginResume())
-        tracker.open(hostID: hostA, sessionID: "a")
-        tracker.open(hostID: hostB, sessionID: "b")
-        let updates = tracker.complete(ticket, current: ForegroundResumeSnapshot(hostID: hostA, sessions: [
-            "a": .init(revision: 2), "b": .init(revision: 2),
-        ]))
-        XCTAssertEqual(updates, [reference("b")])
-    }
+    func testOpeningMarksOnlyTheMatchingSessionReadUntilTheNextCycle() {
+        do {
+            var tracker = ForegroundResumeTracker()
+            tracker.capture(ForegroundResumeSnapshot(hostID: hostA, sessions: [
+                "a": .init(revision: 1), "b": .init(revision: 1),
+            ]))
+            let ticket = try XCTUnwrap(tracker.beginResume())
+            tracker.open(hostID: hostA, sessionID: "a")
+            tracker.open(hostID: hostB, sessionID: "b")
+            let updates = tracker.complete(ticket, current: ForegroundResumeSnapshot(hostID: hostA, sessions: [
+                "a": .init(revision: 2), "b": .init(revision: 2),
+            ]))
+            XCTAssertEqual(updates, [reference("b")])
+        } catch {
+            XCTFail("OpenedSessionIsNotRemarkedByInFlightResume: \(error)")
+        }
 
-    func testOpenedSessionStaysReadAcrossRetryButCanUpdateNextCycle() throws {
-        var tracker = ForegroundResumeTracker()
-        let baseline = ForegroundResumeSnapshot(hostID: hostA, sessions: ["a": .init(revision: 1)])
-        tracker.capture(baseline)
-        let failed = try XCTUnwrap(tracker.beginResume())
-        tracker.open(hostID: hostA, sessionID: "a")
-        tracker.retry(failed)
-        let current = ForegroundResumeSnapshot(hostID: hostA, sessions: ["a": .init(revision: 2)])
-        tracker.capture(current)
-        let retried = try XCTUnwrap(tracker.beginResume())
-        XCTAssertTrue(tracker.complete(retried, current: current).isEmpty)
+        do {
+            var tracker = ForegroundResumeTracker()
+            let baseline = ForegroundResumeSnapshot(hostID: hostA, sessions: ["a": .init(revision: 1)])
+            tracker.capture(baseline)
+            let failed = try XCTUnwrap(tracker.beginResume())
+            tracker.open(hostID: hostA, sessionID: "a")
+            tracker.retry(failed)
+            let current = ForegroundResumeSnapshot(hostID: hostA, sessions: ["a": .init(revision: 2)])
+            tracker.capture(current)
+            let retried = try XCTUnwrap(tracker.beginResume())
+            XCTAssertTrue(tracker.complete(retried, current: current).isEmpty)
 
-        tracker.capture(current)
-        let next = try XCTUnwrap(tracker.beginResume())
-        XCTAssertEqual(tracker.complete(next, current: ForegroundResumeSnapshot(
-            hostID: hostA, sessions: ["a": .init(revision: 3)]
-        )), [reference("a")])
-    }
+            tracker.capture(current)
+            let next = try XCTUnwrap(tracker.beginResume())
+            XCTAssertEqual(tracker.complete(next, current: ForegroundResumeSnapshot(
+                hostID: hostA, sessions: ["a": .init(revision: 3)]
+            )), [reference("a")])
+        } catch {
+            XCTFail("OpenedSessionStaysReadAcrossRetryButCanUpdateNextCycle: \(error)")
+        }
 
-    func testInvalidatedFailureCannotResurrectBaseline() throws {
-        var tracker = ForegroundResumeTracker()
-        tracker.capture(ForegroundResumeSnapshot(hostID: hostA, sessions: [:]))
-        let ticket = try XCTUnwrap(tracker.beginResume())
-        tracker.capture(nil)
-        tracker.retry(ticket)
-        XCTAssertFalse(tracker.hasPendingResume)
-        XCTAssertNil(tracker.beginResume())
-    }
-
-    func testWrongHostDoesNotConsumeBaseline() throws {
-        var tracker = ForegroundResumeTracker()
-        tracker.capture(ForegroundResumeSnapshot(hostID: hostA, sessions: [:]))
-        let ticket = try XCTUnwrap(tracker.beginResume())
-        XCTAssertTrue(tracker.complete(ticket, current: ForegroundResumeSnapshot(
-            hostID: hostB, sessions: ["a": .init(revision: 2)]
-        )).isEmpty)
-        tracker.retry(ticket)
-        XCTAssertTrue(tracker.hasPendingResume)
-        XCTAssertNotNil(tracker.beginResume())
-    }
-
-    func testOpeningSessionClearsOnlyItsHostAndRow() {
         var markers = ForegroundSessionUpdateMarkers()
         let otherHostSameSession = HostSessionReference(hostID: hostB, sessionID: "a")
         markers.record([reference("a"), reference("b"), otherHostSameSession])
@@ -207,15 +223,15 @@ final class ForegroundResumePolicyTests: XCTestCase {
         XCTAssertEqual(markers.sessions, [reference("b"), otherHostSameSession])
         markers.removeHost(hostA)
         XCTAssertEqual(markers.sessions, [otherHostSameSession])
-    }
 
-    func testLaterResumeCanMarkPreviouslyOpenedSessionAgain() {
-        var markers = ForegroundSessionUpdateMarkers()
-        markers.record([reference("a")])
-        markers.open(hostID: hostA, sessionID: "a")
-        XCTAssertFalse(markers.contains(reference("a")))
-        markers.record(compare(["a": .init(revision: 1)], ["a": .init(revision: 2)]))
-        XCTAssertTrue(markers.contains(reference("a")))
+        do {
+            var markers = ForegroundSessionUpdateMarkers()
+            markers.record([reference("a")])
+            markers.open(hostID: hostA, sessionID: "a")
+            XCTAssertFalse(markers.contains(reference("a")))
+            markers.record(compare(["a": .init(revision: 1)], ["a": .init(revision: 2)]))
+            XCTAssertTrue(markers.contains(reference("a")))
+        }
     }
 
     private func reference(_ sessionID: String) -> HostSessionReference {

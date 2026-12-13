@@ -6,7 +6,13 @@ import PIiOSNet
 
 @MainActor
 final class InteractionSmoothnessTests: XCTestCase {
-    func testOpeningFeedbackIsSynchronousAndBlocksOldSessionWrites() {
+    func testOpenFeedbackTracksDestinationFailureAndMatchingCancellation() async {
+        checkOpeningFeedbackIsSynchronousAndBlocksOldSessionWrites()
+        await checkFailedOpenRetainsDestinationAndStopsSpinner()
+        checkCancelOnlyCancelsTheMatchingOpeningTarget()
+    }
+
+    private func checkOpeningFeedbackIsSynchronousAndBlocksOldSessionWrites() {
         let session = SessionController()
         session.bind(client: nil, online: true)
         session.applyModelAvailability(availableStatus())
@@ -22,7 +28,7 @@ final class InteractionSmoothnessTests: XCTestCase {
         XCTAssertEqual(session.draftText, "Keep this draft")
     }
 
-    func testFailedOpenRetainsDestinationAndStopsSpinner() async {
+    private func checkFailedOpenRetainsDestinationAndStopsSpinner() async {
         let session = SessionController()
         await session.attach(sessionId: "S2")
         XCTAssertEqual(session.openingSessionID, "S2")
@@ -33,7 +39,7 @@ final class InteractionSmoothnessTests: XCTestCase {
         XCTAssertFalse(session.isAttaching)
     }
 
-    func testCancelOnlyCancelsTheMatchingOpeningTarget() {
+    private func checkCancelOnlyCancelsTheMatchingOpeningTarget() {
         let session = SessionController()
         session.prepareToOpen(sessionId: "S1")
         session.prepareToOpen(sessionId: "S2")
@@ -45,7 +51,7 @@ final class InteractionSmoothnessTests: XCTestCase {
         XCTAssertFalse(session.isAttaching)
     }
 
-    func testRecentAvailabilityRequiresFreshSuccessfulCheckAndConnection() {
+    func testRecentAvailabilityRequiresFreshConnectionAndExactModelBytes() {
         let session = SessionController()
         session.bind(client: nil, online: true)
         session.applyModelAvailability(availableStatus())
@@ -64,19 +70,24 @@ final class InteractionSmoothnessTests: XCTestCase {
         XCTAssertFalse(session.hasRecentModelAvailability())
         session.bind(client: nil, online: false)
         XCTAssertFalse(session.hasRecentModelAvailability())
+
+        do {
+            let session = SessionController()
+            session.selectedModelId = "e\u{0301}"
+            session.modelAvailability = .available
+            session.modelAvailabilityCheck = (Date(), session.selectedBindingKey, session.bindGeneration, session.sessionSelectionGeneration)
+            XCTAssertTrue(session.hasRecentModelAvailability())
+            session.selectedModelId = "\u{00e9}"
+            XCTAssertFalse(session.hasRecentModelAvailability())
+        }
     }
 
-    func testRecentModelAvailabilityRequiresOriginalModelIDBytes() {
-        let session = SessionController()
-        session.selectedModelId = "e\u{0301}"
-        session.modelAvailability = .available
-        session.modelAvailabilityCheck = (Date(), session.selectedBindingKey, session.bindGeneration, session.sessionSelectionGeneration)
-        XCTAssertTrue(session.hasRecentModelAvailability())
-        session.selectedModelId = "\u{00e9}"
-        XCTAssertFalse(session.hasRecentModelAvailability())
+    func testReselectionPreservesSendWhileSwitchingCancelsWithoutDroppingDraft() async {
+        checkReselectingCurrentBindingKeepsSendEnabled()
+        await checkSwitchingCancelsFrozenSendAndPreservesDraft()
     }
 
-    func testReselectingCurrentBindingKeepsSendEnabled() {
+    private func checkReselectingCurrentBindingKeepsSendEnabled() {
         let session = SessionController()
         session.bind(client: nil, online: true)
         session.applyModelAvailability(availableStatus())
@@ -92,7 +103,7 @@ final class InteractionSmoothnessTests: XCTestCase {
         XCTAssertEqual(session.draftText, "Keep this instruction")
     }
 
-    func testSwitchingCancelsFrozenSendAndPreservesDraft() async {
+    private func checkSwitchingCancelsFrozenSendAndPreservesDraft() async {
         let session = SessionController()
         var snapshot = RACPSessionView.empty
         snapshot.sessionId = "S1"

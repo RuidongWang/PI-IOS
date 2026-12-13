@@ -270,27 +270,18 @@ final class AppModel: ObservableObject {
     }
 
     /// 记住当前项目（切换 host 后用于恢复）。
-    func rememberProject(_ projectId: String?) {
+    func rememberProject(_ projectId: String?, persistImmediately: Bool = true) {
+        defer { if persistImmediately { persist() } }
         lastProjectId = projectId
-        guard let hostID = currentHost?.id else {
-            persist()
-            return
-        }
-        if let projectId {
-            lastProjectByHost[hostID.uuidString] = projectId
-        } else {
-            lastProjectByHost.removeValue(forKey: hostID.uuidString)
-        }
-        persist()
+        guard let hostID = currentHost?.id else { return }
+        lastProjectByHost[hostID.uuidString] = projectId
     }
 
     /// 记住当前会话（切换 host 后用于恢复）。
-    func rememberSession(_ sessionId: String?) {
+    func rememberSession(_ sessionId: String?, persistImmediately: Bool = true) {
+        defer { if persistImmediately { persist() } }
         lastSessionId = sessionId
-        guard let hostID = currentHost?.id else {
-            persist()
-            return
-        }
+        guard let hostID = currentHost?.id else { return }
         if let sessionId {
             foregroundResumeTracker.open(hostID: hostID, sessionID: sessionId)
             resumedSessionUpdates.open(hostID: hostID, sessionID: sessionId)
@@ -305,7 +296,6 @@ final class AppModel: ObservableObject {
         } else {
             lastSessionByHost.removeValue(forKey: hostID.uuidString)
         }
-        persist()
     }
 
     /// 离线缓存行被显式点选时，把它记在该 PI-adaptor 名下。

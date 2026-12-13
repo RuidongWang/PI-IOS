@@ -1,10 +1,16 @@
 import Foundation
+import PIHistoryTestSupport
 import XCTest
 import PIiOSCore
 @testable import PIiOSNet
 
 final class RemoteProviderOperationsTests: XCTestCase {
-    func testDiscoveryUsesActiveRACPAdHocSchemaWithoutIdempotencyOrSSH() async throws {
+    func testDiscoveryUsesActiveRACPAndRetriesOnlyUnsupportedProtocol() async {
+        await assertAsyncNoThrow(checkDiscoveryUsesActiveRACPAdHocSchemaWithoutIdempotencyOrSSH)
+        await checkDiscoveryForwardsProtocolAndRetriesOnlyWhenOldHostRejectsIt()
+    }
+
+    private func checkDiscoveryUsesActiveRACPAdHocSchemaWithoutIdempotencyOrSSH() async throws {
         XCTAssertEqual(RemoteProviderOperations.userVisibleTimeout, 10)
         let client = RecordingProviderV2Client()
         let models = try await RemoteProviderOperations.discoverModels(
@@ -30,7 +36,7 @@ final class RemoteProviderOperationsTests: XCTestCase {
         XCTAssertEqual(request.timeout, 10)
     }
 
-    func testDiscoveryForwardsProtocolAndRetriesOnlyWhenOldHostRejectsIt() async {
+    private func checkDiscoveryForwardsProtocolAndRetriesOnlyWhenOldHostRejectsIt() async {
         let cases: [(rejectProtocol: Bool, requestProtocols: [String?])] = [
             (false, ["anthropic-messages"]), (true, ["anthropic-messages", nil]),
         ]
@@ -54,7 +60,14 @@ final class RemoteProviderOperationsTests: XCTestCase {
         }
     }
 
-    func testImportUsesProviderCreateWithWriteContext() async throws {
+    func testCreateUsesPayloadScopedIdempotencyAndNeverTreatsConflictAsSuccess() async {
+        await assertAsyncNoThrow(checkImportUsesProviderCreateWithWriteContext)
+        await assertAsyncNoThrow(checkCreateConflictNeverClaimsExistingProviderAsImported)
+        await assertAsyncNoThrow(checkImportIdempotencyKeyFollowsPayloadFingerprint)
+        await assertAsyncNoThrow(checkImportMapsIdempotencyConflictToConflict)
+    }
+
+    private func checkImportUsesProviderCreateWithWriteContext() async throws {
         let client = RecordingProviderV2Client()
         let payload = ProviderImportPayload.make(
             inputs: [
@@ -112,7 +125,14 @@ final class RemoteProviderOperationsTests: XCTestCase {
         )
     }
 
-    func testDeleteUsesProviderDeleteAndNeverExecutesCLI() async throws {
+    func testDeleteUsesFreshWriteContextAndOnlyNotFoundCountsAsAbsent() async {
+        await assertAsyncNoThrow(checkDeleteUsesProviderDeleteAndNeverExecutesCLI)
+        await assertAsyncNoThrow(checkDeleteMapsRealClientNotFoundToAbsent)
+        await assertAsyncNoThrow(checkDeleteMapsRealClientServerErrorToFailure)
+        await assertAsyncNoThrow(checkDeleteUsesFreshIdempotencyKeyPerAttempt)
+    }
+
+    private func checkDeleteUsesProviderDeleteAndNeverExecutesCLI() async throws {
         let client = RecordingProviderV2Client()
         let receipt = try await RemoteProviderOperations.removeProvider(
             client: client,
@@ -142,7 +162,7 @@ final class RemoteProviderOperationsTests: XCTestCase {
     /// 真实 RACP 客户端抛 `RACPClientError`（不是 `RACPV2Error`）。删除一个服务端
     /// 已经不存在的 provider 必须按 `.absent` 成功返回，否则界面会停在
     /// 「删除未完成：对象不存在」并把本机残留记录留下。
-    func testDeleteMapsRealClientNotFoundToAbsent() async throws {
+    private func checkDeleteMapsRealClientNotFoundToAbsent() async throws {
         let client = FailingV2Client(error: .server(code: .notFound, message: nil))
         let receipt = try await RemoteProviderOperations.removeProvider(
             client: client,
@@ -156,7 +176,7 @@ final class RemoteProviderOperationsTests: XCTestCase {
     }
 
     /// 其它服务端错误码仍然要转成可读的失败码，而不是被吞成成功。
-    func testDeleteMapsRealClientServerErrorToFailure() async throws {
+    private func checkDeleteMapsRealClientServerErrorToFailure() async throws {
         let client = FailingV2Client(error: .server(code: .unknown("TIMEOUT"), message: nil))
         let receipt = try await RemoteProviderOperations.removeProvider(
             client: client,
@@ -168,7 +188,12 @@ final class RemoteProviderOperationsTests: XCTestCase {
         XCTAssertEqual(failure, .timeout)
     }
 
-    func testBindingUsesV2SessionAndProviderList() async throws {
+    func testBindingUsesV2RPCsWithinOneAggregateDeadline() async {
+        await assertAsyncNoThrow(checkBindingUsesV2SessionAndProviderList)
+        await assertAsyncNoThrow(checkBindingSecondRPCUsesRemainingAggregateBudget)
+    }
+
+    private func checkBindingUsesV2SessionAndProviderList() async throws {
         let client = RecordingProviderV2Client()
         let receipt = try await RemoteProviderOperations.bindingStatus(
             client: client,
@@ -184,7 +209,7 @@ final class RemoteProviderOperationsTests: XCTestCase {
         XCTAssertEqual(methods, ["session/get", "provider/list"])
     }
 
-    func testCreateConflictNeverClaimsExistingProviderAsImported() async throws {
+    private func checkCreateConflictNeverClaimsExistingProviderAsImported() async throws {
         let client = RecordingProviderV2Client(
             createError: .server(
                 code: "CONFLICT",
@@ -222,7 +247,7 @@ final class RemoteProviderOperationsTests: XCTestCase {
         XCTAssertEqual(methods, ["provider/create"])
     }
 
-    func testBindingSecondRPCUsesRemainingAggregateBudget() async throws {
+    private func checkBindingSecondRPCUsesRemainingAggregateBudget() async throws {
         let client = RecordingProviderV2Client(
             delays: ["session/get": 0.12]
         )
@@ -248,7 +273,7 @@ final class RemoteProviderOperationsTests: XCTestCase {
     /// 服务端按「去掉 context 后整份 params 求摘要」判断同键同载荷，只用 `sourceId`
     /// 做键时，改一下 displayName / 上下文长度就会被判成 `IDEMPOTENCY_CONFLICT`，
     /// 用户只看到「导入失败」。同载荷必须继续得到同一个键，才能让服务端按回执复用 ID。
-    func testImportIdempotencyKeyFollowsPayloadFingerprint() async throws {
+    private func checkImportIdempotencyKeyFollowsPayloadFingerprint() async throws {
         func importKey(
             contextWindow: Int = 128_000,
             secretValue: String = "sk-test"
@@ -318,7 +343,7 @@ final class RemoteProviderOperationsTests: XCTestCase {
 
     /// 两次删除必须用不同的幂等键：同键会被服务端重放首次的 `deleted:true`，
     /// 客户端就永远拿不到 NOT_FOUND，重复删除无法收敛成「服务端已不存在」。
-    func testDeleteUsesFreshIdempotencyKeyPerAttempt() async throws {
+    private func checkDeleteUsesFreshIdempotencyKeyPerAttempt() async throws {
         let client = RecordingProviderV2Client()
         _ = try await RemoteProviderOperations.removeProvider(
             client: client,
@@ -341,7 +366,7 @@ final class RemoteProviderOperationsTests: XCTestCase {
 
     /// 服务端把「同键不同载荷」报成 IDEMPOTENCY_CONFLICT 时，必须落到可读的冲突提示，
     /// 而不是被兜底成「导入失败，请查看 PI-adaptor 日志」。
-    func testImportMapsIdempotencyConflictToConflict() async throws {
+    private func checkImportMapsIdempotencyConflictToConflict() async throws {
         let client = RecordingProviderV2Client(
             createError: .server(
                 code: "IDEMPOTENCY_CONFLICT",

@@ -5,7 +5,7 @@ import XCTest
 final class SessionPolicyTests: XCTestCase {
     // MARK: - AC-07.6 / AC-07.7 档位
 
-    func testThinkingLevelPrefersCurrentThenValidDefaultThenFirstDeclared() {
+    func testThinkingSelectionUsesSupportedFallbacksOrHidesEmptyPicker() {
         let cases: [(current: RACPThinkingLevel, support: ThinkingLevelSupport,
                      level: RACPThinkingLevel, source: ThinkingLevelResolution.FallbackSource?)] = [
             (.high, .init(declared: [.off, .high], defaultLevel: .off), .high, nil),
@@ -19,17 +19,13 @@ final class SessionPolicyTests: XCTestCase {
             XCTAssertEqual(result.didFallback, entry.source != nil, label)
             XCTAssertEqual(result.fallbackSource, entry.source, label)
         }
-    }
 
-    func testHidesPickerAndOmitsLevelWhenModelDeclaresNone() {
         let support = ThinkingLevelSupport(declared: [], defaultLevel: .high)
         XCTAssertFalse(ThinkingLevelPolicy.showsPicker(support))
         let result = ThinkingLevelPolicy.resolve(current: .high, support: support)
         XCTAssertNil(result.level)
         XCTAssertFalse(result.didFallback)
-    }
 
-    func testFallbackExplanationNamesPriorAndChosenLevels() {
         let text = ThinkingLevelPolicy.fallbackExplanation(from: .low, to: .high)
         XCTAssertEqual(text, "原档位「low」不被新模型声明，已改用「high」。")
         XCTAssertEqual(
@@ -52,7 +48,7 @@ final class SessionPolicyTests: XCTestCase {
 
     // MARK: - AC-14.5 / AC-14.6 决策
 
-    func testApprovalAvailabilityRequiresMatchingPendingRevision() {
+    func testApprovalActionabilityTracksPendingRevisionAndExplicitExpiry() {
         let card = RACPApprovalRequest(id: "ap_1", payload: .object(["id": .string("ap_1"), "revision": .number(7)]))
         let pending = DecisionPolicy.approvalAvailability(id: "ap_1", pending: [card], expiredIds: [])
         XCTAssertEqual(pending, .actionable(revision: 7))
@@ -60,9 +56,30 @@ final class SessionPolicyTests: XCTestCase {
         XCTAssertEqual(expired, .expired)
         XCTAssertFalse(expired.isActionable)
         XCTAssertFalse(DecisionPolicy.approvalAvailability(id: "ap_unknown", pending: [], expiredIds: []).isActionable)
+
+        XCTAssertTrue(DecisionPolicy.marksCardStale(after: .approvalStale))
+        XCTAssertTrue(DecisionPolicy.marksCardStale(after: .approvalExpired))
+        XCTAssertFalse(DecisionPolicy.marksCardStale(after: .unknown("TIMEOUT")))
+        XCTAssertFalse(DecisionPolicy.marksCardStale(after: .rateLimited))
+
+        do {
+            let model = SessionViewModel()
+            let card = RACPApprovalRequest(id: "approval", payload: .object(["revision": .number(3)]))
+            model.applySnapshot(RACPSnapshot(cursor: RACPCursor(epoch: "fixture", sequence: 1), revision: 30, pendingApprovals: [card]), replayComplete: true)
+            XCTAssertTrue(DecisionPolicy.marksCardStale(after: .approvalStale))
+            model.markApprovalExpired(id: card.id)
+            XCTAssertEqual(DecisionPolicy.approvalAvailability(id: card.id, pending: model.pendingApprovals, expiredIds: model.expiredApprovalIds), .expired)
+            XCTAssertFalse(model.pendingApprovals.isEmpty, "The explicit stale mark must win even before a new snapshot arrives")
+            model.applySnapshot(RACPSnapshot(cursor: RACPCursor(epoch: "fixture", sequence: 2), revision: 31, pendingApprovals: [card]), replayComplete: true)
+            model.markSnapshotExpiredApprovalsCleared()
+            XCTAssertEqual(DecisionPolicy.approvalAvailability(id: card.id, pending: model.pendingApprovals, expiredIds: model.expiredApprovalIds), .expired, "Replaying the rejected card revision must not re-enable submission")
+            let rebuilt = RACPApprovalRequest(id: card.id, payload: .object(["revision": .number(9)]))
+            model.applySnapshot(RACPSnapshot(cursor: RACPCursor(epoch: "fixture", sequence: 2), revision: 40, pendingApprovals: [rebuilt]), replayComplete: false)
+            XCTAssertEqual(DecisionPolicy.approvalAvailability(id: card.id, pending: model.pendingApprovals, expiredIds: model.expiredApprovalIds), .actionable(revision: 9))
+        }
     }
 
-    func testQueuedTurnDoesNotReplaceRunningTurnID() {
+    func testQueueAdmissionParsingAndCancellationPreserveRunningTurn() {
         XCTAssertEqual(
             TurnQueuePolicy.runningTurnIdAfterStart(
                 current: "turn_running",
@@ -79,47 +96,44 @@ final class SessionPolicyTests: XCTestCase {
             ),
             "turn_started"
         )
-    }
 
-    func testInterruptRequiresOnlineAndActiveItemsOrTurnID() {
         XCTAssertTrue(TurnQueuePolicy.canInterrupt(online: true, activeItemCount: 1, runningTurnId: nil))
         XCTAssertFalse(TurnQueuePolicy.canInterrupt(online: false, activeItemCount: 1, runningTurnId: nil))
         XCTAssertFalse(TurnQueuePolicy.canInterrupt(online: true, runningTurnId: nil))
         XCTAssertTrue(TurnQueuePolicy.canInterrupt(online: true, runningTurnId: "turn_3"))
         XCTAssertFalse(TurnQueuePolicy.canInterrupt(online: false, runningTurnId: "turn_3"))
+
+        let payloads: [JSONValue] = [
+            .object(["id": .string("turn_1"), "text": .string("补充")]),
+            .object(["text": .string("没有 id")]),
+            .object(["id": .string("turn_1"), "text": .string("重复")]),
+            .object(["id": .string("turn_2"), "input": .object(["text": .string("嵌套")])]),
+        ]
+        let parsed = QueuedTurn.parse(payloads)
+        XCTAssertEqual(parsed.map(\.id), ["turn_1", "turn_2"])
+        XCTAssertEqual(parsed[0].text, "补充")
+        XCTAssertEqual(parsed[1].text, "嵌套")
+
+        XCTAssertEqual(TurnQueuePolicy.admission(online: false, activeItemCount: 0, runningTurnId: nil), .blockedOffline)
+        XCTAssertEqual(TurnQueuePolicy.admission(online: true, activeItemCount: 0, runningTurnId: nil), .start)
+        XCTAssertEqual(
+            TurnQueuePolicy.admission(online: true, activeItemCount: 1, runningTurnId: "turn_9"),
+            .queue(runningTurnId: "turn_9")
+        )
+        XCTAssertNil(SendAdmission.start.turnAdmission)
+        XCTAssertEqual(SendAdmission.queue(runningTurnId: nil).turnAdmission, .queue)
+
+        let queued = [QueuedTurn(id: "turn_4")]
+        XCTAssertTrue(TurnQueuePolicy.canCancel(queued: queued, id: "turn_4"))
+        XCTAssertFalse(TurnQueuePolicy.canCancel(queued: queued, id: "turn_5"))
     }
 
-    func testStaleErrorMarksCardExpiredButTimeoutDoesNot() {
-        XCTAssertTrue(DecisionPolicy.marksCardStale(after: .approvalStale))
-        XCTAssertTrue(DecisionPolicy.marksCardStale(after: .approvalExpired))
-        XCTAssertFalse(DecisionPolicy.marksCardStale(after: .unknown("TIMEOUT")))
-        XCTAssertFalse(DecisionPolicy.marksCardStale(after: .rateLimited))
-    }
-
-    func testExplicitStaleMarkOverridesPendingUntilAuthoritativeSnapshot() {
-        let model = SessionViewModel()
-        let card = RACPApprovalRequest(id: "approval", payload: .object(["revision": .number(3)]))
-        model.applySnapshot(RACPSnapshot(cursor: RACPCursor(epoch: "fixture", sequence: 1), revision: 30, pendingApprovals: [card]), replayComplete: true)
-        XCTAssertTrue(DecisionPolicy.marksCardStale(after: .approvalStale))
-        model.markApprovalExpired(id: card.id)
-        XCTAssertEqual(DecisionPolicy.approvalAvailability(id: card.id, pending: model.pendingApprovals, expiredIds: model.expiredApprovalIds), .expired)
-        XCTAssertFalse(model.pendingApprovals.isEmpty, "The explicit stale mark must win even before a new snapshot arrives")
-        model.applySnapshot(RACPSnapshot(cursor: RACPCursor(epoch: "fixture", sequence: 2), revision: 31, pendingApprovals: [card]), replayComplete: true)
-        model.markSnapshotExpiredApprovalsCleared()
-        XCTAssertEqual(DecisionPolicy.approvalAvailability(id: card.id, pending: model.pendingApprovals, expiredIds: model.expiredApprovalIds), .expired, "Replaying the rejected card revision must not re-enable submission")
-        let rebuilt = RACPApprovalRequest(id: card.id, payload: .object(["revision": .number(9)]))
-        model.applySnapshot(RACPSnapshot(cursor: RACPCursor(epoch: "fixture", sequence: 2), revision: 40, pendingApprovals: [rebuilt]), replayComplete: false)
-        XCTAssertEqual(DecisionPolicy.approvalAvailability(id: card.id, pending: model.pendingApprovals, expiredIds: model.expiredApprovalIds), .actionable(revision: 9))
-    }
-
-    func testContractModePrefersCurrentThenFirstAllowed() throws {
+    func testContractDecisionRequiresAnAllowedMode() throws {
         let card = RACPApprovalRequest(id: "contract", payload: .object(["allowedPermissionModes": .array([.string("ask"), .string("auto")])]))
         XCTAssertEqual(try DecisionPolicy.contractAction(for: card, decision: .approve, currentMode: .auto), .contract(decision: .approve, permissionMode: .auto))
         XCTAssertEqual(try DecisionPolicy.contractAction(for: card, decision: .approve, currentMode: .acceptEdits), .contract(decision: .approve, permissionMode: .ask))
         XCTAssertEqual(try DecisionPolicy.contractAction(for: card, decision: .reject, currentMode: .auto), .contract(decision: .reject, permissionMode: .auto))
-    }
 
-    func testContractDecisionRejectsMissingEmptyOrUnknownModesForApproveAndReject() throws {
         let invalid: [JSONValue] = [.object([:]), .object(["allowedPermissionModes": .array([])]),
                                    .object(["allowedPermissionModes": .array([.string("ask"), .string("future")])]),
                                    .object(["allowedPermissionModes": .array([.number(1)])])]
@@ -135,34 +149,4 @@ final class SessionPolicyTests: XCTestCase {
     }
 
     // MARK: - AC-13.1 / AC-13.2 排队
-
-    func testQueueParsingDropsEntriesWithoutIdentifier() {
-        let payloads: [JSONValue] = [
-            .object(["id": .string("turn_1"), "text": .string("补充")]),
-            .object(["text": .string("没有 id")]),
-            .object(["id": .string("turn_1"), "text": .string("重复")]),
-            .object(["id": .string("turn_2"), "input": .object(["text": .string("嵌套")])]),
-        ]
-        let parsed = QueuedTurn.parse(payloads)
-        XCTAssertEqual(parsed.map(\.id), ["turn_1", "turn_2"])
-        XCTAssertEqual(parsed[0].text, "补充")
-        XCTAssertEqual(parsed[1].text, "嵌套")
-    }
-
-    func testAdmissionIsQueueWhileRunningAndBlockedOffline() {
-        XCTAssertEqual(TurnQueuePolicy.admission(online: false, activeItemCount: 0, runningTurnId: nil), .blockedOffline)
-        XCTAssertEqual(TurnQueuePolicy.admission(online: true, activeItemCount: 0, runningTurnId: nil), .start)
-        XCTAssertEqual(
-            TurnQueuePolicy.admission(online: true, activeItemCount: 1, runningTurnId: "turn_9"),
-            .queue(runningTurnId: "turn_9")
-        )
-        XCTAssertNil(SendAdmission.start.turnAdmission)
-        XCTAssertEqual(SendAdmission.queue(runningTurnId: nil).turnAdmission, .queue)
-    }
-
-    func testCancelRequiresMatchingQueuedTurn() {
-        let queued = [QueuedTurn(id: "turn_4")]
-        XCTAssertTrue(TurnQueuePolicy.canCancel(queued: queued, id: "turn_4"))
-        XCTAssertFalse(TurnQueuePolicy.canCancel(queued: queued, id: "turn_5"))
-    }
 }

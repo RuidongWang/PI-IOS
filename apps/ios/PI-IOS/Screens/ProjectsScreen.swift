@@ -64,7 +64,8 @@ struct ProjectsScreen: View {
                         initialName: projectDisplayName(project),
                         onOpenSession: { session in
                             selectedProject = nil
-                            Task { await open(session) }
+                            guard model.currentHost?.id == hostID else { return }
+                            open(session)
                         },
                         onNewSession: {
                             selectedProject = nil
@@ -317,9 +318,10 @@ struct ProjectsScreen: View {
             guard isSessionVisible(projectId: projectId, sessionID: session.id) else { return false }
             switch kind {
             case .running:
-                return SessionStatusDisplay.isRunning(session.status)
+                return connection.sessionListStatus(session) == .running
             case .pending:
-                return SessionStatusDisplay.isPending(session.status)
+                let status = connection.sessionListStatus(session)
+                return status == .pending || status == .queued
             }
         }.count
     }
@@ -356,7 +358,7 @@ struct ProjectsScreen: View {
                             icon: "bubble.left.and.bubble.right",
                             showsChevron: true,
                             showsDivider: true,
-                            action: { Task { await open(session) } }
+                            action: { open(session) }
                         )
                         .accessibilityIdentifier("projects.session.\(session.id)")
                     }
@@ -393,8 +395,7 @@ struct ProjectsScreen: View {
     /// 副标题只放状态数据（R3）：状态 + 消息数。会话 ID 与 revision 属于机器数据，
     /// 用户不需要核对，所以不显示。
     private func sessionSubtitle(_ session: RACPSessionSummary) -> String {
-        var parts: [String] = []
-        if let status = session.status { parts.append(SessionStatusDisplay.text(status)) }
+        var parts = [connection.sessionListStatus(session).text]
         if let hostID = model.currentHost?.id,
            let count = model.sessionBinding(hostID: hostID, sessionID: session.id)?.messageCount {
             parts.append("\(count) 条")
@@ -597,15 +598,10 @@ struct ProjectsScreen: View {
         }
     }
 
-    private func open(_ summary: RACPSessionSummary) async {
+    private func open(_ summary: RACPSessionSummary) {
         guard connection.state.isOnline, !connection.sessionActionInFlight else { return }
-        if let projectID = summary.projectId {
-            currentProjectId = projectID
-            model.rememberProject(projectID)
-        }
-        model.rememberSession(summary.id)
-        await connection.session.attach(sessionId: summary.id)
-        model.switchRoot(.conversation)
+        if let projectID = summary.projectId { currentProjectId = projectID }
+        model.openCatalogSession(summary, source: "projects")
     }
 }
 

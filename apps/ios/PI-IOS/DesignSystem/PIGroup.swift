@@ -88,24 +88,9 @@ struct PICard<Content: View>: View {
     typealias Surface = PICardSurface
 
     var surface: Surface = .raised
-    @ViewBuilder let content: () -> Content
-
-    init(
-        surface: Surface = .raised,
-        contentPadding: CGFloat = PIMetrics.cardPadding,
-        @ViewBuilder content: @escaping () -> Content
-    ) {
-        self.surface = surface
-        self.contentPadding = contentPadding
-        self.content = content
-    }
-
-    /// 卡片内边距。
-    ///
-    /// 默认 16（`PIMetrics.cardPadding`）。长列表里同一张卡重复上百次时用
-    /// 紧凑档（`PISpacing.s12`）：每张卡省下 8pt 上下留白，整屏高度差出几千点，
-    /// SwiftUI 惰性容器的滚动估算误差也随之收窄。
+    /// 长列表可用紧凑档（`PISpacing.s12`）缩小惰性容器的滚动估算误差。
     var contentPadding: CGFloat = PIMetrics.cardPadding
+    @ViewBuilder let content: () -> Content
 
     var body: some View {
         VStack(alignment: .leading, spacing: PISpacing.s8) {

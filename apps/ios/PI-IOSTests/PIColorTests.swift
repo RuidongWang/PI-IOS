@@ -144,7 +144,7 @@ final class PIColorTests: XCTestCase {
         ]
     }
 
-    func testAllColorTokensResolveExactlyInEveryVariant() {
+    func testTokensAndAliasesResolveExpectedVariantsAndContrastFallbacks() {
         for expectation in tokenExpectations {
             for variant in variants {
                 let expected: RGBA
@@ -163,9 +163,7 @@ final class PIColorTests: XCTestCase {
                 )
             }
         }
-    }
 
-    func testAliasesMatchTheirCanonicalTokensInEveryVariant() {
         let aliases: [(String, Color, String, Color)] = [
             ("accentBright", PIColor.accentBright, "accent", PIColor.accent),
             ("accentBorder", PIColor.accentBorder, "accent", PIColor.accent)
@@ -180,9 +178,7 @@ final class PIColorTests: XCTestCase {
                 )
             }
         }
-    }
 
-    func testUnchangedTokensFallBackToNormalContrastColors() {
         let unchanged: [(String, Color)] = [
             ("page", PIColor.page), ("surface", PIColor.surface),
             ("surface2", PIColor.surface2), ("surface3", PIColor.surface3),
@@ -205,70 +201,6 @@ final class PIColorTests: XCTestCase {
                     label: "\(name) normal fallback [style=\(style.rawValue)]"
                 )
             }
-        }
-    }
-
-    func testNormalTextContrastMeetsFourPointFiveToOne() {
-        let foregrounds: [(String, Color)] = [
-            ("text", PIColor.text), ("text2", PIColor.text2), ("text3", PIColor.text3),
-            ("accent", PIColor.accent), ("danger", PIColor.danger),
-            ("warning", PIColor.warning), ("success", PIColor.success)
-        ]
-        let backgrounds: [(String, Color)] = [
-            ("page", PIColor.page), ("surface", PIColor.surface), ("surface2", PIColor.surface2)
-        ]
-        let softPairs: [(String, Color, String, Color)] = [
-            ("accent", PIColor.accent, "accentSoft", PIColor.accentSoft),
-            ("danger", PIColor.danger, "dangerSoft", PIColor.dangerSoft),
-            ("warning", PIColor.warning, "warningSoft", PIColor.warningSoft),
-            ("success", PIColor.success, "successSoft", PIColor.successSoft)
-        ]
-        for variant in variants {
-            let traits = makeTraits(variant)
-            for (foregroundName, foreground) in foregrounds {
-                for (backgroundName, background) in backgrounds {
-                    assertContrast(
-                        foreground, background, traits: traits, minimum: 4.5,
-                        label: "\(foregroundName)/\(backgroundName) [\(variant.name)]"
-                    )
-                }
-            }
-            assertContrast(
-                PIColor.text, PIColor.surface3, traits: traits, minimum: 4.5,
-                label: "text/surface3 [\(variant.name)]"
-            )
-            assertContrast(
-                PIColor.onAccent, PIColor.accent, traits: traits, minimum: 4.5,
-                label: "onAccent/accent [\(variant.name)]"
-            )
-            for (foregroundName, foreground, backgroundName, background) in softPairs {
-                assertContrast(
-                    foreground, background, traits: traits, minimum: 4.5,
-                    label: "\(foregroundName)/\(backgroundName) [\(variant.name)]"
-                )
-            }
-        }
-    }
-
-    func testRequiredNonTextContrastMeetsThreeToOne() {
-        let backgrounds: [(String, Color)] = [
-            ("page", PIColor.page), ("surface", PIColor.surface),
-            ("surface2", PIColor.surface2), ("surface3", PIColor.surface3)
-        ]
-        for variant in variants {
-            let traits = makeTraits(variant)
-            for (backgroundName, background) in backgrounds {
-                assertContrast(
-                    PIColor.separatorStrong, background,
-                    traits: traits, minimum: 3.0,
-                    label: "separatorStrong/\(backgroundName) [\(variant.name)]"
-                )
-            }
-            assertContrast(
-                PIColor.accentBorder, PIColor.accentSoft,
-                traits: traits, minimum: 3.0,
-                label: "accentBorder/accentSoft [\(variant.name)]"
-            )
         }
     }
 
@@ -326,12 +258,16 @@ final class PIColorTests: XCTestCase {
         }
     }
 
-    /// 每套方案都要满足同一套对比度契约：文字 ≥ 4.5:1、必要边界 ≥ 3:1。
-    ///
-    /// 高对比变体只对默认方案生效，其余方案在 high 下与 normal 同值，
-    /// 所以这里只按 normal 校验——各方案自己的色值差异由 `check_colors.py` 兜底。
+    /// 所有方案都按文字 4.5:1、必要边界 3:1 校验，包含默认方案的高对比色。
     func testEveryThemeMeetsContrastContract() {
-        let store = PIColorThemeStore.shared
+        for theme in PIColorTheme.allCases {
+            PIColorThemeStore.shared.current = theme
+            // PIColor 在读取时就按当前方案取值，不能把颜色表提到切换之前。
+            assertContrastPairs(theme: theme)
+        }
+    }
+
+    private func assertContrastPairs(theme: PIColorTheme) {
         let foregrounds: [(String, Color)] = [
             ("text", PIColor.text), ("text2", PIColor.text2), ("text3", PIColor.text3),
             ("accent", PIColor.accent), ("danger", PIColor.danger),
@@ -346,43 +282,35 @@ final class PIColorTests: XCTestCase {
             ("warning", PIColor.warning, "warningSoft", PIColor.warningSoft),
             ("success", PIColor.success, "successSoft", PIColor.successSoft)
         ]
-        for theme in PIColorTheme.allCases {
-            store.current = theme
-            for style in [UIUserInterfaceStyle.light, .dark] {
-                let traits = makeTraits(TestVariant(name: "normal", style: style, contrast: .normal))
-                for (foregroundName, foreground) in foregrounds {
-                    for (backgroundName, background) in backgrounds {
-                        assertContrast(
-                            foreground, background, traits: traits, minimum: 4.5,
-                            label: "\(theme.rawValue)/\(foregroundName)/\(backgroundName) [style=\(style.rawValue)]"
-                        )
-                    }
-                }
-                assertContrast(
-                    PIColor.text, PIColor.surface3, traits: traits, minimum: 4.5,
-                    label: "\(theme.rawValue)/text/surface3 [style=\(style.rawValue)]"
-                )
-                assertContrast(
-                    PIColor.onAccent, PIColor.accent, traits: traits, minimum: 4.5,
-                    label: "\(theme.rawValue)/onAccent/accent [style=\(style.rawValue)]"
-                )
-                for (foregroundName, foreground, backgroundName, background) in softPairs {
+        for variant in variants {
+            let traits = makeTraits(variant)
+            let context = "\(theme.rawValue) [\(variant.name)]"
+            for (foregroundName, foreground) in foregrounds {
+                for (backgroundName, background) in backgrounds {
                     assertContrast(
                         foreground, background, traits: traits, minimum: 4.5,
-                        label: "\(theme.rawValue)/\(foregroundName)/\(backgroundName) [style=\(style.rawValue)]"
+                        label: "\(context) \(foregroundName)/\(backgroundName)"
                     )
                 }
-                for (backgroundName, background) in backgrounds + [("surface3", PIColor.surface3)] {
-                    assertContrast(
-                        PIColor.separatorStrong, background, traits: traits, minimum: 3.0,
-                        label: "\(theme.rawValue)/separatorStrong/\(backgroundName) [style=\(style.rawValue)]"
-                    )
-                }
+            }
+            assertContrast(PIColor.text, PIColor.surface3, traits: traits, minimum: 4.5, label: "\(context) text/surface3")
+            assertContrast(PIColor.onAccent, PIColor.accent, traits: traits, minimum: 4.5, label: "\(context) onAccent/accent")
+            for (foregroundName, foreground, backgroundName, background) in softPairs {
                 assertContrast(
-                    PIColor.accentBorder, PIColor.accentSoft, traits: traits, minimum: 3.0,
-                    label: "\(theme.rawValue)/accentBorder/accentSoft [style=\(style.rawValue)]"
+                    foreground, background, traits: traits, minimum: 4.5,
+                    label: "\(context) \(foregroundName)/\(backgroundName)"
                 )
             }
+            for (name, color) in backgrounds + [("surface3", PIColor.surface3)] {
+                assertContrast(
+                    PIColor.separatorStrong, color, traits: traits, minimum: 3.0,
+                    label: "\(context) separatorStrong/\(name)"
+                )
+            }
+            assertContrast(
+                PIColor.accentBorder, PIColor.accentSoft, traits: traits, minimum: 3.0,
+                label: "\(context) accentBorder/accentSoft"
+            )
         }
     }
 

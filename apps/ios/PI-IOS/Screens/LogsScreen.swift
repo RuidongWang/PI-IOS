@@ -23,21 +23,14 @@ struct LogsScreen: View {
     @State private var pendingClearRequest: PIDestructiveRequest?
 
     var body: some View {
-        ScrollView {
-            VStack(alignment: .leading, spacing: PISpacing.s24) {
-                statusSection
-                levelSection
-                timeFormatSection
-                recentSection
-                exportSection
-                clearSection
-            }
-            .padding(.horizontal, PIMetrics.pageMargin)
-            .padding(.top, PISpacing.s8)
-            .padding(.bottom, PISpacing.s32)
+        SettingsPage(title: "运行日志", topPadding: PISpacing.s8) {
+            statusSection
+            levelSection
+            timeFormatSection
+            recentSection
+            exportSection
+            clearSection
         }
-        .piPageBackground()
-        .piDetailNavBar("运行日志")
         // 进页先取一次完整磁盘快照（重启后内存缓冲为空的情况），之后每秒用
         // 「磁盘快照 + 内存记录」合并出列表；页面消失 `.task` 自动取消，不在主线程读盘。
         .task {

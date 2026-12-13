@@ -788,6 +788,33 @@ extension RACPClient {
         return result
     }
 
+    /// Redirect only the specified running turn; never falls back to a new turn.
+    public func steerTurn(sessionId: String, turnId: String, text: String, idempotencyKey: String) async throws {
+        guard serverInfo?.capabilities?.value(at: ["turnSteering"])?.boolValue == true else {
+            throw RACPClientError.server(code: .capabilityUnavailable, message: nil)
+        }
+        let result: RACPTurnSteerResult = try await request(.turnSteer, params: RACPTurnSteerParams(
+            sessionId: sessionId, turnId: turnId, text: text,
+            context: makeContext(idempotencyKey: idempotencyKey)
+        ))
+        guard result.accepted, result.turnId.utf8.elementsEqual(turnId.utf8) else {
+            throw RACPClientError.malformedFrame("引导回执与提交的轮次不一致")
+        }
+    }
+
+    /// Rewrite one draft with the bound model, without sending it to the session.
+    public func enhancePrompt(_ params: RACPPromptEnhanceParams) async throws -> String {
+        guard serverInfo?.capabilities?.value(at: ["promptEnhancement"])?.boolValue == true else {
+            throw RACPClientError.server(code: .capabilityUnavailable, message: nil)
+        }
+        let result: RACPPromptEnhanceResult = try await request(.sessionEnhancePrompt, params: params, timeout: 30)
+        let text = result.text.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !text.isEmpty, text.utf8.count <= 16 * 1024 else {
+            throw RACPClientError.malformedFrame("模型没有返回完整的增强结果")
+        }
+        return text
+    }
+
     /// Fetch an oversized history item's original text without changing the current view.
     public func readHistoryText(sessionId: String, itemId: String, byteLength: Int) async throws -> String {
         var body = Data()

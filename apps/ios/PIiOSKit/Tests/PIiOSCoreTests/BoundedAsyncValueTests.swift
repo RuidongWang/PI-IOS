@@ -4,7 +4,10 @@ import XCTest
 @testable import PIiOSCore
 
 final class BoundedAsyncValueTests: XCTestCase {
-    func testDeadlineReturnsWhenOperationIgnoresCancellation() async {
+    func testFirstOfDeadlineOrCompletionWinsWithoutJoiningLateWork() async {
+        let ready = await boundedAsyncValue(seconds: 1) { "ready" }
+        XCTAssertEqual(ready, "ready")
+
         let clock = ContinuousClock()
         let started = clock.now
         let value = await boundedAsyncValue(seconds: 0.08) {
@@ -16,10 +19,5 @@ final class BoundedAsyncValueTests: XCTestCase {
         }
         XCTAssertNil(value)
         XCTAssertLessThan(started.duration(to: clock.now), .seconds(1))
-    }
-
-    func testCompletedValueWinsBeforeDeadline() async {
-        let value = await boundedAsyncValue(seconds: 1) { "ready" }
-        XCTAssertEqual(value, "ready")
     }
 }

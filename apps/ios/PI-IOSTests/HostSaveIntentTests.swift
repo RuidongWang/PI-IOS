@@ -7,7 +7,7 @@ import PIiOSNet
 /// U13：`saveAndTest` 点击瞬间冻结的提交快照必须是值拷贝，并且校验、凭证与身份判断
 /// 都只读冻结值。这组用例把「不改实时 draft」这条约定钉在纯策略层。
 final class HostSaveIntentTests: XCTestCase {
-    func testFreezeCopiesDraftSoLaterFormEditsDoNotLeakIntoSubmission() {
+    func testSubmissionAndValidationUseFrozenDraft() {
         var live = makeDraft(host: "a.example.com", port: "22", username: "pi")
         live.secret = "old-password"
         let existing = makeHost(host: "a.example.com", port: 22, username: "pi", isCurrent: true)
@@ -38,29 +38,29 @@ final class HostSaveIntentTests: XCTestCase {
         XCTAssertEqual(intent.validationErrors, HostDraftErrors.none)
         XCTAssertEqual(intent.displayName, "a.example.com")
         XCTAssertTrue(intent.requiresReconnect)
+
+        do {
+            var live = makeDraft(host: "", port: "22", username: "pi")
+            live.secret = "pw"
+            let intent = HostSaveIntent.freeze(
+                hostID: nil,
+                draft: live,
+                existing: nil,
+                account: "account",
+                credential: .password("pw")
+            )
+
+            live.host = "fixed.example.com"
+            live.secret = ""
+
+            XCTAssertNotNil(intent.validationErrors.host)
+            XCTAssertFalse(intent.validationErrors.isValid)
+            // 新增记录必须填凭证：口径同样来自点击时。
+            XCTAssertTrue(intent.requiresSecret)
+        }
     }
 
-    func testValidationUsesFrozenDraftNotLiveForm() {
-        var live = makeDraft(host: "", port: "22", username: "pi")
-        live.secret = "pw"
-        let intent = HostSaveIntent.freeze(
-            hostID: nil,
-            draft: live,
-            existing: nil,
-            account: "account",
-            credential: .password("pw")
-        )
-
-        live.host = "fixed.example.com"
-        live.secret = ""
-
-        XCTAssertNotNil(intent.validationErrors.host)
-        XCTAssertFalse(intent.validationErrors.isValid)
-        // 新增记录必须填凭证：口径同样来自点击时。
-        XCTAssertTrue(intent.requiresSecret)
-    }
-
-    func testOnlyCurrentHostConnectionChangesRequireReconnect() {
+    func testReconnectAndGenerationChecksApplyOnlyToCurrentConnectionChanges() {
         let cases: [(String, Bool, Bool, Bool, (inout HostDraft) -> Void)] = [
             ("current host identity", true, true, true, { $0.host = "b.example.com" }),
             ("current host credential", true, false, true, { $0.secret = "new-password" }),
@@ -82,9 +82,7 @@ final class HostSaveIntentTests: XCTestCase {
             XCTAssertEqual(intent.requiresReconnect, reconnect, scenario)
             XCTAssertFalse(intent.requiresSecret, scenario)
         }
-    }
 
-    func testNewRecordNeverRequiresReconnect() {
         var draft = makeDraft(host: "a.example.com", port: "22", username: "pi")
         draft.secret = "pw"
         let intent = HostSaveIntent.freeze(
@@ -97,9 +95,7 @@ final class HostSaveIntentTests: XCTestCase {
         XCTAssertNil(intent.identity)
         XCTAssertFalse(intent.requiresReconnect)
         XCTAssertTrue(intent.requiresSecret)
-    }
 
-    func testIdentityGateRequiresCurrentGenerationOnlyForReconnect() {
         let unchanged = makeIntent(requiresReconnect: false)
         XCTAssertTrue(unchanged.canApplyIdentityChange(identityGeneration: nil, isValid: { _ in false }))
 

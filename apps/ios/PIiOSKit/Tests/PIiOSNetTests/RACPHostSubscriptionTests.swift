@@ -3,7 +3,14 @@ import XCTest
 @testable import PIiOSNet
 
 final class RACPHostSubscriptionTests: XCTestCase {
-    func testHostSubscribeWireCarriesHostScopeAndResumeCursorWithoutSessionId() throws {
+    func testHostSubscriptionRestoresCursorAndReplacesSubscriptionIdentity() {
+        XCTAssertNoThrow(try checkHostSubscribeWireCarriesHostScopeAndResumeCursorWithoutSessionId())
+        XCTAssertNoThrow(try checkReconnectClearsSubscriptionIDButKeepsCursor())
+        XCTAssertNoThrow(try checkReplayIncompleteResultDecodesForCatalogRecovery())
+        XCTAssertNoThrow(try checkSubscriptionClosedNoticeCarriesResumableHostCursor())
+    }
+
+    private func checkHostSubscribeWireCarriesHostScopeAndResumeCursorWithoutSessionId() throws {
         let cursor = RACPCursor(epoch: "ep_host", sequence: 41)
         let request = RACPRequest(
             id: .number(1),
@@ -22,7 +29,14 @@ final class RACPHostSubscriptionTests: XCTestCase {
         XCTAssertEqual(after["sequence"] as? Int, 41)
     }
 
-    func testScopedAndLegacyEventsRouteOnlyToTheirAudience() throws {
+    func testScopedCatalogAndActivityEventsRouteWithoutDuplicateRefresh() {
+        XCTAssertNoThrow(try checkScopedAndLegacyEventsRouteOnlyToTheirAudience())
+        XCTAssertNoThrow(try checkHostTrackerEmitsCatalogChangeAndSuppressesDuplicate())
+        XCTAssertNoThrow(try checkHostActivityAdvancesCursorWithoutScanningCatalog())
+        XCTAssertNoThrow(try checkHostTrackerRefreshesCatalogForSessionDeleted())
+    }
+
+    private func checkScopedAndLegacyEventsRouteOnlyToTheirAudience() throws {
         let host = event(
             sequence: 7,
             scope: "host",
@@ -62,7 +76,13 @@ final class RACPHostSubscriptionTests: XCTestCase {
         XCTAssertEqual(RACPEventRouter.route(unknown, currentSessionID: "ses_1"), .ignored)
     }
 
-    func testCursorRecoveryOnlyAcceptsExplicitRecoveryCodes() {
+    func testOnlyExplicitRecoveryOrEpochChangesInvalidateTheHostCursor() {
+        checkCursorRecoveryOnlyAcceptsExplicitRecoveryCodes()
+        XCTAssertNoThrow(try checkHostTrackerTreatsNonContiguousGlobalSequenceAsNormalEpochAndResync())
+        XCTAssertNoThrow(try checkEphemeralResyncRequiredTriggersCatalogRefresh())
+    }
+
+    private func checkCursorRecoveryOnlyAcceptsExplicitRecoveryCodes() {
         XCTAssertTrue(RACPClient.requiresCursorReset(
             RACPClientError.server(code: .cursorExpired, message: "expired")
         ))
@@ -75,7 +95,7 @@ final class RACPHostSubscriptionTests: XCTestCase {
         XCTAssertFalse(RACPClient.requiresCursorReset(RACPClientError.notConnected))
     }
 
-    func testHostTrackerEmitsCatalogChangeAndSuppressesDuplicate() throws {
+    private func checkHostTrackerEmitsCatalogChangeAndSuppressesDuplicate() throws {
         var tracker = RACPHostSubscriptionTracker()
         tracker.install(
             subscriptionID: "sub_host_1",
@@ -99,7 +119,19 @@ final class RACPHostSubscriptionTests: XCTestCase {
         XCTAssertNil(tracker.observe(created), "重放的重叠事件不能重复刷新")
     }
 
-    func testHostTrackerRefreshesCatalogForSessionDeleted() throws {
+    private func checkHostActivityAdvancesCursorWithoutScanningCatalog() throws {
+        var tracker = RACPHostSubscriptionTracker()
+        tracker.install(subscriptionID: "host", starting: RACPCursor(epoch: "ep_host", sequence: 10))
+        let activity = event(sequence: 14, scope: "host", kind: "session.activity.changed", sessionId: "other")
+        let observation = try XCTUnwrap(tracker.observe(activity))
+        XCTAssertEqual(observation.change.reason, .sessionActivityChanged)
+        XCTAssertEqual(observation.change.sessionId, "other")
+        XCTAssertEqual(tracker.cursor, RACPCursor(epoch: "ep_host", sequence: 14))
+        XCTAssertFalse(observation.requiresCatalogRefresh)
+        XCTAssertNil(tracker.observe(activity))
+    }
+
+    private func checkHostTrackerRefreshesCatalogForSessionDeleted() throws {
         var tracker = RACPHostSubscriptionTracker()
         tracker.install(
             subscriptionID: "sub_host_1",
@@ -126,7 +158,7 @@ final class RACPHostSubscriptionTests: XCTestCase {
         )
     }
 
-    func testHostTrackerTreatsNonContiguousGlobalSequenceAsNormalEpochAndResync() throws {
+    private func checkHostTrackerTreatsNonContiguousGlobalSequenceAsNormalEpochAndResync() throws {
         var tracker = RACPHostSubscriptionTracker()
         tracker.install(
             subscriptionID: "sub_host_1",
@@ -170,7 +202,7 @@ final class RACPHostSubscriptionTests: XCTestCase {
         XCTAssertTrue(resync.requiresCatalogRefresh)
     }
 
-    func testEphemeralResyncRequiredTriggersCatalogRefresh() throws {
+    private func checkEphemeralResyncRequiredTriggersCatalogRefresh() throws {
         var tracker = RACPHostSubscriptionTracker()
         tracker.install(
             subscriptionID: "sub_host_1",
@@ -202,7 +234,7 @@ final class RACPHostSubscriptionTests: XCTestCase {
         XCTAssertEqual(tracker.cursor, RACPCursor(epoch: "ep_host", sequence: 10))
     }
 
-    func testReconnectClearsSubscriptionIDButKeepsCursor() throws {
+    private func checkReconnectClearsSubscriptionIDButKeepsCursor() throws {
         var tracker = RACPHostSubscriptionTracker()
         tracker.install(
             subscriptionID: "sub_old",
@@ -235,7 +267,7 @@ final class RACPHostSubscriptionTests: XCTestCase {
         XCTAssertEqual(resumed.change.cursor, RACPCursor(epoch: "ep_host", sequence: 11))
     }
 
-    func testReplayIncompleteResultDecodesForCatalogRecovery() throws {
+    private func checkReplayIncompleteResultDecodesForCatalogRecovery() throws {
         let value = JSONValue.object([
             "subscriptionId": .string("sub_host"),
             "starting": .object([
@@ -251,7 +283,7 @@ final class RACPHostSubscriptionTests: XCTestCase {
         XCTAssertEqual(result.replayComplete, false)
     }
 
-    func testSubscriptionClosedNoticeCarriesResumableHostCursor() throws {
+    private func checkSubscriptionClosedNoticeCarriesResumableHostCursor() throws {
         let value = JSONValue.object([
             "subscriptionId": .string("sub_host"),
             "error": .object([

@@ -395,7 +395,7 @@ extension AppModel {
             sessionBindings[index].isUnread = false
         }
         sessionBindings[index].updatedAt = Date()
-        persist()
+        scheduleAutomaticPersist()
     }
 
     @discardableResult

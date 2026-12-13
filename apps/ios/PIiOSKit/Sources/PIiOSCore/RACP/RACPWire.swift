@@ -49,6 +49,7 @@ public enum RACPMethod: String, CaseIterable, Sendable {
     case sessionConfigure = "session/configure"
     case sessionRename = "session/rename"
     case sessionSuggestTitle = "session/suggest-title"
+    case sessionEnhancePrompt = "session/enhance-prompt"
     case sessionArchive = "session/archive"
     case sessionBranch = "session/branch"
     case sessionDelete = "session/delete"
@@ -56,6 +57,7 @@ public enum RACPMethod: String, CaseIterable, Sendable {
     case eventsUnsubscribe = "events/unsubscribe"
     case eventsAck = "events/ack"
     case turnStart = "turn/start"
+    case turnSteer = "turn/steer"
     case turnGet = "turn/get"
     case turnInterrupt = "turn/interrupt"
     case turnCancel = "turn/cancel"
@@ -176,34 +178,18 @@ public enum RACPErrorCode: Equatable, Sendable {
     /// 契约未列出的码，原样展示，不得静默归类为成功。
     case unknown(String)
 
+    private static let known: [Self] = [
+        .unauthorized, .forbidden, .protocolMismatch, .invalidArgument, .notFound, .methodNotFound,
+        .agentUnavailable, .agentBusy, .sessionReadOnly, .conflict, .idempotencyConflict,
+        .cursorExpired, .clientTooSlow, .approvalExpired, .approvalStale, .payloadTooLarge,
+        .rateLimited, .pairingFailed, .pairingTokenExpired, .capabilityUnavailable, .serverInternal,
+    ]
+
     public init(raw: String) {
-        switch raw {
-        case "UNAUTHORIZED": self = .unauthorized
-        case "FORBIDDEN": self = .forbidden
-        case "PROTOCOL_MISMATCH": self = .protocolMismatch
-        case "INVALID_ARGUMENT": self = .invalidArgument
-        case "NOT_FOUND": self = .notFound
-        case "METHOD_NOT_FOUND": self = .methodNotFound
-        case "AGENT_UNAVAILABLE": self = .agentUnavailable
-        case "AGENT_BUSY": self = .agentBusy
-        case "SESSION_READ_ONLY": self = .sessionReadOnly
-        case "CONFLICT": self = .conflict
-        case "IDEMPOTENCY_CONFLICT": self = .idempotencyConflict
-        case "CURSOR_EXPIRED": self = .cursorExpired
-        case "CLIENT_TOO_SLOW": self = .clientTooSlow
-        case "APPROVAL_EXPIRED": self = .approvalExpired
-        case "APPROVAL_STALE": self = .approvalStale
-        case "PAYLOAD_TOO_LARGE": self = .payloadTooLarge
-        case "RATE_LIMITED": self = .rateLimited
-        case "PAIRING_FAILED": self = .pairingFailed
-        case "PAIRING_TOKEN_EXPIRED": self = .pairingTokenExpired
-        case "CAPABILITY_UNAVAILABLE": self = .capabilityUnavailable
-        case "INTERNAL": self = .serverInternal
-        default: self = .unknown(raw)
-        }
+        self = Self.known.first { $0.rawValue == raw } ?? .unknown(raw)
     }
 
-    /// 线缆上的错误码字符串（`init(raw:)` 的反向映射）。
+    /// 线缆上的错误码字符串。
     public var rawValue: String {
         switch self {
         case .unauthorized: return "UNAUTHORIZED"
@@ -449,7 +435,25 @@ public struct RACPSessionSummary: Codable, Equatable, Sendable {
     public var readOnlyReason: String? = nil
     public var mode: RACPSessionMode?
     public var permissionMode: RACPPermissionMode?
+    public var providerId: String? = nil
+    public var modelId: String? = nil
     public var thinkingLevel: String?
+}
+
+public struct RACPSessionActivity: Decodable, Equatable, Sendable {
+    public enum Status: String, Decodable, Sendable {
+        case idle, running, queued
+        case waitingApproval = "waiting_approval"
+        case waitingInput = "waiting_input"
+    }
+
+    public let status: Status
+    public let activeTurnId: String?
+
+    public func apply(to summary: inout RACPSessionSummary) {
+        summary.status = status.rawValue
+        summary.activeTurnId = activeTurnId
+    }
 }
 
 public struct RACPSessionListResult: Codable, Equatable, Sendable {
@@ -704,6 +708,48 @@ public struct RACPTurnStartResult: Codable, Equatable, Sendable {
         self.turn = try container.decode(RACPTurnRef.self, forKey: .turn)
         self.cursor = try container.decodeIfPresent(RACPCursor.self, forKey: .cursor)
     }
+}
+
+public struct RACPTurnSteerParams: Codable, Equatable, Sendable {
+    public let sessionId: String
+    public let turnId: String
+    public let text: String
+    public let context: RACPContext
+
+    public init(sessionId: String, turnId: String, text: String, context: RACPContext) {
+        self.sessionId = sessionId
+        self.turnId = turnId
+        self.text = text
+        self.context = context
+    }
+}
+
+public struct RACPTurnSteerResult: Decodable, Sendable {
+    public let turnId: String
+    public let accepted: Bool
+}
+
+public struct RACPPromptEnhanceParams: Encodable, Sendable {
+    public let sessionId: String
+    public let providerId: String
+    public let modelId: String
+    public let draft: String
+    public let apiKey: String?
+    public let providerBinding: RACPProviderKeyBinding?
+
+    public init(sessionId: String, providerId: String, modelId: String, draft: String,
+                apiKey: String?, providerBinding: RACPProviderKeyBinding?) {
+        self.sessionId = sessionId
+        self.providerId = providerId
+        self.modelId = modelId
+        self.draft = draft
+        self.apiKey = apiKey
+        self.providerBinding = providerBinding
+    }
+}
+
+public struct RACPPromptEnhanceResult: Decodable, Sendable {
+    public let text: String
 }
 
 public struct RACPTurnByIDParams: Codable, Equatable, Sendable {

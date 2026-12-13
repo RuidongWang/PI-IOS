@@ -1,5 +1,6 @@
 import Foundation
 import PIiOSCore
+import PIHistoryTestSupport
 import XCTest
 
 @testable import PIiOSNet
@@ -33,7 +34,13 @@ final class RACPTurnLifecycleTests: XCTestCase {
         await socket.close()
     }
 
-    func testLateQueuedResponseDoesNotEnterReplacementSession() async throws {
+    func testQueuedReceiptsRespectCurrentSessionAndSnapshotGeneration() async {
+        await assertAsyncNoThrow(checkLateQueuedResponseDoesNotEnterReplacementSession)
+        await assertAsyncNoThrow(checkSameSessionSnapshotSupersedesPendingTurnReceipts)
+        await assertAsyncNoThrow(checkTurnAdmittedToQueueAfterSnapshotRemainsVisible)
+    }
+
+    private func checkLateQueuedResponseDoesNotEnterReplacementSession() async throws {
         let socket = DeferredTurnSocket()
         let client = RACPClient(testingSocket: socket, subscriptionId: nil, subscribedSessionId: "session_1")
         let pump = Task {
@@ -56,7 +63,12 @@ final class RACPTurnLifecycleTests: XCTestCase {
         await socket.close()
     }
 
-    func testRetriedQueuedReceiptUsesCurrentUncertainTurn() async throws {
+    func testRetriesReconcileOnlyVerifiedTurnState() async {
+        await assertAsyncNoThrow(checkRetriedQueuedReceiptUsesCurrentUncertainTurn)
+        await assertAsyncNoThrow(checkUnverifiedLegacyRetryAcknowledgesWithoutOptimisticTurnState)
+    }
+
+    private func checkRetriedQueuedReceiptUsesCurrentUncertainTurn() async throws {
         let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
         defer { try? FileManager.default.removeItem(at: directory) }
@@ -91,7 +103,13 @@ final class RACPTurnLifecycleTests: XCTestCase {
         await socket.close()
     }
 
-    func testLateRunningStartResponseDoesNotReviveCompletedTurn() async throws {
+    func testLateStartResponsesRespectTerminalAndNextRunningTurnState() async {
+        await assertAsyncNoThrow(checkLateRunningStartResponseDoesNotReviveCompletedTurn)
+        await assertAsyncNoThrow(checkCompletedResponseDoesNotEraseNextRunningTurn)
+        await assertAsyncNoThrow(checkFailedTurnStaysVisibleWhenRunningReceiptArrivesLate)
+    }
+
+    private func checkLateRunningStartResponseDoesNotReviveCompletedTurn() async throws {
         let socket = DeferredTurnSocket()
         let client = RACPClient(
             testingSocket: socket,
@@ -137,7 +155,7 @@ final class RACPTurnLifecycleTests: XCTestCase {
         pump.cancel()
     }
 
-    func testCompletedResponseDoesNotEraseNextRunningTurn() async throws {
+    private func checkCompletedResponseDoesNotEraseNextRunningTurn() async throws {
         let socket = DeferredTurnSocket()
         let client = RACPClient(
             testingSocket: socket,
@@ -175,7 +193,7 @@ final class RACPTurnLifecycleTests: XCTestCase {
         pump.cancel()
     }
 
-    func testFailedTurnStaysVisibleWhenRunningReceiptArrivesLate() async throws {
+    private func checkFailedTurnStaysVisibleWhenRunningReceiptArrivesLate() async throws {
         let socket = DeferredTurnSocket()
         let client = RACPClient(testingSocket: socket, subscriptionId: "sub_1", subscribedSessionId: "session_1")
         let pump = Task {
@@ -198,7 +216,7 @@ final class RACPTurnLifecycleTests: XCTestCase {
         await socket.close()
     }
 
-    func testSameSessionSnapshotSupersedesPendingTurnReceipts() async throws {
+    private func checkSameSessionSnapshotSupersedesPendingTurnReceipts() async throws {
         for status in ["running", "queued"] {
             let socket = DeferredTurnSocket(statusForGet: "completed", snapshotActiveTurnID: "turn_new")
             let client = RACPClient(testingSocket: socket, subscriptionId: nil, subscribedSessionId: "session_1")
@@ -226,7 +244,7 @@ final class RACPTurnLifecycleTests: XCTestCase {
         }
     }
 
-    func testTurnAdmittedToQueueAfterSnapshotRemainsVisible() async throws {
+    private func checkTurnAdmittedToQueueAfterSnapshotRemainsVisible() async throws {
         let socket = DeferredTurnSocket(statusForGet: "queued", snapshotActiveTurnID: "turn_current", deferAttach: true)
         let client = RACPClient(testingSocket: socket, subscriptionId: nil, subscribedSessionId: "session_1")
         let pump = Task {
@@ -262,7 +280,7 @@ final class RACPTurnLifecycleTests: XCTestCase {
         await socket.close()
     }
 
-    func testUnverifiedLegacyRetryAcknowledgesWithoutOptimisticTurnState() async throws {
+    private func checkUnverifiedLegacyRetryAcknowledgesWithoutOptimisticTurnState() async throws {
         let socket = DeferredTurnSocket()
         let client = RACPClient(testingSocket: socket, subscriptionId: nil, subscribedSessionId: "session_1")
         let pump = Task {
@@ -340,7 +358,6 @@ private final class DeferredTurnSocket: RACPSocket, @unchecked Sendable {
         defer { lock.unlock() }
         return work()
     }
-
 
     init(statusForGet: String? = nil, snapshotActiveTurnID: String? = nil, deferAttach: Bool = false) {
         self.statusForGet = statusForGet

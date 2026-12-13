@@ -3,36 +3,38 @@ import XCTest
 @testable import PIiOSCore
 
 final class ProviderUpdateComposerTests: XCTestCase {
-    func testUpdatesAllModelsWithoutReplacingSecretOrProviderIdentity() throws {
-        let existing = try Self.provider()
-        let models = [
-            Self.model(id: "alpha-next", alias: "Alpha Next", context: 300_000, output: 24_000),
-            Self.model(id: "alpha-mini", alias: "Alpha Mini", context: 32_000, output: 4_096),
-        ]
-        let result = ProviderUpdateComposer.compose(existing: existing, input: ProviderUpdateInput(
-            name: " Alpha Updated ", baseURL: " https://alpha.invalid/v2 ",
-            apiKey: "  ", models: models, defaultModelID: "removed-model"
-        ))
+    func testEditingPreservesOtherModelsSecretIdentityAndDefault() throws {
+        do {
+            let existing = try Self.provider()
+            let models = [
+                Self.model(id: "alpha-next", alias: "Alpha Next", context: 300_000, output: 24_000),
+                Self.model(id: "alpha-mini", alias: "Alpha Mini", context: 32_000, output: 4_096),
+            ]
+            let result = ProviderUpdateComposer.compose(existing: existing, input: ProviderUpdateInput(
+                name: " Alpha Updated ", baseURL: " https://alpha.invalid/v2 ",
+                apiKey: "  ", models: models, defaultModelID: "removed-model"
+            ))
 
-        XCTAssertTrue(result.isValid, "\(result.issues)")
-        let fields = try XCTUnwrap(result.fields.objectValue)
-        XCTAssertNil(fields["apiKey"], "密钥留空必须省略 apiKey，让 PI-adaptor 保留原密钥")
-        XCTAssertEqual(fields["vendorKey"], .string("original-vendor"))
-        XCTAssertEqual(fields["protocol"], .string("openai_completions"))
-        XCTAssertEqual(fields["authKind"], .string("api_key"))
-        let encoded = try XCTUnwrap(fields["models"]?.arrayValue)
-            .map { try RACPV2ProviderModel.decoded(from: $0) }
-        XCTAssertEqual(encoded.map(\.id), ["alpha-next", "alpha-mini"])
-        XCTAssertEqual(encoded[0].displayName, "Alpha Next")
-        XCTAssertEqual(encoded[0].contextWindow, 300_000)
-        XCTAssertEqual(encoded[0].maxTokens, 24_000)
-        XCTAssertEqual(encoded[0].thinkingLevels, ["off", "low", "high"])
-        XCTAssertEqual(encoded[0].defaultThinkingLevel, "high")
-        XCTAssertTrue(encoded[0].supportsImages)
-        XCTAssertEqual(result.input.defaultModelID, "alpha-next")
-    }
+            XCTAssertTrue(result.isValid, "\(result.issues)")
+            let fields = try XCTUnwrap(result.fields.objectValue)
+            XCTAssertNil(fields["apiKey"], "密钥留空必须省略 apiKey，让 PI-adaptor 保留原密钥")
+            XCTAssertEqual(fields["vendorKey"], .string("original-vendor"))
+            XCTAssertEqual(fields["protocol"], .string("openai_completions"))
+            XCTAssertEqual(fields["authKind"], .string("api_key"))
+            let encoded = try XCTUnwrap(fields["models"]?.arrayValue)
+                .map { try RACPV2ProviderModel.decoded(from: $0) }
+            XCTAssertEqual(encoded.map(\.id), ["alpha-next", "alpha-mini"])
+            XCTAssertEqual(encoded[0].displayName, "Alpha Next")
+            XCTAssertEqual(encoded[0].contextWindow, 300_000)
+            XCTAssertEqual(encoded[0].maxTokens, 24_000)
+            XCTAssertEqual(encoded[0].thinkingLevels, ["off", "low", "high"])
+            XCTAssertEqual(encoded[0].defaultThinkingLevel, "high")
+            XCTAssertTrue(encoded[0].supportsImages)
+            XCTAssertEqual(result.input.defaultModelID, "alpha-next")
+        } catch {
+            XCTFail("UpdatesAllModelsWithoutReplacingSecretOrProviderIdentity: \(error)")
+        }
 
-    func testPreservesUneditedSecondModelAndDefaultModel() throws {
         let existing = try Self.provider()
         let specs = existing.models.map(ProviderUpdateComposer.modelSpec)
         let second = try XCTUnwrap(specs.dropFirst().first)
@@ -58,22 +60,24 @@ final class ProviderUpdateComposerTests: XCTestCase {
         XCTAssertEqual(composition.input.defaultModelID, "second")
     }
 
-    func testRejectsDuplicateModelsAndInvalidThinkingDefault() throws {
-        let existing = try Self.provider()
-        var duplicate = Self.model(id: "same", alias: "same", context: 128_000, output: 8_192)
-        duplicate.thinkingLevels = ["off", "low"]
-        duplicate.defaultThinkingLevel = "high"
-        let composition = ProviderUpdateComposer.compose(existing: existing, input: ProviderUpdateInput(
-            name: "Alpha", baseURL: existing.baseUrl,
-            models: [duplicate, duplicate], defaultModelID: "same"
-        ))
+    func testUpdateRejectsDuplicateModelsInvalidDefaultsAndBlankReplacements() throws {
+        do {
+            let existing = try Self.provider()
+            var duplicate = Self.model(id: "same", alias: "same", context: 128_000, output: 8_192)
+            duplicate.thinkingLevels = ["off", "low"]
+            duplicate.defaultThinkingLevel = "high"
+            let composition = ProviderUpdateComposer.compose(existing: existing, input: ProviderUpdateInput(
+                name: "Alpha", baseURL: existing.baseUrl,
+                models: [duplicate, duplicate], defaultModelID: "same"
+            ))
 
-        XCTAssertFalse(composition.isValid)
-        XCTAssertTrue(composition.issues.contains { $0.kind == .duplicateValue })
-        XCTAssertTrue(composition.issues.contains { $0.kind == .defaultNotInList })
-    }
+            XCTAssertFalse(composition.isValid)
+            XCTAssertTrue(composition.issues.contains { $0.kind == .duplicateValue })
+            XCTAssertTrue(composition.issues.contains { $0.kind == .defaultNotInList })
+        } catch {
+            XCTFail("RejectsDuplicateModelsAndInvalidThinkingDefault: \(error)")
+        }
 
-    func testExplicitWhitespaceSecretIsRejectedRatherThanSilentlyRetained() throws {
         let existing = try Self.provider()
         let composition = ProviderUpdateComposer.compose(existing: existing, input: ProviderUpdateInput(
             name: existing.name, baseURL: existing.baseUrl, apiKey: " \t ",

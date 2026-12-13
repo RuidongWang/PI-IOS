@@ -3,7 +3,7 @@ import XCTest
 @testable import PIiOSCore
 
 final class ProviderSecretDisplayTests: XCTestCase {
-    func testServerManagedMissingAndUnauthenticatedSecretsHaveDistinctLabels() {
+    func testSecretLabelsAndGuidanceReflectStorageAndLocalAvailability() {
         let cases: [(String, Bool, String?, ProviderSecretStatus, String)] = [
             ("none", false, nil, .notRequired, "无需密钥"),
             ("api_key", true, "sk-…1234", .serverManaged(mask: "sk-…1234"), "密钥 sk-…1234"),
@@ -15,9 +15,7 @@ final class ProviderSecretDisplayTests: XCTestCase {
             XCTAssertEqual(status, expected, label)
             XCTAssertEqual(ProviderSecretDisplay.text(status), label)
         }
-    }
 
-    func testClientKeyDisplayFollowsKeychainWithOrWithoutStorageField() {
         for (hasLocalKey, label) in [(true, "本机有密钥"), (false, "本机缺密钥")] {
             let status = ProviderSecretDisplay.status(authKind: "api_key", hasApiKey: true,
                                                       apiKeyMask: nil, keyStorage: "client", hasLocalKey: hasLocalKey)
@@ -28,9 +26,7 @@ final class ProviderSecretDisplayTests: XCTestCase {
                                                       keyStorage: nil, hasLocalKey: hasLocalKey), label,
                            "旧记录缺 keyStorage 时仍应区分本机密钥有无")
         }
-    }
 
-    func testMissingKeyGuidanceOnlyAppliesToLocalMissingCase() {
         XCTAssertNil(ProviderSecretDisplay.missingKeyGuidance(.notRequired))
         XCTAssertNil(ProviderSecretDisplay.missingKeyGuidance(.localOnly(hasLocalKey: true)))
         XCTAssertNil(ProviderSecretDisplay.missingKeyGuidance(.serverManaged(mask: "…")))

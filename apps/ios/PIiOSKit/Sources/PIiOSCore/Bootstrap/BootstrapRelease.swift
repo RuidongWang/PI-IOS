@@ -7,9 +7,9 @@ import Foundation
 public struct PIAdaptorRelease: Equatable, Sendable {
     public static let defaultRepository = "RuidongWang/PI-adaptor"
     public static let releaseRepository = "RuidongWang/PI-adaptor"
-    public static let releaseVersion = "0.1.1"
-    public static let releaseTag = "pi-adaptor-v0.1.1"
-    public static let minimumBundledClientVersion = "0.1.1"
+    public static let releaseVersion = "0.1.2"
+    public static let releaseTag = "pi-adaptor-v0.1.2"
+    public static let minimumBundledClientVersion = "0.1.2"
     public static let runtimeServerName = "pi-adaptor"
     public static let unitName = "pi-adaptor.service"
     public static let entrypoint = "dist/main.js"
@@ -23,8 +23,8 @@ public struct PIAdaptorRelease: Equatable, Sendable {
         "https://github.com/\(patchedRepository)/releases/download/\(patchedReleaseTag)"
     }
     public static let patchedChecksums: [BootstrapArtifactTarget: String] = [
-        .linuxX64: "a60cf25a6778a43609eea7da6455f3bd591d849438a99d5fdc0c90bae5d0e895",
-        .linuxArm64: "64b96f27ea7791b963cc73aa358e3d2de3327173bc36d07bca8238f5e2adc683",
+        .linuxX64: "8c3697748db7016d79ebd6982e254037c94ce54e6c54b55367bf1a8d43a4ec02",
+        .linuxArm64: "777b6b15253ce7da7c07e18a6c124c0f3a3803ed328cc0622b2793d0dd13a9f9",
     ]
 
     public let repository: String

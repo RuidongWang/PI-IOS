@@ -13,52 +13,30 @@ final class SSHPrivateKeyParserTests: XCTestCase {
 
     // MARK: 未加密私钥
 
-    func testUnencryptedKeysMatchOpenSSHPublicKeys() {
+    func testKeyMetadataAndPublicBytesMatchOpenSSHAcrossSupportedFormats() {
         for fixture in [
             "ed25519_none.key", "ecdsa256_none.key", "ecdsa384_none.key", "ecdsa521_none.key",
             "rsa2048_none.key", "rsa3072_none.key",
         ] {
             XCTAssertNoThrow(try assertParses(fixture, passphrase: nil), fixture)
         }
-    }
 
-    func testTraditionalRSAPEMMatchesOpenSSHPublicKey() throws {
-        let original = try SSHFixture.text("rsa2048_none.key")
-        let rsa = try SSHPrivateKeyParser.parse(openSSHPrivateKey: original)
-        let fields = try RSAFields(openSSHPrivateKey: original)
-        let der = try NIOSSHRSAPrivateKey(openSSHModulus: fields.modulus, publicExponent: fields.publicExponent, privateExponent: fields.privateExponent, coefficient: fields.coefficient, prime1: fields.prime1, prime2: fields.prime2).pkcs1DER
-        let pem = "-----BEGIN " + "RSA PRIVATE KEY-----\n" + der.base64EncodedString(options: .lineLength64Characters) + "\n-----END " + "RSA PRIVATE KEY-----"
-        XCTAssertEqual(String(openSSHPublicKey: try SSHPrivateKeyParser.parse(openSSHPrivateKey: pem).publicKey), String(openSSHPublicKey: rsa.publicKey))
-        XCTAssertFalse(try SSHPrivateKeyParser.requiresPassphrase(openSSHPrivateKey: pem))
-    }
+        do {
+            let original = try SSHFixture.text("rsa2048_none.key")
+            let rsa = try SSHPrivateKeyParser.parse(openSSHPrivateKey: original)
+            let fields = try RSAFields(openSSHPrivateKey: original)
+            let der = try NIOSSHRSAPrivateKey(openSSHModulus: fields.modulus, publicExponent: fields.publicExponent, privateExponent: fields.privateExponent, coefficient: fields.coefficient, prime1: fields.prime1, prime2: fields.prime2).pkcs1DER
+            let pem = "-----BEGIN " + "RSA PRIVATE KEY-----\n" + der.base64EncodedString(options: .lineLength64Characters) + "\n-----END " + "RSA PRIVATE KEY-----"
+            XCTAssertEqual(String(openSSHPublicKey: try SSHPrivateKeyParser.parse(openSSHPrivateKey: pem).publicKey), String(openSSHPublicKey: rsa.publicKey))
+            XCTAssertFalse(try SSHPrivateKeyParser.requiresPassphrase(openSSHPrivateKey: pem))
+        } catch {
+            XCTFail("TraditionalRSAPEMMatchesOpenSSHPublicKey: \(error)")
+        }
 
-    // MARK: 带口令私钥（bcrypt_pbkdf + AES-CTR）
-
-    func testPassphraseProtectedKeysMatchOpenSSHPublicKeys() {
         for fixture in ["ed25519_pass.key", "ecdsa256_pass.key", "rsa2048_pass.key"] {
             XCTAssertNoThrow(try assertParses(fixture, passphrase: passphrase), fixture)
         }
-    }
 
-    func testEncryptedKeyWithoutPassphraseIsReportedAsRequiringOne() throws {
-        let text = try SSHFixture.text("ed25519_pass.key")
-        XCTAssertThrowsError(try SSHPrivateKeyParser.parse(openSSHPrivateKey: text)) { error in
-            XCTAssertEqual(error as? SSHPrivateKeyError, .passphraseRequired)
-        }
-    }
-
-    func testWrongPassphraseIsRejectedWithDedicatedError() throws {
-        let text = try SSHFixture.text("rsa2048_pass.key")
-        XCTAssertThrowsError(
-            try SSHPrivateKeyParser.parse(openSSHPrivateKey: text, passphrase: "definitely-not-it")
-        ) { error in
-            XCTAssertEqual(error as? SSHPrivateKeyError, .wrongPassphrase)
-            // 错误文案不得包含口令或密钥内容（AC-G2）。
-            XCTAssertFalse((error as? CustomStringConvertible)?.description.contains("definitely-not-it") ?? false)
-        }
-    }
-
-    func testKeyInfoDistinguishesEncryptedAndUnencryptedKeys() {
         let cases: [(fixture: String, type: String, displayName: String?, bits: Int?, encrypted: Bool)] = [
             ("rsa2048_pass.key", "ssh-rsa", "RSA", nil, true),
             ("ecdsa384_none.key", "ecdsa-sha2-nistp384", nil, 384, false),
@@ -78,9 +56,37 @@ final class SSHPrivateKeyParserTests: XCTestCase {
         }
     }
 
+    // MARK: 带口令私钥（bcrypt_pbkdf + AES-CTR）
+
+    func testEncryptedKeysDistinguishMissingAndIncorrectPassphrases() throws {
+        do {
+            let text = try SSHFixture.text("ed25519_pass.key")
+            XCTAssertThrowsError(try SSHPrivateKeyParser.parse(openSSHPrivateKey: text)) { error in
+                XCTAssertEqual(error as? SSHPrivateKeyError, .passphraseRequired)
+            }
+        } catch {
+            XCTFail("EncryptedKeyWithoutPassphraseIsReportedAsRequiringOne: \(error)")
+        }
+
+        let text = try SSHFixture.text("rsa2048_pass.key")
+        XCTAssertThrowsError(
+            try SSHPrivateKeyParser.parse(openSSHPrivateKey: text, passphrase: "definitely-not-it")
+        ) { error in
+            XCTAssertEqual(error as? SSHPrivateKeyError, .wrongPassphrase)
+            // 错误文案不得包含口令或密钥内容（AC-G2）。
+            XCTAssertFalse((error as? CustomStringConvertible)?.description.contains("definitely-not-it") ?? false)
+        }
+    }
+
     // MARK: 明确拒绝的格式（附修复命令）
 
-    func testUnsupportedPrivateKeyFormatsProvideConversionHints() {
+    func testUnsupportedFormatsCiphersAndMalformedCheckIntsGiveSpecificErrors() {
+        checkUnsupportedPrivateKeyFormatsProvideConversionHints()
+        XCTAssertNoThrow(try checkUnsupportedCipherIsReportedWithReencryptCommand())
+        XCTAssertNoThrow(try checkMismatchedCheckIntOnUnencryptedKeyIsRejected())
+    }
+
+    private func checkUnsupportedPrivateKeyFormatsProvideConversionHints() {
         let pem = "-----BEGIN " + "PRIVATE KEY-----\nAAAA\n-----END PRIVATE KEY-----\n"
         let ppk = "PuTTY-User-Key-File-3: ssh-rsa\nEncryption: none\n"
         for (label, text, hint) in [("PEM", pem, "ssh-keygen"), ("PuTTY", ppk, "PPK")] {
@@ -93,7 +99,7 @@ final class SSHPrivateKeyParserTests: XCTestCase {
         }
     }
 
-    func testUnsupportedCipherIsReportedWithReencryptCommand() throws {
+    private func checkUnsupportedCipherIsReportedWithReencryptCommand() throws {
         // 手工拼一个声明 chacha20-poly1305@openssh.com 的容器：解析必须在解密前就明确拒绝。
         let text = makeContainer(
             cipherName: "chacha20-poly1305@openssh.com",
@@ -113,7 +119,7 @@ final class SSHPrivateKeyParserTests: XCTestCase {
         }
     }
 
-    func testMismatchedCheckIntOnUnencryptedKeyIsRejected() throws {
+    private func checkMismatchedCheckIntOnUnencryptedKeyIsRejected() throws {
         let key = Curve25519.Signing.PrivateKey()
         var privateSection = SSHContainerWriter()
         privateSection.appendUInt32(0x1111_1111)

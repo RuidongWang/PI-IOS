@@ -1,4 +1,5 @@
 import Foundation
+import PIHistoryTestSupport
 import XCTest
 import PIiOSCore
 @testable import PIiOSNet
@@ -49,7 +50,13 @@ final class ModelsDevCatalogStoreTests: XCTestCase {
     )
 
     @MainActor
-    func testLoadsBundledCatalogWhenNoCacheExists() async throws {
+    func testMissingOrInvalidCacheUsesBundledCatalogWithAppropriateWarning() async {
+        await assertAsyncNoThrow(checkLoadsBundledCatalogWhenNoCacheExists)
+        await assertAsyncNoThrow(checkInvalidCacheFallsBackToBundledWithWarning)
+    }
+
+    @MainActor
+    private func checkLoadsBundledCatalogWhenNoCacheExists() async throws {
         let directory = try makeTemporaryDirectory()
         defer { try? FileManager.default.removeItem(at: directory) }
 
@@ -67,7 +74,13 @@ final class ModelsDevCatalogStoreTests: XCTestCase {
     }
 
     @MainActor
-    func testRefreshWritesCacheAndReplacesLiveCatalog() async throws {
+    func testRefreshAndResetKeepDiskAndLiveCatalogInSync() async {
+        await assertAsyncNoThrow(checkRefreshWritesCacheAndReplacesLiveCatalog)
+        await assertAsyncNoThrow(checkResetToBundledRemovesDownloadedCache)
+    }
+
+    @MainActor
+    private func checkRefreshWritesCacheAndReplacesLiveCatalog() async throws {
         let directory = try makeTemporaryDirectory()
         defer { try? FileManager.default.removeItem(at: directory) }
 
@@ -113,7 +126,7 @@ final class ModelsDevCatalogStoreTests: XCTestCase {
     }
 
     @MainActor
-    func testInvalidCacheFallsBackToBundledWithWarning() async throws {
+    private func checkInvalidCacheFallsBackToBundledWithWarning() async throws {
         let directory = try makeTemporaryDirectory()
         defer { try? FileManager.default.removeItem(at: directory) }
         try Data("not-json".utf8).write(
@@ -132,7 +145,13 @@ final class ModelsDevCatalogStoreTests: XCTestCase {
     }
 
     @MainActor
-    func testHTTPFailureKeepsExistingCatalog() async throws {
+    func testFailedRefreshPreservesCatalogAndRejectsEmptyCache() async {
+        await assertAsyncNoThrow(checkHTTPFailureKeepsExistingCatalog)
+        await assertAsyncNoThrow(checkEmptyCatalogIsRejectedWithoutWritingCache)
+    }
+
+    @MainActor
+    private func checkHTTPFailureKeepsExistingCatalog() async throws {
         let directory = try makeTemporaryDirectory()
         defer { try? FileManager.default.removeItem(at: directory) }
 
@@ -160,7 +179,7 @@ final class ModelsDevCatalogStoreTests: XCTestCase {
     }
 
     @MainActor
-    func testEmptyCatalogIsRejectedWithoutWritingCache() async throws {
+    private func checkEmptyCatalogIsRejectedWithoutWritingCache() async throws {
         let directory = try makeTemporaryDirectory()
         defer { try? FileManager.default.removeItem(at: directory) }
 
@@ -187,7 +206,7 @@ final class ModelsDevCatalogStoreTests: XCTestCase {
     }
 
     @MainActor
-    func testResetToBundledRemovesDownloadedCache() async throws {
+    private func checkResetToBundledRemovesDownloadedCache() async throws {
         let directory = try makeTemporaryDirectory()
         defer { try? FileManager.default.removeItem(at: directory) }
 

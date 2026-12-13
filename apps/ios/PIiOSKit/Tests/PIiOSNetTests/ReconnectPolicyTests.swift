@@ -8,7 +8,7 @@ import XCTest
 /// MaxStartups 都会造成它。S6 把它移出确定性集合，否则一次网络抖动在三次之后
 /// 就会永久停连，只能靠用户手点「连接」恢复。
 final class ReconnectPolicyTests: XCTestCase {
-    func testOnlyConnectionStageFailuresCountTowardRetryLimit() {
+    func testRetryBudgetDependsOnConnectionStageAndServiceAvailability() {
         let cases: [(error: Error, countsTowardLimit: Bool)] = [
             (SSHTransportError.tunnelRefused(phase: "打开 direct-tcpip 通道", detail: "refused"), true),
             (SSHTransportError.authenticationFailed, true),
@@ -23,12 +23,10 @@ final class ReconnectPolicyTests: XCTestCase {
             XCTAssertEqual(RACPClient.isConnectionStageFailure(error), countsTowardLimit, "\(error)")
         }
         XCTAssertEqual(RACPClient.maxConnectionStageFailures, 3)
-    }
 
-    /// 「远端端口没在监听」是可恢复的失败：服务端重启期间 SSH 通道是通的，
-    /// 只是目标端口暂时没人监听。它必须拿到比硬失败更长的重试窗口，
-    /// 否则 App 会在服务端起来之前就永久停连。
-    func testServiceUnavailableFailuresGetTheirOwnLongerBudget() {
+        // 「远端端口没在监听」是可恢复的失败：服务端重启期间 SSH 通道是通的，
+        // 只是目标端口暂时没人监听。它必须拿到比硬失败更长的重试窗口，
+        // 否则 App 会在服务端起来之前就永久停连。
         let refused = SSHTransportError.tunnelRefused(phase: "打开 direct-tcpip 通道", detail: "refused")
         XCTAssertTrue(RACPClient.isConnectionStageFailure(refused))
         XCTAssertTrue(RACPClient.isServiceUnavailableFailure(refused))

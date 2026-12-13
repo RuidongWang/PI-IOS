@@ -2,7 +2,12 @@ import XCTest
 @testable import PIiOSNet
 
 final class RACPPairingTests: XCTestCase {
-    func testPairingTokenValidation() {
+    func testOnlyPairingTokensReachConnectionSetup() async {
+        checkPairingTokenValidation()
+        await checkPairRejectsDeviceTokenBeforeConnecting()
+    }
+
+    private func checkPairingTokenValidation() {
         XCTAssertEqual(RACPPairingToken.normalize("  ppt2.abc  "), "ppt2.abc")
         XCTAssertEqual(RACPPairingToken.normalize("ppt" + "2.abc"), "ppt" + "2.abc")
         XCTAssertNil(RACPPairingToken.normalize("ppt1.abc"))
@@ -12,7 +17,7 @@ final class RACPPairingTests: XCTestCase {
         XCTAssertNil(RACPPairingToken.normalize("ppt2.abc def"))
     }
 
-    func testPairRejectsDeviceTokenBeforeConnecting() async {
+    private func checkPairRejectsDeviceTokenBeforeConnecting() async {
         let ssh = SSHConnectionRequest(host: "127.0.0.1", port: 22, username: "test", credential: .password("test"), pinnedHostKey: nil)
         let client = RACPClient(configuration: RACPConfiguration(ssh: ssh, hostPort: 1, deviceToken: "pdt" + "2.abc"), confirmer: RejectHostKey())
         do {

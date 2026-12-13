@@ -1,31 +1,51 @@
 import SwiftUI
-import UIKit
 import PIiOSCore
 import PIiOSNet
 
-/// S-03 设置（根）。分组：当前连接 / 服务器 / 模型与能力 / 通用。
-///
-/// 本增量可真实使用的部分：主机列表与增删改、外观、离线缓存上限、删除 host 的二次确认。
-/// 没有连接层，所以主机状态一律「未配对 · 未连接」，不出现在线标记。
+struct SettingsPage<Content: View>: View {
+    let title: String
+    var topPadding = PISpacing.s16
+    @ViewBuilder let content: () -> Content
+
+    var body: some View {
+        ScrollView {
+            VStack(alignment: .leading, spacing: PISpacing.s24, content: content)
+                .padding(.horizontal, PIMetrics.pageMargin)
+                .padding(.top, topPadding)
+                .padding(.bottom, PISpacing.s32)
+        }
+        .piPageBackground()
+        .piDetailNavBar(title)
+    }
+}
+
+struct SettingsLinkRow: View {
+    let title: String
+    let icon: String
+    var subtitle: String?
+    var value: String?
+    var showsDivider = true
+    let action: () -> Void
+
+    var body: some View {
+        PIListRow(
+            title: title, subtitle: subtitle, value: value, icon: icon,
+            iconTint: PIColor.accent, showsChevron: true, showsDivider: showsDivider, action: action
+        )
+    }
+}
+
+/// 设置根显示当前连接、诊断和目录，操作由各子页处理。
 struct SettingsScreen: View {
     @EnvironmentObject private var model: AppModel
     @EnvironmentObject private var connection: ConnectionModel
-    @EnvironmentObject private var appearanceStore: AppearanceStore
-    @Environment(\.scenePhase) private var scenePhase
-    @AppStorage(NotificationPromptPolicy.userEnabledDefaultsKey)
-    private var notificationsEnabled: Bool?
-    @AppStorage(NotificationPromptPolicy.explainedDefaultsKey)
-    private var notificationsExplained = false
 
     @State private var path: [SettingsRoute] = []
-    /// 契约 §4：破坏性确认统一请求；被撤销的主机身份带在 objectID 里。
-    @State private var pendingRevokeRequest: PIDestructiveRequest?
     @State private var adaptorUnitSnapshot: AdaptorUnitSnapshot?
     @State private var adaptorUnitError: String?
     @State private var isLoadingAdaptorUnit = false
     @State private var adaptorUnitRequestID: UUID?
     @State private var adaptorUnitHostID: UUID?
-    @State private var notificationStatus: LocalNotificationAuthorizationStatus = .notDetermined
     /// 仅控制视图内诊断折叠；真实查询与错误来源保持不变。
     @State private var showsAdvancedDiagnostics = false
     @State private var lastDiagnosticSignature = ""
@@ -44,10 +64,6 @@ struct SettingsScreen: View {
         }
     }()
 #endif
-
-    private var appearance: AppearanceMode {
-        appearanceStore.mode
-    }
 
     var body: some View {
         NavigationStack(path: $path) {
@@ -109,12 +125,8 @@ struct SettingsScreen: View {
                     CacheLimitPreferenceScreen()
                 case .updateReminders:
                     UpdateRemindersScreen()
-                }
-            }
-            // 契约 §4：八类破坏性确认统一为同一种系统 alert。
-            .piDestructiveConfirmation(request: $pendingRevokeRequest) { request in
-                if let hostID = request.objectID {
-                    Task { await model.revokePairing(hostID: hostID) }
+                case .sessionDefaults:
+                    SessionDefaultsPreferenceScreen()
                 }
             }
             // DEF-R4-001：host 切换或隧道回到在线时都重查一次 systemd 状态，
@@ -123,9 +135,6 @@ struct SettingsScreen: View {
                 // systemd 查询走独立 SSH exec，离线时也能查（SET-05 要求离线可读）；
                 // 触发键仍含在线状态，保证离线→在线后自动重查（DEF-R4-001）。
                 await refreshAdaptorUnitStatus()
-            }
-            .task(id: scenePhase) {
-                if scenePhase == .active { await refreshNotificationStatus() }
             }
             .task { syncAdvancedDiagnostics() }
             .onChange(of: diagnosticSignature) { _, _ in
@@ -158,14 +167,6 @@ struct SettingsScreen: View {
         )
     }
 
-    // MARK: - 服务器
-
-    // MARK: - 当前连接
-
-    /// quiet-v2 §6.1：状态 → 常用操作 → 高级诊断，三段顺序不变。
-    ///
-    /// 但它们原来各自是独立卡片（状态卡 / 动作组 / 诊断组），首屏被切成四段。
-    /// 现在合成一张卡片：只留一层圆角边界，内部用分隔线分段。
     /// 唯一意图槽的消费点（契约 §2「路由与意图交付」）。
     ///
     /// 契约要求：来源浮层关闭完成、目标根已激活且路由栈可接收后，
@@ -203,14 +204,9 @@ struct SettingsScreen: View {
                         isReadOnly: true,
                         showsDivider: true
                     )
-                    PIListRow(
-                        title: "添加服务器",
-                        icon: "plus",
-                        iconTint: PIColor.accent,
-                        showsChevron: true,
-                        showsDivider: false,
-                        action: { path.append(.servers) }
-                    )
+                    SettingsLinkRow(title: "添加服务器", icon: "plus", showsDivider: false) {
+                        path.append(.servers)
+                    }
                     .accessibilityIdentifier("settings.addServer")
                 }
             }
@@ -219,47 +215,26 @@ struct SettingsScreen: View {
 
     /// 契约 §5.1：设置根的目录——服务器 / 本机偏好 / 运行日志。
     private var directorySection: some View {
-        VStack(alignment: .leading, spacing: PISpacing.s8) {
-            PISectionHeader(text: "管理")
-            PIGroup {
-                if model.currentHost != nil {
-                    PIListRow(
-                        title: "服务器",
-                        subtitle: "\(model.hosts.count) 台 · 当前 \(model.currentHost?.name ?? "")",
-                        icon: "server.rack",
-                        iconTint: PIColor.accent,
-                        showsChevron: true,
-                        showsDivider: true,
-                        action: { path.append(.servers) }
-                    )
-                    .accessibilityIdentifier("settings.servers")
-                }
-                PIListRow(
-                    title: "本机偏好",
-                    subtitle: "外观 · 缓存 · 通知",
-                    icon: "gearshape",
-                    iconTint: PIColor.accent,
-                    showsChevron: true,
-                    showsDivider: true,
-                    action: { path.append(.preferences) }
-                )
-                .accessibilityIdentifier("settings.preferences")
-                PIListRow(
-                    title: "运行日志",
-                    subtitle: model.logConfiguration.isEnabled
-                        ? "记录中 · \(model.logConfiguration.level.title)"
-                        : "已关闭",
-                    icon: "doc.text.magnifyingglass",
-                    iconTint: PIColor.accent,
-                    showsChevron: true,
-                    showsDivider: false,
-                    action: { path.append(.logs) }
-                )
-                .accessibilityIdentifier("settings.logs")
+        PIGroup("管理") {
+            if let host = model.currentHost {
+                SettingsLinkRow(
+                    title: "服务器", icon: "server.rack",
+                    subtitle: "\(model.hosts.count) 台 · 当前 \(host.name)"
+                ) { path.append(.servers) }
+                .accessibilityIdentifier("settings.servers")
             }
+            SettingsLinkRow(title: "本机偏好", icon: "gearshape", subtitle: "外观 · 缓存 · 通知") {
+                path.append(.preferences)
+            }
+            .accessibilityIdentifier("settings.preferences")
+            SettingsLinkRow(
+                title: "运行日志", icon: "doc.text.magnifyingglass",
+                subtitle: model.logConfiguration.isEnabled ? "记录中 · \(model.logConfiguration.level.title)" : "已关闭",
+                showsDivider: false
+            ) { path.append(.logs) }
+            .accessibilityIdentifier("settings.logs")
         }
     }
-
 
     private func connectionStatus(_ host: HostRecord) -> some View {
         VStack(alignment: .leading, spacing: PISpacing.s8) {
@@ -512,45 +487,5 @@ struct SettingsScreen: View {
             adaptorUnitError = ConnectionErrorText.describe(error)
             isLoadingAdaptorUnit = false
         }
-    }
-
-    /// 连接入口的禁用原因：缺凭证/端口/令牌时直接说明，不做「能点但没反应」。
-    private func connectDisabledReason(_ host: HostRecord) -> String? {
-        let account = KeychainStore.account(username: host.username, host: host.host, port: host.port)
-        if KeychainStore.loadCredential(account: account) == nil {
-            return "本机没有凭证：先在服务器页保存凭证"
-        }
-        if KeychainStore.loadDeviceToken(hostID: host.id) == nil {
-            return "本机没有设备令牌：先在服务器页完成配对"
-        }
-        return nil
-    }
-
-    private func setUpdateReminders(_ enabled: Bool) {
-        notificationsEnabled = enabled
-        notificationsExplained = true
-        guard !model.usesUITestFixture else { return }
-        guard enabled else {
-            LocalNotificationCoordinator.shared.cancelPendingUpdates()
-            return
-        }
-        Task {
-            await LocalNotificationCoordinator.shared.requestAuthorization()
-            await refreshNotificationStatus()
-        }
-    }
-
-    private func refreshNotificationStatus() async {
-        let status: LocalNotificationAuthorizationStatus = model.usesUITestFixture
-            ? .authorized : await LocalNotificationCoordinator.shared.authorizationStatus()
-        guard !Task.isCancelled else { return }
-        notificationStatus = status
-    }
-
-    private var revokeDisabledReason: String {
-        if model.currentHost == nil {
-            return "还没有服务器"
-        }
-        return "当前服务器未配对"
     }
 }

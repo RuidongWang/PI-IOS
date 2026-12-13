@@ -6,7 +6,7 @@ import XCTest
 @testable import PIiOSNet
 
 final class DirectRACPWebSocketTests: XCTestCase {
-    func testSuggestedEndpointUsesSSHHostAndFixedDirectPort() {
+    func testDirectRequestsRequireExactEndpointAndHeaderOnlyAuthentication() throws {
         for host in ["2001:db8::1", "[2001:db8::1]"] {
             XCTAssertEqual(
                 DirectRACPWebSocket.suggestedEndpoint(sshHost: host)?.absoluteString,
@@ -24,32 +24,32 @@ final class DirectRACPWebSocketTests: XCTestCase {
         for invalid in ["", "user@host.example", "host.example:22", "[not-an-ip]", "host.example/a"] {
             XCTAssertNil(DirectRACPWebSocket.suggestedEndpoint(sshHost: invalid))
         }
-    }
 
-    func testEndpointRequiresExactWSSV1PathWithoutCredentialsOrQuery() throws {
-        let valid = try XCTUnwrap(URL(string: "wss://localhost:9443/v1/racp/ws"))
-        XCTAssertEqual(try DirectRACPWebSocket.validatedEndpoint(valid), valid)
-        let ipv6 = try XCTUnwrap(URL(string: "wss://[100:64::10]/v1/racp/ws"))
-        XCTAssertEqual(try DirectRACPWebSocket.validatedEndpoint(ipv6), ipv6)
+        do {
+            let valid = try XCTUnwrap(URL(string: "wss://localhost:9443/v1/racp/ws"))
+            XCTAssertEqual(try DirectRACPWebSocket.validatedEndpoint(valid), valid)
+            let ipv6 = try XCTUnwrap(URL(string: "wss://[100:64::10]/v1/racp/ws"))
+            XCTAssertEqual(try DirectRACPWebSocket.validatedEndpoint(ipv6), ipv6)
 
-        let rejected = [
-            "https://localhost/v1/racp/ws",
-            "wss://user@localhost/v1/racp/ws",
-            "wss://localhost/v1/racp/ws/",
-            "wss://localhost/other",
-            "wss://localhost/v1/racp/ws?token=secret",
-            "wss://localhost/v1/racp/ws#fragment",
-            "wss://localhost:0/v1/racp/ws",
-        ]
-        for raw in rejected {
-            let url = try XCTUnwrap(URL(string: raw))
-            XCTAssertThrowsError(try DirectRACPWebSocket.validatedEndpoint(url), raw) { error in
-                XCTAssertEqual((error as? RACPConnectionError)?.category, .endpoint)
+            let rejected = [
+                "https://localhost/v1/racp/ws",
+                "wss://user@localhost/v1/racp/ws",
+                "wss://localhost/v1/racp/ws/",
+                "wss://localhost/other",
+                "wss://localhost/v1/racp/ws?token=secret",
+                "wss://localhost/v1/racp/ws#fragment",
+                "wss://localhost:0/v1/racp/ws",
+            ]
+            for raw in rejected {
+                let url = try XCTUnwrap(URL(string: raw))
+                XCTAssertThrowsError(try DirectRACPWebSocket.validatedEndpoint(url), raw) { error in
+                    XCTAssertEqual((error as? RACPConnectionError)?.category, .endpoint)
+                }
             }
+        } catch {
+            XCTFail("EndpointRequiresExactWSSV1PathWithoutCredentialsOrQuery: \(error)")
         }
-    }
 
-    func testRequestUsesBearerAuthorizationAndV2SubprotocolWithoutURLToken() throws {
         let token = "pdt" + "2.example-token"
         let endpoint = try XCTUnwrap(URL(string: "wss://localhost:9443/v1/racp/ws"))
         let request = try DirectRACPWebSocket.authorizedRequest(endpoint: endpoint, bearerToken: token)
@@ -59,7 +59,7 @@ final class DirectRACPWebSocketTests: XCTestCase {
         XCTAssertEqual(request.url?.path, "/v1/racp/ws")
     }
 
-    func testOnlyExplicitProxyStatusesAreTransportFailures() {
+    func testUpgradeAndCloseMappingDistinguishProxyCodeAndUTF8Reason() {
         for status in [502, 503, 504] {
             XCTAssertEqual(DirectRACPWebSocket.connectionError(forHTTPStatus: status).category, .tcp)
         }
@@ -69,9 +69,7 @@ final class DirectRACPWebSocketTests: XCTestCase {
         XCTAssertEqual(DirectRACPWebSocket.connectionError(forHTTPStatus: 401).category, .authentication)
         XCTAssertEqual(DirectRACPWebSocket.connectionError(forHTTPStatus: 404).category, .endpoint)
         XCTAssertEqual(DirectRACPWebSocket.connectionError(forHTTPStatus: 426).category, .endpoint)
-    }
 
-    func testCloseCodeAndReasonMappingIsStable() {
         XCTAssertEqual(RACPSocketTermination(closeCode: 1008, reason: "device revoked").category, .deviceRevoked)
         XCTAssertEqual(RACPSocketTermination(closeCode: 1008, reason: "rate limited").category, .rateLimited)
         XCTAssertEqual(RACPSocketTermination(closeCode: 1009, reason: "payload too large").category, .validation)
@@ -83,9 +81,7 @@ final class DirectRACPWebSocketTests: XCTestCase {
             RACPSocketTermination(closeCode: 1000, reason: "", category: .canceled).category,
             .canceled
         )
-    }
 
-    func testClosePayloadParsesCodeAndUTF8Reason() {
         var payload = Data([0x03, 0xF0])
         payload.append(Data("device revoked".utf8))
         let termination = RACPSocketTermination(closePayload: payload)
@@ -96,49 +92,31 @@ final class DirectRACPWebSocketTests: XCTestCase {
         XCTAssertEqual(RACPSocketTermination(closePayload: Data([0x03, 0xF0, 0xFF])).category, .protocol)
     }
 
-    func testActualSingleLeafDERPinAndAnchorOnlySSLTrustAcceptsDNSAndIP() throws {
+    func testTLSRequiresMatchingLeafPinValidityAndSAN() throws {
         let certificate = try Self.leafCertificate()
         let der = SecCertificateCopyData(certificate) as Data
         let pin = SHA256.hash(data: der).map { String(format: "%02x", $0) }.joined()
-        let date = try Self.verificationDate("2026-11-10T00:00:00Z")
+        let validDate = try Self.verificationDate("2026-11-10T00:00:00Z")
+
         for host in ["localhost", "127.0.0.1", "100.64.0.10"] {
             let trust = try Self.makeTrust(certificates: [certificate], host: host)
             XCTAssertNoThrow(try DirectTLSTrustEvaluator.evaluate(
                 trust: trust,
                 endpointHost: host,
                 expectedCertificateSHA256: pin,
-                verifyDate: date
+                verifyDate: validDate
             ), host)
         }
-    }
 
-    func testTLSTrustRejectsPinMismatchBeforeTrustAndRejectsWrongSAN() throws {
-        let certificate = try Self.leafCertificate()
-        let der = SecCertificateCopyData(certificate) as Data
-        let pin = SHA256.hash(data: der).map { String(format: "%02x", $0) }.joined()
-        let date = try Self.verificationDate("2026-11-10T00:00:00Z")
-        let mismatchTrust = try Self.makeTrust(certificates: [certificate], host: "localhost")
-        XCTAssertThrowsError(try DirectTLSTrustEvaluator.evaluate(
-            trust: mismatchTrust,
-            endpointHost: "localhost",
-            expectedCertificateSHA256: String(repeating: "0", count: 64),
-            verifyDate: date
-        )) { XCTAssertEqual(($0 as? RACPConnectionError)?.category, .tlsTrust) }
-
-        let sanTrust = try Self.makeTrust(certificates: [certificate], host: "wrong.example")
-        XCTAssertThrowsError(try DirectTLSTrustEvaluator.evaluate(
-            trust: sanTrust,
-            endpointHost: "wrong.example",
-            expectedCertificateSHA256: pin,
-            verifyDate: date
-        )) { XCTAssertEqual(($0 as? RACPConnectionError)?.category, .tlsTrust) }
-    }
-
-    func testTLSTrustRejectsCertificateChainCAAndInvalidValidityWindow() throws {
-        let certificate = try Self.leafCertificate()
-        let der = SecCertificateCopyData(certificate) as Data
-        let pin = SHA256.hash(data: der).map { String(format: "%02x", $0) }.joined()
-        let validDate = try Self.verificationDate("2026-11-10T00:00:00Z")
+        for (host, expectedPin) in [("localhost", String(repeating: "0", count: 64)), ("wrong.example", pin)] {
+            let trust = try Self.makeTrust(certificates: [certificate], host: host)
+            XCTAssertThrowsError(try DirectTLSTrustEvaluator.evaluate(
+                trust: trust,
+                endpointHost: host,
+                expectedCertificateSHA256: expectedPin,
+                verifyDate: validDate
+            ), host) { XCTAssertEqual(($0 as? RACPConnectionError)?.category, .tlsTrust, host) }
+        }
 
         let ca = try Self.caCertificate()
         let chainLeaf = try Self.certificate(named: "direct-chain-leaf")

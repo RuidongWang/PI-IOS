@@ -1,0 +1,4 @@
+#!/usr/bin/env bash
+set -eu
+if [[ $(uname -s) == Darwin ]]; then export DEVELOPER_DIR=/Applications/Xcode.app/Contents/Developer; fi
+exec bash scripts/check-secrets.sh --index

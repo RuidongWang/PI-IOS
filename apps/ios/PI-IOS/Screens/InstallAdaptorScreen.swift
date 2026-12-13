@@ -121,29 +121,22 @@ struct InstallAdaptorScreen: View {
     }
 
     var body: some View {
-        ScrollView {
-            VStack(alignment: .leading, spacing: PISpacing.s24) {
-                if let host {
-                    targetSection(host)
-                    bundleVersionWarningCard
-                    receiptSection(host)
-                    configurationSection
-                    statusBanners
-                    if coordinator.state != nil {
-                        progressSection
-                    }
-                    failureSection
-                    actions
-                } else {
-                    missingHostSection
+        SettingsPage(title: "安装 PI-adaptor") {
+            if let host {
+                targetSection(host)
+                bundleVersionWarningCard
+                receiptSection(host)
+                configurationSection
+                statusBanners
+                if coordinator.state != nil {
+                    progressSection
                 }
+                failureSection
+                actions
+            } else {
+                missingHostSection
             }
-            .padding(.horizontal, PIMetrics.pageMargin)
-            .padding(.top, PISpacing.s16)
-            .padding(.bottom, PISpacing.s32)
         }
-        .piPageBackground()
-        .piDetailNavBar("安装 PI-adaptor")
         .onAppear(perform: seedPort)
         .onChange(of: directListenerPortError) { _, error in
             if error != nil { showsDirectAdvanced = true }
@@ -869,7 +862,7 @@ final class InstallAdaptorCoordinator: ObservableObject {
                         guard self.runID == generation else { return }
                         self.resolvedRelease = resolution
                         self.releaseNotice = resolution.fallbackReason
-                        if let reason = resolution.fallbackReason {
+                        if resolution.fallbackReason != nil {
                             self.activity = "已使用内置版本 PI-adaptor \(resolution.release.version)。"
                         } else {
                             self.activity = "正在安装 PI-adaptor \(resolution.release.version)。"

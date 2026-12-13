@@ -27,43 +27,34 @@ final class ProviderSaveIntentTests: XCTestCase {
         )
     }
 
-    // MARK: - nil / 空 / 纯空白 = 不改密钥
-
-    func testNilEmptyAndWhitespaceMeanUnchanged() {
-        for input in [nil, "", "   ", "\n\t"] as [String?] {
-            XCTAssertEqual(
-                ProviderAPIKeyChange(input: input),
-                .unchanged,
-                "「\(input ?? "nil")」必须表示不改密钥"
-            )
-            let frozen = intent(apiKey: input)
-            XCTAssertNil(frozen.requestAPIKey)
-            XCTAssertNil(frozen.keychainAPIKey)
+    func testKeyChangeNormalizesOnceForRequestAndKeychain() {
+        // 相同的空值在更新时表示不改密钥，创建时则必须拒绝。
+        for input in [nil, "", "  ", "   ", "\n\t"] as [String?] {
+            let label = String(reflecting: input)
+            XCTAssertEqual(ProviderAPIKeyChange(input: input), .unchanged, label)
+            let update = intent(kind: .update(providerId: "provider-9"), apiKey: input)
+            XCTAssertEqual(update.providerId, "provider-9", label)
+            XCTAssertNil(update.createRejection, label)
+            XCTAssertNil(update.requestAPIKey, label)
+            XCTAssertNil(update.keychainAPIKey, label)
+            XCTAssertNil(update.updateInput().apiKey, label)
+            XCTAssertNotNil(intent(kind: .create, apiKey: input).createRejection, label)
         }
-    }
+        let created = intent(kind: .create, apiKey: "test-key-create")
+        XCTAssertNil(created.createRejection)
+        XCTAssertNil(created.providerId)
 
-    func testReplacementIsTrimmedOnce() {
-        XCTAssertEqual(
-            ProviderAPIKeyChange(input: "  sk-live-123  "),
-            .replace("sk-live-123")
-        )
-        // 内部换行属于控制字符，不能被静默当成合法密钥的一部分吞掉/接受。
-        XCTAssertEqual(
-            ProviderAPIKeyChange(input: "sk-li\nve"),
-            .replace("sk-li\nve")
-        )
-    }
+        XCTAssertEqual(ProviderAPIKeyChange(input: "  sk-live-123  "), .replace("sk-live-123"))
+        // 内部换行由后续校验拒绝，规范化时不能静默删除。
+        XCTAssertEqual(ProviderAPIKeyChange(input: "sk-li\nve"), .replace("sk-li\nve"))
 
-    // MARK: - 请求值与 Keychain 值严格同源
-
-    func testRequestAndKeychainUseTheSameFrozenValue() {
         let intent = self.intent(apiKey: " sk-live-123 ")
         XCTAssertEqual(intent.requestAPIKey, "sk-live-123")
         XCTAssertEqual(intent.keychainAPIKey, intent.requestAPIKey)
         XCTAssertEqual(intent.updateInput().apiKey, intent.requestAPIKey)
     }
 
-    func testIntentIsValueSnapshotAndSurvivesLaterDraftEdits() {
+    func testFrozenIntentSurvivesAndDetectsLaterDraftEdits() {
         var models = [model("alpha")]
         let intent = self.intent(apiKey: "sk-live-A", models: models)
         // 模拟保存期间界面继续编辑：改的是新的数组/字符串，不应影响已冻结的意图。
@@ -77,27 +68,11 @@ final class ProviderSaveIntentTests: XCTestCase {
             name: "DeepSeek", baseURL: "https://api.deepseek.com", apiKey: "sk-live-A",
             models: [model()], defaultModelID: "alpha"
         ))
-    }
 
-    func testDraftComparisonDetectsLaterEdits() {
-        let intent = self.intent(apiKey: "A", apiKeyDraft: "A")
-        XCTAssertTrue(intent.apiKeyDraftIsUnchanged("A"))
-        XCTAssertFalse(intent.apiKeyDraftIsUnchanged("B"))
-    }
-
-    // MARK: - 创建/更新差异
-
-    func testCreateRequiresANewKey() {
-        XCTAssertEqual(intent(kind: .create, apiKey: "  ").createRejection != nil, true)
-        let created = intent(kind: .create, apiKey: "test-key-create")
-        XCTAssertNil(created.createRejection)
-        XCTAssertNil(created.providerId)
-    }
-
-    func testUpdateCarriesProviderIdAndAllowsNoKeyChange() {
-        let intent = self.intent(kind: .update(providerId: "provider-9"), apiKey: "")
-        XCTAssertEqual(intent.providerId, "provider-9")
-        XCTAssertNil(intent.createRejection)
-        XCTAssertNil(intent.updateInput().apiKey)
+        do {
+            let intent = self.intent(apiKey: "A", apiKeyDraft: "A")
+            XCTAssertTrue(intent.apiKeyDraftIsUnchanged("A"))
+            XCTAssertFalse(intent.apiKeyDraftIsUnchanged("B"))
+        }
     }
 }

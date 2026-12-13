@@ -65,6 +65,8 @@ struct HostRecord: Codable, Identifiable, Hashable {
     var directEndpoint: String? = nil
     /// 可信 SSH 上认证 ping 取得的 adaptor 身份，与本机 HostRecord.id 不同。
     var adaptorHostId: String? = nil
+    /// Local preference for new sessions on this Host; existing sessions keep their setting.
+    var defaultSessionPermission: RACPPermissionMode? = nil
 
     var address: String { "\(username)@\(host):\(port)" }
 
@@ -79,7 +81,7 @@ extension HostRecord {
     private enum CodingKeys: String, CodingKey {
         case id, name, host, port, username, authKind, createdAt, isCurrent
         case pairedAt, tunnelUpAt, hostPort, keyFileName, installReceipt
-        case connectionPreference, directEndpoint, adaptorHostId
+        case connectionPreference, directEndpoint, adaptorHostId, defaultSessionPermission
     }
 
     init(from decoder: Decoder) throws {
@@ -103,6 +105,8 @@ extension HostRecord {
         ) ?? .sshOnly
         directEndpoint = try container.decodeIfPresent(String.self, forKey: .directEndpoint)
         adaptorHostId = try container.decodeIfPresent(String.self, forKey: .adaptorHostId)
+        defaultSessionPermission = try container.decodeIfPresent(String.self, forKey: .defaultSessionPermission)
+            .flatMap(RACPPermissionMode.init(rawValue:))
     }
 }
 

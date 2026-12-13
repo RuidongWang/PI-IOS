@@ -24,7 +24,7 @@ final class SSHErrorMappingTests: XCTestCase {
         XCTAssertLessThan(Date().timeIntervalSince(started), 0.4)
     }
 
-    func testTransportErrorMappingPreservesCategoryAndPhase() {
+    func testTransportAndProbeErrorsPreserveCategoryAndPhase() {
         let handshake = "SSH 握手与认证"
         let forwarding = "打开 direct-tcpip 通道"
         let connect = "建立 TCP 连接"
@@ -50,20 +50,20 @@ final class SSHErrorMappingTests: XCTestCase {
         for hint in ["EOF", "SSH 端口", "sshd"] {
             XCTAssertTrue(message.contains(hint), "缺少握手 EOF 排查提示：\(hint)")
         }
-    }
 
-    /// S4：`probeActivation` 的兜底 catch 以前把一切都改写成 timedOut，
-    /// 导致真实认证/握手失败被当成超时（无限退避而非报「认证失败」）。
-    func testProbeActivationFailureMapsOnlyCancellationToTimeout() {
-        let phase = "SSH 握手与认证"
-        let cases: [(original: Error, expected: SSHTransportError)] = [
-            (ChannelError.eof, .closedByPeer(phase: phase)),
-            (SSHTransportError.authenticationFailed, .authenticationFailed),
-            (SSHTransportError.hostKeyAlgorithmUnsupported, .hostKeyAlgorithmUnsupported),
-            (CancellationError(), .timedOut(phase)),
-        ]
-        for (original, expected) in cases {
-            XCTAssertEqual(SSHTransport.probeActivationFailure(original) as? SSHTransportError, expected, "\(original)")
+        // S4：`probeActivation` 的兜底 catch 以前把一切都改写成 timedOut，
+        // 导致真实认证/握手失败被当成超时（无限退避而非报「认证失败」）。
+        do {
+            let phase = "SSH 握手与认证"
+            let cases: [(original: Error, expected: SSHTransportError)] = [
+                (ChannelError.eof, .closedByPeer(phase: phase)),
+                (SSHTransportError.authenticationFailed, .authenticationFailed),
+                (SSHTransportError.hostKeyAlgorithmUnsupported, .hostKeyAlgorithmUnsupported),
+                (CancellationError(), .timedOut(phase)),
+            ]
+            for (original, expected) in cases {
+                XCTAssertEqual(SSHTransport.probeActivationFailure(original) as? SSHTransportError, expected, "\(original)")
+            }
         }
     }
 }

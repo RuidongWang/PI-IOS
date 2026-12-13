@@ -3,9 +3,19 @@ import SwiftUI
 import PIiOSCore
 import PIiOSNet
 
-/// Settings → Models. Discovery and import run through the existing SSH
-/// connection so the API key never leaves the encrypted SSH transport from the
-/// phone's perspective.
+extension ModelsDevCatalogStore {
+    /// 首次获取和重新获取必须用相同的模型 ID 匹配元数据。
+    func resolve(_ discovered: [DiscoveredModel]) -> [ResolvedModelCandidate] {
+        let normalized = discovered.map { item in
+            var copy = item
+            copy.modelId = ECMAScriptString.trim(item.modelId)
+            return copy
+        }
+        return ModelConfigurationResolver.resolve(normalized, catalog: catalog)
+    }
+}
+
+/// 设置 → 服务器 → 模型服务。获取和导入均通过当前主机的 RACP 连接。
 struct ModelsScreen: View {
     @EnvironmentObject private var model: AppModel
     @EnvironmentObject private var connection: ConnectionModel
@@ -58,13 +68,7 @@ struct ModelsScreen: View {
         KeychainStore.loadProviderKey(hostID: provider.hostID, providerId: provider.providerId) != nil
     }
 
-    private func localKeyText(_ provider: StoredModelProvider) -> String {
-        ProviderSecretDisplay.localText(hasLocalKey: hasLocalKey(provider))
-    }
-
-    /// 获取模型走 SSH（只需本机保存的凭证），导入却必须经在线的 PI-adaptor
-    /// 隧道调用 `provider/create`。两者前置条件不同，必须提前说清楚，否则用户
-    /// 在隧道离线时填完表单、拿到模型清单，最后只看到一条协议错误。
+    /// 导入前说明配对和连接状态，避免提交后才显示协议错误。
     private var importBlocker: String? {
         if connection.state.isOnline { return nil }
         if let host = currentHost, host.pairedAt == nil {
@@ -146,27 +150,20 @@ struct ModelsScreen: View {
     }
 
     var body: some View {
-        ScrollView {
-            VStack(alignment: .leading, spacing: PISpacing.s24) {
-                if isFetching {
-                    PIStatusBanner(kind: .info, text: "正在获取模型")
-                } else if isImporting {
-                    PIStatusBanner(kind: .info, text: "正在导入模型服务")
-                }
-                configuredProviders
-                catalogEntry
-                addService
-                if !modelDrafts.isEmpty {
-                    discoveredModels
-                }
-                serverRecords
+        SettingsPage(title: "模型服务") {
+            if isFetching {
+                PIStatusBanner(kind: .info, text: "正在获取模型")
+            } else if isImporting {
+                PIStatusBanner(kind: .info, text: "正在导入模型服务")
             }
-            .padding(.horizontal, PIMetrics.pageMargin)
-            .padding(.top, PISpacing.s16)
-            .padding(.bottom, PISpacing.s32)
+            configuredProviders
+            catalogEntry
+            addService
+            if !modelDrafts.isEmpty {
+                discoveredModels
+            }
+            serverRecords
         }
-        .piPageBackground()
-        .piDetailNavBar("模型服务")
         .onChange(of: configurationFingerprint) { _, _ in invalidateDiscovery() }
         .onChange(of: currentHost.flatMap { model.providerOperationContext(for: $0) }) { _, _ in
             invalidateDiscovery()
@@ -201,13 +198,10 @@ struct ModelsScreen: View {
         )) {
             if let provider = selectedProvider, let host = currentHost, provider.hostID == host.id {
                 ModelProviderDetailSheet(
-                    provider: provider,
+                    snapshot: provider,
                     host: host,
                     onDeleted: { notice in
-                        switch notice {
-                        case .success, .needsAttention:
-                            deletionNotice = notice
-                        }
+                        deletionNotice = notice
                         selectedProvider = nil
                     }
                 )
@@ -259,7 +253,7 @@ struct ModelsScreen: View {
                                     .font(.system(size: 10, weight: .semibold))
                                     .foregroundStyle(PIColor.warning)
                                     .accessibilityHidden(true)
-                                Text(localKeyText(provider))
+                                Text(ProviderSecretDisplay.localText(hasLocalKey: false))
                                     .font(PIFont.caption)
                                     .foregroundStyle(PIColor.text2)
                             }
@@ -391,9 +385,10 @@ struct ModelsScreen: View {
                 }
                 .font(PIFont.caption)
 
-                ForEach(visibleDrafts) { draft in
+                let visible = visibleDrafts
+                ForEach(visible) { draft in
                     modelRow(draft)
-                    if draft.id != visibleDrafts.last?.id {
+                    if draft.id != visible.last?.id {
                         Divider()
                     }
                 }
@@ -450,7 +445,14 @@ struct ModelsScreen: View {
     }
 
     private func modelRow(_ draft: EditableModelDraft) -> some View {
-        let binding = draftBinding(for: draft.id)
+        // 列表被重新获取替换时，正在退出的行只读原值，不能回写到新草稿。
+        let binding = Binding(
+            get: { modelDrafts.first { $0.id == draft.id } ?? draft },
+            set: { updated in
+                guard let index = modelDrafts.firstIndex(where: { $0.id == draft.id }) else { return }
+                modelDrafts[index] = updated
+            }
+        )
         return VStack(alignment: .leading, spacing: PISpacing.s8) {
             Toggle(isOn: Binding(
                 get: { selectedDraftIDs.contains(draft.id) },
@@ -499,16 +501,10 @@ struct ModelsScreen: View {
                                 .piFieldChrome()
                                 .accessibilityIdentifier("models.draft.maxTokens.\(draft.modelId)")
                         }
-                        PIThinkingLevelsPicker(
-                            title: "思考档位",
-                            selection: binding.thinkingLevels,
-                            identifier: "models.thinkingLevels"
-                        )
-                        PIThinkingLevelPicker(
-                            title: "默认思考档位",
-                            selection: binding.defaultThinkingLevel,
-                            options: draft.thinkingLevels,
-                            identifier: "models.defaultThinkingLevel"
+                        ThinkingLevelFields(
+                            levels: binding.thinkingLevels,
+                            defaultLevel: binding.defaultThinkingLevel,
+                            identifierPrefix: "models"
                         )
                     }
                     .padding(.top, PISpacing.s8)
@@ -522,32 +518,6 @@ struct ModelsScreen: View {
                 binding.defaultThinkingLevel.wrappedValue = ""
             }
         }
-    }
-
-    private func draftBinding(for id: UUID) -> Binding<EditableModelDraft> {
-        Binding(
-            get: {
-                modelDrafts.first(where: { $0.id == id })
-                    ?? EditableModelDraft(candidate: placeholderCandidate)
-            },
-            set: { updated in
-                guard let index = modelDrafts.firstIndex(where: { $0.id == id }) else { return }
-                modelDrafts[index] = updated
-            }
-        )
-    }
-
-    private var placeholderCandidate: ResolvedModelCandidate {
-        ResolvedModelCandidate(
-            discovered: DiscoveredModel(modelId: "", displayName: ""),
-            spec: ProviderModelSpec(
-                id: "",
-                contextWindow: -1,
-                maxTokens: -1,
-                thinkingLevels: []
-            ),
-            metadataSource: .generic
-        )
     }
 
     private func summary(_ draft: EditableModelDraft) -> String {
@@ -593,15 +563,7 @@ struct ModelsScreen: View {
                     apiKey: normalizedAPIKey,
                     protocol: servicePreset.protocolName
                 )
-                let normalizedModels = discovered.map { discovered in
-                    var model = discovered
-                    model.modelId = ECMAScriptString.trim(model.modelId)
-                    return model
-                }
-                let resolved = ModelConfigurationResolver.resolve(
-                    normalizedModels,
-                    catalog: catalogStore.catalog
-                )
+                let resolved = catalogStore.resolve(discovered)
                 await MainActor.run {
                     guard discoveryRequestID == requestID else { return }
                     guard model.canApplyProviderOperation(operation),

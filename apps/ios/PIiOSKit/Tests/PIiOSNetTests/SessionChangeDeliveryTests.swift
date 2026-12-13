@@ -1,10 +1,17 @@
 import Foundation
 import PIiOSCore
+import PIHistoryTestSupport
 import XCTest
 @testable import PIiOSNet
 
 final class SessionChangeDeliveryTests: XCTestCase {
-    func testStalledReliableConsumerGetsBoundedPrefixAndExplicitDisconnect() async {
+    func testBackpressurePreservesReliableOrderingOrExplicitlyDisconnects() async {
+        await checkStalledReliableConsumerGetsBoundedPrefixAndExplicitDisconnect()
+        await assertAsyncNoThrow(checkThousandInvalidationsCoalesceWhileReliableUpdatesKeepOrderAndCount)
+        await assertAsyncNoThrow(checkBurstOver256EventsBeforeConsumptionDoesNotDropOrWedgeSessionChanged)
+    }
+
+    private func checkStalledReliableConsumerGetsBoundedPrefixAndExplicitDisconnect() async {
         let client = makeClient()
         let stream = await client.stream()
         for index in 0..<1_000 {
@@ -16,7 +23,7 @@ final class SessionChangeDeliveryTests: XCTestCase {
         XCTAssertEqual(count, RACPClient.updateCapacity)
         guard case .state(.updateBacklog) = final else { return XCTFail("Missing overflow disconnect") }
     }
-    func testThousandInvalidationsCoalesceWhileReliableUpdatesKeepOrderAndCount() async throws {
+    private func checkThousandInvalidationsCoalesceWhileReliableUpdatesKeepOrderAndCount() async throws {
         let client = makeClient()
         let stream = await client.stream()
         let collected = Task { await Self.labelsUntilEnd(stream) }
@@ -54,7 +61,12 @@ final class SessionChangeDeliveryTests: XCTestCase {
         await client.stop()
     }
 
-    func testDirtyDuringConsumptionEmitsAgainAfterFinishWithoutLostWakeup() async throws {
+    func testFinishingAndRollingBackPreserveSubsequentInvalidations() async {
+        await assertAsyncNoThrow(checkDirtyDuringConsumptionEmitsAgainAfterFinishWithoutLostWakeup)
+        XCTAssertNoThrow(try checkRollbackPendingClearsUndeliveredSignalSoFutureInvalidationsStillEmit())
+    }
+
+    private func checkDirtyDuringConsumptionEmitsAgainAfterFinishWithoutLostWakeup() async throws {
         let client = makeClient()
         let stream = await client.stream()
         var iterator = stream.makeAsyncIterator()
@@ -89,7 +101,12 @@ final class SessionChangeDeliveryTests: XCTestCase {
         await client.stop()
     }
 
-    func testNewConnectionGenerationDoesNotMergeAndOldReceiptCannotAcknowledgeIt() async throws {
+    func testGenerationClientAndAttachScopeFenceReceipts() async {
+        await assertAsyncNoThrow(checkNewConnectionGenerationDoesNotMergeAndOldReceiptCannotAcknowledgeIt)
+        XCTAssertNoThrow(try checkSessionClientAndAttachScopesNeverMergeOrAcceptRevokedReceipt())
+    }
+
+    private func checkNewConnectionGenerationDoesNotMergeAndOldReceiptCannotAcknowledgeIt() async throws {
         let client = makeClient()
         let stream = await client.stream()
         var iterator = stream.makeAsyncIterator()
@@ -112,7 +129,7 @@ final class SessionChangeDeliveryTests: XCTestCase {
         await client.stop()
     }
 
-    func testSessionClientAndAttachScopesNeverMergeOrAcceptRevokedReceipt() throws {
+    private func checkSessionClientAndAttachScopesNeverMergeOrAcceptRevokedReceipt() throws {
         let client = UUID()
         let generation = UUID()
         func key(_ session: String, client identity: UUID? = nil, attach: Int = 1) -> SessionChangeDelivery.Key {
@@ -161,7 +178,7 @@ final class SessionChangeDeliveryTests: XCTestCase {
         }
     }
 
-    func testRollbackPendingClearsUndeliveredSignalSoFutureInvalidationsStillEmit() throws {
+    private func checkRollbackPendingClearsUndeliveredSignalSoFutureInvalidationsStillEmit() throws {
         let key = SessionChangeDelivery.Key(
             client: UUID(),
             generation: UUID(),
@@ -182,7 +199,7 @@ final class SessionChangeDeliveryTests: XCTestCase {
         XCTAssertNotNil(delivery.begin(key))
     }
 
-    func testBurstOver256EventsBeforeConsumptionDoesNotDropOrWedgeSessionChanged() async throws {
+    private func checkBurstOver256EventsBeforeConsumptionDoesNotDropOrWedgeSessionChanged() async throws {
         let client = makeClient()
         let stream = await client.stream()
         var iterator = stream.makeAsyncIterator()

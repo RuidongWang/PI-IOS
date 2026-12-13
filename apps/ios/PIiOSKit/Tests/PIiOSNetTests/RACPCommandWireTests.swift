@@ -1,3 +1,4 @@
+import PIHistoryTestSupport
 import XCTest
 @testable import PIiOSCore
 @testable import PIiOSNet
@@ -7,7 +8,13 @@ import XCTest
 /// 断言走解码后的结构，而不是原始字符串：`JSONEncoder` 会把 `/` 转义成 `\/`，
 /// 拿字符串比对会把「编码器行为」当成契约失败。
 final class RACPCommandWireTests: XCTestCase {
-    func testConfigureUsesReturnedThinkingLevelIncludingExplicitNull() async throws {
+    func testConfigureRespectsSupportedModesProvidedOptionsAndReturnedLevel() async {
+        await assertAsyncNoThrow(checkConfigureUsesReturnedThinkingLevelIncludingExplicitNull)
+        XCTAssertNoThrow(try checkSessionConfigureSupportsExactlyTheHostSessionModes())
+        checkSessionConfigureCarriesOnlyProvidedModelOptions()
+    }
+
+    private func checkConfigureUsesReturnedThinkingLevelIncludingExplicitNull() async throws {
         for (session, expected) in [(#"{"id":"s","thinkingLevel":"low"}"#, "low"),
                                     (#"{"id":"s","thinkingLevel":null}"#, nil),
                                     (#"{"id":"s"}"#, "high")] as [(String, String?)] {
@@ -81,56 +88,60 @@ final class RACPCommandWireTests: XCTestCase {
         await socket.close()
     }
 
-    func testTurnStartPutsIdempotencyKeyOnlyInContext() throws {
-        let params = RACPTurnStartParams(
-            sessionId: "ses_1",
-            admission: .queue,
-            input: RACPTurnInput(text: "继续"),
-            context: RACPContext(requestId: "req_2", idempotencyKey: "turn_key")
-        )
-        let object = try encodedObject(.turnStart, params: params)
-        let payload = try XCTUnwrap(object["params"] as? [String: Any])
-        XCTAssertEqual(payload["admission"] as? String, "queue")
-        XCTAssertNil(payload["idempotencyKey"], "幂等键只能出现在 context 内")
-        let context = try XCTUnwrap(payload["context"] as? [String: Any])
-        XCTAssertEqual(context["idempotencyKey"] as? String, "turn_key")
-        let input = try XCTUnwrap(payload["input"] as? [String: Any])
-        XCTAssertEqual((input["attachments"] as? [Any])?.count, 0, "P0 恒为空数组")
-    }
+    func testTurnCommandsScopeIDKeyAndOptionalCredentialToTheirWireLocations() throws {
+        do {
+            let params = RACPTurnStartParams(
+                sessionId: "ses_1",
+                admission: .queue,
+                input: RACPTurnInput(text: "继续"),
+                context: RACPContext(requestId: "req_2", idempotencyKey: "turn_key")
+            )
+            let object = try encodedObject(.turnStart, params: params)
+            let payload = try XCTUnwrap(object["params"] as? [String: Any])
+            XCTAssertEqual(payload["admission"] as? String, "queue")
+            XCTAssertNil(payload["idempotencyKey"], "幂等键只能出现在 context 内")
+            let context = try XCTUnwrap(payload["context"] as? [String: Any])
+            XCTAssertEqual(context["idempotencyKey"] as? String, "turn_key")
+            let input = try XCTUnwrap(payload["input"] as? [String: Any])
+            XCTAssertEqual((input["attachments"] as? [Any])?.count, 0, "P0 恒为空数组")
+        } catch {
+            XCTFail("TurnStartPutsIdempotencyKeyOnlyInContext: \(error)")
+        }
 
-    func testTurnStartCarriesTransientAPIKeyOnlyWhenPresent() throws {
-        // key 不落服务器：只在本次 turn/start 顶层携带，服务端不持久化。
-        let withKey = RACPTurnStartParams(
-            sessionId: "ses_1",
-            admission: nil,
-            input: RACPTurnInput(text: "继续"),
-            context: RACPContext(requestId: "req_3"),
-            apiKey: "sk-transient-only-in-memory",
-            providerBinding: .init(providerId: "provider-1", baseUrl: "https://provider.invalid/v1")
-        )
-        let withKeyPayload = try XCTUnwrap(
-            try encodedObject(.turnStart, params: withKey)["params"] as? [String: Any]
-        )
-        XCTAssertEqual(withKeyPayload["apiKey"] as? String, "sk-transient-only-in-memory")
-        XCTAssertEqual(
-            withKeyPayload["providerBinding"] as? [String: String],
-            ["providerId": "provider-1", "baseUrl": "https://provider.invalid/v1"]
-        )
-        XCTAssertNil(withKeyPayload["idempotencyKey"], "幂等键仍只能出现在 context 内")
+        do {
+            // key 不落服务器：只在本次 turn/start 顶层携带，服务端不持久化。
+            let withKey = RACPTurnStartParams(
+                sessionId: "ses_1",
+                admission: nil,
+                input: RACPTurnInput(text: "继续"),
+                context: RACPContext(requestId: "req_3"),
+                apiKey: "sk-transient-only-in-memory",
+                providerBinding: .init(providerId: "provider-1", baseUrl: "https://provider.invalid/v1")
+            )
+            let withKeyPayload = try XCTUnwrap(
+                try encodedObject(.turnStart, params: withKey)["params"] as? [String: Any]
+            )
+            XCTAssertEqual(withKeyPayload["apiKey"] as? String, "sk-transient-only-in-memory")
+            XCTAssertEqual(
+                withKeyPayload["providerBinding"] as? [String: String],
+                ["providerId": "provider-1", "baseUrl": "https://provider.invalid/v1"]
+            )
+            XCTAssertNil(withKeyPayload["idempotencyKey"], "幂等键仍只能出现在 context 内")
 
-        let withoutKey = RACPTurnStartParams(
-            sessionId: "ses_1",
-            input: RACPTurnInput(text: "继续"),
-            context: RACPContext(requestId: "req_4")
-        )
-        let withoutKeyPayload = try XCTUnwrap(
-            try encodedObject(.turnStart, params: withoutKey)["params"] as? [String: Any]
-        )
-        XCTAssertNil(withoutKeyPayload["apiKey"], "nil 必须省略字段，不能发送 null")
-        XCTAssertNil(withoutKeyPayload["providerBinding"])
-    }
+            let withoutKey = RACPTurnStartParams(
+                sessionId: "ses_1",
+                input: RACPTurnInput(text: "继续"),
+                context: RACPContext(requestId: "req_4")
+            )
+            let withoutKeyPayload = try XCTUnwrap(
+                try encodedObject(.turnStart, params: withoutKey)["params"] as? [String: Any]
+            )
+            XCTAssertNil(withoutKeyPayload["apiKey"], "nil 必须省略字段，不能发送 null")
+            XCTAssertNil(withoutKeyPayload["providerBinding"])
+        } catch {
+            XCTFail("TurnStartCarriesTransientAPIKeyOnlyWhenPresent: \(error)")
+        }
 
-    func testTurnInterruptAddressesTurnById() throws {
         let params = RACPTurnIDParams(
             turnId: "turn_9",
             context: RACPContext(requestId: "req_9", idempotencyKey: nil)
@@ -142,7 +153,7 @@ final class RACPCommandWireTests: XCTestCase {
         XCTAssertNotNil(payload["context"], "v2 契约要求写操作携带 context")
     }
 
-    func testSessionConfigureSupportsExactlyTheHostSessionModes() throws {
+    private func checkSessionConfigureSupportsExactlyTheHostSessionModes() throws {
         // Goal 是审批类型；会话配置只能生成 Host 支持的 agent / plan。
         XCTAssertEqual(RACPSessionMode.allCases.map(\.rawValue), ["agent", "plan"])
 
@@ -154,7 +165,7 @@ final class RACPCommandWireTests: XCTestCase {
         }
     }
 
-    func testSessionConfigureCarriesOnlyProvidedModelOptions() {
+    private func checkSessionConfigureCarriesOnlyProvidedModelOptions() {
         let cases: [(model: String, thinking: RACPThinkingLevel?, permission: RACPPermissionMode?, expected: [String: String])] = [
             ("model_a", .high, .acceptEdits, ["thinkingLevel": "high", "permissionMode": "accept-edits"]),
             ("model_b", nil, nil, [:]),

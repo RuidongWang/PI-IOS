@@ -1,5 +1,6 @@
 import Combine
 import Foundation
+import PIHistoryTestSupport
 import XCTest
 import PIiOSCore
 import PIiOSNet
@@ -8,7 +9,7 @@ import PIiOSNet
 
 /// U15: the installation must re-check the frozen target before promoting its token.
 final class InstallIdentityCommitTests: XCTestCase {
-    func testSnapshotMatchesEveryFrozenIdentityField() {
+    func testCommitRequiresEveryFrozenFieldAndMatchingAdaptor() {
         let base = makeTarget()
         XCTAssertTrue(base.matches(base))
 
@@ -22,9 +23,7 @@ final class InstallIdentityCommitTests: XCTestCase {
         XCTAssertTrue(base.matches(makeTarget(hostPort: nil)))
         XCTAssertFalse(base.matches(makeTarget(directEndpoint: nil)))
         XCTAssertFalse(base.matches(makeTarget(identityGeneration: 1)))
-    }
 
-    func testCommitPolicyRejectsChangedIdentityAndDifferentAdaptorHostId() {
         let expected = makeTarget()
         XCTAssertTrue(
             BootstrapInstallCommitPolicy.canCommit(
@@ -85,7 +84,14 @@ final class InstallIdentityCommitTests: XCTestCase {
 
 @MainActor
 final class AppModelInstallCommitTests: XCTestCase {
-    func testMatchingTargetCommitsReceiptOnceAndExposesInstallState() throws {
+    func testReceiptCommitsOnceForMatchingTargetAndIgnoresOnlyDiscoveredPort() {
+        XCTAssertNoThrow(try checkMatchingTargetCommitsReceiptOnceAndExposesInstallState())
+        XCTAssertNoThrow(try checkChangedTargetReturnsStaleAndWritesNothing())
+        XCTAssertNoThrow(try checkIdentityEditBumpsGenerationAndInvalidatesFrozenTarget())
+        XCTAssertNoThrow(try checkDiscoveredLoopbackPortDoesNotInvalidateTheFrozenTarget())
+    }
+
+    private func checkMatchingTargetCommitsReceiptOnceAndExposesInstallState() throws {
         let host = makeHost()
         let model = AppModel(seed: PersistedState(hosts: [host]))
         var promoted = false
@@ -126,7 +132,7 @@ final class AppModelInstallCommitTests: XCTestCase {
         XCTAssertNotNil(model.hosts[0].installReceipt)
     }
 
-    func testChangedTargetReturnsStaleAndWritesNothing() throws {
+    private func checkChangedTargetReturnsStaleAndWritesNothing() throws {
         let host = makeHost()
         let model = AppModel(seed: PersistedState(hosts: [host]))
         model.persistenceOverrideForTesting = { true }
@@ -160,7 +166,7 @@ final class AppModelInstallCommitTests: XCTestCase {
         XCTAssertNil(model.hosts[0].adaptorHostId)
     }
 
-    func testIdentityEditBumpsGenerationAndInvalidatesFrozenTarget() throws {
+    private func checkIdentityEditBumpsGenerationAndInvalidatesFrozenTarget() throws {
         let host = makeHost()
         let model = AppModel(seed: PersistedState(hosts: [host]))
         model.persistenceOverrideForTesting = { true }
@@ -187,7 +193,7 @@ final class AppModelInstallCommitTests: XCTestCase {
         XCTAssertNil(model.hosts[0].installReceipt)
     }
 
-    func testDiscoveredLoopbackPortDoesNotInvalidateTheFrozenTarget() throws {
+    private func checkDiscoveredLoopbackPortDoesNotInvalidateTheFrozenTarget() throws {
         let host = makeHost()
         let model = AppModel(seed: PersistedState(hosts: [host]))
         model.persistenceOverrideForTesting = { true }
@@ -359,7 +365,13 @@ final class AppModelInstallCommitTests: XCTestCase {
         XCTAssertNil(KeychainStore.loadDirectTLSTrustPin(hostID: host.id))
     }
 
-    func testReceiptPersistenceFailureReturnsFailureWithoutCommittingDirectPreference() throws {
+    func testCredentialPromotionAndReceiptPersistenceRecoverAtCommitBoundary() {
+        XCTAssertNoThrow(try checkReceiptPersistenceFailureReturnsFailureWithoutCommittingDirectPreference())
+        XCTAssertNoThrow(try checkFailedKeychainPromotionDoesNotRecordPairing())
+        XCTAssertNoThrow(try checkPromotedCredentialRecoversReceiptOnReload())
+    }
+
+    private func checkReceiptPersistenceFailureReturnsFailureWithoutCommittingDirectPreference() throws {
         let host = makeHost()
         let model = AppModel(seed: PersistedState(hosts: [host]))
         model.persistenceOverrideForTesting = { false }
@@ -380,7 +392,7 @@ final class AppModelInstallCommitTests: XCTestCase {
         XCTAssertEqual(model.hosts[0].connectionPreference, .sshOnly)
     }
 
-    func testFailedKeychainPromotionDoesNotRecordPairing() throws {
+    private func checkFailedKeychainPromotionDoesNotRecordPairing() throws {
         let host = makeHost()
         let model = AppModel(seed: PersistedState(hosts: [host]))
         var writes = 0
@@ -398,7 +410,7 @@ final class AppModelInstallCommitTests: XCTestCase {
         XCTAssertEqual(writes, 0)
     }
 
-    func testPromotedCredentialRecoversReceiptOnReload() throws {
+    private func checkPromotedCredentialRecoversReceiptOnReload() throws {
         let host = makeHost()
         let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         let stateURL = directory.appendingPathComponent("state-v1.json")
@@ -480,7 +492,13 @@ final class AppModelInstallCommitTests: XCTestCase {
         XCTAssertNil(KeychainStore.pendingInstall(hostID: host.id))
     }
 
-    func testReplacedPairingRevocationWaitsForReceiptAndRetriesOnFailure() async throws {
+    func testRevocationRequiresConfirmedReplacementAndMatchingAdaptor() async {
+        await assertAsyncNoThrow(checkReplacedPairingRevocationWaitsForReceiptAndRetriesOnFailure)
+        await checkAbandonedPairingCredentialSurvivesUnconfirmedRevocation()
+        checkPromotionDoesNotRetireCredentialBoundToDifferentAdaptor()
+    }
+
+    private func checkReplacedPairingRevocationWaitsForReceiptAndRetriesOnFailure() async throws {
         let host = makeHost()
         let hostID = host.id
         let connection = ConnectionModel()
@@ -529,7 +547,7 @@ final class AppModelInstallCommitTests: XCTestCase {
         XCTAssertEqual(KeychainStore.loadDeviceId(hostID: hostID), "dev_new")
     }
 
-    func testAbandonedPairingCredentialSurvivesUnconfirmedRevocation() async {
+    private func checkAbandonedPairingCredentialSurvivesUnconfirmedRevocation() async {
         let host = makeHost()
         let connection = ConnectionModel()
         let attempt = "abandoned-attempt"
@@ -560,7 +578,7 @@ final class AppModelInstallCommitTests: XCTestCase {
         XCTAssertEqual(KeychainStore.loadDeviceId(hostID: host.id), "dev_active")
     }
 
-    func testPromotionDoesNotRetireCredentialBoundToDifferentAdaptor() {
+    private func checkPromotionDoesNotRetireCredentialBoundToDifferentAdaptor() {
         let hostID = UUID()
         let firstAttempt = "already-paired"
         let secondAttempt = "different-adaptor"

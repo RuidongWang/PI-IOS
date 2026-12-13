@@ -1,42 +1,70 @@
 import SwiftUI
 import PIiOSCore
 
-/// 思考档位：下拉复选框。勾选结果按契约里的固定顺序输出，
-/// 与手输逗号列表相比不会再出现重复项、顺序漂移或 BOM 之类的脏值。
-struct PIThinkingLevelsPicker: View {
-    let title: String
-    @Binding var selection: [String]
-    var options: [String] = ProviderVendorSchema.thinkingLevels
-    var identifier: String = "thinkingLevels.picker"
-
-    private var orderedSelection: [String] {
-        options.filter(selection.contains)
-    }
+/// 导入和编辑使用相同的档位顺序。默认档位只能从已勾选的值中选择。
+struct ThinkingLevelFields: View {
+    @Binding var levels: [String]
+    @Binding var defaultLevel: String
+    let identifierPrefix: String
 
     var body: some View {
-        Menu {
+        let options = ProviderVendorSchema.thinkingLevels
+        let selected = options.filter(levels.contains)
+        let defaults = levels.filter { !$0.isEmpty }
+
+        menu("思考档位", value: selected.joined(separator: ", "), placeholder: "未选择", lineLimit: 2) {
             ForEach(options, id: \.self) { level in
-                Button {
-                    toggle(level)
-                } label: {
-                    if selection.contains(level) {
-                        Label(level, systemImage: "checkmark")
+                option(level, checked: levels.contains(level)) {
+                    if let index = levels.firstIndex(of: level) {
+                        levels.remove(at: index)
                     } else {
-                        Text(level)
+                        levels = options.filter { $0 == level || levels.contains($0) }
                     }
                 }
             }
-            if !selection.isEmpty {
+            if !levels.isEmpty {
                 Divider()
-                Button("清空", role: .destructive) { selection = [] }
+                Button("清空", role: .destructive) { levels = [] }
             }
-        } label: {
-            PIFormFieldLabel(title)
+        }
+        .accessibilityIdentifier("\(identifierPrefix).thinkingLevels")
+
+        menu("默认思考档位", value: defaultLevel, placeholder: "不指定") {
+            option("不指定", checked: defaultLevel.isEmpty) { defaultLevel = "" }
+            ForEach(defaults, id: \.self) { level in
+                option(level, checked: defaultLevel == level) { defaultLevel = level }
+            }
+        }
+        .disabled(defaults.isEmpty)
+        .accessibilityIdentifier("\(identifierPrefix).defaultThinkingLevel")
+    }
+
+    private func option(_ title: String, checked: Bool, action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            if checked {
+                Label(title, systemImage: "checkmark")
+            } else {
+                Text(title)
+            }
+        }
+    }
+
+    private func menu<Content: View>(
+        _ title: String, value: String, placeholder: String, lineLimit: Int? = nil,
+        @ViewBuilder content: () -> Content
+    ) -> some View {
+        let text = value.isEmpty ? placeholder : value
+        let border = RoundedRectangle(cornerRadius: PIRadius.control, style: .continuous)
+        return Menu(content: content) {
+            Text(title)
+                .font(PIFont.caption)
+                .foregroundStyle(PIColor.text2)
+                .frame(maxWidth: .infinity, alignment: .leading)
             HStack(spacing: PISpacing.s8) {
-                Text(orderedSelection.isEmpty ? "未选择" : orderedSelection.joined(separator: ", "))
+                Text(text)
                     .font(PIFont.body)
-                    .foregroundStyle(orderedSelection.isEmpty ? PIColor.text3 : PIColor.text)
-                    .lineLimit(2)
+                    .foregroundStyle(value.isEmpty ? PIColor.text3 : PIColor.text)
+                    .lineLimit(lineLimit)
                 Spacer(minLength: PISpacing.s4)
                 Image(systemName: "chevron.down")
                     .font(.system(size: 11, weight: .semibold))
@@ -44,97 +72,10 @@ struct PIThinkingLevelsPicker: View {
             }
             .padding(.horizontal, PISpacing.s12)
             .frame(minHeight: PIMetrics.minHitTarget)
-            .background(PIColor.surface2, in: RoundedRectangle(cornerRadius: PIRadius.control, style: .continuous))
-            .overlay(
-                RoundedRectangle(cornerRadius: PIRadius.control, style: .continuous)
-                    .strokeBorder(PIColor.separatorStrong, lineWidth: PIMetrics.hairline)
-            )
+            .background(PIColor.surface2, in: border)
+            .overlay(border.strokeBorder(PIColor.separatorStrong, lineWidth: PIMetrics.hairline))
         }
         .buttonStyle(.plain)
-        .accessibilityIdentifier(identifier)
-        .accessibilityLabel("\(title)：\(orderedSelection.isEmpty ? "未选择" : orderedSelection.joined(separator: ", "))")
-    }
-
-    private func toggle(_ level: String) {
-        if let index = selection.firstIndex(of: level) {
-            selection.remove(at: index)
-        } else {
-            selection.append(level)
-            selection = options.filter(selection.contains)
-        }
-    }
-}
-
-/// 默认思考档位：下拉单选框，选项只来自已勾选的档位。
-struct PIThinkingLevelPicker: View {
-    let title: String
-    @Binding var selection: String
-    let options: [String]
-    var identifier: String = "defaultThinkingLevel.picker"
-
-    private var orderedOptions: [String] {
-        options.filter { !$0.isEmpty }
-    }
-
-    var body: some View {
-        Menu {
-            Button {
-                selection = ""
-            } label: {
-                if selection.isEmpty {
-                    Label("不指定", systemImage: "checkmark")
-                } else {
-                    Text("不指定")
-                }
-            }
-            ForEach(orderedOptions, id: \.self) { level in
-                Button {
-                    selection = level
-                } label: {
-                    if selection == level {
-                        Label(level, systemImage: "checkmark")
-                    } else {
-                        Text(level)
-                    }
-                }
-            }
-        } label: {
-            PIFormFieldLabel(title)
-            HStack(spacing: PISpacing.s8) {
-                Text(selection.isEmpty ? "不指定" : selection)
-                    .font(PIFont.body)
-                    .foregroundStyle(selection.isEmpty ? PIColor.text3 : PIColor.text)
-                Spacer(minLength: PISpacing.s4)
-                Image(systemName: "chevron.down")
-                    .font(.system(size: 11, weight: .semibold))
-                    .foregroundStyle(PIColor.text3)
-            }
-            .padding(.horizontal, PISpacing.s12)
-            .frame(minHeight: PIMetrics.minHitTarget)
-            .background(PIColor.surface2, in: RoundedRectangle(cornerRadius: PIRadius.control, style: .continuous))
-            .overlay(
-                RoundedRectangle(cornerRadius: PIRadius.control, style: .continuous)
-                    .strokeBorder(PIColor.separatorStrong, lineWidth: PIMetrics.hairline)
-            )
-        }
-        .buttonStyle(.plain)
-        .disabled(orderedOptions.isEmpty)
-        .accessibilityIdentifier(identifier)
-        .accessibilityLabel("\(title)：\(selection.isEmpty ? "不指定" : selection)")
-    }
-}
-
-/// 表单字段的标题行。`PIFormField` 的标题是 private 布局，
-/// 这里复用同一套字号/颜色的轻量版本。
-private struct PIFormFieldLabel: View {
-    let text: String
-
-    init(_ text: String) { self.text = text }
-
-    var body: some View {
-        Text(text)
-            .font(PIFont.caption)
-            .foregroundStyle(PIColor.text2)
-            .frame(maxWidth: .infinity, alignment: .leading)
+        .accessibilityLabel("\(title)：\(text)")
     }
 }

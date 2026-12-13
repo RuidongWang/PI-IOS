@@ -295,7 +295,13 @@ final class BootstrapScriptIntegrationTests: XCTestCase {
         XCTAssertEqual(try decodeState(environment.stateURL).step, .done)
     }
 
-    func testDowngradeIsBlockedBeforeDownloadEvenForForceReinstall() throws {
+    func testActiveOrUnverifiableRuntimeBlocksDowngradeBeforeDownload() {
+        XCTAssertNoThrow(try checkDowngradeIsBlockedBeforeDownloadEvenForForceReinstall())
+        XCTAssertNoThrow(try checkDowngradeIsBlockedWhenTheActiveInvocationIsNewerThanCurrent())
+        XCTAssertNoThrow(try checkUnverifiableActiveInvocationStopsBeforeDownload())
+    }
+
+    private func checkDowngradeIsBlockedBeforeDownloadEvenForForceReinstall() throws {
         let environment = try makeEnvironment(piAdaptorInitiallyActive: true)
         let previous = try installCurrentFixture("2.0.10", in: environment)
         let current = environment.installRoot.appendingPathComponent("current")
@@ -316,7 +322,7 @@ final class BootstrapScriptIntegrationTests: XCTestCase {
         XCTAssertTrue(FileManager.default.fileExists(atPath: environment.home.appendingPathComponent(".fake-pi-adaptor-active").path))
     }
 
-    func testDowngradeIsBlockedWhenTheActiveInvocationIsNewerThanCurrent() throws {
+    private func checkDowngradeIsBlockedWhenTheActiveInvocationIsNewerThanCurrent() throws {
         let environment = try makeEnvironment(piAdaptorInitiallyActive: true, runningVersion: "2.0.10")
         let previous = try installCurrentFixture("2.0.0", in: environment)
         let process = try launch(script: generatedScript(environment), environment: environment)
@@ -331,7 +337,7 @@ final class BootstrapScriptIntegrationTests: XCTestCase {
         XCTAssertTrue(FileManager.default.fileExists(atPath: environment.home.appendingPathComponent(".fake-pi-adaptor-active").path))
     }
 
-    func testUnverifiableActiveInvocationStopsBeforeDownload() throws {
+    private func checkUnverifiableActiveInvocationStopsBeforeDownload() throws {
         let environment = try makeEnvironment(piAdaptorInitiallyActive: true, runningVersion: nil)
         let process = try launch(script: generatedScript(environment), environment: environment)
         defer { terminateIfNeeded(process) }
@@ -428,7 +434,12 @@ final class BootstrapScriptIntegrationTests: XCTestCase {
         XCTAssertTrue(leftovers.isEmpty)
     }
 
-    func testForceReinstallDownloadsAgainAndKeepsTargetVersion() throws {
+    func testVerifiedReceiptAvoidsRedownloadUnlessForced() {
+        XCTAssertNoThrow(try checkForceReinstallDownloadsAgainAndKeepsTargetVersion())
+        XCTAssertNoThrow(try checkVerifiedReceiptReusesImmutableReleaseWithoutDownloading())
+    }
+
+    private func checkForceReinstallDownloadsAgainAndKeepsTargetVersion() throws {
         let environment = try makeEnvironment()
         let first = try launch(
             script: generatedScript(environment),
@@ -457,7 +468,7 @@ final class BootstrapScriptIntegrationTests: XCTestCase {
         XCTAssertTrue(installedVersion.contains(#""version":"2.0.1""#))
     }
 
-    func testVerifiedReceiptReusesImmutableReleaseWithoutDownloading() throws {
+    private func checkVerifiedReceiptReusesImmutableReleaseWithoutDownloading() throws {
         let environment = try makeEnvironment()
         let first = try launch(
             script: generatedScript(environment),
@@ -516,7 +527,14 @@ final class BootstrapScriptIntegrationTests: XCTestCase {
         )
     }
 
-    func testLegacyUnitIsStoppedOnlyWhenItOccupiesTheTargetPort() throws {
+    func testLegacyUnitHandoffPreservesOwnershipAndRestoresPriorEnablement() {
+        XCTAssertNoThrow(try checkLegacyUnitIsStoppedOnlyWhenItOccupiesTheTargetPort())
+        XCTAssertNoThrow(try checkLegacyConflictIsRestoredAfterFailedInstall())
+        XCTAssertNoThrow(try checkLegacyEnabledRuntimeIsDisabledAndRestoredExactly())
+        XCTAssertNoThrow(try checkLinkedLegacyUnitIsStoppedWithoutChangingEnableState())
+    }
+
+    private func checkLegacyUnitIsStoppedOnlyWhenItOccupiesTheTargetPort() throws {
         let environment = try makeEnvironment(legacyConflict: true)
         let process = try launch(
             script: generatedScript(environment),
@@ -540,7 +558,7 @@ final class BootstrapScriptIntegrationTests: XCTestCase {
         )
     }
 
-    func testLegacyConflictIsRestoredAfterFailedInstall() throws {
+    private func checkLegacyConflictIsRestoredAfterFailedInstall() throws {
         let environment = try makeEnvironment(tokenPrefix: "ppt1", legacyConflict: true)
         let process = try launch(
             script: generatedScript(environment),
@@ -572,7 +590,7 @@ final class BootstrapScriptIntegrationTests: XCTestCase {
         )
     }
 
-    func testLegacyEnabledRuntimeIsDisabledAndRestoredExactly() throws {
+    private func checkLegacyEnabledRuntimeIsDisabledAndRestoredExactly() throws {
         let environment = try makeEnvironment(
             tokenPrefix: "ppt1",
             legacyConflict: true,
@@ -612,7 +630,7 @@ final class BootstrapScriptIntegrationTests: XCTestCase {
         )
     }
 
-    func testLinkedLegacyUnitIsStoppedWithoutChangingEnableState() throws {
+    private func checkLinkedLegacyUnitIsStoppedWithoutChangingEnableState() throws {
         let environment = try makeEnvironment(
             tokenPrefix: "ppt1",
             legacyConflict: true,
@@ -652,38 +670,40 @@ final class BootstrapScriptIntegrationTests: XCTestCase {
         )
     }
 
-    func testRollbackReportsFailureAndPreservesTransactionWhenServiceStopFails() throws {
-        let environment = try makeEnvironment(
-            tokenPrefix: "ppt1",
-            failPiAdaptorStop: true,
-            piAdaptorInitiallyActive: true
-        )
-        let process = try launch(
-            script: generatedScript(environment),
-            environment: environment
-        )
-        try waitForExit(process, timeout: 20)
-
-        XCTAssertNotEqual(process.terminationStatus, 0)
-        let state = try decodeState(environment.stateURL)
-        XCTAssertEqual(state.failureCode, .unknown("rollback-failed"))
-        XCTAssertEqual(
-            state.error?.value(at: ["details", "rollback"])?.stringValue,
-            "failed"
-        )
-        XCTAssertTrue(
-            FileManager.default.fileExists(
-                atPath: environment.home.appendingPathComponent(".fake-pi-adaptor-active").path
+    func testRollbackSurfacesServiceStopAndLegacyRestoreFailures() throws {
+        do {
+            let environment = try makeEnvironment(
+                tokenPrefix: "ppt1",
+                failPiAdaptorStop: true,
+                piAdaptorInitiallyActive: true
             )
-        )
-        XCTAssertTrue(
-            FileManager.default.fileExists(
-                atPath: environment.workDirectory.appendingPathComponent("transaction.active").path
+            let process = try launch(
+                script: generatedScript(environment),
+                environment: environment
             )
-        )
-    }
+            try waitForExit(process, timeout: 20)
 
-    func testRollbackReportsFailureWhenLegacyRestoreCannotComplete() throws {
+            XCTAssertNotEqual(process.terminationStatus, 0)
+            let state = try decodeState(environment.stateURL)
+            XCTAssertEqual(state.failureCode, .unknown("rollback-failed"))
+            XCTAssertEqual(
+                state.error?.value(at: ["details", "rollback"])?.stringValue,
+                "failed"
+            )
+            XCTAssertTrue(
+                FileManager.default.fileExists(
+                    atPath: environment.home.appendingPathComponent(".fake-pi-adaptor-active").path
+                )
+            )
+            XCTAssertTrue(
+                FileManager.default.fileExists(
+                    atPath: environment.workDirectory.appendingPathComponent("transaction.active").path
+                )
+            )
+        } catch {
+            XCTFail("RollbackReportsFailureAndPreservesTransactionWhenServiceStopFails: \(error)")
+        }
+
         let environment = try makeEnvironment(
             tokenPrefix: "ppt1",
             legacyConflict: true,

@@ -14,26 +14,19 @@ struct ModelsCatalogScreen: View {
     @State private var errorMessage: String?
 
     var body: some View {
-        ScrollView {
-            VStack(alignment: .leading, spacing: PISpacing.s24) {
-                overviewSection
-                sourceSection
-                actionSection
-                if let statusMessage {
-                    PIInlineMessage(kind: .success, text: statusMessage)
-                        .accessibilityIdentifier("modelsCatalog.status")
-                }
-                if let errorMessage {
-                    PIInlineMessage(kind: .danger, text: errorMessage)
-                        .accessibilityIdentifier("modelsCatalog.error")
-                }
+        SettingsPage(title: "模型元数据", topPadding: PISpacing.s8) {
+            overviewSection
+            sourceSection
+            actionSection
+            if let statusMessage {
+                PIInlineMessage(kind: .success, text: statusMessage)
+                    .accessibilityIdentifier("modelsCatalog.status")
             }
-            .padding(.horizontal, PIMetrics.pageMargin)
-            .padding(.top, PISpacing.s8)
-            .padding(.bottom, PISpacing.s32)
+            if let errorMessage {
+                PIInlineMessage(kind: .danger, text: errorMessage)
+                    .accessibilityIdentifier("modelsCatalog.error")
+            }
         }
-        .piPageBackground()
-        .piDetailNavBar("模型元数据")
         .task {
             await catalogStore.loadIfNeeded()
         }

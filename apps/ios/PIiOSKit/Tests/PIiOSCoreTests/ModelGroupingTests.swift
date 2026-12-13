@@ -6,7 +6,7 @@ import XCTest
 final class ModelGroupingTests: XCTestCase {
     // MARK: - 4.8.1 分组规则（AC-05.4）
 
-    func testAC05_4_groupsByProviderAndOrdersGroupsAndModels() throws {
+    func testGroupingPreservesOrderWireIdentityAndModelSetAcrossRegrouping() {
         let groups = groupModelsByProvider(Fixture.providers)
         XCTAssertEqual(
             groups.map(\.providerId),
@@ -25,36 +25,30 @@ final class ModelGroupingTests: XCTestCase {
         XCTAssertEqual(alpha?.models.map(\.modelId), ["gpt-4o", "gpt-4o-mini"], "组内顺序 == 导入时 models[] 声明顺序")
         let beta = groups.first { $0.providerId == "prv_beta_222222" }
         XCTAssertEqual(beta?.models.map(\.modelId), ["gpt-4o", "claude-3-5"], "不按字母或能力重排")
-    }
 
-    func testAC05_4_emptyInputProducesNoGroups() {
         XCTAssertEqual(groupModelsByProvider([]), [])
         XCTAssertEqual(groupModelsByProvider([ProviderRecord(providerId: "p", name: "P", models: [])]), [])
-    }
 
-    // MARK: - 4.8.3 去重（AC-05.5）
+        do {
+            let result = groupModelsByProviderDetailed(Fixture.providers)
+            let alpha = result.groups.first { $0.providerId == "prv_alpha_111111" }
+            XCTAssertEqual(alpha?.models.count, 2)
+            XCTAssertEqual(alpha?.models.first?.modelId, "gpt-4o")
+            XCTAssertTrue(alpha?.models.first === Fixture.firstAlphaModel, "保留首次出现的那条（原对象）")
 
-    func testAC05_5_deduplicatesWithinProviderAndPreservesOtherProviders() throws {
-        let result = groupModelsByProviderDetailed(Fixture.providers)
-        let alpha = result.groups.first { $0.providerId == "prv_alpha_111111" }
-        XCTAssertEqual(alpha?.models.count, 2)
-        XCTAssertEqual(alpha?.models.first?.modelId, "gpt-4o")
-        XCTAssertTrue(alpha?.models.first === Fixture.firstAlphaModel, "保留首次出现的那条（原对象）")
+            XCTAssertEqual(result.diagnostics.count, 1)
+            let diagnostic = result.diagnostics.first
+            XCTAssertEqual(diagnostic?.kind, .duplicateModel)
+            XCTAssertEqual(diagnostic?.kind.rawValue, "duplicate-model")
+            XCTAssertEqual(diagnostic?.providerId, "prv_alpha_111111")
+            XCTAssertEqual(diagnostic?.modelId, "gpt-4o")
 
-        XCTAssertEqual(result.diagnostics.count, 1)
-        let diagnostic = result.diagnostics.first
-        XCTAssertEqual(diagnostic?.kind, .duplicateModel)
-        XCTAssertEqual(diagnostic?.kind.rawValue, "duplicate-model")
-        XCTAssertEqual(diagnostic?.providerId, "prv_alpha_111111")
-        XCTAssertEqual(diagnostic?.modelId, "gpt-4o")
+            let occurrences = result.groups.flatMap(\.models).filter { $0.modelId == "gpt-4o" }
+            XCTAssertEqual(occurrences.count, 2, "跨组不去重：同一 modelId 在两个 provider 下都保留")
+            XCTAssertEqual(Set(occurrences.compactMap(\.providerId)), Set(["prv_alpha_111111", "prv_beta_222222"]))
+            XCTAssertFalse(try XCTUnwrap(occurrences.first) === XCTUnwrap(occurrences.dropFirst().first))
+        }
 
-        let occurrences = result.groups.flatMap(\.models).filter { $0.modelId == "gpt-4o" }
-        XCTAssertEqual(occurrences.count, 2, "跨组不去重：同一 modelId 在两个 provider 下都保留")
-        XCTAssertEqual(Set(occurrences.compactMap(\.providerId)), Set(["prv_alpha_111111", "prv_beta_222222"]))
-        XCTAssertFalse(try XCTUnwrap(occurrences.first) === XCTUnwrap(occurrences.dropFirst().first))
-    }
-
-    func testWireModelIDsKeepDistinctUnicodeSpellingsAndOriginalObjects() {
         let decomposed = ModelRecord(providerId: "p", modelId: "e\u{0301}")
         let composed = ModelRecord(providerId: "p", modelId: "\u{00e9}")
         let result = groupModelsByProviderDetailed([
@@ -65,22 +59,14 @@ final class ModelGroupingTests: XCTestCase {
         XCTAssertEqual(result.groups.first?.models.map { Array($0.modelId.utf8) }, [[101, 204, 129], [195, 169]])
         XCTAssertEqual(result.diagnostics.count, 1)
         XCTAssertEqual(result.diagnostics.first.map { Array($0.modelId.utf8) }, [101, 204, 129])
-    }
 
-    // MARK: - 4.8.5 四条不变量（AC-05.6）
-
-    func testAC05_6_flattenKeepsEveryOriginalModelExceptTheDuplicate() {
-        let groups = groupModelsByProvider(Fixture.providers)
         let expected = [Fixture.firstAlphaModel, Fixture.defaultAlphaModel, Fixture.betaModelSameId,
                         Fixture.betaModel, Fixture.unconfirmedModel, Fixture.dupNameModel]
         let flattened = flatten(groups)
         XCTAssertEqual(flattened.count, expected.count)
         XCTAssertEqual(Set(flattened.map(ObjectIdentifier.init)), Set(expected.map(ObjectIdentifier.init)))
         XCTAssertEqual(Set(groups.flatMap(\.models).map(ObjectIdentifier.init)), Set(expected.map(ObjectIdentifier.init)))
-    }
 
-    func testAC05_6_groupingIsStableAndRegroupingIsIdempotent() {
-        let groups = groupModelsByProvider(Fixture.providers)
         XCTAssertEqual(groupModelsByProvider(Fixture.providers), groups)
         let regrouped = groupModelsByProvider(
             groups.map { ProviderRecord(providerId: $0.providerId, name: $0.name, models: $0.models) }
@@ -90,7 +76,15 @@ final class ModelGroupingTests: XCTestCase {
 
     // MARK: - 审查返工（fix 1 / 2 / 11 / 12）
 
-    func testFix1_unconfirmedBucketsDoNotDedupeAcrossRecords() {
+    func testUnconfirmedNamesAndSuffixCollisionsProduceStableDistinctTitles() {
+        checkFix1_unconfirmedBucketsDoNotDedupeAcrossRecords()
+        checkFix2_disambiguationIsIdempotentWhenLiteralNameCollidesWithSuffix()
+        checkEqualProviderIDSuffixesStillGiveUniqueStableTitles()
+        checkFix11_unconfirmedRecordNameDoesNotInflateProviderNameCounts()
+        checkFix12_emptyProviderNameFallsBackToStableTitle()
+    }
+
+    private func checkFix1_unconfirmedBucketsDoNotDedupeAcrossRecords() {
         let first = ModelRecord(providerId: nil, modelId: "gpt-4o", alias: "first")
         let second = ModelRecord(providerId: nil, modelId: "gpt-4o", alias: "second")
         let confirmed = ModelRecord(providerId: "prv_a_111111", modelId: "gpt-4o")
@@ -118,7 +112,7 @@ final class ModelGroupingTests: XCTestCase {
         XCTAssertEqual(result.groups.map(\.isUnconfirmed), [false, true, true])
     }
 
-    func testFix2_disambiguationIsIdempotentWhenLiteralNameCollidesWithSuffix() {
+    private func checkFix2_disambiguationIsIdempotentWhenLiteralNameCollidesWithSuffix() {
         let providers = [
             ProviderRecord(
                 providerId: "prv_x_aaa111",
@@ -147,7 +141,7 @@ final class ModelGroupingTests: XCTestCase {
         XCTAssertEqual(Set(groups.map(\.name)).count, 3, "三个 provider 的标题应互不相同：\(groups.map(\.name))")
     }
 
-    func testEqualProviderIDSuffixesStillGiveUniqueStableTitles() {
+    private func checkEqualProviderIDSuffixesStillGiveUniqueStableTitles() {
         let ids = ["11111111-1111-4111-8111-111111123456", "22222222-2222-4222-8222-222222123456", "literal"]
         let providers = zip(ids, ["Office", "Office", "Office · 123456"]).map { id, name in
             ProviderRecord(providerId: id, name: name, models: [ModelRecord(providerId: id, modelId: "m")])
@@ -160,7 +154,7 @@ final class ModelGroupingTests: XCTestCase {
         }), groups)
     }
 
-    func testFix11_unconfirmedRecordNameDoesNotInflateProviderNameCounts() {
+    private func checkFix11_unconfirmedRecordNameDoesNotInflateProviderNameCounts() {
         let providers = [
             ProviderRecord(
                 providerId: "prv_real_555555",
@@ -178,7 +172,7 @@ final class ModelGroupingTests: XCTestCase {
         XCTAssertTrue(groups.contains { $0.isUnconfirmed && $0.name == unconfirmedProviderGroupName })
     }
 
-    func testFix12_emptyProviderNameFallsBackToStableTitle() {
+    private func checkFix12_emptyProviderNameFallsBackToStableTitle() {
         let single = groupModelsByProvider([
             ProviderRecord(
                 providerId: "prv_nan_666666",

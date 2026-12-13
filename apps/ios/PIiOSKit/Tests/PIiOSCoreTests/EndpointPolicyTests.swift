@@ -6,7 +6,7 @@ import XCTest
 final class EndpointPolicyTests: XCTestCase {
     // MARK: 通过
 
-    func testAC04_5_acceptsPublicEndpointsAndImplicitVendorDefaults() {
+    func testEndpointAcceptanceAndWarningsDistinguishLoopbackAndPublicHosts() {
         let cases: [(baseURL: String?, vendor: String)] = [
             ("https://models.example/v1", "custom"),
             ("http://203.0.113.10:8080/v1", "openai_compat"),
@@ -20,12 +20,8 @@ final class EndpointPolicyTests: XCTestCase {
             XCTAssertNil(result.rejection, input)
             XCTAssertNil(result.displayReason, input)
         }
-    }
 
-    // MARK: 回环 / 局域网 / 通配 / 链路本地
-
-    /// 回环地址是产品默认的模型网关（服务名与 Base URL 默认 localhost），必须放行。
-    func testAcceptsLocalhostAndLoopbackLiterals() {
+        // 回环地址是产品默认的模型网关（服务名与 Base URL 默认 localhost），必须放行。
         let accepted = [
             "http://localhost:8080/v1",
             "http://localhost:11434/v1",
@@ -50,9 +46,7 @@ final class EndpointPolicyTests: XCTestCase {
             XCTAssertTrue(result.isValid, "\(baseUrl) 应被放行，实际：\(String(describing: result.rejection))")
             XCTAssertNil(result.displayReason, baseUrl)
         }
-    }
 
-    func testHostWarningExplainsHTTPBoundaryWithoutWarningForLoopback() {
         for address in ["http://example.org/v1", "http://192.168.1.20/v1", "http://[::ffff:127.0.0.1]/v1"] {
             let warning = EndpointPolicy.hostCompatibilityWarning(baseUrl: address)
             XCTAssertTrue(warning?.contains("allowedHttpProviderOrigins") == true, address)
@@ -66,7 +60,7 @@ final class EndpointPolicyTests: XCTestCase {
 
     // MARK: 统一要求：任何拒绝都有中文原因与稳定 code
 
-    func testAC04_5_everyRejectionCarriesChineseReasonAndStableCode() {
+    func testAC04_5_rejectionsHaveDistinctStableCodesAndReadableReasons() {
         let inputs: [(String?, String, EndpointRejection)] = [
             (nil, "custom", .missingBaseURL(vendorKey: "custom")),
             ("models.example/v1", "custom", .malformedURL("models.example/v1")),
@@ -110,9 +104,7 @@ final class EndpointPolicyTests: XCTestCase {
                 "\(input) 拒绝原因应为中文：\(rejection.message)"
             )
         }
-    }
 
-    func testAC04_5_rejectionCodesAreDistinctAndMessagesNonEmpty() {
         let codes = EndpointPolicyTests.allRejections.map(\.code)
         XCTAssertEqual(Set(codes).count, codes.count, "每个拒绝分支的 code 必须唯一：\(codes)")
         for rejection in EndpointPolicyTests.allRejections {

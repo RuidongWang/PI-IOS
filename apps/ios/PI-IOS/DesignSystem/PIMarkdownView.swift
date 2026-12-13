@@ -4,8 +4,7 @@ import PIiOSCore
 
 /// 会话里 Agent 消息的 Markdown 渲染。
 ///
-/// 块级结构（标题 / 列表 / 代码块 / 引用 / 表格 / 分隔线）由 `MarkdownParser` 切分，
-/// 行内语法（粗体、斜体、行内代码、链接）交给 `AttributedString(markdown:)`。
+/// `MarkdownParser` 切块并保护 LaTeX，`AttributedString(markdown:)` 处理其余行内语法。
 /// 模型在终端场景里几乎必然返回表格与围栏代码块，纯 `Text` 只会把 `|`、`**`、`` ` `` 原样显示。
 struct PIMarkdownView: View {
     let text: String
@@ -42,11 +41,11 @@ struct PIMarkdownView: View {
     private func block(_ block: MarkdownBlock) -> some View {
         switch block {
         case .heading(let level, let text):
-            Text(PIMarkdownInline.attributed(text, role: .heading(level: level), dynamicTypeSize: dynamicTypeSize))
+            PIMarkdownInline(text, role: .heading(level: level), dynamicTypeSize: dynamicTypeSize)
                 .fixedSize(horizontal: false, vertical: true)
 
         case .paragraph(let text):
-            Text(PIMarkdownInline.attributed(text, role: .body, dynamicTypeSize: dynamicTypeSize))
+            PIMarkdownInline(text, role: .body, dynamicTypeSize: dynamicTypeSize)
                 .lineSpacing(5)
                 .fixedSize(horizontal: false, vertical: true)
 
@@ -60,13 +59,19 @@ struct PIMarkdownView: View {
         case .codeBlock(let language, let code):
             codeBlock(language: language, code: code)
 
+        case .math(let formula):
+            PIMarkdownDisplayMath(
+                formula: formula,
+                fontSize: PIMarkdownTypography.uiFont(role: .body, dynamicTypeSize: dynamicTypeSize).pointSize
+            )
+
         case .quote(let text):
             // quiet-v2 §2：accent 只用于可交互，引用条改为发丝线分层。
             HStack(alignment: .top, spacing: PISpacing.s8) {
                 Rectangle()
                     .fill(PIColor.separator)
                     .frame(width: 2)
-                Text(PIMarkdownInline.attributed(text, role: .quote, dynamicTypeSize: dynamicTypeSize))
+                PIMarkdownInline(text, role: .quote, dynamicTypeSize: dynamicTypeSize)
                     .fixedSize(horizontal: false, vertical: true)
             }
             .fixedSize(horizontal: false, vertical: true)
@@ -85,7 +90,7 @@ struct PIMarkdownView: View {
     private func listRow(_ item: MarkdownListItem) -> some View {
         HStack(alignment: .firstTextBaseline, spacing: PISpacing.s8) {
             marker(item.marker)
-            Text(PIMarkdownInline.attributed(item.text, role: .list, dynamicTypeSize: dynamicTypeSize))
+            PIMarkdownInline(item.text, role: .list, dynamicTypeSize: dynamicTypeSize)
                 .lineSpacing(3)
                 .fixedSize(horizontal: false, vertical: true)
                 .frame(maxWidth: .infinity, alignment: .leading)
@@ -148,10 +153,33 @@ struct PIMarkdownView: View {
     }
 }
 
-/// 固定列宽让同一 GridRow 按最高单元格撑高；外框留在滚动容器上，宽表只滚动内部内容。
+/// 横向滚动容器不提供有限宽度。测量和放置都要传入同一组最终列宽，
+/// 高度则始终由 Text 决定，不能把单行高度或上一轮流式布局的高度传回去。
+private struct PIMarkdownTableRowLayout: Layout {
+    let widths: [CGFloat]
+
+    func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
+        var height: CGFloat = 0
+        for (cell, width) in zip(subviews, widths) {
+            let size = cell.sizeThatFits(ProposedViewSize(width: width, height: nil))
+            height = max(height, size.height)
+        }
+        return CGSize(width: widths.reduce(0, +), height: height.rounded(.up))
+    }
+
+    func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) {
+        var x = bounds.minX
+        for (cell, width) in zip(subviews, widths) {
+            cell.place(at: CGPoint(x: x, y: bounds.minY), anchor: .topLeading,
+                       proposal: ProposedViewSize(width: width, height: nil))
+            x += width
+        }
+    }
+}
+
 private struct PIMarkdownTableView: View {
-    let header: [String]
-    let rows: [[String]]
+    let header: [PIMarkdownInline]
+    let rows: [[PIMarkdownInline]]
     let dynamicTypeSize: DynamicTypeSize
 
     @State private var availableWidth: CGFloat = 0
@@ -160,63 +188,74 @@ private struct PIMarkdownTableView: View {
     private static let cellVerticalPadding: CGFloat = PISpacing.s12
     private static let cellLineSpacing: CGFloat = 4
 
+    init(header: [String], rows: [[String]], dynamicTypeSize: DynamicTypeSize) {
+        self.dynamicTypeSize = dynamicTypeSize
+        self.header = header.map { PIMarkdownInline($0, role: .tableHeader, dynamicTypeSize: dynamicTypeSize) }
+        self.rows = rows.map { row in
+            row.map { PIMarkdownInline($0, role: .tableCell, dynamicTypeSize: dynamicTypeSize) }
+        }
+    }
+
     var body: some View {
         let widths = columnWidths
-        return ScrollView(.horizontal, showsIndicators: false) {
-            Grid(alignment: .leading, horizontalSpacing: 0, verticalSpacing: 0) {
-                GridRow {
-                    ForEach(widths.indices, id: \.self) { column in
-                        tableCell(
-                            column < header.count ? header[column] : "",
-                            role: .tableHeader,
-                            isHeader: true,
-                            showsDivider: !rows.isEmpty
-                        )
-                        .frame(width: widths[column], alignment: .leading)
-                    }
-                }
-                ForEach(rows.indices, id: \.self) { row in
-                    GridRow {
-                        ForEach(widths.indices, id: \.self) { column in
-                            tableCell(
-                                column < rows[row].count ? rows[row][column] : "",
-                                role: .tableCell,
-                                isHeader: false,
-                                showsDivider: row < rows.count - 1
-                            )
-                            .frame(width: widths[column], alignment: .leading)
-                        }
-                    }
-                }
+        let isWide = availableWidth > 0 && widths.reduce(0, +) > availableWidth + 1
+        return VStack(alignment: .leading, spacing: PISpacing.s4) {
+            if isWide {
+                Label("左右滑动查看完整表格", systemImage: "arrow.left.and.right")
+                    .font(PIFont.metaSmall)
+                    .foregroundStyle(PIColor.text2)
             }
-            .fixedSize(horizontal: true, vertical: false)
+            ScrollView(.horizontal) {
+                VStack(alignment: .leading, spacing: 0) {
+                    tableRow(header, widths: widths, isHeader: true, showsDivider: !rows.isEmpty)
+                    ForEach(rows.indices, id: \.self) { row in
+                        tableRow(rows[row], widths: widths, isHeader: false, showsDivider: row < rows.count - 1)
+                    }
+                }
+                .fixedSize(horizontal: true, vertical: true)
+            }
+            .scrollBounceBehavior(.basedOnSize, axes: .horizontal)
+            .fixedSize(horizontal: false, vertical: true)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .clipShape(RoundedRectangle(cornerRadius: PIRadius.control, style: .continuous))
+            .overlay(
+                RoundedRectangle(cornerRadius: PIRadius.control, style: .continuous)
+                    .strokeBorder(PIColor.separator, lineWidth: PIMetrics.hairline)
+                    .allowsHitTesting(false)
+            )
+            .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { width in
+                updateAvailableWidth(width)
+            }
         }
-        .fixedSize(horizontal: false, vertical: true)
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .clipShape(RoundedRectangle(cornerRadius: PIRadius.control, style: .continuous))
-        .overlay(
-            RoundedRectangle(cornerRadius: PIRadius.control, style: .continuous)
-                .strokeBorder(PIColor.separator, lineWidth: PIMetrics.hairline)
-        )
-        .background(
-            GeometryReader { proxy in
-                Color.clear
-                    .onAppear { updateAvailableWidth(proxy.size.width) }
-                    .onChange(of: proxy.size.width) { _, newWidth in
-                        updateAvailableWidth(newWidth)
-                    }
+    }
+
+    private func tableRow(_ cells: [PIMarkdownInline], widths: [CGFloat], isHeader: Bool, showsDivider: Bool) -> some View {
+        PIMarkdownTableRowLayout(widths: widths) {
+            ForEach(widths.indices, id: \.self) { column in
+                tableCell(column < cells.count ? cells[column].text : Text(verbatim: ""))
             }
-        )
+        }
+        .background(isHeader ? PIColor.surface2 : Color.clear)
+        .overlay(alignment: .bottom) {
+            if showsDivider {
+                Rectangle().fill(PIColor.separator).frame(height: PIMetrics.hairline)
+            }
+        }
     }
 
     /// 内容较窄时均分剩余宽度；内容较宽时保留固有列宽，仅由内部 ScrollView 横滚。
     private var columnWidths: [CGFloat] {
-        let columnCount = max(header.count, rows.map(\.count).max() ?? 0)
-        let base = (0..<max(columnCount, 1)).map { column in
-            intrinsicColumnWidth(
-                header: column < header.count ? header[column] : "",
-                rows: rows.map { column < $0.count ? $0[column] : "" }
-            )
+        let headerFont = PIMarkdownTypography.uiFont(role: .tableHeader, dynamicTypeSize: dynamicTypeSize)
+        let cellFont = PIMarkdownTypography.uiFont(role: .tableCell, dynamicTypeSize: dynamicTypeSize)
+        let columnCount = max(header.count, rows.map(\.count).max() ?? 0, 1)
+        var base = Array(repeating: CGFloat(56), count: columnCount)
+        for (column, cell) in header.enumerated() {
+            base[column] = max(base[column], measuredWidth(of: cell, font: headerFont))
+        }
+        for row in rows {
+            for (column, cell) in row.enumerated() {
+                base[column] = max(base[column], measuredWidth(of: cell, font: cellFont))
+            }
         }
         let remaining = availableWidth - base.reduce(0, +)
         guard remaining > 0 else { return base }
@@ -225,24 +264,19 @@ private struct PIMarkdownTableView: View {
     }
 
     /// UIFont 测量与 Text 使用同一 Dynamic Type 档位，切换字号后由 body 重新计算。
-    private func intrinsicColumnWidth(header: String, rows: [String]) -> CGFloat {
-        let headerFont = PIMarkdownTypography.uiFont(role: .tableHeader, dynamicTypeSize: dynamicTypeSize)
-        let cellFont = PIMarkdownTypography.uiFont(role: .tableCell, dynamicTypeSize: dynamicTypeSize)
-        var widest = measuredWidth(of: header, font: headerFont)
-        for value in rows {
-            widest = max(widest, measuredWidth(of: value, font: cellFont))
-        }
-        let horizontalPadding = Self.cellHorizontalPadding * 2
-        return min(max(widest.rounded(.up) + horizontalPadding, 56), 220)
-    }
-
-    private func measuredWidth(of value: String, font: UIFont) -> CGFloat {
-        let plain = value
+    private func measuredWidth(of cell: PIMarkdownInline, font: UIFont) -> CGFloat {
+        let plain = cell.source
             .replacingOccurrences(of: "**", with: "")
             .replacingOccurrences(of: "__", with: "")
             .replacingOccurrences(of: "~~", with: "")
             .replacingOccurrences(of: "`", with: "")
-        return (plain as NSString).size(withAttributes: [.font: font]).width
+        // 多行单元格由最宽的一行决定列宽，不把换行前后的内容合并测量。
+        let textWidth = plain.split(separator: "\n").reduce(CGFloat.zero) { width, line in
+            max(width, (String(line) as NSString).size(withAttributes: [.font: font]).width)
+        }
+        let padding = Self.cellHorizontalPadding * 2
+        let maxWidth = max(220, font.pointSize * 13)
+        return max(min(ceil(textWidth) + padding, maxWidth), cell.widestFormula + padding)
     }
 
     private func updateAvailableWidth(_ width: CGFloat) {
@@ -250,26 +284,13 @@ private struct PIMarkdownTableView: View {
         availableWidth = width
     }
 
-    private func tableCell(
-        _ text: String,
-        role: PIMarkdownTextRole,
-        isHeader: Bool,
-        showsDivider: Bool
-    ) -> some View {
-        Text(PIMarkdownInline.attributed(text, role: role, dynamicTypeSize: dynamicTypeSize))
+    private func tableCell(_ text: Text) -> some View {
+        text
+            .lineLimit(nil)
             .lineSpacing(Self.cellLineSpacing)
             .fixedSize(horizontal: false, vertical: true)
             .padding(.horizontal, Self.cellHorizontalPadding)
             .padding(.vertical, Self.cellVerticalPadding)
-            .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
-            .background(isHeader ? PIColor.surface2 : Color.clear)
-            .overlay(alignment: .bottom) {
-                if showsDivider {
-                    Rectangle()
-                        .fill(PIColor.separator)
-                        .frame(height: PIMetrics.hairline)
-                }
-            }
     }
 }
 
@@ -412,7 +433,64 @@ private extension DynamicTypeSize {
 
 // MARK: - 行内语法
 
-enum PIMarkdownInline {
+struct PIMarkdownInline: View {
+    let source: String
+    let text: Text
+    let widestFormula: CGFloat
+
+    init(_ source: String, role: PIMarkdownTextRole, dynamicTypeSize: DynamicTypeSize) {
+        self.source = source
+        let marker: Character = "\u{E000}"
+        let (markdown, formulas) = MarkdownParser.inlineMath(in: source, placeholder: marker)
+        let value = Self.attributed(markdown, role: role, dynamicTypeSize: dynamicTypeSize)
+        guard !formulas.isEmpty else {
+            text = Text(value)
+            widestFormula = 0
+            return
+        }
+
+        let indices = value.characters.indices.filter { value.characters[$0] == marker }
+        guard indices.count == formulas.count else {
+            text = Text(Self.attributed(source, role: role, dynamicTypeSize: dynamicTypeSize))
+            widestFormula = 0
+            return
+        }
+        let size = PIMarkdownTypography.uiFont(role: role, dynamicTypeSize: dynamicTypeSize).pointSize
+        var output = LocalizedStringKey.StringInterpolation(literalCapacity: 0, interpolationCount: indices.count * 2 + 1)
+        var start = value.startIndex
+        var width: CGFloat = 0
+        for (index, formula) in zip(indices, formulas) {
+            if start < index { output.appendInterpolation(Text(AttributedString(value[start..<index]))) }
+            start = value.characters.index(after: index)
+            let attributes = value[index..<start]
+            let part: Text
+            if let math = PIMarkdownMath.render(formula, fontSize: size) {
+                width = max(width, math.image.size.width)
+                part = Text(Image(uiImage: math.image).renderingMode(.template))
+                    .baselineOffset(-math.descent)
+                    .foregroundColor(attributes.foregroundColor ?? role.color)
+                    .accessibilityLabel(Text(verbatim: formula.latex))
+            } else {
+                part = Text(verbatim: formula.source).font(attributes.font).foregroundColor(role.color)
+            }
+            output.appendInterpolation(part)
+        }
+        if start < value.endIndex { output.appendInterpolation(Text(AttributedString(value[start...]))) }
+        text = Text(LocalizedStringKey(stringInterpolation: output))
+        widestFormula = ceil(width)
+    }
+
+    var body: some View {
+        if widestFormula > 0 {
+            ViewThatFits(in: .horizontal) {
+                text.frame(idealWidth: widestFormula, alignment: .leading)
+                PIMarkdownMathOverflow(content: text.frame(width: widestFormula, alignment: .leading))
+            }
+        } else {
+            text
+        }
+    }
+
     static func attributed(
         _ text: String,
         role: PIMarkdownTextRole,

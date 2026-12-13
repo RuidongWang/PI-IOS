@@ -5,7 +5,7 @@ import XCTest
 
 /// 诊断通道只允许非秘密字段（契约 §12），并且必须能给出最近一段失败序列。
 final class ConnectionDiagnosticsTests: XCTestCase {
-    func testRingBufferKeepsOnlyLatestEvents() {
+    func testDiagnosticsBoundHistoryAndExposeOnlyStableNonSecretLabels() {
         let diagnostics = ConnectionDiagnostics(capacity: 2)
         let failure = ConnectionDiagnosticEvent(
             kind: .failure,
@@ -27,14 +27,10 @@ final class ConnectionDiagnosticsTests: XCTestCase {
         XCTAssertEqual(diagnostics.snapshot().map(\.detail), ["b", "c"])
         diagnostics.clear()
         XCTAssertTrue(diagnostics.snapshot().isEmpty)
-    }
 
-    func testShortIDIsAShortNonSecretPrefix() {
         let uuid = UUID(uuidString: "12345678-9ABC-DEF0-1234-567890ABCDEF")!
         XCTAssertEqual(ConnectionDiagnostics.shortID(uuid), "12345678")
-    }
 
-    func testPhaseNamesAreStableNonSecretStrings() {
         XCTAssertEqual(ConnectionPhase.connecting(.direct).diagnosticName, "connecting.direct")
         XCTAssertEqual(ConnectionPhase.handshaking(.ssh).diagnosticName, "handshaking.ssh")
         XCTAssertEqual(ConnectionPhase.verifyingIdentity(.direct).diagnosticName, "verifyingIdentity.direct")
@@ -46,5 +42,4 @@ final class ConnectionDiagnosticsTests: XCTestCase {
         XCTAssertNil(ConnectionPhase.failed.diagnosticRoute)
         XCTAssertEqual(ConnectionPhase.online(.direct).diagnosticRoute, .direct)
     }
-
 }

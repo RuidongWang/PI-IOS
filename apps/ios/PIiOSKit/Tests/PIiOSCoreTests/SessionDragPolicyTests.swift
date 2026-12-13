@@ -3,12 +3,10 @@ import XCTest
 @testable import PIiOSCore
 
 final class SessionDragPolicyTests: XCTestCase {
-    func testGestureContractUsesFiveHundredMillisecondsAndEightPoints() {
+    func testLongPressAndMovementRespectGestureThresholds() {
         XCTAssertEqual(SessionDragPolicy.longPressDuration, 0.5)
         XCTAssertEqual(SessionDragPolicy.scrollCancellationDistance, 8)
-    }
 
-    func testMovementCancelsOnlyAfterCrossingEightPoints() {
         let start = CGPoint(x: 20, y: 30)
 
         XCTAssertFalse(
@@ -37,7 +35,14 @@ final class SessionDragPolicyTests: XCTestCase {
         )
     }
 
-    func testReorderScopeContainsOnlyPinnedSessionsInSameProject() {
+    func testReorderingTargetsOnlyOtherPinsWithinProjectAndRestoresRecencyOnUnpin() {
+        checkReorderScopeContainsOnlyPinnedSessionsInSameProject()
+        checkDropResolutionSelectsBeforeAndAfterEdgesInsideProject()
+        checkDraggedSessionCannotResolveAsItsOwnDropTarget()
+        checkRemovingPinOrderRestoresRecentActivityOrder()
+    }
+
+    private func checkReorderScopeContainsOnlyPinnedSessionsInSameProject() {
         let candidates = [
             SessionDragCandidate(sessionID: "a", projectID: "alpha", isPinned: true),
             SessionDragCandidate(sessionID: "b", projectID: "alpha", isPinned: false),
@@ -72,7 +77,7 @@ final class SessionDragPolicyTests: XCTestCase {
         )
     }
 
-    func testDropResolutionSelectsBeforeAndAfterEdgesInsideProject() {
+    private func checkDropResolutionSelectsBeforeAndAfterEdgesInsideProject() {
         let candidates = [
             SessionDragCandidate(sessionID: "a", projectID: "alpha", isPinned: true),
             SessionDragCandidate(sessionID: "b", projectID: "alpha", isPinned: true),
@@ -115,7 +120,7 @@ final class SessionDragPolicyTests: XCTestCase {
         )
     }
 
-    func testDraggedSessionCannotResolveAsItsOwnDropTarget() {
+    private func checkDraggedSessionCannotResolveAsItsOwnDropTarget() {
         let candidates = [
             SessionDragCandidate(sessionID: "a", projectID: "alpha", isPinned: true),
         ]
@@ -134,7 +139,7 @@ final class SessionDragPolicyTests: XCTestCase {
         )
     }
 
-    func testRemovingPinOrderRestoresRecentActivityOrder() {
+    private func checkRemovingPinOrderRestoresRecentActivityOrder() {
         let now = Date()
         let ids = ["older", "newer"]
 

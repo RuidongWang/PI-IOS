@@ -819,6 +819,84 @@ final class SessionController: ObservableObject {
         )
     }
 
+    // MARK: 引导 / 草稿增强
+
+    static let composerActionMaxBytes = 16 * 1024
+
+    var canSteerDraft: Bool {
+        isOnline && openingSessionID == nil && !isBusy && runningTurnId != nil
+            && view.summary?.readOnlyReason == nil && pendingAttachments.isEmpty
+            && !trimmedDraft.isEmpty && trimmedDraft.utf8.count <= Self.composerActionMaxBytes
+    }
+
+    func steerDraft(expected intent: SendIntent, turnID: String) async {
+        guard canSteerDraft, intentIsCurrent(intent),
+              runningTurnId?.utf8.elementsEqual(turnID.utf8) == true,
+              let client, let hostID = currentRequestHostID() else { return }
+        let generation = bindGeneration
+        let selection = sessionSelectionGeneration
+        let original = draftText
+        let busy = beginBusy()
+        defer { endBusy(busy) }
+        lastError = nil
+        do {
+            let attempt = try requestKeys.prepare(SessionRequestIdentity(
+                hostID: hostID, sessionID: intent.sessionID, itemID: turnID,
+                action: .steer(text: intent.draftText)
+            ))
+            try await client.steerTurn(sessionId: intent.sessionID, turnId: turnID,
+                                       text: intent.draftText, idempotencyKey: attempt.idempotencyKey)
+            // The Host has accepted it even if retiring the local retry key fails.
+            try? requestKeys.acknowledge(attempt)
+            guard isCurrent(client, generation: generation, selection: selection) else { return }
+            if intentIsCurrent(intent), draftText.utf8.elementsEqual(original.utf8) {
+                draftText = ""
+            }
+            notice = "引导已提交给当前任务"
+        } catch {
+            guard isCurrent(client, generation: generation, selection: selection) else { return }
+            if Self.serverCode(from: error) == .conflict || Self.serverCode(from: error) == .notFound {
+                lastError = "当前任务已结束或尚未准备好接收引导。草稿已保留。"
+            } else {
+                lastError = "引导未确认，草稿已保留。\(ConnectionErrorText.describe(error))"
+            }
+        }
+    }
+
+    func matchesComposerDraft(_ intent: SendIntent, original: String) -> Bool {
+        isOnline && openingSessionID == nil && intentIsCurrent(intent) && draftText.utf8.elementsEqual(original.utf8)
+    }
+
+    func enhanceDraft(expected intent: SendIntent, original: String) async throws -> String? {
+        guard matchesComposerDraft(intent, original: original), !intent.draftText.isEmpty,
+              intent.draftText.utf8.count <= Self.composerActionMaxBytes,
+              let providerID = selectedProviderId, let modelID = selectedModelId
+        else { return nil }
+        if let result = try await fixturePromptEnhancementIfApplicable(intent.draftText) {
+            return matchesComposerDraft(intent, original: original) ? result : nil
+        }
+        guard let client else { throw RACPClientError.notConnected }
+        let generation = bindGeneration
+        let selection = sessionSelectionGeneration
+        let credential = providerCredential?(providerID)
+        let binding: RACPProviderKeyBinding?
+        if let credential {
+            guard let baseURL = credential.baseURL, !baseURL.isEmpty else {
+                throw RACPClientError.server(code: .unknown("PROVIDER_SECRET_MISSING"), message: nil)
+            }
+            binding = RACPProviderKeyBinding(providerId: providerID, baseUrl: baseURL)
+        } else {
+            binding = nil
+        }
+        let text = try await client.enhancePrompt(RACPPromptEnhanceParams(
+            sessionId: intent.sessionID, providerId: providerID, modelId: modelID,
+            draft: intent.draftText, apiKey: credential?.value, providerBinding: binding
+        ))
+        guard !Task.isCancelled, isCurrent(client, generation: generation, selection: selection),
+              matchesComposerDraft(intent, original: original) else { return nil }
+        return text
+    }
+
     // MARK: 中止 / 取消排队（AC-09.1 / AC-13.2）
 
     func interrupt() async {
@@ -1152,8 +1230,10 @@ final class SessionController: ObservableObject {
 
     func copyableHistoryText(for item: RACPItem) async -> String? {
         guard let byteLength = item.historyTextByteLength else { return item.text ?? "" }
-        guard let client, let sessionID = attachedSessionId, isOnline else {
-            lastError = "连接 Host 后可以复制完整原文"
+        if let text = fixtureHistoryTextIfApplicable(itemID: item.id) { return text }
+        guard let client, let sessionID = attachedSessionId, isOnline, openingSessionID == nil,
+              view.sessionId?.utf8.elementsEqual(sessionID.utf8) == true else {
+            lastError = "连接服务器并打开这条消息所属的会话后，可以读取完整原文。"
             return nil
         }
         guard byteLength > 0, byteLength <= 16 * 1024 * 1024 else {
@@ -1164,10 +1244,10 @@ final class SessionController: ObservableObject {
         let selection = sessionSelectionGeneration
         do {
             let body = try await client.readHistoryText(sessionId: sessionID, itemId: item.historyItemID, byteLength: byteLength)
-            guard isCurrent(client, generation: generation, selection: selection) else { return nil }
+            guard !Task.isCancelled, isCurrent(client, generation: generation, selection: selection) else { return nil }
             return body
         } catch {
-            if isCurrent(client, generation: generation, selection: selection) {
+            if !Task.isCancelled, isCurrent(client, generation: generation, selection: selection) {
                 lastError = ConnectionErrorText.describe(error)
             }
             return nil

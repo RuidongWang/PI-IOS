@@ -9,12 +9,20 @@ final class SessionIdempotencyRetryTests: XCTestCase {
     private var fileURL: URL { directory.appendingPathComponent("request-keys.json") }
     private var store: SessionRequestKeyStore { SessionRequestKeyStore(fileURL: fileURL) }
 
-    override func setUpWithError() throws {
+    override func setUpWithError() throws { try createFixture() }
+    override func tearDownWithError() throws { try removeFixture() }
+
+    private func resetFixture() throws {
+        try removeFixture()
+        try createFixture()
+    }
+
+    private func createFixture() throws {
         directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
     }
 
-    override func tearDownWithError() throws { try FileManager.default.removeItem(at: directory) }
+    private func removeFixture() throws { try FileManager.default.removeItem(at: directory) }
 
     private func identity(_ action: SessionRequestAction) -> SessionRequestIdentity {
         SessionRequestIdentity(hostID: "fixture-host", sessionID: "fixture-session", itemID: itemID(action), action: action)
@@ -27,13 +35,19 @@ final class SessionIdempotencyRetryTests: XCTestCase {
         }
     }
 
-    func testTurnAcceptedBeforeTimeoutIsNotExecutedTwiceAfterRelaunch() throws {
-        try verifyAcceptedRetry(.turn(text: "fixture message"))
+    func testTurnRetriesSurviveRelaunchAndRejectPayloadConflicts() throws {
+        XCTAssertNoThrow(try verifyAcceptedRetry(.turn(text: "fixture message")))
+        try resetFixture()
+        XCTAssertNoThrow(try checkTurnKeyReusedWithChangedPayloadConflicts())
     }
 
-    func testApprovalAndContractReturnAlreadyResolvedAfterLostAcknowledgement() throws {
-        try verifyAcceptedRetry(.approval(decision: .allowOnce, permissionMode: nil))
-        try verifyAcceptedRetry(.contract(decision: .approve, permissionMode: .ask))
+    func testDecisionRetriesRespectResolutionRevisionAndPermissionValidation() throws {
+        XCTAssertNoThrow(try verifyAcceptedRetry(.approval(decision: .allowOnce, permissionMode: nil)))
+        XCTAssertNoThrow(try verifyAcceptedRetry(.contract(decision: .approve, permissionMode: .ask)))
+        try resetFixture()
+        XCTAssertNoThrow(try checkUnacceptedApprovalRetryUsesCurrentCardRevisionWithSameKey())
+        try resetFixture()
+        XCTAssertNoThrow(try checkMissingDisallowedPermissionAndInvalidToolDecisionAreRejected())
     }
 
     private func verifyAcceptedRetry(_ action: SessionRequestAction) throws {
@@ -63,7 +77,7 @@ final class SessionIdempotencyRetryTests: XCTestCase {
         XCTAssertNotEqual(try store.prepare(identity(action)).idempotencyKey, first.idempotencyKey)
     }
 
-    func testUnacceptedApprovalRetryUsesCurrentCardRevisionWithSameKey() throws {
+    private func checkUnacceptedApprovalRetryUsesCurrentCardRevisionWithSameKey() throws {
         let action = SessionRequestAction.approval(decision: .allowOnce, permissionMode: nil)
         let first = try store.prepare(identity(action))
         let model = SessionViewModel()
@@ -78,7 +92,7 @@ final class SessionIdempotencyRetryTests: XCTestCase {
         XCTAssertEqual(host.executionCount, 1)
     }
 
-    func testMissingDisallowedPermissionAndInvalidToolDecisionAreRejected() throws {
+    private func checkMissingDisallowedPermissionAndInvalidToolDecisionAreRejected() throws {
         let model = SessionViewModel()
         applySnapshot(to: model, revision: 3)
         let action = SessionRequestAction.contract(decision: .approve, permissionMode: .auto)
@@ -92,7 +106,7 @@ final class SessionIdempotencyRetryTests: XCTestCase {
         XCTAssertEqual(host.executionCount + tool.executionCount, 0)
     }
 
-    func testTurnKeyReusedWithChangedPayloadConflicts() throws {
+    private func checkTurnKeyReusedWithChangedPayloadConflicts() throws {
         let action = SessionRequestAction.turn(text: "first")
         let attempt = try store.prepare(identity(action))
         let model = SessionViewModel()
@@ -141,6 +155,8 @@ final class SessionIdempotencyRetryTests: XCTestCase {
                 ),
                 requestID: requestID
             )
+        case .steer(let text):
+            return try encoded(.turnSteer, RACPTurnSteerParams(sessionId: "fixture-session", turnId: "fixture-turn", text: text, context: context), requestID: requestID)
         case .approval, .contract:
             return try encoded(.approvalRespond, RACPApprovalRespondParams(approvalId: "approval", action: action, context: context), requestID: requestID)
         }

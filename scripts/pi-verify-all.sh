@@ -4,16 +4,6 @@ set -uo pipefail
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 REPORT="${PI_VERIFY_REPORT:-/tmp/pi-verify-report.txt}"
-LOG_DIR=$(mktemp -d "${TMPDIR:-/tmp}/pi-verify.XXXXXX") || exit 1
-export DEVELOPER_DIR=/Applications/Xcode.app/Contents/Developer
-export PI_SIM_UDID="${PI_SIM_UDID:-D42DED1E-C917-4CFE-A872-DB228D9F08FF}"
-# Clear the opt-in values that can activate external tests in this aggregate run.
-for live_gate in PI_SSH_HOST PI_BOOTSTRAP_SSH_HOST PI_DIRECT_ENDPOINT PI_REAL_DIRECT_URL \
-  PI_IOS_EXPECTED_HOST PI_IOS_LIVE_RELEASE_INSTALL PI_IOS_CODE_FIX_E2E PI_IOS_RUN_LIVE \
-  PI_IOS_LIVE_CHAT PI_IOS_TWO_HOST_KEYCHAIN PI_IOS_DELETE_HOST_B; do
-  unset "$live_gate" "TEST_RUNNER_$live_gate"
-done
-: > "$REPORT" || exit 1
 FAILED_STAGES=()
 
 say() { printf '%s\n' "$@" | tee -a "$REPORT"; }
@@ -79,6 +69,11 @@ report_xctest() {
     total=${BASH_REMATCH[1]}
     skipped=${BASH_REMATCH[3]:-0}
     failures=${BASH_REMATCH[4]}
+    if [[ $stage == L2-* ]]; then
+      executed=$((executed + total))
+      skipped_count=$((skipped_count + skipped))
+      failures_count=$((failures_count + failures))
+    fi
     say "$stage $summary"
     if [ "$total" -le "$skipped" ] || [ "$failures" -ne 0 ]; then record_failure "$stage"; fi
     while IFS= read -r identifier; do
@@ -98,13 +93,28 @@ report_xctest() {
   fi
 }
 
-state_file_regression() {
-  arch -arm64 swiftc "$ROOT/apps/ios/PI-IOS/Model/ProtectedFile.swift" \
-    "$ROOT/apps/ios/PI-IOS/Model/StateFile.swift" \
-    "$ROOT/apps/ios/tests/StateFileRegression.swift" -o "$LOG_DIR/state-file-regression" &&
-    "$LOG_DIR/state-file-regression"
+report_swiftpm() {
+  local log=$1
+  local executed=0 skipped_count=0 failures_count=0
+  report_xctest L2-core PIiOSCoreTests "$log"
+  report_xctest L2-net PIiOSNetTests "$log"
+  say "L2-swift Executed=$executed skipped=$skipped_count failures=$failures_count"
 }
 
+if [[ ${BASH_SOURCE[0]} != "$0" ]]; then return 0; fi
+if [[ ${1-} != --all || $# != 1 ]]; then
+  printf 'Use scripts/pi-one.py for one test or %s --all for a full offline run.\n' "$0" >&2
+  exit 2
+fi
+LOG_DIR=$(mktemp -d "${TMPDIR:-/tmp}/pi-verify.XXXXXX") || exit 1
+: > "$REPORT" || exit 1
+export DEVELOPER_DIR=/Applications/Xcode.app/Contents/Developer
+export PI_SIM_UDID="${PI_SIM_UDID:-D42DED1E-C917-4CFE-A872-DB228D9F08FF}"
+# Keep new live test flags and forwarded credentials out of the offline run too.
+for key in ${!PI_@} ${!TEST_RUNNER_PI_@}; do
+  case $key in PI_SIM_UDID|PI_VERIFY_REPORT) continue ;; esac
+  unset "$key"
+done
 say "详细日志与 Xcode 结果目录 $LOG_DIR"
 run_stage L1-typecheck pnpm --dir "$ROOT/apps/pi-adaptor" typecheck
 run_stage L1-host env NO_COLOR=1 pnpm --dir "$ROOT/apps/pi-adaptor" test
@@ -116,18 +126,17 @@ fi
 run_stage architecture python3 "$ROOT/scripts/check-ios-architecture.py" "$ROOT"
 
 run_stage L2-swift arch -arm64 swift test --package-path "$ROOT/apps/ios/PIiOSKit" --disable-sandbox
-report_xctest L2-core PIiOSCoreTests "$LOG_DIR/L2-swift.log"
-report_xctest L2-net PIiOSNetTests "$LOG_DIR/L2-swift.log"
+report_swiftpm "$LOG_DIR/L2-swift.log"
 
-run_stage L2b-state state_file_regression
+run_stage L2b-state python3 "$ROOT/scripts/pi-one.py" state
 grep -F 'StateFile regression checks passed' "$LOG_DIR/L2b-state.log" | tee -a "$REPORT"
 
 run_stage L2b-app env PI_TEST_LOG="$LOG_DIR/app-xcode.log" PI_TEST_RESULT="$LOG_DIR/app.xcresult" \
-  bash "$ROOT/scripts/pi-test.sh" PI-IOSTests
+  bash "$ROOT/scripts/pi-test.sh" --all PI-IOSTests
 report_xctest L2b-app PI-IOSTests "$LOG_DIR/app-xcode.log"
 
 run_stage L3-ui env PI_TEST_LOG="$LOG_DIR/ui-xcode.log" PI_TEST_RESULT="$LOG_DIR/ui.xcresult" \
-  bash "$ROOT/scripts/pi-test.sh" PI-IOSUITests
+  bash "$ROOT/scripts/pi-test.sh" --all PI-IOSUITests
 report_xctest L3-ui PI-IOSUITests "$LOG_DIR/ui-xcode.log"
 
 if [ "${#FAILED_STAGES[@]}" -gt 0 ]; then

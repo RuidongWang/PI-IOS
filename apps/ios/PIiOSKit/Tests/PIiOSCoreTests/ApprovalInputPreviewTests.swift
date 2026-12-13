@@ -3,7 +3,7 @@ import XCTest
 @testable import PIiOSCore
 
 final class ApprovalInputPreviewTests: XCTestCase {
-    func testCommandStringAndCommandObjectUseShellPrompt() {
+    func testPreviewFormatsCommandsAndJSONAndBoundsMissingOrLongInput() {
         let command = JSONValue.object([
             "toolName": .string("bash"),
             "input": .string("rm -rf build && pnpm test\n"),
@@ -15,9 +15,7 @@ final class ApprovalInputPreviewTests: XCTestCase {
         ])
 
         XCTAssertEqual(ApprovalInputPreview.text(from: tool), "$ git status")
-    }
 
-    func testGenericInputUsesSortedJSONWithEscapedStrings() {
         let nested = JSONValue.object([
             "input": .object([
                 "path": .string("a.txt"),
@@ -37,22 +35,20 @@ final class ApprovalInputPreviewTests: XCTestCase {
             ApprovalInputPreview.text(from: escaped),
             "{\"text\": \"say \\\"hi\\\"\\n\\tend\"}"
         )
-    }
 
-    func testMissingOrEmptyInputReturnsNil() {
         XCTAssertNil(ApprovalInputPreview.text(from: .object([:])))
         XCTAssertNil(ApprovalInputPreview.text(from: .object(["input": .null])))
         XCTAssertNil(ApprovalInputPreview.text(from: .object(["input": .string("   ")])))
         XCTAssertNil(ApprovalInputPreview.text(from: .object(["input": .object([:])])))
         XCTAssertNil(ApprovalInputPreview.text(from: .object(["input": .array([])])))
-    }
 
-    func testLongInputIsTruncatedWithNotice() {
-        let command = String(repeating: "a", count: 40)
-        let payload = JSONValue.object(["input": .string(command)])
+        do {
+            let command = String(repeating: "a", count: 40)
+            let payload = JSONValue.object(["input": .string(command)])
 
-        let preview = ApprovalInputPreview.text(from: payload, limit: 10)
+            let preview = ApprovalInputPreview.text(from: payload, limit: 10)
 
-        XCTAssertEqual(preview, "$ aaaaaaaa\n…（输入已截断）")
+            XCTAssertEqual(preview, "$ aaaaaaaa\n…（输入已截断）")
+        }
     }
 }

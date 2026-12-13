@@ -17,7 +17,15 @@ final class LogConfigurationPersistenceTests: XCTestCase {
     private var stateURL: URL!
     private var logsURL: URL!
 
-    override func setUpWithError() throws {
+    override func setUpWithError() throws { try createFixture() }
+    override func tearDownWithError() throws { try removeFixture() }
+
+    private func resetFixture() throws {
+        try removeFixture()
+        try createFixture()
+    }
+
+    private func createFixture() throws {
         root = FileManager.default.temporaryDirectory
             .appendingPathComponent("log-config-tests-\(UUID().uuidString)", isDirectory: true)
         try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
@@ -25,14 +33,20 @@ final class LogConfigurationPersistenceTests: XCTestCase {
         logsURL = root.appendingPathComponent("logs", isDirectory: true)
     }
 
-    override func tearDownWithError() throws {
+    private func removeFixture() throws {
         try? FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: root.path)
         try? FileManager.default.removeItem(at: root)
     }
 
     // MARK: - AC-L12 旧状态文件容错解码
 
-    func testLegacyStateFileWithoutLogConfigurationDecodesToDefault() throws {
+    func testMissingOrInvalidLogConfigurationDefaultsWithoutLosingState() throws {
+        XCTAssertNoThrow(try checkLegacyStateFileWithoutLogConfigurationDecodesToDefault())
+        try resetFixture()
+        XCTAssertNoThrow(try checkInvalidLogConfigurationFallsBackWithoutLosingOtherState())
+    }
+
+    private func checkLegacyStateFileWithoutLogConfigurationDecodesToDefault() throws {
         let hostID = try XCTUnwrap(UUID(uuidString: "AAAAAAAA-BBBB-CCCC-DDDD-EEEEEEEEEEEE"))
         let legacy = """
         {
@@ -88,7 +102,7 @@ final class LogConfigurationPersistenceTests: XCTestCase {
         )
     }
 
-    func testInvalidLogConfigurationFallsBackWithoutLosingOtherState() throws {
+    private func checkInvalidLogConfigurationFallsBackWithoutLosingOtherState() throws {
         let cases: [(String, PILogConfiguration)] = [
             (#"{"isEnabled":"yes","level":"trace","timeFormat":"iso8601"}"#,
              .init(isEnabled: true, level: .info, timeFormat: .iso8601)),

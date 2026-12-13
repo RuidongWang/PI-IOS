@@ -1,5 +1,20 @@
 import Foundation
 
+package struct RACPV2InitializeParams: Encodable, Sendable {
+    private struct Client: Encodable, Sendable {
+        let name: String
+        let version: String
+        let capabilities: RACPClientCapabilities
+    }
+
+    package let protocolVersion = RACPInitializeParams.protocolVersion
+    private let client: Client
+
+    package init(client: RACPClientInfo, capabilities: RACPClientCapabilities = .p0) {
+        self.client = Client(name: client.name, version: client.version, capabilities: capabilities)
+    }
+}
+
 /// `session/suggest-title` 的回执：服务器用当前模型根据首条指令生成标题。
 public struct RACPV2SuggestTitleResult: Codable, Equatable, Sendable {
     public var title: String

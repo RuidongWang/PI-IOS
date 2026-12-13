@@ -7,62 +7,23 @@ import PIiOSNet
 /// `ConnectionStatus` 是 route/phase 的唯一事实来源；授权、模式切换与重试均由
 /// 调用方通过回调执行。endpoint 使用 Binding，便于父表单保留自己的校验与保存节奏。
 struct DirectConnectionSection: View {
-    @Binding private var endpoint: String
-
-    private let preference: ConnectionPreference
-    private let status: ConnectionStatus
-    private let adaptorHostId: String?
-    private let trustPin: DirectTLSTrustPin?
-    private let isTrustAuthorized: Bool
-    private let endpointError: String?
-    private let suggestedEndpoint: String?
-    private let statusMessage: String?
-    private let isBusy: Bool
-    private let canAuthorize: Bool
-    private let authorizationDisabledReason: String?
-    private let canRetryDirect: Bool
-    private let retryDisabledReason: String?
-    private let onPreferenceChange: (ConnectionPreference) -> Void
-    private let onAuthorize: () -> Void
-    private let onRetryDirect: () -> Void
-
-    init(
-        endpoint: Binding<String>,
-        preference: ConnectionPreference,
-        status: ConnectionStatus,
-        adaptorHostId: String? = nil,
-        trustPin: DirectTLSTrustPin? = nil,
-        isTrustAuthorized: Bool = false,
-        endpointError: String? = nil,
-        suggestedEndpoint: String? = nil,
-        statusMessage: String? = nil,
-        isBusy: Bool = false,
-        canAuthorize: Bool = true,
-        authorizationDisabledReason: String? = nil,
-        canRetryDirect: Bool = false,
-        retryDisabledReason: String? = nil,
-        onPreferenceChange: @escaping (ConnectionPreference) -> Void,
-        onAuthorize: @escaping () -> Void,
-        onRetryDirect: @escaping () -> Void
-    ) {
-        _endpoint = endpoint
-        self.preference = preference
-        self.status = status
-        self.adaptorHostId = adaptorHostId
-        self.trustPin = trustPin
-        self.isTrustAuthorized = isTrustAuthorized
-        self.endpointError = endpointError
-        self.suggestedEndpoint = suggestedEndpoint
-        self.statusMessage = statusMessage
-        self.isBusy = isBusy
-        self.canAuthorize = canAuthorize
-        self.authorizationDisabledReason = authorizationDisabledReason
-        self.canRetryDirect = canRetryDirect
-        self.retryDisabledReason = retryDisabledReason
-        self.onPreferenceChange = onPreferenceChange
-        self.onAuthorize = onAuthorize
-        self.onRetryDirect = onRetryDirect
-    }
+    @Binding var endpoint: String
+    let preference: ConnectionPreference
+    let status: ConnectionStatus
+    var adaptorHostId: String?
+    var trustPin: DirectTLSTrustPin?
+    var isTrustAuthorized = false
+    var endpointError: String?
+    var suggestedEndpoint: String?
+    var statusMessage: String?
+    var isBusy = false
+    var canAuthorize = true
+    var authorizationDisabledReason: String?
+    var canRetryDirect = false
+    var retryDisabledReason: String?
+    let onPreferenceChange: (ConnectionPreference) -> Void
+    let onAuthorize: () -> Void
+    let onRetryDirect: () -> Void
 
     var body: some View {
         VStack(alignment: .leading, spacing: PISpacing.s24) {

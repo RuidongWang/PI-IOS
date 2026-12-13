@@ -235,14 +235,18 @@ extension ConnectionModel {
 #endif
     }
 
-    func fixtureCreateSessionIfApplicable(title: String?, projectID: String?) throws -> RACPSessionSummary? {
+    func fixtureCreateSessionIfApplicable(_ params: RACPSessionCreateParams) throws -> RACPSessionSummary? {
 #if DEBUG
         guard fixtureState.supportsSessionCreation else { return nil }
-        guard state.isOnline, let projectID else { throw RACPClientError.notConnected }
+        guard state.isOnline, let projectID = params.projectId else { throw RACPClientError.notConnected }
         let id = UUID().uuidString
         let summary = try RACPSessionSummary.decoded(from: .object([
-            "id": .string(id), "title": .string(title ?? "新会话"), "projectId": .string(projectID),
-            "status": .string("idle"), "revision": .number(1)
+            "id": .string(id), "title": .string(params.title ?? "新会话"), "projectId": .string(projectID),
+            "status": .string("idle"), "revision": .number(1),
+            "providerId": params.providerId.map(JSONValue.string) ?? .null,
+            "modelId": params.modelId.map(JSONValue.string) ?? .null,
+            "permissionMode": .string((params.permissionMode ?? .ask).rawValue),
+            "thinkingLevel": params.thinkingLevel.map { .string($0.rawValue) } ?? .null
         ]))
         var snapshot = RACPSessionView.empty
         snapshot.sessionId = id

@@ -287,25 +287,6 @@ public struct ProviderCreateInput: Codable, Equatable, Sendable {
         self.headers = headers
     }
 
-    private enum CodingKeys: String, CodingKey {
-        case name
-        case vendorKey
-        case type
-        case `protocol`
-        case authKind
-        case baseUrl
-        case models
-        case secretValue
-        case apiStyle
-        case defaultModelId
-        case supportsReasoning
-        case supportedThinkingLevels
-        case contextWindow
-        case maxOutputTokens
-        case temperature
-        case headers
-    }
-
     public init(from decoder: Decoder) throws {
         let container = try decoder.container(keyedBy: CodingKeys.self)
         name = try container.decode(String.self, forKey: .name)

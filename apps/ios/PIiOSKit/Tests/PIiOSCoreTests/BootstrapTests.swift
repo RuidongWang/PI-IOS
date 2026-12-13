@@ -6,7 +6,7 @@ import XCTest
 final class BootstrapTests: XCTestCase {
     // MARK: - 步骤严格顺序（AC-01.1）
 
-    func testAC01_1_stepOrderMatchesContract() {
+    func testAC01_1_stepOrderProgressionAndStateDecoding() throws {
         XCTAssertEqual(
             BootstrapStep.ordered.map(\.rawValue),
             [
@@ -18,9 +18,7 @@ final class BootstrapTests: XCTestCase {
             XCTAssertEqual(step.order, index)
             XCTAssertTrue(step.isKnown)
         }
-    }
 
-    func testAC01_1_validatesStepProgressionAndAttemptIdentity() {
         let previous = state(step: .activate, attemptId: "boot_1")
         let regressed = state(step: .download, attemptId: "boot_1")
         let issues = BootstrapStateValidator.issues(previous: previous, current: regressed)
@@ -40,18 +38,14 @@ final class BootstrapTests: XCTestCase {
         )
         XCTAssertTrue(shortCircuit.isEmpty, "已安装同版本可跳过 download/verify/extract：\(shortCircuit)")
         XCTAssertEqual(BootstrapStep.shortCircuitableSteps, [.download, .verify, .extract])
-    }
 
-    func testAC01_1_unknownStepIsPreserved() {
-        let issues = BootstrapStateValidator.issues(previous: nil, current: state(step: .unknown("frobnicate"), attemptId: "boot_1"))
-        XCTAssertTrue(issues.contains(.unknownStep("frobnicate")))
-        XCTAssertEqual(BootstrapStep(raw: "frobnicate"), .unknown("frobnicate"))
-        XCTAssertNil(BootstrapStep(raw: "frobnicate").order)
-    }
+        do {
+            let issues = BootstrapStateValidator.issues(previous: nil, current: state(step: .unknown("frobnicate"), attemptId: "boot_1"))
+            XCTAssertTrue(issues.contains(.unknownStep("frobnicate")))
+            XCTAssertEqual(BootstrapStep(raw: "frobnicate"), .unknown("frobnicate"))
+            XCTAssertNil(BootstrapStep(raw: "frobnicate").order)
+        }
 
-    // MARK: - 状态文件（AC-01.1）
-
-    func testAC01_1_decodesStateFileShape() throws {
         let json = """
         {
           "version": 1,
@@ -86,7 +80,16 @@ final class BootstrapTests: XCTestCase {
         XCTAssertNil(file.failureCode)
     }
 
-    func testFailedStatePreservesKnownAndUnrecognizedCodes() throws {
+    // MARK: - 状态文件（AC-01.1）
+
+    func testFailureStatePreservesCodesRollbackAndDiagnostics() {
+        XCTAssertNoThrow(try checkFailedStatePreservesKnownAndUnrecognizedCodes())
+        XCTAssertNoThrow(try checkFailureDetailsExposeLegacyUnitsAndRecoveryState())
+        XCTAssertNoThrow(try checkFailureDetailsExposeRollbackStepAndServerDiagnostics())
+        checkAC01_9_clientSideFailureCodesAreDistinctFromUpstream()
+    }
+
+    private func checkFailedStatePreservesKnownAndUnrecognizedCodes() throws {
         let cases: [(step: String, code: String, expected: BootstrapFailureCode)] = [
             ("verify", "checksum-mismatch", .checksumMismatch),
             ("extract", "brand-new-die", .unknown("brand-new-die")),
@@ -106,7 +109,7 @@ final class BootstrapTests: XCTestCase {
         }
     }
 
-    func testFailureDetailsExposeLegacyUnitsAndRecoveryState() throws {
+    private func checkFailureDetailsExposeLegacyUnitsAndRecoveryState() throws {
         let error = #"""
         {
           "code":"pair-failed",
@@ -140,7 +143,7 @@ final class BootstrapTests: XCTestCase {
         XCTAssertTrue(details.displayText?.contains("原 active=true") ?? false)
     }
 
-    func testFailureDetailsExposeRollbackStepAndServerDiagnostics() throws {
+    private func checkFailureDetailsExposeRollbackStepAndServerDiagnostics() throws {
         let error = #"""
         {
           "code":"rollback-failed",
@@ -167,7 +170,7 @@ final class BootstrapTests: XCTestCase {
         XCTAssertTrue(text.contains("服务器 Node：v20.11.1"))
     }
 
-    func testAC01_9_clientSideFailureCodesAreDistinctFromUpstream() {
+    private func checkAC01_9_clientSideFailureCodesAreDistinctFromUpstream() {
         XCTAssertEqual(BootstrapFailureCode.upstreamCodes.count, 22, "安装脚本失败码应包含运行版本保护")
         XCTAssertEqual(BootstrapFailureCode.clientSideCodes.count, 4)
         XCTAssertEqual(
@@ -193,7 +196,7 @@ final class BootstrapTests: XCTestCase {
 
     // MARK: - 架构映射与产物名（AC-01.5 / AC-01.6）
 
-    func testAC01_5_mapsSupportedLinuxArchitecturesToArtifacts() {
+    func testAC01_5_onlySupportedLinuxTargetsSelectArtifacts() {
         let cases: [(machines: [String], target: BootstrapArtifactTarget, artifact: String)] = [
             (["x86_64", "amd64", "X86_64"], .linuxX64, "pi-adaptor-0.21.0-linux-x64.tar.gz"),
             (["aarch64", "arm64", "AARCH64"], .linuxArm64, "pi-adaptor-0.21.0-linux-arm64.tar.gz"),
@@ -205,27 +208,33 @@ final class BootstrapTests: XCTestCase {
             }
             XCTAssertEqual(BootstrapPlatformProbe.artifactName(version: "0.21.0", target: target), artifact)
         }
-    }
 
-    func testUnsupportedPlatformCannotDownloadAndNamesItsRestriction() {
-        let cases = ["armv7l", "i686", "armv6l", ""].map { ("Linux", $0, "x86_64 / arm64") }
-            + [("Darwin", "arm64", "仅支持 Linux")]
-        for (system, machine, hint) in cases {
-            let label = "uname=\(system) \(machine)"
-            let decision = BootstrapPlatformProbe.decide(unameSystem: system, unameMachine: machine)
-            XCTAssertFalse(decision.shouldDownload, label)
-            XCTAssertEqual(decision.failureCode, .platformUnsupported, label)
-            guard case let .unsupported(reason) = decision else {
-                XCTFail("应判定为不支持：\(label)")
-                continue
+        do {
+            let cases = ["armv7l", "i686", "armv6l", ""].map { ("Linux", $0, "x86_64 / arm64") }
+                + [("Darwin", "arm64", "仅支持 Linux")]
+            for (system, machine, hint) in cases {
+                let label = "uname=\(system) \(machine)"
+                let decision = BootstrapPlatformProbe.decide(unameSystem: system, unameMachine: machine)
+                XCTAssertFalse(decision.shouldDownload, label)
+                XCTAssertEqual(decision.failureCode, .platformUnsupported, label)
+                guard case let .unsupported(reason) = decision else {
+                    XCTFail("应判定为不支持：\(label)")
+                    continue
+                }
+                XCTAssertTrue(reason.message.contains(hint), "\(label)：\(reason.message)")
             }
-            XCTAssertTrue(reason.message.contains(hint), "\(label)：\(reason.message)")
         }
     }
 
     // MARK: - 停滞判定（AC-01.1、契约 §5.3 第 2 条）
 
-    func testAC01_1_stallThresholdIsFiveMinutes() {
+    func testAC01_1_stallDetectionTracksOnlyStepAndDownloadedBytes() {
+        checkAC01_1_stallThresholdIsFiveMinutes()
+        checkAC01_1_stallResetsWhenProgressResumes()
+        checkAC01_1_progressSampleUsesStepAndDownloadedBytesOnly()
+    }
+
+    private func checkAC01_1_stallThresholdIsFiveMinutes() {
         XCTAssertEqual(BootstrapStallDetector.defaultThreshold, 300)
         let since = Date(timeIntervalSince1970: 0)
         XCTAssertNil(BootstrapStallDetector.stallMessage(unchangedSince: since, now: since.addingTimeInterval(299)))
@@ -244,7 +253,7 @@ final class BootstrapTests: XCTestCase {
         XCTAssertTrue(message.contains("可以重试"), "提示文案需给出下一步：\(message)")
     }
 
-    func testAC01_1_stallResetsWhenProgressResumes() {
+    private func checkAC01_1_stallResetsWhenProgressResumes() {
         let start = Date(timeIntervalSince1970: 2_000_000)
         var detector = BootstrapStallDetector()
         detector.observe(sample(step: .download, bytes: 0, at: start))
@@ -268,7 +277,7 @@ final class BootstrapTests: XCTestCase {
         }
     }
 
-    func testAC01_1_progressSampleUsesStepAndDownloadedBytesOnly() {
+    private func checkAC01_1_progressSampleUsesStepAndDownloadedBytesOnly() {
         let file = BootstrapStateFile(
             attemptId: "boot_1",
             step: .download,

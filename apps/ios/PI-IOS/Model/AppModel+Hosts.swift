@@ -115,6 +115,7 @@ extension AppModel {
             edited.tunnelUpAt = nil
             edited.installReceipt = nil
             edited.adaptorHostId = nil
+            edited.defaultSessionPermission = nil
         }
 
         var next = snapshot

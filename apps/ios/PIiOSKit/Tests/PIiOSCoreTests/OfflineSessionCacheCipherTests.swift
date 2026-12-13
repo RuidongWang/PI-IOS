@@ -45,22 +45,29 @@ final class OfflineSessionCacheCipherTests: XCTestCase {
         }
     }
 
-    func testRoundTripsTextIncludingLegacyPlaintext() throws {
-        let secret = "构建日志里有敏感路径 /Users/me/secret"
-        let sealed = try OfflineCacheCipher.seal(secret)
-        XCTAssertTrue(sealed.hasPrefix("enc:v1:"))
-        XCTAssertEqual(OfflineCacheCipher.open(sealed), secret)
+    func testOptionalAndLegacyTextRoundTripsWithoutExposingUnreadableCiphertext() {
+        do {
+            let secret = "构建日志里有敏感路径 /Users/me/secret"
+            let sealed = try OfflineCacheCipher.seal(secret)
+            XCTAssertTrue(sealed.hasPrefix("enc:v1:"))
+            XCTAssertEqual(OfflineCacheCipher.open(sealed), secret)
 
-        // 没有前缀的旧行必须按明文读回，保证旧缓存升级后仍可读。
-        XCTAssertEqual(OfflineCacheCipher.open("legacy plaintext"), "legacy plaintext")
+            // 没有前缀的旧行必须按明文读回，保证旧缓存升级后仍可读。
+            XCTAssertEqual(OfflineCacheCipher.open("legacy plaintext"), "legacy plaintext")
 
-        XCTAssertNotEqual(sealed, secret)
-    }
+            XCTAssertNotEqual(sealed, secret)
+        } catch {
+            XCTFail("RoundTripsTextIncludingLegacyPlaintext: \(error)")
+        }
 
-    func testOptionalHelpersPreserveNil() throws {
         XCTAssertNil(try OfflineCacheCipher.seal(optional: nil))
         XCTAssertNil(OfflineCacheCipher.open(optional: nil))
         XCTAssertEqual(OfflineCacheCipher.open(optional: try OfflineCacheCipher.seal(optional: "t")), "t")
+
+        // 结构像密文但无法解开：不得把密文当正文暴露出来。
+        XCTAssertEqual(OfflineCacheCipher.open("enc:v1:not-valid-base64!!"), "")
+        XCTAssertNil(OfflineCacheCipher.openOrNil("enc:v1:not-valid-base64!!"))
+        XCTAssertEqual(OfflineCacheCipher.openOrNil("legacy plaintext"), "legacy plaintext")
     }
 
     func testEncryptionFailureRollsBackAndCanRetry() throws {
@@ -86,12 +93,5 @@ final class OfflineSessionCacheCipherTests: XCTestCase {
         keyUnavailable = false
         _ = try database.saveChanges(from: original, to: changed)
         XCTAssertEqual(try database.loadSnapshot(), changed)
-    }
-
-    func testUnreadableCiphertextDoesNotLeakAsMessage() {
-        // 结构像密文但无法解开：不得把密文当正文暴露出来。
-        XCTAssertEqual(OfflineCacheCipher.open("enc:v1:not-valid-base64!!"), "")
-        XCTAssertNil(OfflineCacheCipher.openOrNil("enc:v1:not-valid-base64!!"))
-        XCTAssertEqual(OfflineCacheCipher.openOrNil("legacy plaintext"), "legacy plaintext")
     }
 }

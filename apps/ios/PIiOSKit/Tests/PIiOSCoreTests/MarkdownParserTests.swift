@@ -3,7 +3,7 @@ import XCTest
 @testable import PIiOSCore
 
 final class MarkdownParserTests: XCTestCase {
-    func testHeadingsParagraphsAndThematicBreak() {
+    func testBlockBoundariesPreservePlainTextHeadingsAndFencedCode() {
         let blocks = MarkdownParser.blocks(from: """
         # 一级标题
         ## 二级标题 ##
@@ -20,34 +20,110 @@ final class MarkdownParserTests: XCTestCase {
             .paragraph(text: "第一段第一行\n第一段第二行"),
             .thematicBreak,
         ])
+
+        do {
+            let blocks = MarkdownParser.blocks(from: """
+            前文
+
+            ```bash
+            df -h
+            | not | a | table |
+            ```
+
+            后文
+            """)
+
+            XCTAssertEqual(blocks, [
+                .paragraph(text: "前文"),
+                .codeBlock(language: "bash", code: "df -h\n| not | a | table |"),
+                .paragraph(text: "后文"),
+            ])
+            let unclosed = MarkdownParser.blocks(from: "```\nls -la\n")
+            XCTAssertEqual(unclosed, [.codeBlock(language: nil, code: "ls -la")])
+        }
+
+        let text = "这里是当前系统的磁盘信息：\n根分区已用 23%。"
+
+        XCTAssertEqual(MarkdownParser.blocks(from: text), [.paragraph(text: text)])
     }
 
-    func testPipeTableKeepsHeadersAndPadsShortRows() {
-        let blocks = MarkdownParser.blocks(from: """
+    func testTablesPreserveCellsAndStopAtFollowingBlocks() {
+        func assertBlocks(_ source: String, _ expected: [MarkdownBlock], line: UInt = #line) {
+            XCTAssertEqual(MarkdownParser.blocks(from: source), expected, line: line)
+        }
+
+        assertBlocks("""
         | 文件系统 | 大小 | 使用率 |
         |----------|------|--------|
         | /dev/sda1 | 194G | 23% |
         | /dev/sda15 | 98M | 7% |
-        """)
-
-        XCTAssertEqual(blocks, [
+        """, [
             .table(
                 header: ["文件系统", "大小", "使用率"],
                 rows: [["/dev/sda1", "194G", "23%"], ["/dev/sda15", "98M", "7%"]]
             ),
         ])
-        let shortRow = MarkdownParser.blocks(from: """
+
+        assertBlocks("""
         | a | b | c |
         | - | - | - |
         | 1 |
-        """)
-
-        XCTAssertEqual(shortRow, [
+        """, [
             .table(header: ["a", "b", "c"], rows: [["1", "", ""]]),
+        ])
+
+        assertBlocks(#"""
+        | Key \| Alias | Command | Result |
+        | --- | --- | --- |
+        | alpha \| beta | `ls | wc` | Last column |
+        | x | ``a`b | c`` | Preserved | Extra value |
+        | path | `a\|b` | escaped in code |
+        | streamed | `incomplete | Still a cell |
+        """#, [.table(header: [#"Key \| Alias"#, "Command", "Result"], rows: [
+            [#"alpha \| beta"#, "`ls | wc`", "Last column"],
+            ["x", "``a`b | c``", "Preserved", "Extra value"],
+            ["path", "`a|b`", "escaped in code"],
+            ["streamed", "`incomplete", "Still a cell"],
+        ])])
+
+        assertBlocks("""
+        A | B
+        - | -
+        x | y
+        - keep | this
+        ```txt
+        a | b
+        ```
+        """, [
+            .table(header: ["A", "B"], rows: [["x", "y"]]),
+            .list(items: [.init(marker: .bullet, indent: 0, text: "keep | this")]),
+            .codeBlock(language: "txt", code: "a | b"),
+        ])
+
+        // <br> 只在未转义且不属于代码的表格单元格内换行。
+        assertBlocks(#"""
+        | 部署<br>环境 | 详情 |
+        | --- | --- |
+        | 第一行<br/>第二行<BR />第三行<br  >第四行 | `literal<br>` 和 \<br> |
+        | **备注**<br><br>结束 | ``<br /> | ` `` 与 <branch> |
+
+        表外<br>原文
+        """#, [
+            .table(header: ["部署\n环境", "详情"], rows: [
+                ["第一行\n第二行\n第三行\n第四行", #"`literal<br>` 和 \<br>"#],
+                ["**备注**\n\n结束", "``<br /> | ` `` 与 <branch>"],
+            ]),
+            .paragraph(text: "表外<br>原文"),
         ])
     }
 
-    func testBulletOrderedTaskAndNestedLists() {
+    func testListsPreserveTaskNestingQuotesAndIndentedContinuations() {
+        checkBulletOrderedTaskAndNestedLists()
+        checkQuoteAndLooseList()
+        checkIndentedContinuationStaysInListItem()
+    }
+
+    private func checkBulletOrderedTaskAndNestedLists() {
         let blocks = MarkdownParser.blocks(from: """
         - 第一项
           - 嵌套项
@@ -68,28 +144,7 @@ final class MarkdownParserTests: XCTestCase {
         ])
     }
 
-    func testFencedCodeBlockKeepsRawTextAndLanguageThroughEOF() {
-        let blocks = MarkdownParser.blocks(from: """
-        前文
-
-        ```bash
-        df -h
-        | not | a | table |
-        ```
-
-        后文
-        """)
-
-        XCTAssertEqual(blocks, [
-            .paragraph(text: "前文"),
-            .codeBlock(language: "bash", code: "df -h\n| not | a | table |"),
-            .paragraph(text: "后文"),
-        ])
-        let unclosed = MarkdownParser.blocks(from: "```\nls -la\n")
-        XCTAssertEqual(unclosed, [.codeBlock(language: nil, code: "ls -la")])
-    }
-
-    func testQuoteAndLooseList() {
+    private func checkQuoteAndLooseList() {
         let blocks = MarkdownParser.blocks(from: """
         > 引用第一行
         > 引用第二行
@@ -111,7 +166,7 @@ final class MarkdownParserTests: XCTestCase {
         ])
     }
 
-    func testIndentedContinuationStaysInListItem() {
+    private func checkIndentedContinuationStaysInListItem() {
         let blocks = MarkdownParser.blocks(from: """
         - 第一行
           第二行
@@ -124,11 +179,5 @@ final class MarkdownParserTests: XCTestCase {
                 MarkdownListItem(marker: .bullet, indent: 0, text: "下一项"),
             ]),
         ])
-    }
-
-    func testPlainTextWithoutMarkersIsOneParagraph() {
-        let text = "这里是当前系统的磁盘信息：\n根分区已用 23%。"
-
-        XCTAssertEqual(MarkdownParser.blocks(from: text), [.paragraph(text: text)])
     }
 }

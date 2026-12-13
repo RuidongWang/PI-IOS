@@ -44,6 +44,9 @@ struct ConversationScreen: View {
     @State var scrollToBottomRequest = 0
     @State var modelAvailabilityGeneration = 0
     @State var submissionID: UUID?
+    @State var enhancementID: UUID?
+    @State var enhancementTask: Task<Void, Never>?
+    @State var enhancedDraft: EnhancedComposerDraft?
     var isSubmitting: Bool { submissionID != nil }
     @State var automaticFollowTask: Task<Void, Never>?
     @State var automaticFollowID: UUID?
@@ -414,6 +417,9 @@ struct ConversationScreen: View {
                     diagnostics: model.currentModelDiagnostics
                 )
             }
+            .sheet(item: $enhancedDraft) { suggestion in
+                enhancementPreview(suggestion)
+            }
             .alert("重命名会话", isPresented: $showingRename) {
                 TextField("会话标题", text: $renameDraft)
                 Button("取消", role: .cancel) {}
@@ -428,6 +434,7 @@ struct ConversationScreen: View {
             // not let a previous visit's geometry confirm a restore in a newly
             // attached session.
             .onChange(of: readingContextKey) { _, _ in
+                cancelPromptEnhancement()
                 submissionID = nil
                 automaticFollowTask?.cancel()
                 automaticFollowTask = nil
@@ -435,12 +442,14 @@ struct ConversationScreen: View {
                 frameSnapshot.frames = [:]
             }
             .onDisappear {
+                cancelPromptEnhancement()
                 submissionID = nil
                 recordReadingPosition()
                 automaticFollowTask?.cancel()
                 automaticFollowTask = nil
             }
             .onChange(of: session.openingSessionID) { _, _ in
+                cancelPromptEnhancement()
                 previewWindowLimit = 80
                 submissionID = nil
                 automaticFollowTask?.cancel()

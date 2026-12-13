@@ -1,4 +1,5 @@
 import Foundation
+import PIHistoryTestSupport
 import XCTest
 import UIKit
 import PIiOSCore
@@ -10,14 +11,22 @@ final class StatePersistenceTests: XCTestCase {
     private var root: URL!
     private var stateURL: URL!
 
-    override func setUpWithError() throws {
+    override func setUpWithError() throws { try createFixture() }
+    override func tearDownWithError() throws { try removeFixture() }
+
+    private func resetFixture() throws {
+        try removeFixture()
+        try createFixture()
+    }
+
+    private func createFixture() throws {
         root = FileManager.default.temporaryDirectory
             .appendingPathComponent("state-persistence-\(UUID().uuidString)", isDirectory: true)
         try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
         stateURL = root.appendingPathComponent(StateFile.fileName)
     }
 
-    override func tearDownWithError() throws {
+    private func removeFixture() throws {
         try? FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: root.path)
         try? FileManager.default.removeItem(at: root)
     }
@@ -112,7 +121,18 @@ final class StatePersistenceTests: XCTestCase {
     }
 
     @MainActor
-    func testReadingPositionDeletionIsScopedAcrossRestart() async throws {
+    func testReadingPositionMigrationDeletionAndRetryAreScopedAcrossRestart() async throws {
+        await assertAsyncNoThrow(checkReadingPositionDeletionIsScopedAcrossRestart)
+        try resetFixture()
+        await assertAsyncNoThrow(checkReadingPositionWriteFailureReportsAndRetriesLatestPosition)
+        try resetFixture()
+        await assertAsyncNoThrow(checkFailedLegacyPositionMigrationSurvivesOrdinaryWritesAndRestart)
+        try resetFixture()
+        await assertAsyncNoThrow(checkDeletionRemovesOnlyItsLegacyAnchorsDuringFailedMigration)
+    }
+
+    @MainActor
+    private func checkReadingPositionDeletionIsScopedAcrossRestart() async throws {
         let first = HostRecord(id: UUID(), name: "A", host: "localhost", port: 22, username: UUID().uuidString, authKind: .password, createdAt: Date(), isCurrent: true)
         var other = first
         other.id = UUID()
@@ -136,7 +156,7 @@ final class StatePersistenceTests: XCTestCase {
     }
 
     @MainActor
-    func testReadingPositionWriteFailureReportsAndRetriesLatestPosition() async throws {
+    private func checkReadingPositionWriteFailureReportsAndRetriesLatestPosition() async throws {
         let model = AppModel(seed: .empty, stateFileURL: stateURL)
         let positions = try XCTUnwrap(model.readingPositionsFileURL)
         try FileManager.default.createDirectory(at: positions, withIntermediateDirectories: false)
@@ -159,7 +179,7 @@ final class StatePersistenceTests: XCTestCase {
     }
 
     @MainActor
-    func testFailedLegacyPositionMigrationSurvivesOrdinaryWritesAndRestart() async throws {
+    private func checkFailedLegacyPositionMigrationSurvivesOrdinaryWritesAndRestart() async throws {
         let host = UUID()
         let sessionID = "legacy"
         let position = ConversationReadingPosition(lastVisibleItemID: "message-17", isNearBottom: false)
@@ -189,7 +209,7 @@ final class StatePersistenceTests: XCTestCase {
     }
 
     @MainActor
-    func testDeletionRemovesOnlyItsLegacyAnchorsDuringFailedMigration() async throws {
+    private func checkDeletionRemovesOnlyItsLegacyAnchorsDuringFailedMigration() async throws {
         let host = HostRecord(id: UUID(), name: "A", host: "localhost", port: 22, username: UUID().uuidString, authKind: .password, createdAt: Date(), isCurrent: true)
         var other = host
         other.id = UUID()
@@ -250,7 +270,14 @@ final class StatePersistenceTests: XCTestCase {
     }
 
     @MainActor
-    func testFlushPersistsReadingPositionAndNewerSetting() async throws {
+    func testFlushPersistsLatestStateAndReportsRecoverableWriteFailures() async throws {
+        await assertAsyncNoThrow(checkFlushPersistsReadingPositionAndNewerSetting)
+        try resetFixture()
+        await assertAsyncNoThrow(checkFlushReturnsFalseForRealWriteFailureThenRecovers)
+    }
+
+    @MainActor
+    private func checkFlushPersistsReadingPositionAndNewerSetting() async throws {
         let model = AppModel(seed: .empty, stateFileURL: stateURL)
         let hostID = UUID()
         let positionsURL = root.appendingPathComponent("reading-positions-v1.json")
@@ -285,7 +312,7 @@ final class StatePersistenceTests: XCTestCase {
     }
 
     @MainActor
-    func testFlushReturnsFalseForRealWriteFailureThenRecovers() async throws {
+    private func checkFlushReturnsFalseForRealWriteFailureThenRecovers() async throws {
         let model = AppModel(seed: .empty, stateFileURL: stateURL)
         try FileManager.default.setAttributes([.posixPermissions: 0o500], ofItemAtPath: root.path)
 
@@ -301,7 +328,15 @@ final class StatePersistenceTests: XCTestCase {
         XCTAssertTrue(FileManager.default.fileExists(atPath: stateURL.path))
     }
 
-    func testAsyncSaveAndBarrierLeaveLastAcceptedStateOnDisk() async throws {
+    func testExplicitAndQueuedSavesRespectCheckpointAndFailureSemantics() async throws {
+        await assertAsyncNoThrow(checkAsyncSaveAndBarrierLeaveLastAcceptedStateOnDisk)
+        try resetFixture()
+        XCTAssertNoThrow(try checkExplicitSaveKeepsBoolAndCheckpointConsistency())
+        try resetFixture()
+        XCTAssertNoThrow(try checkExplicitSyncSaveThrowsOnDiskFailure())
+    }
+
+    private func checkAsyncSaveAndBarrierLeaveLastAcceptedStateOnDisk() async throws {
         let first = PersistedState(
             offlineCacheLimit: 100,
             readingPositionsByHost: ["host-a": ["session-a": ConversationReadingPosition(
@@ -335,7 +370,7 @@ final class StatePersistenceTests: XCTestCase {
         )
     }
 
-    func testExplicitSaveKeepsBoolAndCheckpointConsistency() throws {
+    private func checkExplicitSaveKeepsBoolAndCheckpointConsistency() throws {
         let state = PersistedState(
             offlineCacheLimit: 1_000,
             readingPositionsByHost: ["host": ["session": ConversationReadingPosition(
@@ -352,7 +387,7 @@ final class StatePersistenceTests: XCTestCase {
         XCTAssertNil(outcome.warning)
     }
 
-    func testExplicitSyncSaveThrowsOnDiskFailure() throws {
+    private func checkExplicitSyncSaveThrowsOnDiskFailure() throws {
         try FileManager.default.setAttributes([.posixPermissions: 0o500], ofItemAtPath: root.path)
 
         XCTAssertThrowsError(try StateFile.save(.empty, to: stateURL))
@@ -360,7 +395,14 @@ final class StatePersistenceTests: XCTestCase {
     }
 
     @MainActor
-    func testFlushReturnsFalseWhenANewerAcceptedWriteFailsDuringAwait() async throws {
+    func testOverlappingBarriersPreserveNewerFailureState() async throws {
+        await assertAsyncNoThrow(checkFlushReturnsFalseWhenANewerAcceptedWriteFailsDuringAwait)
+        try resetFixture()
+        await assertAsyncNoThrow(checkCommittedBarrierDoesNotClearNewerFailureAfterBarrier)
+    }
+
+    @MainActor
+    private func checkFlushReturnsFalseWhenANewerAcceptedWriteFailsDuringAwait() async throws {
         let model = AppModel(seed: .empty, stateFileURL: stateURL)
         let gate = InterleavedWriteGate()
         StateFile.setBeforeWriteHookForTesting { url in
@@ -395,7 +437,7 @@ final class StatePersistenceTests: XCTestCase {
     }
 
     @MainActor
-    func testCommittedBarrierDoesNotClearNewerFailureAfterBarrier() async throws {
+    private func checkCommittedBarrierDoesNotClearNewerFailureAfterBarrier() async throws {
         let model = AppModel(seed: .empty, stateFileURL: stateURL)
         model.afterPersistBarrierHookForTesting = {
             // Real newer accepted write that fails after our barrier committed.
@@ -466,10 +508,17 @@ final class StatePersistenceTests: XCTestCase {
         XCTAssertNil(model.saveError)
     }
 
+    @MainActor
+    func testDeletionAndHostChangesCommitBeforeOfflineOrPairingSideEffects() async throws {
+        await assertAsyncNoThrow(checkFailedHostRecordWritePreservesPairingProjectionAndOfflineDraft)
+        try resetFixture()
+        await assertAsyncNoThrow(checkProjectDeletionCommitsStateBeforeRemovingOnlyItsHostDraft)
+    }
+
     /// This is App-layer restart/offline evidence with real SQLite + state JSON.
     /// The disconnected transport is synthetic; it is not an iPhone/SSH test.
     @MainActor
-    func testFailedHostRecordWritePreservesPairingProjectionAndOfflineDraft() async throws {
+    private func checkFailedHostRecordWritePreservesPairingProjectionAndOfflineDraft() async throws {
         let target = try XCTUnwrap(stateURL)
         let host = HostRecord(id: UUID(), name: "Saved Host", host: "localhost", port: 22,
                               username: "fixture", authKind: .password, createdAt: Date(),
@@ -503,7 +552,7 @@ final class StatePersistenceTests: XCTestCase {
     }
 
     @MainActor
-    func testProjectDeletionCommitsStateBeforeRemovingOnlyItsHostDraft() async throws {
+    private func checkProjectDeletionCommitsStateBeforeRemovingOnlyItsHostDraft() async throws {
         let target = try XCTUnwrap(stateURL)
         let host = HostRecord(id: UUID(), name: "Saved Host", host: "localhost", port: 22,
                               username: "fixture", authKind: .password, createdAt: Date(), isCurrent: true)
@@ -640,7 +689,16 @@ final class StatePersistenceTests: XCTestCase {
     }
 
     @MainActor
-    func testBackgroundFlushRunsCacheAfterStateFailureAndPreservesKnownFiles() async throws {
+    func testBackgroundFlushAndLeaseCancellationPreserveKnownStateAndNewerFailures() async throws {
+        await assertAsyncNoThrow(checkBackgroundFlushRunsCacheAfterStateFailureAndPreservesKnownFiles)
+        try resetFixture()
+        await assertAsyncNoThrow(checkCancelledBackgroundWriteCannotClearExistingSaveError)
+        try resetFixture()
+        await assertAsyncNoThrow(checkRepeatedBackgroundLeasesEndOnceAndSuppressOldCompletion)
+    }
+
+    @MainActor
+    private func checkBackgroundFlushRunsCacheAfterStateFailureAndPreservesKnownFiles() async throws {
         let target = try XCTUnwrap(stateURL)
         try StateFile.save(.empty, to: target)
         let originalStateBytes = try Data(contentsOf: target)
@@ -700,7 +758,7 @@ final class StatePersistenceTests: XCTestCase {
     }
 
     @MainActor
-    func testCancelledBackgroundWriteCannotClearExistingSaveError() async throws {
+    private func checkCancelledBackgroundWriteCannotClearExistingSaveError() async throws {
         let target = try XCTUnwrap(stateURL)
         let model = AppModel(seed: .empty, stateFileURL: target)
         StateFile.setBeforeWriteHookForTesting { url in
@@ -733,7 +791,7 @@ final class StatePersistenceTests: XCTestCase {
     }
 
     @MainActor
-    func testRepeatedBackgroundLeasesEndOnceAndSuppressOldCompletion() async throws {
+    private func checkRepeatedBackgroundLeasesEndOnceAndSuppressOldCompletion() async throws {
         let oldGate = BackgroundTestGate()
         let oldStarted = expectation(description: "old background task started")
         let newCompleted = expectation(description: "new background task completed")

@@ -17,7 +17,15 @@ final class DefaultModelRecordingTests: XCTestCase {
     private var logStore: PILogger!
     private let hostID = UUID(uuidString: "55555555-5555-5555-5555-555555555555")!
 
-    override func setUpWithError() throws {
+    override func setUpWithError() throws { try createFixture() }
+    override func tearDownWithError() throws { try removeFixture() }
+
+    private func resetFixture() throws {
+        try removeFixture()
+        try createFixture()
+    }
+
+    private func createFixture() throws {
         root = FileManager.default.temporaryDirectory
             .appendingPathComponent("default-model-\(UUID().uuidString)", isDirectory: true)
         try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
@@ -25,14 +33,38 @@ final class DefaultModelRecordingTests: XCTestCase {
         logStore = PILogger(directoryURL: root.appendingPathComponent("logs", isDirectory: true))
     }
 
-    override func tearDownWithError() throws {
+    private func removeFixture() throws {
         try? FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: root.path)
         try? FileManager.default.removeItem(at: root)
     }
 
     // MARK: - 用户明确选择
 
-    func testExplicitDefaultUpdatesRecordAndMovesHostDefault() throws {
+    func testProviderEditsApplyOnlyValidExplicitDefaultsAndRetainOrReplacePriorSelection() throws {
+        XCTAssertNoThrow(try checkExplicitDefaultUpdatesRecordAndMovesHostDefault())
+        try resetFixture()
+        XCTAssertNoThrow(try checkEditingServiceWithoutExplicitDefaultKeepsDefaultUnchanged())
+
+        let both = ["alpha-pro", "alpha-mini"]
+        let cases: [(existing: [String], edited: [String], explicit: String?, expected: String)] = [
+            (both, both, "alpha-mini", "alpha-mini"),                 // 显式选择优先于旧默认
+            (both, ["alpha-mini"], nil, "alpha-mini"),                // 移除原默认后留在同一服务
+            (["alpha-pro"], ["alpha-pro"], "ghost-model", "alpha-pro"), // 无效选择保留原默认
+        ]
+        for item in cases {
+            try resetFixture()
+            let model = makeModel(providers: [provider("prv_alpha", defaultModel: "alpha-pro", models: item.existing)])
+            let input = importInput(name: "Alpha Models", baseURL: "https://alpha.invalid",
+                                    models: item.edited.map(spec), defaultModelId: item.explicit)
+            XCTAssertTrue(model.recordImportedProvider(
+                context: try operationContext(model), input: input, providerId: "prv_alpha", serverDefaultSet: false
+            ), "\(item)")
+            XCTAssertEqual(model.storedProvider(hostID: hostID, providerId: "prv_alpha")?.defaultModelId,
+                           item.expected, "\(item)")
+        }
+    }
+
+    private func checkExplicitDefaultUpdatesRecordAndMovesHostDefault() throws {
         let model = makeModel(providers: [
             provider("prv_alpha", defaultModel: "alpha-pro", models: ["alpha-pro", "alpha-mini"]),
             provider("prv_beta", defaultModel: nil, models: ["beta-basic"]),
@@ -72,37 +104,9 @@ final class DefaultModelRecordingTests: XCTestCase {
         )
     }
 
-    func testExplicitDefaultWinsOverStalePreviousDefaultWithinSameProvider() throws {
-        let model = makeModel(providers: [
-            provider("prv_alpha", defaultModel: "alpha-pro", models: ["alpha-pro", "alpha-mini"]),
-        ])
-
-        XCTAssertTrue(model.recordImportedProvider(
-            context: try operationContext(model),
-            input: ProviderCreateInput(
-                name: "Alpha Models",
-                vendorKey: "custom",
-                type: "openai_compatible",
-                protocol: "openai_completions",
-                authKind: "api_key",
-                baseUrl: "https://alpha.invalid",
-                models: [spec("alpha-pro"), spec("alpha-mini")],
-                defaultModelId: "alpha-mini"
-            ),
-            providerId: "prv_alpha",
-            serverDefaultSet: false
-        ))
-
-        XCTAssertEqual(
-            model.storedProvider(hostID: hostID, providerId: "prv_alpha")?.defaultModelId,
-            "alpha-mini",
-            "同一 provider 内切默认也必须生效，不能被旧默认覆盖"
-        )
-    }
-
     // MARK: - 旁路操作不得改默认
 
-    func testEditingServiceWithoutExplicitDefaultKeepsDefaultUnchanged() throws {
+    private func checkEditingServiceWithoutExplicitDefaultKeepsDefaultUnchanged() throws {
         let model = makeModel(providers: [
             provider("prv_alpha", defaultModel: "alpha-pro", models: ["alpha-pro"]),
             provider("prv_beta", defaultModel: nil, models: ["beta-basic"]),
@@ -127,62 +131,6 @@ final class DefaultModelRecordingTests: XCTestCase {
         )
     }
 
-    func testRemovingDefaultModelFallsBackWithinSameProvider() throws {
-        let model = makeModel(providers: [
-            provider("prv_alpha", defaultModel: "alpha-pro", models: ["alpha-pro", "alpha-mini"]),
-        ])
-
-        XCTAssertTrue(model.recordImportedProvider(
-            context: try operationContext(model),
-            input: ProviderCreateInput(
-                name: "Alpha Models",
-                vendorKey: "custom",
-                type: "openai_compatible",
-                protocol: "openai_completions",
-                authKind: "api_key",
-                baseUrl: "https://alpha.invalid",
-                models: [spec("alpha-mini")],
-                defaultModelId: nil
-            ),
-            providerId: "prv_alpha",
-            serverDefaultSet: false
-        ))
-
-        XCTAssertEqual(
-            model.storedProvider(hostID: hostID, providerId: "prv_alpha")?.defaultModelId,
-            "alpha-mini",
-            "原默认模型被移出清单时，默认项应在同一 provider 内转移"
-        )
-    }
-
-    func testInvalidExplicitDefaultKeepsPreviousDefault() throws {
-        let model = makeModel(providers: [
-            provider("prv_alpha", defaultModel: "alpha-pro", models: ["alpha-pro"]),
-        ])
-
-        XCTAssertTrue(model.recordImportedProvider(
-            context: try operationContext(model),
-            input: ProviderCreateInput(
-                name: "Alpha Models",
-                vendorKey: "custom",
-                type: "openai_compatible",
-                protocol: "openai_completions",
-                authKind: "api_key",
-                baseUrl: "https://alpha.invalid",
-                models: [spec("alpha-pro")],
-                defaultModelId: "ghost-model"
-            ),
-            providerId: "prv_alpha",
-            serverDefaultSet: false
-        ))
-
-        XCTAssertEqual(
-            model.storedProvider(hostID: hostID, providerId: "prv_alpha")?.defaultModelId,
-            "alpha-pro",
-            "不存在的显式默认必须被忽略，保留本机原默认"
-        )
-    }
-
     // MARK: - 新会话默认绑定
 
     func testDefaultSelectionExposesProviderModelAndThinking() throws {
@@ -204,61 +152,28 @@ final class DefaultModelRecordingTests: XCTestCase {
 
     // MARK: - 首条导入
 
-    func testFirstProviderImportUsesServerDefaultModel() throws {
-        let model = makeModel(providers: [])
-
-        XCTAssertTrue(model.recordImportedProvider(
-            context: try operationContext(model),
-            input: ProviderCreateInput(
-                name: "First Models",
-                vendorKey: "custom",
-                type: "openai_compatible",
-                protocol: "openai_completions",
-                authKind: "api_key",
-                baseUrl: "https://first.invalid",
-                models: [spec("first-a"), spec("first-b")],
-                defaultModelId: nil
-            ),
-            providerId: "prv_first",
-            serverDefaultSet: true
-        ))
-
-        XCTAssertEqual(
-            model.storedProvider(hostID: hostID, providerId: "prv_first")?.defaultModelId,
-            "first-a",
-            "首条导入且服务端设置默认时，本机应有一个默认模型"
-        )
-    }
-
-    func testSecondProviderImportDoesNotStealDefault() throws {
-        let model = makeModel(providers: [
-            provider("prv_alpha", defaultModel: "alpha-pro", models: ["alpha-pro"]),
-        ])
-
-        XCTAssertTrue(model.recordImportedProvider(
-            context: try operationContext(model),
-            input: ProviderCreateInput(
-                name: "Beta Models",
-                vendorKey: "custom",
-                type: "openai_compatible",
-                protocol: "openai_completions",
-                authKind: "api_key",
-                baseUrl: "https://beta.invalid",
-                models: [spec("beta-basic")],
-                defaultModelId: nil
-            ),
-            providerId: "prv_beta",
-            serverDefaultSet: true
-        ))
-
-        XCTAssertNil(
-            model.storedProvider(hostID: hostID, providerId: "prv_beta")?.defaultModelId,
-            "第二条服务导入不能抢走已有默认"
-        )
-        XCTAssertEqual(
-            model.storedProvider(hostID: hostID, providerId: "prv_alpha")?.defaultModelId,
-            "alpha-pro"
-        )
+    func testOnlyFirstProviderImportAdoptsServerDefault() throws {
+        let alpha = provider("prv_alpha", defaultModel: "alpha-pro", models: ["alpha-pro"])
+        let cases: [(existing: [StoredModelProvider], providerID: String, input: ProviderCreateInput, expected: String?)] = [
+            ([], "prv_first", importInput(name: "First Models", baseURL: "https://first.invalid",
+                                          models: [spec("first-a"), spec("first-b")]), "first-a"),
+            ([alpha], "prv_beta", importInput(name: "Beta Models", baseURL: "https://beta.invalid",
+                                             models: [spec("beta-basic")]), nil),
+        ]
+        for (index, item) in cases.enumerated() {
+            if index > 0 { try resetFixture() }
+            let model = makeModel(providers: item.existing)
+            XCTAssertTrue(model.recordImportedProvider(
+                context: try operationContext(model), input: item.input,
+                providerId: item.providerID, serverDefaultSet: true
+            ), item.providerID)
+            XCTAssertEqual(model.storedProvider(hostID: hostID, providerId: item.providerID)?.defaultModelId,
+                           item.expected, item.providerID)
+            if !item.existing.isEmpty {
+                XCTAssertEqual(model.storedProvider(hostID: hostID, providerId: "prv_alpha")?.defaultModelId,
+                               "alpha-pro", "第二条服务导入不能抢走已有默认")
+            }
+        }
     }
 
     // MARK: - Helpers
@@ -288,14 +203,21 @@ final class DefaultModelRecordingTests: XCTestCase {
         provider: StoredModelProvider,
         defaultModelId: String?
     ) -> ProviderCreateInput {
+        importInput(name: provider.name, baseURL: provider.baseURL,
+                    models: provider.models.map(\.providerSpec), defaultModelId: defaultModelId)
+    }
+
+    private func importInput(
+        name: String, baseURL: String, models: [ProviderModelSpec], defaultModelId: String? = nil
+    ) -> ProviderCreateInput {
         ProviderCreateInput(
-            name: provider.name,
+            name: name,
             vendorKey: "custom",
             type: "openai_compatible",
             protocol: "openai_completions",
             authKind: "api_key",
-            baseUrl: provider.baseURL,
-            models: provider.models.map(\.providerSpec),
+            baseUrl: baseURL,
+            models: models,
             defaultModelId: defaultModelId
         )
     }

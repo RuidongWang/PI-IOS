@@ -1,4 +1,5 @@
 import Foundation
+import PIHistoryTestSupport
 import XCTest
 
 @testable import PIiOSCore
@@ -16,7 +17,14 @@ final class BootstrapInstallAdaptersTests: XCTestCase {
         )
     }
 
-    func testPairingAdapterReusesTransportPersistsBeforeReturningAndRedactsToken() async throws {
+    func testPairingRequiresSSHValidTokenAndDurablePersistence() async {
+        await assertAsyncNoThrow(checkPairingAdapterReusesTransportPersistsBeforeReturningAndRedactsToken)
+        await assertAsyncNoThrow(checkPairingAdapterDoesNotReturnDeviceWhenPersistenceFails)
+        await assertAsyncNoThrow(checkPairingAdapterRejectsLegacyDeviceToken)
+        await assertAsyncNoThrow(checkDefaultAdapterRejectsNonSSHTransportWithoutPersisting)
+    }
+
+    private func checkPairingAdapterReusesTransportPersistsBeforeReturningAndRedactsToken() async throws {
         let transport = AdapterTransport()
         let recorder = PairingRecorder()
         let material = try material()
@@ -56,7 +64,7 @@ final class BootstrapInstallAdaptersTests: XCTestCase {
         XCTAssertFalse(device.redactedDescription.contains(material.token))
     }
 
-    func testPairingAdapterDoesNotReturnDeviceWhenPersistenceFails() async throws {
+    private func checkPairingAdapterDoesNotReturnDeviceWhenPersistenceFails() async throws {
         let recorder = PairingRecorder()
         let token = issuedToken
         let adapter = BootstrapInstallPairingAdapter(
@@ -86,7 +94,7 @@ final class BootstrapInstallAdaptersTests: XCTestCase {
         XCTAssertEqual(recorder.persistedDevice?.deviceId, "dev_keychain_failure")
     }
 
-    func testPairingAdapterRejectsLegacyDeviceToken() async throws {
+    private func checkPairingAdapterRejectsLegacyDeviceToken() async throws {
         let recorder = PairingRecorder()
         let adapter = BootstrapInstallPairingAdapter(
             exchange: { _, _, _ in
@@ -112,7 +120,12 @@ final class BootstrapInstallAdaptersTests: XCTestCase {
         XCTAssertNil(recorder.persistedDevice)
     }
 
-    func testVerificationAdapterUsesSameTransportPortAndDeviceToken() async throws {
+    func testVerificationReusesTransportAndRetriesDuringStartup() async {
+        await assertAsyncNoThrow(checkVerificationAdapterUsesSameTransportPortAndDeviceToken)
+        await assertAsyncNoThrow(checkVerificationAdapterRetriesWhileSystemdStartsListening)
+    }
+
+    private func checkVerificationAdapterUsesSameTransportPortAndDeviceToken() async throws {
         let transport = AdapterTransport()
         let recorder = VerificationRecorder()
         let device = BootstrapPairedDevice(
@@ -148,7 +161,7 @@ final class BootstrapInstallAdaptersTests: XCTestCase {
         XCTAssertEqual(info.serverVersion, "2.0.1")
     }
 
-    func testDefaultAdapterRejectsNonSSHTransportWithoutPersisting() async throws {
+    private func checkDefaultAdapterRejectsNonSSHTransportWithoutPersisting() async throws {
         let recorder = PairingRecorder()
         let adapter = BootstrapInstallPairingAdapter(
             persist: { recorder.recordPersisted($0) }
@@ -167,7 +180,7 @@ final class BootstrapInstallAdaptersTests: XCTestCase {
         XCTAssertNil(recorder.persistedDevice)
     }
 
-    func testVerificationAdapterRetriesWhileSystemdStartsListening() async throws {
+    private func checkVerificationAdapterRetriesWhileSystemdStartsListening() async throws {
         let attempts = AttemptCounter()
         let adapter = BootstrapInstallVerificationAdapter(
             retryTimeout: 5,
@@ -210,21 +223,21 @@ final class BootstrapInstallAdaptersTests: XCTestCase {
         XCTAssertEqual(info.serverVersion, "2.0.1")
     }
 
-    func testLogCommandTargetsOwnerOnlyBootstrapLogWithTailAndDoesNotLeakToken() {
+    func testBootstrapCommandsRestrictLogAndCredentialAccess() {
         let command = BootstrapInstallDiagnostics.logCommand
         XCTAssertTrue(command.contains("$HOME/.pi-adaptor/.bootstrap/bootstrap.log"))
         XCTAssertTrue(command.contains("tail -n 240"))
         XCTAssertFalse(command.contains("ppt1."))
         XCTAssertFalse(command.contains("pdt1."))
-    }
 
-    func testEnableLingerCommandReadsSudoCredentialFromStdinOnly() {
-        let command = BootstrapInstallDiagnostics.enableLingerCommand
-        XCTAssertTrue(command.contains("sudo -S -p ''"))
-        XCTAssertTrue(command.contains("loginctl enable-linger"))
-        XCTAssertFalse(command.contains("--password"))
-        XCTAssertFalse(command.contains("ppt1."))
-        XCTAssertFalse(command.contains("pdt1."))
+        do {
+            let command = BootstrapInstallDiagnostics.enableLingerCommand
+            XCTAssertTrue(command.contains("sudo -S -p ''"))
+            XCTAssertTrue(command.contains("loginctl enable-linger"))
+            XCTAssertFalse(command.contains("--password"))
+            XCTAssertFalse(command.contains("ppt1."))
+            XCTAssertFalse(command.contains("pdt1."))
+        }
     }
 }
 

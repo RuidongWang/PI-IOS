@@ -15,48 +15,17 @@ struct StoredProjectBinding: Codable, Equatable, Identifiable {
     var projectID: String
     var path: String?
     var name: String
-    var source: StoredEntitySource
-    var isArchived: Bool
-    var isDeleted: Bool
-    var createdAt: Date
-    var updatedAt: Date
+    var source: StoredEntitySource = .local
+    var isArchived = false
+    var isDeleted = false
+    var createdAt = Date()
+    var updatedAt = Date()
 
     var id: String { "\(hostID.uuidString):\(projectID)" }
+}
 
-    init(
-        hostID: UUID,
-        projectID: String,
-        path: String?,
-        name: String,
-        source: StoredEntitySource = .local,
-        isArchived: Bool = false,
-        isDeleted: Bool = false,
-        createdAt: Date = Date(),
-        updatedAt: Date = Date()
-    ) {
-        self.hostID = hostID
-        self.projectID = projectID
-        self.path = path
-        self.name = name
-        self.source = source
-        self.isArchived = isArchived
-        self.isDeleted = isDeleted
-        self.createdAt = createdAt
-        self.updatedAt = updatedAt
-    }
-
-    private enum CodingKeys: String, CodingKey {
-        case hostID
-        case projectID
-        case path
-        case name
-        case source
-        case isArchived
-        case isDeleted
-        case createdAt
-        case updatedAt
-    }
-
+extension StoredProjectBinding {
+    /// Older projects may have only an update date; use it for both timestamps.
     init(from decoder: Decoder) throws {
         let container = try decoder.container(keyedBy: CodingKeys.self)
         hostID = try container.decode(UUID.self, forKey: .hostID)
@@ -77,52 +46,18 @@ struct StoredSessionBinding: Codable, Equatable, Identifiable {
     var projectID: String?
     var titleOverride: String?
     var messageCount: Int?
-    var source: StoredEntitySource
-    var isArchived: Bool
-    var isPinned: Bool
+    var source: StoredEntitySource = .local
+    var isArchived = false
+    var isPinned = false
     var pinOrder: Int?
     var lastOpenedAt: Date?
-    var lastActivityAt: Date
+    var lastActivityAt = Date()
     var lastKnownRevision: Int?
-    var isUnread: Bool
-    var isDeleted: Bool
-    var updatedAt: Date
+    var isUnread = false
+    var isDeleted = false
+    var updatedAt = Date()
 
     var id: String { "\(hostID.uuidString):\(sessionID)" }
-
-    init(
-        hostID: UUID,
-        sessionID: String,
-        projectID: String?,
-        titleOverride: String? = nil,
-        messageCount: Int? = nil,
-        source: StoredEntitySource = .local,
-        isArchived: Bool = false,
-        isPinned: Bool = false,
-        pinOrder: Int? = nil,
-        lastOpenedAt: Date? = nil,
-        lastActivityAt: Date = Date(),
-        lastKnownRevision: Int? = nil,
-        isUnread: Bool = false,
-        isDeleted: Bool = false,
-        updatedAt: Date = Date()
-    ) {
-        self.hostID = hostID
-        self.sessionID = sessionID
-        self.projectID = projectID
-        self.titleOverride = titleOverride
-        self.messageCount = messageCount
-        self.source = source
-        self.isArchived = isArchived
-        self.isPinned = isPinned
-        self.pinOrder = pinOrder
-        self.lastOpenedAt = lastOpenedAt
-        self.lastActivityAt = lastActivityAt
-        self.lastKnownRevision = lastKnownRevision
-        self.isUnread = isUnread
-        self.isDeleted = isDeleted
-        self.updatedAt = updatedAt
-    }
 
     /// A deleted session must lose every user-visible/derived field in one place.
     mutating func markDeleted(now: Date = Date()) {

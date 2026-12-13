@@ -144,7 +144,10 @@ struct ProjectDetailSheet: View {
     }
 
     private var runningCount: Int {
-        sessions.filter { ($0.status?.lowercased() ?? "").contains("running") }.count
+        sessions.filter { session in
+            connection.sessionListStatus(session) == .running
+                && hostID.flatMap { model.sessionBinding(hostID: $0, sessionID: session.id)?.isArchived } != true
+        }.count
     }
 
     private var activeSessionCount: Int {
@@ -366,7 +369,7 @@ struct ProjectDetailSheet: View {
                             Text(title)
                                 .font(PIFont.listTitle)
                                 .foregroundStyle(PIColor.text)
-                            Text(archived ? "已归档" : SessionStatusDisplay.text(session.status))
+                            Text(archived ? "已归档" : connection.sessionListStatus(session).text)
                                 .font(PIFont.caption)
                                 .foregroundStyle(archived ? PIColor.text3 : PIColor.text2)
                         }
@@ -398,20 +401,23 @@ struct ProjectDetailSheet: View {
         guard let hostID, connection.beginSessionAction() else { return }
         isRestoringSession = true
         Task {
-            defer {
-                isRestoringSession = false
-                connection.endSessionAction()
-            }
+            let restored: RACPSessionSummary
             do {
-                let restored = try await connection.archiveSession(
+                defer {
+                    isRestoringSession = false
+                    connection.endSessionAction()
+                }
+                restored = try await connection.archiveSession(
                     sessionId: session.id,
                     archived: false
                 )
                 model.setSessionArchived(hostID: hostID, sessionID: session.id, archived: false)
-                onOpenSession(restored)
             } catch {
                 sessionActionError = ConnectionErrorText.describeSessionAction(error)
+                return
             }
+            // Opening a session requires the restore action to have released its lock.
+            onOpenSession(restored)
         }
     }
 }

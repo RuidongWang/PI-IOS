@@ -12,16 +12,30 @@ final class OfflineSessionCacheSQLiteTests: XCTestCase {
     private let hostB = UUID(uuidString: "BBBBBBBB-BBBB-BBBB-BBBB-BBBBBBBBBBBB")!
     private let base = Date(timeIntervalSince1970: 1_700_000_000)
 
-    override func setUpWithError() throws {
+    override func setUpWithError() throws { try createFixture() }
+    override func tearDownWithError() throws { try removeFixture() }
+
+    private func resetFixture() throws {
+        try removeFixture()
+        try createFixture()
+    }
+
+    private func createFixture() throws {
         directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
     }
 
-    override func tearDownWithError() throws {
+    private func removeFixture() throws {
         try? FileManager.default.removeItem(at: directory)
     }
 
-    func testRoundTripsAllFiveTablesAndMetadata() throws {
+    func testTableRoundTripAndHostScopedDeletion() throws {
+        XCTAssertNoThrow(try checkRoundTripsAllFiveTablesAndMetadata())
+        try resetFixture()
+        XCTAssertNoThrow(try checkHostCompositeKeysKeepSameIDsSeparateAndRemoveOnlyTargetHost())
+    }
+
+    private func checkRoundTripsAllFiveTablesAndMetadata() throws {
         let payload = JSONValue.object([
             "id": .string("apr_1"),
             "kind": .string("tool"),
@@ -108,7 +122,7 @@ final class OfflineSessionCacheSQLiteTests: XCTestCase {
         )
     }
 
-    func testHostCompositeKeysKeepSameIDsSeparateAndRemoveOnlyTargetHost() throws {
+    private func checkHostCompositeKeysKeepSameIDsSeparateAndRemoveOnlyTargetHost() throws {
         let snapshot = OfflineSessionCacheSnapshot(
             sessions: [
                 session("ses_1", host: hostA, title: "A"),
@@ -150,7 +164,13 @@ final class OfflineSessionCacheSQLiteTests: XCTestCase {
         XCTAssertEqual(loaded.drafts.map(\.hostID), [hostB])
     }
 
-    func testV1ItemsTableMigratesToV2IdempotentlyAndPreservesRows() throws {
+    func testLegacyMigrationsAreIdempotentAndPreserveRows() throws {
+        XCTAssertNoThrow(try checkV1ItemsTableMigratesToV2IdempotentlyAndPreservesRows())
+        try resetFixture()
+        XCTAssertNoThrow(try checkLegacyJSONMigrationIsOneWayIdempotentAndPreservesAllTables())
+    }
+
+    private func checkV1ItemsTableMigratesToV2IdempotentlyAndPreservesRows() throws {
         var handle: OpaquePointer?
         XCTAssertEqual(sqlite3_open(databaseURL.path, &handle), SQLITE_OK)
         guard let handle else { return XCTFail("missing sqlite handle") }
@@ -194,7 +214,15 @@ final class OfflineSessionCacheSQLiteTests: XCTestCase {
         XCTAssertEqual(try OfflineSessionCacheSQLite(url: databaseURL).loadSnapshot().entries.first?.text, "preserved")
     }
 
-    func testFutureDatabaseIsPreservedEvenAlongsideLegacyFile() throws {
+    func testUnrecognizedOrCorruptStorageIsNeverOverwritten() throws {
+        XCTAssertNoThrow(try checkFutureDatabaseIsPreservedEvenAlongsideLegacyFile())
+        try resetFixture()
+        XCTAssertNoThrow(try checkCorruptDatabaseIsRejectedAndNotOverwritten())
+        try resetFixture()
+        XCTAssertNoThrow(try checkCorruptLegacyJSONLeavesNoHalfDatabase())
+    }
+
+    private func checkFutureDatabaseIsPreservedEvenAlongsideLegacyFile() throws {
         var handle: OpaquePointer?
         XCTAssertEqual(sqlite3_open(databaseURL.path, &handle), SQLITE_OK)
         try execute("PRAGMA user_version=3", on: XCTUnwrap(handle))
@@ -237,7 +265,7 @@ final class OfflineSessionCacheSQLiteTests: XCTestCase {
         }
     }
 
-    func testCorruptDatabaseIsRejectedAndNotOverwritten() throws {
+    private func checkCorruptDatabaseIsRejectedAndNotOverwritten() throws {
         let original = Data("not a sqlite database".utf8)
         try original.write(to: databaseURL)
 
@@ -245,7 +273,7 @@ final class OfflineSessionCacheSQLiteTests: XCTestCase {
         XCTAssertEqual(try Data(contentsOf: databaseURL), original)
     }
 
-    func testLegacyJSONMigrationIsOneWayIdempotentAndPreservesAllTables() throws {
+    private func checkLegacyJSONMigrationIsOneWayIdempotentAndPreservesAllTables() throws {
         let legacyURL = directory.appendingPathComponent("session-cache-v1.json")
         let snapshot = OfflineSessionCacheSnapshot(
             sessions: [session("ses_1", host: hostA, title: "Migrated")],
@@ -286,7 +314,7 @@ final class OfflineSessionCacheSQLiteTests: XCTestCase {
         )
     }
 
-    func testCorruptLegacyJSONLeavesNoHalfDatabase() throws {
+    private func checkCorruptLegacyJSONLeavesNoHalfDatabase() throws {
         let legacyURL = directory.appendingPathComponent("session-cache-v1.json")
         let original = Data("not-json".utf8)
         try original.write(to: legacyURL)

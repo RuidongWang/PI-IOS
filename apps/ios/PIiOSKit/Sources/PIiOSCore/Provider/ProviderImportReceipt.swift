@@ -105,12 +105,6 @@ public struct ProviderImportSuccess: Codable, Equatable, Sendable {
         self.defaultSet = defaultSet
     }
 
-    enum CodingKeys: String, CodingKey {
-        case imported
-        case skipped
-        case defaultSet
-    }
-
     public init(from decoder: Decoder) throws {
         let container = try decoder.container(keyedBy: CodingKeys.self)
         // 三个字段都可选（上游省略空数组时不至于把成功判成解析失败），

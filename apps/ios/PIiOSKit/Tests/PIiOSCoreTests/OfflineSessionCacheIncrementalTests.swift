@@ -9,12 +9,20 @@ final class OfflineSessionCacheIncrementalTests: XCTestCase {
     private let host = UUID()
     private let date = Date(timeIntervalSince1970: 1_700_000_000)
 
-    override func setUpWithError() throws {
+    override func setUpWithError() throws { try createFixture() }
+    override func tearDownWithError() throws { try removeFixture() }
+
+    private func resetFixture() throws {
+        try removeFixture()
+        try createFixture()
+    }
+
+    private func createFixture() throws {
         directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
     }
 
-    override func tearDownWithError() throws { try? FileManager.default.removeItem(at: directory) }
+    private func removeFixture() throws { try? FileManager.default.removeItem(at: directory) }
 
     func testDraftUpdateLeaves3500EncryptedMessagesUntouchedAndNoOpSkipsTransaction() throws {
         let database = try OfflineSessionCacheSQLite(url: url)
@@ -39,7 +47,15 @@ final class OfflineSessionCacheIncrementalTests: XCTestCase {
         print("CACHE_EVIDENCE entries=3500 draftUpdate inserted=\(stats.insertedRows) deleted=\(stats.deletedRows) elapsedMs=\(stats.elapsedMilliseconds) noOpTransactions=\(noOp.transactionCount)")
     }
 
-    func testCompositeKeysPreserveSameIDsAcrossHostsAndSessionsIncludingNilHost() throws {
+    func testCompositeKeysPreserveHostSessionAndExactStringBytes() throws {
+        XCTAssertNoThrow(try checkCompositeKeysPreserveSameIDsAcrossHostsAndSessionsIncludingNilHost())
+        try resetFixture()
+        XCTAssertNoThrow(try checkSQLiteRoundTripAndDeletePreserveEmbeddedNulBytes())
+        try resetFixture()
+        XCTAssertNoThrow(try checkLegacyUnicodeStorageKeysSurviveByteDistinctReplacementPruningAndDeletion())
+    }
+
+    private func checkCompositeKeysPreserveSameIDsAcrossHostsAndSessionsIncludingNilHost() throws {
         let otherHost = UUID()
         let old = OfflineSessionCacheSnapshot(entries: [
             entry("same", session: "a", host: host),
@@ -62,7 +78,7 @@ final class OfflineSessionCacheIncrementalTests: XCTestCase {
         XCTAssertEqual(loaded.approvals, next.approvals)
     }
 
-    func testSQLiteRoundTripAndDeletePreserveEmbeddedNulBytes() throws {
+    private func checkSQLiteRoundTripAndDeletePreserveEmbeddedNulBytes() throws {
         let session = "a\u{0000}b"
         let original = OfflineSessionCacheSnapshot(
             entries: [.init(id: "item\u{0000}suffix", sessionId: session, hostID: host,
@@ -82,7 +98,7 @@ final class OfflineSessionCacheIncrementalTests: XCTestCase {
         XCTAssertEqual(try database.loadSnapshot(), .init())
     }
 
-    func testLegacyUnicodeStorageKeysSurviveByteDistinctReplacementPruningAndDeletion() throws {
+    private func checkLegacyUnicodeStorageKeysSurviveByteDistinctReplacementPruningAndDeletion() throws {
         let decomposed = "e\u{0301}"
         let composed = "\u{00e9}"
         let database = try OfflineSessionCacheSQLite(url: url)
@@ -122,8 +138,13 @@ final class OfflineSessionCacheIncrementalTests: XCTestCase {
         XCTAssertEqual(try database.loadSnapshot(), .init())
     }
 
+    func testInvalidOrFailedBatchNeverPartiallyCommits() throws {
+        XCTAssertNoThrow(try checkAllTablesRollbackTogetherThenRetryFromDurableBaseline())
+        try resetFixture()
+        XCTAssertNoThrow(try checkDuplicateKeysFailBeforeAnyMutation())
+    }
 
-    func testAllTablesRollbackTogetherThenRetryFromDurableBaseline() throws {
+    private func checkAllTablesRollbackTogetherThenRetryFromDurableBaseline() throws {
         let database = try OfflineSessionCacheSQLite(url: url)
         let old = OfflineSessionCacheSnapshot(
             sessions: [.init(hostID: host, id: "session", title: "old", projectID: nil,
@@ -148,7 +169,7 @@ final class OfflineSessionCacheIncrementalTests: XCTestCase {
         XCTAssertEqual(try database.loadSnapshot(), next)
     }
 
-    func testDuplicateKeysFailBeforeAnyMutation() throws {
+    private func checkDuplicateKeysFailBeforeAnyMutation() throws {
         let database = try OfflineSessionCacheSQLite(url: url)
         let old = OfflineSessionCacheSnapshot(drafts: [draft("old")])
         try database.save(old)

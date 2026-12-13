@@ -130,6 +130,8 @@ public enum RACPClientUpdate: Sendable {
 public enum RACPHostChangeReason: String, Equatable, Sendable {
     /// `session.created` / `session.changed` / `session.archived` / `host.changed`。
     case catalogChanged
+    /// A lightweight operation-state delta; no project/session catalog scan is needed.
+    case sessionActivityChanged
     /// PI-adaptor 无可重放事件；客户端必须拉取完整目录。
     case replayIncomplete
     /// PI-adaptor 明确要求重新同步。
@@ -310,6 +312,9 @@ struct RACPHostSubscriptionTracker: Equatable, Sendable {
         // host 订阅只收到 host 事件，会话事件会穿插占用序号，因此「相邻 host 事件
         // 序号不连续」是常态。真正的重同步信号是 epoch 变化、`resync.required`
         // 以及服务端 `CURSOR_EXPIRED`。
+        if kind == "session.activity.changed" {
+            return observation(for: event, cursor: next, reason: .sessionActivityChanged, requiresRefresh: false)
+        }
         if let kind, Self.catalogKinds.contains(kind) {
             return observation(
                 for: event,

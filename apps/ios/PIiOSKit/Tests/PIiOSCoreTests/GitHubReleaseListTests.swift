@@ -6,7 +6,16 @@ final class GitHubReleaseListTests: XCTestCase {
     private let exampleClientVersion = "3.0.0"
     // MARK: - 选中最新稳定发布
 
-    func testSelectsNewestStableReleaseForTargetArchitecture() throws {
+    func testSelectsHighestCompatibleStableReleaseWithCompleteTargetAssets() {
+        XCTAssertNoThrow(try checkSelectsNewestStableReleaseForTargetArchitecture())
+        checkChoosesHighestCompatibleVersionFromUnsortedReleases()
+        checkSkipsDraftPrereleaseAndForeignTags()
+        checkSkipsReleaseMissingTargetArtifactOrChecksum()
+        XCTAssertNoThrow(try checkUsesOlderReleaseWhenNewestLacksTheArchitecture())
+        checkSelectsOnlyReleasesCompatibleWithTheClient()
+    }
+
+    private func checkSelectsNewestStableReleaseForTargetArchitecture() throws {
         let candidate = try XCTUnwrap(
             AdaptorReleaseSelection.latest(from: Data(Self.json.utf8), target: .linuxArm64, clientVersion: exampleClientVersion)
         )
@@ -41,7 +50,7 @@ final class GitHubReleaseListTests: XCTestCase {
         )
     }
 
-    func testChoosesHighestCompatibleVersionFromUnsortedReleases() {
+    private func checkChoosesHighestCompatibleVersionFromUnsortedReleases() {
         // 夹具版本必须 ≥ 当前内置的最低 Host 版本（`PIAdaptorRelease.releaseVersion`），
         // 否则会被兼容性门槛全部挡掉，返回 nil。跟着发布版本走，下一次升版不会失效。
         let parts = PIAdaptorRelease.releaseVersion.split(separator: ".").compactMap { Int($0) }
@@ -60,7 +69,7 @@ final class GitHubReleaseListTests: XCTestCase {
 
     // MARK: - 跳过不稳定与非 PI-adaptor 发布
 
-    func testSkipsDraftPrereleaseAndForeignTags() {
+    private func checkSkipsDraftPrereleaseAndForeignTags() {
         let cases = [
             ("pi-adaptor-v9.9.9", "9.9.9", true, false),
             ("pi-adaptor-v8.8.8", "8.8.8", false, true),
@@ -84,7 +93,7 @@ final class GitHubReleaseListTests: XCTestCase {
         XCTAssertNil(AdaptorReleaseSelection.latest(from: entries, target: .linuxArm64, clientVersion: "10.0.0"))
     }
 
-    func testSkipsReleaseMissingTargetArtifactOrChecksum() {
+    private func checkSkipsReleaseMissingTargetArtifactOrChecksum() {
         let entries = [
             Self.entry(
                 tag: "pi-adaptor-v3.0.0",
@@ -103,7 +112,7 @@ final class GitHubReleaseListTests: XCTestCase {
         )
     }
 
-    func testUsesOlderReleaseWhenNewestLacksTheArchitecture() throws {
+    private func checkUsesOlderReleaseWhenNewestLacksTheArchitecture() throws {
         let entries = [
             Self.entry(tag: "pi-adaptor-v2.0.0", assets: ["pi-adaptor-2.0.0-linux-x64.tar.gz", "pi-adaptor-2.0.0-linux-x64.tar.gz.sha256"]),
             Self.entry(
@@ -120,7 +129,7 @@ final class GitHubReleaseListTests: XCTestCase {
         XCTAssertEqual(AdaptorReleaseSelection.latest(from: entries, target: .linuxX64, clientVersion: exampleClientVersion)?.version, "2.0.0")
     }
 
-    func testSelectsOnlyReleasesCompatibleWithTheClient() {
+    private func checkSelectsOnlyReleasesCompatibleWithTheClient() {
         func release(_ version: String, body: String? = nil) -> GitHubReleaseListEntry {
             let artifact = BootstrapPlatformProbe.artifactName(version: version, target: .linuxArm64)
             return GitHubReleaseListEntry(
@@ -145,35 +154,33 @@ final class GitHubReleaseListTests: XCTestCase {
 
     // MARK: - 解析容错
 
-    func testMalformedPayloadReturnsNil() {
+    func testReleaseDecodingHandlesMalformedPayloadExtraFieldsAndAssetDigests() {
         XCTAssertNil(AdaptorReleaseSelection.latest(from: Data("not json".utf8), target: .linuxArm64))
         XCTAssertNil(AdaptorReleaseSelection.latest(from: Data("{}".utf8), target: .linuxArm64))
         XCTAssertNil(AdaptorReleaseSelection.latest(from: Data("[]".utf8), target: .linuxArm64))
-    }
 
-    func testUnknownFieldsAreIgnored() throws {
-        let json = """
-        [{
-          "id": 49,
-          "tag_name": "pi-adaptor-v1.0.0",
-          "name": "PI-adaptor 1.0.0",
-          "draft": false,
-          "prerelease": false,
-          "assets": [
-            {"id": 1, "name": "pi-adaptor-1.0.0-linux-arm64.tar.gz", "size": 1024},
-            {"id": 2, "name": "pi-adaptor-1.0.0-linux-arm64.tar.gz.sha256", "size": 64}
-          ]
-        }]
-        """
-        let candidate = try XCTUnwrap(
-            AdaptorReleaseSelection.latest(from: Data(json.utf8), target: .linuxArm64, clientVersion: exampleClientVersion)
-        )
-        XCTAssertEqual(candidate.version, "1.0.0")
-    }
+        do {
+            let json = """
+            [{
+              "id": 49,
+              "tag_name": "pi-adaptor-v1.0.0",
+              "name": "PI-adaptor 1.0.0",
+              "draft": false,
+              "prerelease": false,
+              "assets": [
+                {"id": 1, "name": "pi-adaptor-1.0.0-linux-arm64.tar.gz", "size": 1024},
+                {"id": 2, "name": "pi-adaptor-1.0.0-linux-arm64.tar.gz.sha256", "size": 64}
+              ]
+            }]
+            """
+            let candidate = try XCTUnwrap(
+                AdaptorReleaseSelection.latest(from: Data(json.utf8), target: .linuxArm64, clientVersion: exampleClientVersion)
+            )
+            XCTAssertEqual(candidate.version, "1.0.0")
+        } catch {
+            XCTFail("UnknownFieldsAreIgnored: \(error)")
+        }
 
-    // MARK: - 资产摘要
-
-    func testCandidateNormalizesValidAndIgnoresInvalidAPIAssetDigests() {
         let digest = String(repeating: "ab", count: 32)
         let cases: [(header: String, expected: String?, checksumField: String)] = [
             ("sha256:\(digest.uppercased())", digest, #", "digest": null"#),
@@ -202,7 +209,13 @@ final class GitHubReleaseListTests: XCTestCase {
 
     // MARK: - 稳定版本形态
 
-    func testStableVersionRequiresNumericDotComponents() {
+    func testStableVersionsRequireNumericComponentsAndCompareWithoutOverflow() {
+        checkStableVersionRequiresNumericDotComponents()
+        checkNumericallyEqualVersionsSelectTheSameReleaseInEitherOrder()
+        checkStableNumericComponentsComparePastMachineIntegerLimits()
+    }
+
+    private func checkStableVersionRequiresNumericDotComponents() {
         for value in ["1", "1.2", "1.2.3", "10.20.30"] {
             XCTAssertTrue(AdaptorReleaseSelection.isStableVersion(value), value)
         }
@@ -211,7 +224,7 @@ final class GitHubReleaseListTests: XCTestCase {
         }
     }
 
-    func testNumericallyEqualVersionsSelectTheSameReleaseInEitherOrder() {
+    private func checkNumericallyEqualVersionsSelectTheSameReleaseInEitherOrder() {
         let entries = ["1.0.0", "1", "1.0"].map { version in
             let archive = "pi-adaptor-\(version)-linux-arm64.tar.gz"
             return Self.entry(tag: "pi-adaptor-v\(version)", assets: [archive, archive + ".sha256"])
@@ -223,7 +236,7 @@ final class GitHubReleaseListTests: XCTestCase {
         }
     }
 
-    func testStableNumericComponentsComparePastMachineIntegerLimits() {
+    private func checkStableNumericComponentsComparePastMachineIntegerLimits() {
         let wide = "9223372036854775808.1"
         XCTAssertTrue(AdaptorReleaseSelection.isStableVersion(wide))
         XCTAssertTrue(AdaptorReleaseSelection.meetsMinimum(version: wide, minimum: "9223372036854775807.999"))

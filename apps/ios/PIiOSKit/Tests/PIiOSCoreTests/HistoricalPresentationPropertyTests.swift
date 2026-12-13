@@ -128,6 +128,22 @@ final class HistoricalPresentationPropertyTests: XCTestCase {
         }
     }
 
+    func testLongRaggedTablesKeepEscapesAndStopBeforeQuote() {
+        let cell = String(repeating: #"名\|字🧑🏽‍💻"#, count: 3_500)
+        let rows = String(repeating: "| ``a`b | c`` | 值 | 末列 |\n", count: 2_500)
+        let input = "A | B\n- | -\n" + #"p\\|q\|"# + "\n| \(cell) | 终 |\n" + rows + "> 引用 | 结束"
+        let blocks = MarkdownParser.blocks(from: input)
+        guard blocks.count == 2, case let .table(header, cells) = blocks[0] else {
+            return XCTFail("Expected a table followed by a quote")
+        }
+        XCTAssertEqual(header, ["A", "B"])
+        XCTAssertEqual(cells.count, 2_502)
+        XCTAssertEqual(cells.first, [#"p\\"#, #"q\|"#])
+        XCTAssertTrue(cells.dropFirst().first == [cell, "终"])
+        XCTAssertTrue(cells.dropFirst(2).allSatisfy { $0 == ["``a`b | c``", "值", "末列"] })
+        XCTAssertEqual(blocks[1], .quote(text: "引用 | 结束"))
+    }
+
     private func message(_ id: String, role: String, text: String) -> RACPItem {
         .init(id: id, payload: .object(["id": .string(id), "role": .string(role), "text": .string(text)]))
     }

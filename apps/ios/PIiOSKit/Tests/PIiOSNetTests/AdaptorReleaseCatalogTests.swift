@@ -1,5 +1,6 @@
 import Foundation
 import PIiOSCore
+import PIHistoryTestSupport
 import XCTest
 
 @testable import PIiOSNet
@@ -12,7 +13,12 @@ final class AdaptorReleaseCatalogTests: XCTestCase {
 
     // MARK: - 正常解析
 
-    func testResolvesLatestStableReleaseWithPinnedChecksum() async throws {
+    func testStableReleaseUsesAssetDigestOrDownloadsPinnedChecksum() async {
+        await assertAsyncNoThrow(checkResolvesLatestStableReleaseWithPinnedChecksum)
+        await assertAsyncNoThrow(checkAPIAssetDigestSkipsChecksumDownload)
+    }
+
+    private func checkResolvesLatestStableReleaseWithPinnedChecksum() async throws {
         let http = StubReleaseHTTP(replies: [
             listURL: .ok(Data(Self.listJSON.utf8), 200),
             arm64ChecksumURL: .ok(Data("\(digest)  pi-adaptor-1.4.2-linux-arm64.tar.gz\n".utf8), 200),
@@ -41,7 +47,7 @@ final class AdaptorReleaseCatalogTests: XCTestCase {
         XCTAssertEqual(repeated.filter { $0 == arm64ChecksumURL }.count, 2)
     }
 
-    func testAPIAssetDigestSkipsChecksumDownload() async throws {
+    private func checkAPIAssetDigestSkipsChecksumDownload() async throws {
         let http = StubReleaseHTTP(replies: [
             listURL: .ok(Data(Self.listJSONWithDigest.utf8), 200),
         ])
@@ -58,7 +64,13 @@ final class AdaptorReleaseCatalogTests: XCTestCase {
 
     // MARK: - 网络与状态码回退
 
-    func testReleaseListRequestFailuresFallBackWithSpecificReason() async {
+    func testRefreshFailuresFallBackForRequestMissingAssetOrInvalidChecksum() async {
+        await checkReleaseListRequestFailuresFallBackWithSpecificReason()
+        await checkReleaseListMissingRequiredAssetsFallsBackWithSpecificReason()
+        await assertAsyncNoThrow(checkInvalidChecksumResponsesFallBack)
+    }
+
+    private func checkReleaseListRequestFailuresFallBackWithSpecificReason() async {
         let failures: [(reply: StubReleaseHTTP.Reply, reason: String)] = [
             (.failure(.network), "无法连接 GitHub"),
             (.failure(.timedOut), "查询 GitHub 超时"),
@@ -77,14 +89,20 @@ final class AdaptorReleaseCatalogTests: XCTestCase {
         }
     }
 
-    func testNewerFallbackIsUnavailableToOlderClient() async {
+    func testBundledFallbackRetainsClientMinimumAcrossRefreshAndRestart() async {
+        await checkNewerFallbackIsUnavailableToOlderClient()
+        await assertAsyncNoThrow(checkPublishedClientMinimumAlsoProtectsBundledRelease)
+        await assertAsyncNoThrow(checkMalformedRefreshAndRateLimitAfterRestartPreserveBundledMinimum)
+    }
+
+    private func checkNewerFallbackIsUnavailableToOlderClient() async {
         let http = StubReleaseHTTP(replies: [listURL: .ok(Data(), 403)])
         let catalog = AdaptorReleaseCatalog(http: http, clientVersion: "0.0.5")
         let resolved = await catalog.resolve(target: .linuxArm64)
         XCTAssertNil(resolved)
     }
 
-    func testPublishedClientMinimumAlsoProtectsBundledRelease() async throws {
+    private func checkPublishedClientMinimumAlsoProtectsBundledRelease() async throws {
         let bundled = try XCTUnwrap(PIAdaptorRelease.patched(target: .linuxArm64))
         let json = """
         [{"tag_name":"\(bundled.releaseTag)","draft":false,"prerelease":false,
@@ -97,7 +115,7 @@ final class AdaptorReleaseCatalogTests: XCTestCase {
         XCTAssertNil(resolved)
     }
 
-    func testMalformedRefreshAndRateLimitAfterRestartPreserveBundledMinimum() async throws {
+    private func checkMalformedRefreshAndRateLimitAfterRestartPreserveBundledMinimum() async throws {
         let bundled = try XCTUnwrap(PIAdaptorRelease.patched(target: .linuxArm64))
         let json = """
         [{"tag_name":"\(bundled.releaseTag)","draft":false,"prerelease":false,
@@ -123,7 +141,12 @@ final class AdaptorReleaseCatalogTests: XCTestCase {
         XCTAssertNil(limited)
     }
 
-    func testSlowOlderRefreshCannotOverwriteTheNewerCompatibilityDecision() async throws {
+    func testLateRefreshOrChecksumCannotUndoNewerCompatibilityDecision() async {
+        await assertAsyncNoThrow(checkSlowOlderRefreshCannotOverwriteTheNewerCompatibilityDecision)
+        await assertAsyncNoThrow(checkLateChecksumCannotReturnAnInstallDisallowedByTheNewerList)
+    }
+
+    private func checkSlowOlderRefreshCannotOverwriteTheNewerCompatibilityDecision() async throws {
         let bundled = try XCTUnwrap(PIAdaptorRelease.patched(target: .linuxArm64))
         func list(minimum: String) -> Data {
             Data("""
@@ -147,7 +170,7 @@ final class AdaptorReleaseCatalogTests: XCTestCase {
         XCTAssertNil(stale)
     }
 
-    func testLateChecksumCannotReturnAnInstallDisallowedByTheNewerList() async throws {
+    private func checkLateChecksumCannotReturnAnInstallDisallowedByTheNewerList() async throws {
         let (started, signal) = AsyncStream<Void>.makeStream(bufferingPolicy: .bufferingNewest(1))
         let newerList = Self.listJSON.replacingOccurrences(
             of: "\"tag_name\": \"pi-adaptor-v1.4.2\",",
@@ -171,7 +194,7 @@ final class AdaptorReleaseCatalogTests: XCTestCase {
 
     // MARK: - 资产与摘要
 
-    func testReleaseListMissingRequiredAssetsFallsBackWithSpecificReason() async {
+    private func checkReleaseListMissingRequiredAssetsFallsBackWithSpecificReason() async {
         let x64 = "pi-adaptor-1.4.2-linux-x64.tar.gz"
         let cases: [(tag: String, assets: [String], reason: String)] = [
             ("ios-v1.0.0", [], "没有找到可用的稳定发布"),
@@ -193,7 +216,7 @@ final class AdaptorReleaseCatalogTests: XCTestCase {
         }
     }
 
-    func testInvalidChecksumResponsesFallBack() async throws {
+    private func checkInvalidChecksumResponsesFallBack() async throws {
         let other = String(repeating: "f", count: 64)
         let validLine = "\(digest)  pi-adaptor-1.4.2-linux-arm64.tar.gz\n"
         let padding = AdaptorReleaseCatalog.maximumChecksumBytes + 1 - validLine.utf8.count

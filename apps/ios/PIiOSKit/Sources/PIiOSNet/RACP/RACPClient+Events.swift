@@ -81,7 +81,7 @@ extension RACPClient {
         case .host:
             guard hostLease != nil || isHostSubscriptionPending else { return }
             if let observation = hostSubscription.observe(event),
-               observation.requiresCatalogRefresh {
+               observation.requiresCatalogRefresh || observation.change.reason == .sessionActivityChanged {
                 if event.kind == "session.changed",
                    let attachedSession,
                    let changed = event.payload.value(at: ["payload", "session"]),

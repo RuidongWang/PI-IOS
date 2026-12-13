@@ -3,7 +3,7 @@ import XCTest
 @testable import PIiOSCore
 
 final class SessionOrderingPolicyTests: XCTestCase {
-    func testPinnedFirstThenRecentActivity() {
+    func testPinnedOrderPrecedesRecencyAndSupportsStableMoves() {
         let now = Date()
         let ids = ["a", "b", "c", "d"]
         let result = SessionOrderingPolicy.orderedIDs(
@@ -16,9 +16,7 @@ final class SessionOrderingPolicyTests: XCTestCase {
             ]
         )
         XCTAssertEqual(result, ["d", "a", "b", "c"])
-    }
 
-    func testMovingPinnedSessionsUsesRemovalIndexAndKeepsSelfDropsIntact() {
         let orders = ["a": 0, "b": 1, "c": 2]
         let cases = [
             ("c", "a", ["c": 0, "a": 1, "b": 2]),

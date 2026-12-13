@@ -10,18 +10,6 @@ struct PIFormField<Field: View>: View {
     var isPill: Bool = true
     @ViewBuilder let field: () -> Field
 
-    init(
-        label: String,
-        error: String? = nil,
-        isPill: Bool = true,
-        @ViewBuilder field: @escaping () -> Field
-    ) {
-        self.label = label
-        self.error = error
-        self.isPill = isPill
-        self.field = field
-    }
-
     var body: some View {
         VStack(alignment: .leading, spacing: PISpacing.s8) {
             Text(label)

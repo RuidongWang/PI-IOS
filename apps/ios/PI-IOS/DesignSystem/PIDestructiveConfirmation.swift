@@ -41,26 +41,6 @@ struct PIDestructiveRequest: Identifiable, Equatable {
     /// 让调用点用自己的类型去执行删除。不参与等值比较。
     var payload: Any?
 
-    init(
-        id: String,
-        objectID: UUID? = nil,
-        title: String,
-        consequence: String,
-        confirmTitle: String = "删除",
-        confirmIdentifier: String? = nil,
-        cancelIdentifier: String? = nil,
-        payload: Any? = nil
-    ) {
-        self.id = id
-        self.objectID = objectID
-        self.title = title
-        self.consequence = consequence
-        self.confirmTitle = confirmTitle
-        self.confirmIdentifier = confirmIdentifier
-        self.cancelIdentifier = cancelIdentifier
-        self.payload = payload
-    }
-
     /// 等值只比较语义字段；`payload` 是对象本体，按身份而非内容比较没有意义。
     static func == (lhs: PIDestructiveRequest, rhs: PIDestructiveRequest) -> Bool {
         lhs.id == rhs.id
