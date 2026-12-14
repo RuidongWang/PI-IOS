@@ -15,6 +15,7 @@ struct ModelProviderDetailSheet: View {
 
     @State private(set) var snapshot: StoredModelProvider
     let host: HostRecord
+    let hasLocalProviderKey: Bool?
     let onDeleted: (ProviderDeletionNotice) -> Void
 
     @State private var isDeleting = false
@@ -31,15 +32,6 @@ struct ModelProviderDetailSheet: View {
 
     private var canUpdate: Bool {
         connection.state.isOnline
-    }
-
-    private var hasLocalProviderKey: Bool {
-        KeychainStore.loadProviderKey(hostID: snapshot.hostID, providerId: snapshot.providerId) != nil
-    }
-
-    /// v0.0.3 起服务器不保存 api_key 类服务的密钥；这里只反映本机 Keychain。
-    private var keyStatusText: String {
-        ProviderSecretDisplay.localText(hasLocalKey: hasLocalProviderKey)
     }
 
     var body: some View {
@@ -60,18 +52,20 @@ struct ModelProviderDetailSheet: View {
                             Text("\(snapshot.models.count) 个模型")
                                 .font(PIFont.meta)
                                 .foregroundStyle(PIColor.text3)
-                            Text("·")
-                                .font(PIFont.meta)
-                                .foregroundStyle(PIColor.text3)
-                                .accessibilityHidden(true)
-                            Text(keyStatusText)
-                                .font(PIFont.meta)
-                                .foregroundStyle(hasLocalProviderKey ? PIColor.text3 : PIColor.warning)
-                                .accessibilityIdentifier("models.provider.keyStatus")
+                            if let hasLocalProviderKey {
+                                Text("·")
+                                    .font(PIFont.meta)
+                                    .foregroundStyle(PIColor.text3)
+                                    .accessibilityHidden(true)
+                                Text(ProviderSecretDisplay.localText(hasLocalKey: hasLocalProviderKey))
+                                    .font(PIFont.meta)
+                                    .foregroundStyle(hasLocalProviderKey ? PIColor.text3 : PIColor.warning)
+                                    .accessibilityIdentifier("models.provider.keyStatus")
+                            }
                         }
                         .fixedSize(horizontal: false, vertical: true)
                     }
-                    if let guidance = ProviderSecretDisplay.missingKeyGuidance(
+                    if let hasLocalProviderKey, let guidance = ProviderSecretDisplay.missingKeyGuidance(
                         .localOnly(hasLocalKey: hasLocalProviderKey)
                     ) {
                         PIInlineMessage(kind: .warning, text: guidance)
@@ -153,7 +147,7 @@ struct ModelProviderDetailSheet: View {
                 ProviderServiceEditSheet(
                     name: snapshot.name,
                     baseURL: snapshot.baseURL,
-                    hasStoredKey: hasLocalProviderKey
+                    hasStoredKey: hasLocalProviderKey == true
                 ) { name, baseURL, apiKey in
                     await persist(
                         models: snapshot.models.map(\.providerSpec),
@@ -318,16 +312,12 @@ struct ModelProviderDetailSheet: View {
             errorMessage = "当前 PI-adaptor 不支持更新或已切换，请在原 PI-adaptor 上重试。"
             return
         }
-        let apiKey: String
-        if hasLocalProviderKey {
-            guard let credential = model.providerCredentialForTurn(providerId: snapshot.providerId, hostID: snapshot.hostID),
-                  credential.baseURL == snapshot.baseURL else {
-                errorMessage = "请在服务设置中为当前地址重新保存 API Key。"
-                return
-            }
-            apiKey = credential.value
-        } else {
+        guard let credential = model.providerCredentialForTurn(providerId: snapshot.providerId, hostID: snapshot.hostID) else {
             errorMessage = "本机没有保存这条服务的 API Key，请先「编辑服务信息」填写后再重新获取。"
+            return
+        }
+        guard credential.baseURL == snapshot.baseURL else {
+            errorMessage = "请在服务设置中为当前地址重新保存 API Key。"
             return
         }
         isSaving = true
@@ -338,7 +328,7 @@ struct ModelProviderDetailSheet: View {
             let discovered = try await connection.discoverModels(
                 record: host,
                 baseURL: snapshot.baseURL,
-                apiKey: apiKey,
+                apiKey: credential.value,
                 protocol: wireProtocol
             )
             let resolved = catalogStore.resolve(discovered)

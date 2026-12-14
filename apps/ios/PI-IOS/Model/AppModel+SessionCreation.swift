@@ -56,9 +56,8 @@ extension AppModel {
     func openCatalogSession(_ summary: RACPSessionSummary, source: String) {
         guard connection.state.isOnline, !connection.sessionActionInFlight,
               let hostID = currentHost?.id, connection.currentCatalogHostID == hostID else { return }
-        if let projectID = summary.projectId { rememberProject(projectID, persistImmediately: false) }
-        rememberSession(summary.id, persistImmediately: false)
-        scheduleAutomaticPersist()
+        if let projectID = summary.projectId { rememberProject(projectID) }
+        rememberSession(summary.id)
         let session = connection.session
         session.prepareToOpen(sessionId: summary.id)
         switchRoot(.conversation)
@@ -109,9 +108,8 @@ extension AppModel {
         recordCreatedSession(hostID: hostID, sessionID: created.id, projectID: reportedProjectID, title: created.title)
         guard !Task.isCancelled, currentHost?.id == hostID, connection.currentConnectionGeneration == generation else { return }
 
-        rememberProject(reportedProjectID, persistImmediately: false)
-        rememberSession(created.id, persistImmediately: false)
-        scheduleAutomaticPersist()
+        rememberProject(reportedProjectID)
+        rememberSession(created.id)
         connection.session.prepareToOpen(sessionId: created.id)
         switchRoot(.conversation)
         await connection.session.attach(sessionId: created.id, source: "create")

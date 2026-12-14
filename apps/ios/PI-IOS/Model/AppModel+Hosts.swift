@@ -9,13 +9,16 @@ import PIiOSNet
 extension AppModel {
     // MARK: - 导航
 
-    func openSidebar() { isSidebarOpen = true }
+    func openSidebar() { navigation.isSidebarOpen = true }
 
-    func closeSidebar() { isSidebarOpen = false }
+    func closeSidebar() { navigation.isSidebarOpen = false }
 
     func switchRoot(_ target: Root) {
-        root = target
-        isSidebarOpen = false
+        if navigation.root != target {
+            if navigation.isSidebarOpen { navigation.sidebarRootTransition &+= 1 }
+            navigation.root = target
+        }
+        closeSidebar()
     }
 
     /// 抽屉里点「设置」并希望落在服务器列表时使用：切根并保持抽屉关闭。
@@ -206,15 +209,15 @@ extension AppModel {
         modelProviders = state.modelProviders
         projectBindings = state.projectBindings
         sessionBindings = state.sessionBindings
-        lastProjectByHost = state.lastProjectByHost
-        lastSessionByHost = state.lastSessionByHost
-        collapsedProjectGroups = state.collapsedProjectGroups
-        projectBrowserPaths = state.projectBrowserPaths
+        navigation.lastProjectByHost = state.lastProjectByHost
+        navigation.lastSessionByHost = state.lastSessionByHost
+        navigation.collapsedProjectGroups = state.collapsedProjectGroups
+        navigation.projectBrowserPaths = state.projectBrowserPaths
         readingPositionsByHost[id.uuidString] = nil
         persistReadingPositionsIfNeeded()
-        lastProjectId = state.lastProjectId
-        lastSessionId = state.lastSessionId
-        resumedSessionUpdates.removeHost(id)
+        navigation.lastProjectId = state.lastProjectId
+        navigation.lastSessionId = state.lastSessionId
+        navigation.resumedSessionUpdates.removeHost(id)
         connection.removeCachedHost(id)
         if wasCurrent {
             foregroundResumeTracker.capture(nil)
@@ -555,24 +558,18 @@ extension AppModel {
     }
 
     func observeRemoteMetadata() {
-        remoteObservation = Publishers.CombineLatest(
-            connection.$projects,
-            connection.$sessions
-        )
-        .sink { [weak self] projects, sessions in
-            guard let self else { return }
-            let sourceHostID = self.connection.currentCatalogHostID
-            Task { @MainActor in
-                guard let sourceHostID,
-                      self.currentHost?.id == sourceHostID,
-                      self.connection.currentCatalogHostID == sourceHostID
-                else { return }
-                self.mergeRemoteMetadata(
-                    hostID: sourceHostID,
-                    projects: projects,
-                    sessions: sessions
-                )
-            }
+        connection.onCatalogChange = { [weak self] in self?.scheduleMetadataMerge() }
+        scheduleMetadataMerge()
+    }
+
+    private func scheduleMetadataMerge() {
+        guard let hostID = connection.currentCatalogHostID, pendingMetadataHostID != hostID else { return }
+        pendingMetadataHostID = hostID
+        Task { @MainActor [weak self] in
+            guard let self, self.pendingMetadataHostID == hostID else { return }
+            self.pendingMetadataHostID = nil
+            guard self.currentHost?.id == hostID, self.connection.currentCatalogHostID == hostID else { return }
+            self.mergeRemoteMetadata(hostID: hostID, projects: self.connection.projects, sessions: self.connection.sessions)
         }
     }
 
@@ -582,20 +579,18 @@ extension AppModel {
         sessions: [RACPSessionSummary]
     ) {
         let now = Date()
-        var changed = false
-
+        var updatedProjects = bindings.projects
+        var projectsChanged = false
         for project in projects {
-            if let index = projectBindings.firstIndex(where: {
-                $0.hostID == hostID && $0.projectID == project.id
-            }) {
-                if projectBindings[index].isDeleted { continue }
-                if projectBindings[index].name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-                    projectBindings[index].name = project.label ?? project.id
-                    projectBindings[index].updatedAt = now
-                    changed = true
+            if let index = updatedProjects.index(hostID: hostID, id: project.id) {
+                if updatedProjects[index].isDeleted { continue }
+                if updatedProjects[index].name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                    updatedProjects[index].name = project.label ?? project.id
+                    updatedProjects[index].updatedAt = now
+                    projectsChanged = true
                 }
             } else {
-                projectBindings.append(
+                updatedProjects.append(
                     StoredProjectBinding(
                         hostID: hostID,
                         projectID: project.id,
@@ -607,36 +602,36 @@ extension AppModel {
                         updatedAt: now
                     )
                 )
-                changed = true
+                projectsChanged = true
             }
         }
 
+        var updatedSessions = bindings.sessions
+        var sessionsChanged = false
+        let attached = connection.session.attachedSessionId
         for session in sessions {
-            if let index = sessionBindings.firstIndex(where: {
-                $0.hostID == hostID && $0.sessionID == session.id
-            }) {
-                if sessionBindings[index].isDeleted { continue }
-                if sessionBindings[index].projectID != session.projectId {
-                    sessionBindings[index].projectID = session.projectId
-                    changed = true
+            if let index = updatedSessions.index(hostID: hostID, id: session.id) {
+                let stored = updatedSessions[index]
+                if stored.isDeleted { continue }
+                var binding = stored
+                if binding.projectID != session.projectId {
+                    binding.projectID = session.projectId
                 }
-                if sessionBindings[index].lastKnownRevision != session.revision {
-                    if sessionBindings[index].lastKnownRevision != nil,
-                       connection.session.attachedSessionId != session.id {
-                        sessionBindings[index].isUnread = true
+                if binding.lastKnownRevision != session.revision {
+                    if binding.lastKnownRevision != nil, attached != session.id {
+                        binding.isUnread = true
                     }
-                    sessionBindings[index].lastKnownRevision = session.revision
-                    sessionBindings[index].lastActivityAt = now
-                    sessionBindings[index].updatedAt = now
-                    changed = true
+                    binding.lastKnownRevision = session.revision
+                    binding.lastActivityAt = now
+                    binding.updatedAt = now
                 }
-                if connection.session.attachedSessionId == session.id,
-                   sessionBindings[index].isUnread {
-                    sessionBindings[index].isUnread = false
-                    changed = true
+                if attached == session.id { binding.isUnread = false }
+                if binding != stored {
+                    updatedSessions[index] = binding
+                    sessionsChanged = true
                 }
             } else {
-                sessionBindings.append(
+                updatedSessions.append(
                     StoredSessionBinding(
                         hostID: hostID,
                         sessionID: session.id,
@@ -648,10 +643,12 @@ extension AppModel {
                         updatedAt: now
                     )
                 )
-                changed = true
+                sessionsChanged = true
             }
         }
-        if changed { scheduleAutomaticPersist() }
+        if projectsChanged { bindings.projects = updatedProjects }
+        if sessionsChanged { bindings.sessions = updatedSessions }
+        if projectsChanged || sessionsChanged { scheduleAutomaticPersist() }
     }
 
     func connectCurrentHostIfPaired() async {
@@ -694,7 +691,7 @@ extension AppModel {
         }
         if waitForOnline {
             if await connection.waitUntilOnline(),
-               let lastSession = lastSessionByHost[host.id.uuidString],
+               let lastSession = lastSessionID(for: host.id),
                hostSwitchGeneration == generation {
                 await connection.session.attach(sessionId: lastSession, source: "connectionRestore")
             }

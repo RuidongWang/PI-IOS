@@ -53,7 +53,7 @@ struct PIGlassSurface: ViewModifier {
     var tint: Color? = nil
     /// iOS 17–25 的替代外观。中性表面用 `.ultraThinMaterial`，
     /// 状态表面用状态自己的 soft token 实底。
-    var fallback: AnyShapeStyle = AnyShapeStyle(.ultraThinMaterial)
+    var fallback: AnyShapeStyle? = nil
     /// 旧系统上的发丝描边。
     ///
     /// iOS 26+ **不描**：玻璃自带镜面边缘（rim），再叠一条手绘线只会把它压脏。
@@ -83,7 +83,7 @@ struct PIGlassSurface: ViewModifier {
             )
         } else {
             content.background(
-                fallback,
+                fallback ?? AnyShapeStyle(.ultraThinMaterial),
                 in: RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
             )
             .overlay(
@@ -125,38 +125,38 @@ extension View {
         style: PIGlassStyle = .regular,
         isInteractive: Bool = false,
         tint: Color? = nil,
-        fallback: AnyShapeStyle = AnyShapeStyle(.ultraThinMaterial),
-        hairline: Color? = nil
+        fallback: @autoclosure () -> AnyShapeStyle? = nil,
+        hairline: @autoclosure () -> Color? = nil
     ) -> some View {
-        modifier(
-            PIGlassSurface(
-                cornerRadius: cornerRadius,
-                style: Self.resolvedGlassStyle(style),
-                isInteractive: isInteractive,
-                tint: tint,
-                fallback: fallback,
-                hairline: hairline
-            )
+        var surface = PIGlassSurface(
+            cornerRadius: cornerRadius,
+            style: Self.resolvedGlassStyle(style),
+            isInteractive: isInteractive,
+            tint: tint
         )
+        if #unavailable(iOS 26.0) {
+            surface.fallback = fallback()
+            surface.hairline = hairline()
+        }
+        return modifier(surface)
     }
 
     /// DEBUG 下允许用环境变量切换玻璃档位，供视觉验收做 A/B 取样。
     private static func resolvedGlassStyle(_ style: PIGlassStyle) -> PIGlassStyle {
         #if DEBUG
-        if let raw = ProcessInfo.processInfo.environment["PI_IOS_GLASS_STYLE"] {
-            switch raw {
-            case "regular": return .regular
-            case "clear": return .clear
-            default: break
-            }
-        }
+        if let override = PIGlassStyle.debugOverride { return override }
         #endif
         return style
     }
 }
 
 /// 液态玻璃的两种档位。
-enum PIGlassStyle {
+enum PIGlassStyle: String {
+    #if DEBUG
+    fileprivate static let debugOverride = ProcessInfo.processInfo.environment["PI_IOS_GLASS_STYLE"]
+        .flatMap(Self.init(rawValue:))
+    #endif
+
     /// 标准：折射背后的内容，卡片与分组用这一档（实测白纱 0，真透）。
     case regular
     /// 清透：浅色模式下实测卡内是纯白，只适合浮层。

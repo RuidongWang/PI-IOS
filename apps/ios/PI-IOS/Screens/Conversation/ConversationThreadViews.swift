@@ -44,20 +44,24 @@ extension ConversationScreen {
                     icon: "bubble.left.and.text.bubble.right"
                 )
             } else {
-                let rows = rowIndex.rows
-                let restoreAnchor = readingRestoreTargetItemID.map { rowIndex.anchorItemID(for: $0) }
-                let pagingAnchor = historyReadingAnchorID.map { rowIndex.anchorItemID(for: $0) }
+                let snapshot = rowIndex
+                let rows = snapshot.rows
+                let indexedRows = rows.indices.lazy.map { (index: $0, row: rows[$0]) }
+                let current = isReadingCurrentContext
+                let restoreAnchor = current ? readingRestoreTargetItemID.map { snapshot.anchorItemID(for: $0) } : nil
+                let pagingAnchor = current ? historyReadingAnchorID.map { snapshot.anchorItemID(for: $0) } : nil
                 LazyVStack(alignment: .leading, spacing: 0) {
-                    ForEach(Array(rows.enumerated()), id: \.element.anchorItemID) { index, row in
+                    ForEach(indexedRows, id: \.row.anchorItemID) { index, row in
+                        let spacing = rowSpacing(at: index, rows: rows)
                         conversationRowView(row)
-                            .padding(.top, rowSpacing(at: index, rows: rows))
+                            .padding(.top, spacing)
                             .background {
                                 ReadingRestoreAnchor(
                                     itemID: row.anchorItemID,
                                     targetID: restoreAnchor,
                                     requestID: readingRestoreRequestID,
                                     historyAnchorID: pagingAnchor,
-                                    historyTopSpacing: rowSpacing(at: index, rows: rows),
+                                    historyTopSpacing: spacing,
                                     historyRequestID: historyPositionRestoreID,
                                     viewportMeasurement: viewportMeasurement,
                                     onUserInteraction: {
@@ -101,10 +105,10 @@ extension ConversationScreen {
 
     /// Coalesce message, status and queue updates without restarting animations.
     func scheduleAutomaticFollow(proxy: ScrollViewProxy) {
-        guard automaticFollowTask == nil, !isDraggingThread, isNearBottom,
+        guard isReadingCurrentContext, automaticFollowTask == nil, !isDraggingThread, isNearBottom,
               !isRestoringReadingPosition, historyPagingID == nil,
               session.openingSessionID == nil else { return }
-        let context = readingContextKey
+        let context = activeReadingContext
         let requestID = UUID()
         automaticFollowID = requestID
         automaticFollowTask = Task { @MainActor in
@@ -112,7 +116,7 @@ extension ConversationScreen {
                 if automaticFollowID == requestID { automaticFollowTask = nil }
             }
             do { try await Task.sleep(for: .milliseconds(32)) } catch { return }
-            guard !Task.isCancelled, context == readingContextKey,
+            guard !Task.isCancelled, context == liveReadingContext, isReadingCurrentContext,
                   !isDraggingThread, isNearBottom, !isRestoringReadingPosition,
                   historyPagingID == nil, session.openingSessionID == nil else { return }
             var transaction = Transaction()
@@ -121,24 +125,66 @@ extension ConversationScreen {
         }
     }
 
-    var readingContextKey: String? {
+    var readingContextKey: HostSessionReference? {
         guard let hostID = model.currentHost?.id,
               session.openingSessionID == nil, let sessionID = session.attachedSessionId
         else { return nil }
-        return "\(hostID.uuidString):\(sessionID)"
+        return HostSessionReference(hostID: hostID, sessionID: sessionID)
     }
 
-    /// 附加会话 ID 会先到，`session/view` 可能晚到；视图真的换成目标会话后要再触发一次恢复。
-    var readingRestoreTaskKey: String? {
-        guard let context = readingContextKey else { return nil }
-        return "\(context):\(session.view.sessionId ?? "pending")"
+    var liveReadingContext: HostSessionReference? {
+        guard let context = readingContextKey, session.view.sessionId == context.sessionID,
+              shouldShowLiveThread else { return nil }
+        return context
+    }
+
+    var isReadingCurrentContext: Bool {
+        guard let context = activeReadingContext else { return false }
+        return context == laidOutReadingContext && context == liveReadingContext
+    }
+
+    var readingRestoreTaskKey: ReadingRestoreRequest? {
+        guard let context = liveReadingContext, laidOutReadingContext == context else { return nil }
+        return ReadingRestoreRequest(context: context, retry: readingRestoreRetryNonce)
+    }
+
+    func updateContentLayout(_ layout: ConversationContentLayout) {
+        let distance = layout.bottomDistance
+#if DEBUG
+        debugBottomDistance = distance
+#endif
+        frameSnapshot.layout = layout
+        if laidOutReadingContext != layout.context { laidOutReadingContext = layout.context }
+        if layout.context != nil {
+            guard isReadingCurrentContext else { return }
+            if isRestoringReadingPosition {
+                if readingRestoreTargetItemID == nil, layout.isAtBottom {
+                    finishBottomRestore()
+                }
+                return
+            }
+        }
+        let near = distance <= 96
+        if near { hasNewBelow = false }
+        if near != isNearBottom {
+            isNearBottom = near
+            recordReadingPosition()
+        }
+    }
+
+    private func finishBottomRestore() {
+        topVisibleItemID = lastMeasuredTopItemID ?? rowIndex.rows.last?.anchorItemID
+        isNearBottom = true
+        hasNewBelow = false
+        isRestoringReadingPosition = false
+        recordReadingPosition()
     }
 
     /// `scrollPosition` also writes the row that happens to be on top while the
     /// user scrolls. Feeding that back would fight the restore/paging offset, so
     /// only the screen writes this state; layout feedback is ignored.
     var trackedScrollPosition: Binding<String?> {
-        Binding(get: { scrollPositionID }, set: { _ in })
+        Binding(get: { isReadingCurrentContext ? scrollPositionID : nil }, set: { _ in })
     }
 
     func cancelReadingPositionRestore() {
@@ -170,8 +216,8 @@ extension ConversationScreen {
     /// 不借用回到最新的 scrollTo，也不在历史页到达时触发消息追随。
     @MainActor
     func loadEarlierHistoryPreservingPosition(proxy: ScrollViewProxy) async {
-        guard historyPagingID == nil, !session.isLoadingEarlierHistory,
-              !isRestoringReadingPosition, let contextKey = readingContextKey else { return }
+        guard historyPagingID == nil, !session.isLoadingEarlierHistory, isReadingCurrentContext,
+              !isRestoringReadingPosition, let contextKey = activeReadingContext else { return }
         let requestID = UUID()
         historyPagingID = requestID
         historyPagingCancelled = false
@@ -228,7 +274,6 @@ extension ConversationScreen {
         // 分页跨过工具分组边界时行身份可能变化，像素基准存放在共享测量器中。
         // 只在响应归约后启动补偿；等待期间用户拖动/点回到最新会取消它。
         if inserted, viewportMeasurement.requestID == requestID, let anchorID {
-            rowIndex = ConversationRowIndex(items: session.view.items)
             // A prepend may merge the old row into a new tool group outside the
             // lazy window. Materialize that new row before applying its old Y.
             let target = rowIndex.anchorItemID(for: anchorID)
@@ -278,17 +323,27 @@ extension ConversationScreen {
 
     @MainActor
     func restoreReadingPosition(proxy: ScrollViewProxy) async {
+        guard !Task.isCancelled else { return }
         historyPagingID = nil
         historyPagingCancelled = false
         readingPositionHoldAnchorID = nil
         cancelHistoryPositionRestore()
+        readingRestoreTargetItemID = nil
         readingRestoreFailed = false
         readingRestoreRetryAvailable = false
         readingRestoreGeneration &+= 1
         let generation = readingRestoreGeneration
+        guard let contextKey = liveReadingContext, contextKey == laidOutReadingContext else {
+            activeReadingContext = nil
+            topVisibleItemID = nil
+            lastMeasuredTopItemID = nil
+            isRestoringReadingPosition = false
+            return
+        }
         defer {
-            if readingRestoreGeneration == generation {
+            if readingRestoreGeneration == generation, isRestoringReadingPosition {
                 isRestoringReadingPosition = false
+                readingRestoreTargetItemID = nil
                 scrollPositionID = nil
             }
         }
@@ -302,62 +357,22 @@ extension ConversationScreen {
                 "reading restore end items=\(session.view.items.count) startItems=\(logItemsAtStart) restoring=\(isRestoringReadingPosition) failed=\(readingRestoreFailed) elapsedMs=\(Int(Date().timeIntervalSince(logStartedAt) * 1000))"
             )
         }
-        if !connection.state.isOnline {
-            await connection.waitForOfflineCacheReady()
-            guard !Task.isCancelled, readingRestoreGeneration == generation else { return }
-        }
-        guard let hostID = model.currentHost?.id,
-              let sessionID = session.attachedSessionId,
-              let contextKey = readingContextKey
-        else {
-            activeReadingHostID = nil
-            activeReadingSessionID = nil
-            topVisibleItemID = nil
-            return
-        }
-
-        activeReadingHostID = hostID
-        activeReadingSessionID = sessionID
+        activeReadingContext = contextKey
         topVisibleItemID = nil
-        lastMeasuredTopItemID = nil
-        readingRestoreTargetItemID = nil
+        if frameSnapshot.contextKey != contextKey { lastMeasuredTopItemID = nil }
         newMessagesDuringRestore = false
-        restoreBaselineReady = false
-        restoreBaselineCount = 0
-        restoreBaselineLastItemID = nil
         hasNewBelow = false
+        guard !isDraggingThread else { return }
         isRestoringReadingPosition = true
-
-        // `attachedSessionId` 会早于 sessionView 完成更新；等这一代会话的视图落位后再恢复。
-        for _ in 0..<60 {
-            guard !Task.isCancelled, readingContextKey == contextKey,
-                  readingRestoreGeneration == generation else { return }
-            if session.view.sessionId == sessionID { break }
-            try? await Task.sleep(for: .milliseconds(50))
-        }
-        guard !Task.isCancelled, readingRestoreGeneration == generation,
-              readingContextKey == contextKey,
-              session.view.sessionId == sessionID
-        else { return }
         restoreBaselineCount = session.view.items.count
         restoreBaselineLastItemID = session.view.items.last?.id
-        restoreBaselineReady = true
-
-        // Large restored snapshots need multiple layout passes before the target's
-        // UIKit anchor can drive the scroll view and its frame can be confirmed.
-        try? await Task.sleep(for: .milliseconds(300))
-        guard !Task.isCancelled, readingContextKey == contextKey,
-              readingRestoreGeneration == generation else { return }
-        rowIndex = ConversationRowIndex(items: session.view.items)
-
-        let saved = model.readingPosition(hostID: hostID, sessionID: sessionID)
+        let saved = model.readingPosition(hostID: contextKey.hostID, sessionID: contextKey.sessionID)
         if let saved,
            !saved.isNearBottom,
            let itemID = saved.lastVisibleItemID,
-           session.view.items.contains(where: { $0.id == itemID }) {
+           let anchorID = rowIndex.anchors[itemID] {
             isNearBottom = false
             hasNewBelow = newMessagesDuringRestore
-            let anchorID = rowIndex.anchorItemID(for: itemID)
             // LazyVStack does not register off-screen rows with ScrollViewReader,
             // so scrollTo alone can silently do nothing and leave the restored
             // view at the content top. Pinning the anchor through scrollPosition
@@ -377,74 +392,66 @@ extension ConversationScreen {
             if !confirmed {
                 scrollPositionID = anchorID
                 proxy.scrollTo(anchorID, anchor: .top)
-                try? await Task.sleep(for: .milliseconds(50))
-                guard !Task.isCancelled, readingRestoreGeneration == generation,
-                      readingContextKey == contextKey else { return }
-                for _ in 0..<30 where isRestoringReadingPosition {
-                    try? await Task.sleep(for: .milliseconds(100))
+                let retries = [100, 150, 250, 500, 1_000, 1_000]
+                for (attempt, delay) in retries.enumerated() {
+                    try? await Task.sleep(for: .milliseconds(delay))
                     guard !Task.isCancelled, readingRestoreGeneration == generation,
-                          readingContextKey == contextKey else { return }
-                    if !isRestoringReadingPosition { break }
-                    guard readingRestoreTargetItemID == itemID else { return }
+                          liveReadingContext == contextKey, isRestoringReadingPosition,
+                          readingRestoreTargetItemID == itemID else { return }
+                    if attempt == retries.count - 1 { break }
+                    let currentAnchor = rowIndex.anchorItemID(for: itemID)
+                    if frameSnapshot.contextKey == contextKey, frameSnapshot.frames[currentAnchor] != nil {
+                        readingRestoreRequestID &+= 1
+                        continue
+                    }
                     // The lazy stack's content height grows as rows realize. Re-arm
                     // the pinned target so scrollPosition resolves it again against
                     // the new layout instead of keeping the first clamped offset.
                     scrollPositionID = nil
                     await Task.yield()
                     guard !Task.isCancelled, readingRestoreGeneration == generation,
-                          readingContextKey == contextKey,
+                          liveReadingContext == contextKey,
                           isRestoringReadingPosition else { return }
-                    scrollPositionID = anchorID
+                    scrollPositionID = currentAnchor
                     // The row may only have become real after the first scroll
                     // request; retry now that scrollTo can resolve it.
-                    proxy.scrollTo(anchorID, anchor: .top)
+                    proxy.scrollTo(currentAnchor, anchor: .top)
                     readingRestoreRequestID &+= 1
                 }
-                guard readingRestoreTargetItemID == nil else {
-                    // The bounded wait elapsed without a confirmed frame. Keep the
-                    // saved reading position and expose one explicit local retry;
-                    // never fake success from the requested item id or loop forever.
-                    let restoreOutcome = ConversationRestoreOutcome.timedOut
-                    readingRestoreTargetItemID = nil
-                    isRestoringReadingPosition = false
-                    readingRestoreFailed = restoreOutcome.preservesSavedPosition
-                    readingRestoreRetryAvailable = restoreOutcome.offersLocalRetry
-                    hasNewBelow = newMessagesDuringRestore
-                    topVisibleItemID = lastMeasuredTopItemID
-                    return
-                }
+                let restoreOutcome = ConversationRestoreOutcome.timedOut
+                readingRestoreFailed = restoreOutcome.preservesSavedPosition
+                readingRestoreRetryAvailable = restoreOutcome.offersLocalRetry
+                hasNewBelow = newMessagesDuringRestore
+                topVisibleItemID = lastMeasuredTopItemID
             }
-            isNearBottom = false
-            hasNewBelow = newMessagesDuringRestore
         } else {
-            readingRestoreTargetItemID = nil
-            proxy.scrollTo("thread-bottom", anchor: .bottom)
-            topVisibleItemID = session.view.items.last?.id
             isNearBottom = true
-            hasNewBelow = false
+            if frameSnapshot.layout?.context == contextKey, frameSnapshot.layout?.isAtBottom == true {
+                finishBottomRestore()
+                return
+            }
+            for delay in [50, 100, 200] {
+                proxy.scrollTo("thread-bottom", anchor: .bottom)
+                try? await Task.sleep(for: .milliseconds(delay))
+                guard !Task.isCancelled, readingRestoreGeneration == generation,
+                      liveReadingContext == contextKey, isRestoringReadingPosition else { return }
+            }
+            isNearBottom = (frameSnapshot.layout?.bottomDistance ?? 0) <= 96
+            topVisibleItemID = lastMeasuredTopItemID
         }
-
-        try? await Task.sleep(for: .milliseconds(250))
-        guard !Task.isCancelled, readingContextKey == contextKey,
-              readingRestoreGeneration == generation else { return }
-        isRestoringReadingPosition = false
-        recordReadingPosition()
     }
 
     func recordReadingPosition() {
-        guard !isRestoringReadingPosition,
+        guard isReadingCurrentContext, !isRestoringReadingPosition,
               session.openingSessionID == nil,
               !readingRestoreFailed,
               readingPositionHoldAnchorID == nil,
               historyPagingID == nil,
-              let hostID = activeReadingHostID,
-              let sessionID = activeReadingSessionID,
-              model.currentHost?.id == hostID,
-              session.attachedSessionId == sessionID
+              let context = activeReadingContext
         else { return }
         model.rememberReadingPosition(
-            hostID: hostID,
-            sessionID: sessionID,
+            hostID: context.hostID,
+            sessionID: context.sessionID,
             lastVisibleItemID: topVisibleItemID ?? session.view.items.last?.id,
             isNearBottom: isNearBottom
         )
@@ -463,6 +470,7 @@ extension ConversationScreen {
               )
         else { return false }
         readingRestoreTargetItemID = nil
+        scrollPositionID = nil
         readingRestoreFailed = false
         readingRestoreRetryAvailable = false
         topVisibleItemID = target
@@ -475,6 +483,7 @@ extension ConversationScreen {
 
     func recordVisibleMessageCount() {
         guard let sessionID = session.attachedSessionId,
+              session.view.sessionId == sessionID,
               let hostID = model.currentHost?.id
         else { return }
         model.updateSessionActivity(
@@ -918,11 +927,17 @@ struct ConversationOfflineThreadView: View, Equatable {
     }
 }
 
-struct ConversationContentBottomKey: PreferenceKey {
-    static var defaultValue: CGFloat = 0
+struct ReadingRestoreRequest: Equatable {
+    let context: HostSessionReference
+    let retry: Int
+}
 
-    static func reduce(value: inout CGFloat, nextValue: () -> CGFloat) {
-        value = nextValue()
+struct ConversationContentLayout: Equatable {
+    let context: HostSessionReference?
+    let bottomDistance: CGFloat
+
+    var isAtBottom: Bool {
+        bottomDistance <= PISpacing.s16 + ConversationViewportGeometry.restoreAlignmentTolerance
     }
 }
 
@@ -1749,6 +1764,8 @@ private struct ReadingRestoreAnchor: UIViewRepresentable {
     }
 
     static func dismantleUIView(_ uiView: UIView, coordinator: Coordinator) {
+        coordinator.appliedRequestID = 0
+        coordinator.historyRequestID = nil
         guard let itemID = coordinator.itemID,
               let viewportMeasurement = coordinator.viewportMeasurement else { return }
         viewportMeasurement.unregister(uiView, itemID: itemID)

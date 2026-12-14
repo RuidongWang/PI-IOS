@@ -3,6 +3,30 @@ import CryptoKit
 import PIiOSCore
 import PIiOSNet
 
+#if DEBUG
+enum ConversationStabilityIdentity {
+    static func digest(orderedItemIDs: [String]) -> String {
+        SHA256.hash(data: Data(orderedItemIDs.joined(separator: "\n").utf8))
+            .prefix(8).map { String(format: "%02x", $0) }.joined()
+    }
+}
+#endif
+
+@MainActor
+final class ConversationTimeline: Equatable {
+    let items: [RACPItem]
+    private(set) lazy var index = ConversationRowIndex(items: items)
+#if DEBUG
+    private(set) lazy var debugIdentity = ConversationStabilityIdentity.digest(orderedItemIDs: items.map(\.id))
+#endif
+
+    init(items: [RACPItem]) { self.items = items }
+
+    nonisolated static func == (left: ConversationTimeline, right: ConversationTimeline) -> Bool {
+        left === right
+    }
+}
+
 enum SessionModelAvailability: Equatable {
     case checking
     case available
@@ -82,7 +106,14 @@ final class SessionController: ObservableObject {
             return result
         }
     }
-    @Published var view: RACPSessionView = .empty
+    private(set) var timeline = ConversationTimeline(items: [])
+    @Published var view: RACPSessionView = .empty {
+        didSet {
+            if oldValue.sessionId != view.sessionId || oldValue.items != view.items {
+                timeline = ConversationTimeline(items: view.items)
+            }
+        }
+    }
     @Published var attachedSessionId: String?
     @Published var attachedSummary: RACPSessionSummary?
     /// Selected destination is separate from the transport's attached session.
@@ -1322,7 +1353,7 @@ final class SessionController: ObservableObject {
         into items: [RACPItem],
         sessionID: String?
     ) -> [RACPItem] {
-        guard let sessionID else { return items }
+        guard let sessionID, !pending.isEmpty else { return items }
         let matched = pending.filter { $0.sessionID == sessionID && $0.isEchoed(in: items) }
         if !matched.isEmpty {
             pending.removeAll { echo in matched.contains(echo) }
@@ -1330,6 +1361,7 @@ final class SessionController: ObservableObject {
                 PILog.debug("Session", "local echo matched turn=\(echo.turnID.prefix(8))")
             }
         }
+        guard pending.contains(where: { $0.sessionID == sessionID }) else { return items }
         var merged = items
         var ids = Set(items.map(\.id))
         for echo in pending where echo.sessionID == sessionID && !ids.contains(echo.id) {

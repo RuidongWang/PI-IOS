@@ -10,19 +10,18 @@ import UniformTypeIdentifiers
 /// 配对使用 `pi-adaptor` 输出的一次性令牌；安装入口转到真实 bootstrap 状态机。
 struct ServersScreen: View {
     let hostID: UUID?
+    @State private(set) var draft: HostDraft
+    let hostCredentials: HostCredentialCache
     let push: (SettingsRoute) -> Void
 
     @EnvironmentObject private var model: AppModel
     @EnvironmentObject private var connection: ConnectionModel
-    @Environment(\.dismiss) private var dismiss
 
-    @State private var draft = HostDraft()
     /// 首次「保存」创建记录后把它记下来，让表单转入该记录的编辑态：否则第二次
     /// 保存（例如首次连接测试失败后改了信息再存）会再调用一次 `addHost`，
     /// 生成重复的本机记录。
     @State private var createdHostID: UUID?
     @State private var errors = HostDraftErrors.none
-    @State private var didLoadHost = false
     /// 契约 §4：破坏性确认统一走 `piDestructiveConfirmation`。
     @State private var pendingDeleteRequest: PIDestructiveRequest?
     @State private var isSaving = false
@@ -54,41 +53,52 @@ struct ServersScreen: View {
 
     private var isEditing: Bool { activeHostID != nil }
 
+    private var credentialQuery: HostCredentialQuery? { existingHost.map(HostCredentialQuery.init) }
+
     var body: some View {
+        let host = existingHost
+        let query = host.map(HostCredentialQuery.init)
+        let credentials = hostCredentials[query]
+        let pairing = host.map { pairingPolicy(for: $0, credentials: credentials) }
         ScrollView {
             VStack(alignment: .leading, spacing: PISpacing.s24) {
                 statusBanner
-                if let host = existingHost, pairingPolicy(for: host).isRepairPromoted {
-                    promotedRepairSection(for: host)
+                if let host, let pairing, pairing.isRepairPromoted {
+                    promotedRepairSection(for: host, policy: pairing)
                 }
                 connectionGroup
-                if let host = existingHost {
-                    directSection(for: host)
+                if let host {
+                    directSection(for: host, credentials: credentials)
                 }
-                authGroup
-                saveButton
-                if let host = existingHost {
-                    fingerprintSection(for: host)
-                    pairingSection(for: host)
-                    RemotePiSection(host: host)
-                        .id(host.address)
-                    dangerSection(for: host)
+                ServerFormSection(when: \.authentication) {
+                    authGroup
+                }
+                ServerFormSection(when: \.actions) {
+                    saveButton
+                    if let host, let pairing {
+                        fingerprintSection(for: host, credentials: credentials)
+                        pairingSection(for: host, policy: pairing, credentialsLoaded: credentials != nil)
+                        RemotePiSection(host: host)
+                            .id(host.address)
+                        dangerSection(for: host)
+                    }
                 }
             }
             .padding(.horizontal, PIMetrics.pageMargin)
             .padding(.top, PISpacing.s16)
             .padding(.bottom, PISpacing.s32)
         }
+        .modifier(ServerFormStaging(enabled: hostID != nil))
         // 键盘弹出时会挡住「保存并测试连接」：滚动即收起键盘，
         // 避免点了保存却没触发校验。
         .scrollDismissesKeyboard(.immediately)
         .piPageBackground()
         .piDetailNavBar("服务器")
-        .onAppear(perform: loadHostIfNeeded)
-        .onChange(of: existingHost?.directEndpoint) { _, endpoint in
+        .task(id: query) { await hostCredentials.load(query) }
+        .onChange(of: host?.directEndpoint) { _, endpoint in
             draft.directEndpoint = endpoint ?? ""
         }
-        .onChange(of: existingHost?.connectionPreference) { _, preference in
+        .onChange(of: host?.connectionPreference) { _, preference in
             if let preference { draft.connectionPreference = preference }
         }
         .onChange(of: draft.directEndpoint) { _, _ in
@@ -113,7 +123,7 @@ struct ServersScreen: View {
             pasteKeySheet
         }
         // 契约 §4：八类破坏性确认统一为同一种系统 alert（标题点名对象 + 一行后果）。
-        .piDestructiveConfirmation(request: $pendingDeleteRequest) { request in
+        .modifier(ServerDeleteConfirmation(request: $pendingDeleteRequest) { request, dismiss in
             guard let hostID = request.objectID else {
                 dismiss()
                 return
@@ -129,7 +139,7 @@ struct ServersScreen: View {
                     model.showToast(model.saveError ?? "服务器已切换，本次删除未执行")
                 }
             }
-        }
+        })
     }
 
     /// R7：标题说清对象，正文说清后果。构造请求时一并带上对象身份，
@@ -158,68 +168,42 @@ struct ServersScreen: View {
 
     private var connectionGroup: some View {
         PIGroup("连接") {
-            formRow {
-                PIFormField(
-                    label: "名称",
-                    error: errors.name
-                ) {
-                    TextField("可选，默认用地址", text: $draft.name)
-                        .textInputAutocapitalization(.never)
-                        .autocorrectionDisabled()
-                        .accessibilityIdentifier("servers.name")
-                }
-            }
+            connectionField("名称", placeholder: "可选，默认用地址", text: $draft.name,
+                            error: errors.name, identifier: "servers.name")
             PIRowDivider()
-            formRow {
-                PIFormField(
-                    label: "地址",
-                    error: errors.host
-                ) {
-                    TextField("192.168.1.10", text: $draft.host)
-                        .keyboardType(.URL)
-                        .textInputAutocapitalization(.never)
-                        .autocorrectionDisabled()
-                        .accessibilityIdentifier("servers.host")
-                }
-            }
+            connectionField("地址", placeholder: "192.168.1.10", text: $draft.host,
+                            error: errors.host, identifier: "servers.host", keyboard: .URL)
             PIRowDivider()
-            formRow {
-                PIFormField(
-                    label: "SSH 端口",
-                    error: errors.port
-                ) {
-                    TextField("22", text: $draft.port)
-                        .keyboardType(.numberPad)
-                        .accessibilityIdentifier("servers.port")
-                }
-            }
+            connectionField("SSH 端口", placeholder: "22", text: $draft.port,
+                            error: errors.port, identifier: "servers.port", keyboard: .numberPad)
             PIRowDivider()
-            formRow {
-                PIFormField(
-                    label: "用户名",
-                    error: errors.username
-                ) {
-                    TextField("pi", text: $draft.username)
-                        .textInputAutocapitalization(.never)
-                        .autocorrectionDisabled()
-                        .accessibilityIdentifier("servers.username")
-                }
-            }
+            connectionField("用户名", placeholder: "pi", text: $draft.username,
+                            error: errors.username, identifier: "servers.username")
             PIRowDivider()
-            formRow {
-                PIFormField(
-                    label: "PI-adaptor 端口",
-                    error: errors.hostPort
-                ) {
-                    TextField("自动探测", text: $draft.hostPort)
-                        .keyboardType(.numberPad)
-                        .accessibilityIdentifier("servers.adaptorPort")
-                }
-            }
+            connectionField("PI-adaptor 端口", placeholder: "自动探测", text: $draft.hostPort,
+                            error: errors.hostPort, identifier: "servers.adaptorPort", keyboard: .numberPad)
         }
         // U13：保存期间禁止再改连接身份。点击「保存并测试连接」时已冻结整份提交快照，
         // 再让这些字段变化只会误导用户以为新值属于本次提交。
         .disabled(isSaving)
+    }
+
+    private func connectionField(
+        _ label: String, placeholder: LocalizedStringKey, text: Binding<String>,
+        error: String?, identifier: String, keyboard: UIKeyboardType = .default
+    ) -> some View {
+        formRow {
+            PIFormField(label: label, error: error) {
+                let field = TextField(placeholder, text: text)
+                    .keyboardType(keyboard)
+                    .accessibilityIdentifier(identifier)
+                if keyboard == .numberPad {
+                    field
+                } else {
+                    field.textInputAutocapitalization(.never).autocorrectionDisabled()
+                }
+            }
+        }
     }
 
     private var authGroup: some View {
@@ -276,7 +260,7 @@ struct ServersScreen: View {
                         if let message = keyFileError {
                             PIInlineMessage(kind: .danger, text: message)
                         }
-                        if let info = try? SSHPrivateKeyParser.info(openSSHPrivateKey: draft.secret) {
+                        if !draft.secret.isEmpty, let info = try? SSHPrivateKeyParser.info(openSSHPrivateKey: draft.secret) {
                             Text(
                                 "识别到 \(info.displayName)"
                                     + (info.bits > 0 ? " \(info.bits) 位" : "")
@@ -350,21 +334,15 @@ struct ServersScreen: View {
 
     // MARK: - 指纹
 
-    private func fingerprintSection(for host: HostRecord) -> some View {
+    private func fingerprintSection(for host: HostRecord, credentials: HostCredentialDisplay?) -> some View {
         // 展示与删除必须绑定同一个「已保存身份」。之前展示用 draft 账号、删除用
         // host 账号：编辑用户名/地址/端口后，两个账号都有 pin 时会显示新账号指纹
         // 却删除旧账号 pin，甚至影响共用旧账号的其他记录。
-        let savedAccount = KeychainStore.account(
-            username: host.username,
-            host: host.host,
-            port: host.port
-        )
-        let pinned = KeychainStore.loadHostKey(account: savedAccount)
         return PIGroup("主机指纹") {
-            if let pinned {
+            if let credentials, let fingerprint = credentials.fingerprint {
                 PIListRow(
                     title: "已固定",
-                    subtitle: pinned.fingerprint,
+                    subtitle: fingerprint,
                     icon: "checkmark.shield",
                     iconTint: PIColor.success,
                     isReadOnly: true,
@@ -376,16 +354,17 @@ struct ServersScreen: View {
                     showsChevron: true,
                     showsDivider: false,
                     action: {
+                        guard credentialQuery == credentials.query else { return }
                         connection.removeHostKeyPin(
-                            account: savedAccount,
+                            account: credentials.account,
                             address: host.address,
-                            previousFingerprint: pinned.fingerprint
+                            previousFingerprint: fingerprint
                         )
                         model.showToast("已移除旧指纹；下次连接需要重新核对")
                     }
                 )
                 .accessibilityIdentifier("servers.removeHostKey")
-            } else {
+            } else if credentials != nil {
                 PIListRow(
                     title: "尚未固定",
                     icon: "shield.slash",
@@ -397,45 +376,43 @@ struct ServersScreen: View {
         }
     }
 
-    private func directPin(for host: HostRecord) -> DirectTLSTrustPin? {
-        UITestFixture.current?.directTrustPin ?? KeychainStore.loadDirectTLSTrustPin(hostID: host.id)
-    }
-
     private func directStatus(for host: HostRecord) -> ConnectionStatus {
         connection.currentCatalogHostID == host.id ? connection.connectionStatus : ConnectionStatus()
     }
 
-    private func hasAuthorizedDirect(_ host: HostRecord) -> Bool {
-        guard host.pairedAt != nil,
-              let endpoint = host.directEndpoint,
-              HostValidator.canonicalDirectEndpoint(draft.directEndpoint) == endpoint,
-              let hostID = host.adaptorHostId,
-              directPin(for: host)?.hostId == hostID
-        else { return false }
-        return UITestFixture.current?.directTrustPin != nil
-            || KeychainStore.loadDeviceToken(hostID: host.id)?.hasPrefix("pdt2.") == true
+    private func directAccess(
+        for host: HostRecord,
+        credentials: HostCredentialDisplay?
+    ) -> (pin: DirectTLSTrustPin?, authorized: Bool) {
+        guard let credentials, HostValidator.canonicalDirectEndpoint(draft.directEndpoint) == host.directEndpoint
+        else { return (nil, false) }
+        let pin = credentials.directPin
+        let authorized = host.pairedAt != nil && host.directEndpoint != nil && host.adaptorHostId != nil
+            && pin?.hostId == host.adaptorHostId && credentials.hasDirectToken
+        return (pin, authorized)
     }
 
-    private func directSection(for host: HostRecord) -> some View {
-        let sameEndpoint = HostValidator.canonicalDirectEndpoint(draft.directEndpoint) == host.directEndpoint
-        let pin = sameEndpoint ? directPin(for: host) : nil
+    private func directSection(for host: HostRecord, credentials: HostCredentialDisplay?) -> some View {
+        let access = directAccess(for: host, credentials: credentials)
+        let status = directStatus(for: host)
         return DirectConnectionSection(
             endpoint: $draft.directEndpoint,
             preference: draft.connectionPreference,
-            status: directStatus(for: host),
+            status: status,
             adaptorHostId: host.adaptorHostId,
-            trustPin: pin,
-            isTrustAuthorized: pin != nil,
+            trustPin: access.pin,
+            isTrustAuthorized: access.pin != nil,
             endpointError: errors.directEndpoint,
             suggestedEndpoint: DirectRACPWebSocket.suggestedEndpoint(sshHost: host.host)?.absoluteString,
             statusMessage: directMessage,
             isBusy: isSaving || isPairing || isDeleting || isRetryingDirect,
-            canRetryDirect: hasAuthorizedDirect(host) && directStatus(for: host).phase == .online(.ssh),
+            canRetryDirect: access.authorized && status.phase == .online(.ssh),
             retryDisabledReason: "服务器经 SSH 在线且直连证书已授权时可重试",
             onPreferenceChange: changeDirectPreference,
             onAuthorize: { openDirectSetup(for: host) },
             onRetryDirect: { retryDirect(host) }
         )
+        .disabled(credentials == nil)
     }
 
     private func changeDirectPreference(_ preference: ConnectionPreference) {
@@ -452,7 +429,8 @@ struct ServersScreen: View {
                 Task { await model.setCurrentHost(id: host.id) }
             }
         case .directPreferred:
-            guard hasAuthorizedDirect(host), let endpoint = host.directEndpoint, let hostID = host.adaptorHostId else {
+            guard directAccess(for: host, credentials: hostCredentials[HostCredentialQuery(host)]).authorized,
+                  let endpoint = host.directEndpoint, let hostID = host.adaptorHostId else {
                 openDirectSetup(for: host)
                 return
             }
@@ -498,9 +476,9 @@ struct ServersScreen: View {
 
     // MARK: - PI-adaptor 连接与危险区
 
-    private func pairingPolicy(for host: HostRecord) -> PairingEntryPolicy {
+    private func pairingPolicy(for host: HostRecord, credentials: HostCredentialDisplay?) -> PairingEntryPolicy {
         PairingEntryPolicy(
-            hasDeviceToken: KeychainStore.loadDeviceToken(hostID: host.id) != nil,
+            hasDeviceToken: credentials?.hasDeviceToken == true,
             isPaired: host.pairedAt != nil,
             authFailure: pairingAuthFailure(for: host)
         )
@@ -514,8 +492,7 @@ struct ServersScreen: View {
 
     /// U17：连接被服务器拒绝（令牌失效 / 设备撤销）时，把就地重新配对入口提到页面最前面并解释。
     @ViewBuilder
-    private func promotedRepairSection(for host: HostRecord) -> some View {
-        let policy = pairingPolicy(for: host)
+    private func promotedRepairSection(for host: HostRecord, policy: PairingEntryPolicy) -> some View {
         PIStatusBanner(
             kind: .danger,
             text: policy.repairTitle,
@@ -532,8 +509,7 @@ struct ServersScreen: View {
         }
     }
 
-    private func pairingSection(for host: HostRecord) -> some View {
-        let policy = pairingPolicy(for: host)
+    private func pairingSection(for host: HostRecord, policy: PairingEntryPolicy, credentialsLoaded: Bool) -> some View {
         return PIGroup("PI-adaptor 连接") {
             PIListRow(
                 title: "安装或修复 PI-adaptor",
@@ -586,7 +562,7 @@ struct ServersScreen: View {
                         .accessibilityIdentifier("servers.pairing.repair")
                     }
                 }
-            } else {
+            } else if credentialsLoaded {
                 pairingTokenForm(for: host, actionTitle: "配对并连接")
                     .accessibilityIdentifier("servers.pairing.form")
             }
@@ -703,16 +679,6 @@ struct ServersScreen: View {
                 action: { pendingDeleteRequest = deleteRequest }
             )
             .accessibilityIdentifier("servers.delete")
-        }
-    }
-
-    // MARK: - 行为
-
-    private func loadHostIfNeeded() {
-        guard !didLoadHost else { return }
-        didLoadHost = true
-        if let host = existingHost {
-            draft = HostDraft(record: host)
         }
     }
 
@@ -946,6 +912,16 @@ struct ServersScreen: View {
             resultMessage = message
             model.showToast("已保存「\(intent.displayName)」")
         }
+    }
+}
+
+private struct ServerDeleteConfirmation: ViewModifier {
+    @Binding var request: PIDestructiveRequest?
+    let onConfirm: (PIDestructiveRequest, DismissAction) -> Void
+    @Environment(\.dismiss) private var dismiss
+
+    func body(content: Content) -> some View {
+        content.piDestructiveConfirmation(request: $request) { onConfirm($0, dismiss) }
     }
 }
 

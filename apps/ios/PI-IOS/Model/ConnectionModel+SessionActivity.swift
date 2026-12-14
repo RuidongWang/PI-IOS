@@ -1,4 +1,5 @@
 import Foundation
+import Observation
 import PIiOSCore
 import PIiOSNet
 
@@ -7,18 +8,45 @@ struct LegacySessionListActivity: Equatable {
     let status: SessionStatusDisplay
 }
 
+@MainActor
+@Observable
+final class HostCatalog {
+    var projects: [RACPProjectSummary] = []
+    private(set) var sessions: [RACPSessionSummary] = []
+    private var index: [Data: (position: Int, title: String?)] = [:]
+    var legacyActivity: LegacySessionListActivity?
+
+    func replaceSessions(_ summaries: [RACPSessionSummary]) {
+        var updated: [Data: (position: Int, title: String?)] = [:]
+        updated.reserveCapacity(summaries.count)
+        for (position, summary) in summaries.enumerated() {
+            let key = Data(summary.id.utf8)
+            if updated[key] == nil { updated[key] = (position, summary.title) }
+        }
+        index = updated
+        sessions = summaries
+    }
+
+    func title(for sessionID: String) -> String? {
+        index[Data(sessionID.utf8)]?.title
+    }
+
+    func apply(_ activity: RACPSessionActivity, to key: Data) {
+        guard let position = index[key]?.position else { return }
+        var updated = sessions[position]
+        activity.apply(to: &updated)
+        if updated != sessions[position] { sessions[position] = updated }
+    }
+}
+
 extension ConnectionModel {
     func applySessionActivity(_ change: RACPHostChange) {
         guard let id = change.sessionId,
               let payload = change.payload.value(at: ["payload"]),
               let activity = try? RACPSessionActivity.decoded(from: payload) else { return }
-        if catalogLoadStage != nil {
-            catalogActivityDuringLoad[Data(id.utf8)] = activity
-        }
-        guard let index = sessions.firstIndex(where: { $0.id.utf8.elementsEqual(id.utf8) }) else { return }
-        var updated = sessions[index]
-        activity.apply(to: &updated)
-        if updated != sessions[index] { sessions[index] = updated }
+        let key = Data(id.utf8)
+        if catalogLoadStage != nil { catalogActivityDuringLoad[key] = activity }
+        catalog.apply(activity, to: key)
     }
 
     func sessionsMergingActivity(_ summaries: [RACPSessionSummary]) -> [RACPSessionSummary] {

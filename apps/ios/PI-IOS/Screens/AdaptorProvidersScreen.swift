@@ -15,7 +15,7 @@ struct AdaptorProvidersScreen: View {
     /// 删除回执：动作结果需要用户确认，按 §5.1 用 alert，不跨屏乱跑。
     @State private var deleteAlert: DeleteAlert?
     /// 本机 Keychain 里确实存有密钥的 provider id。
-    @State private var localKeyProviderIDs: Set<String> = []
+    @State private var localKeyPresence: [Data: Bool] = [:]
     @State private var name = ""
     @State private var baseURL = ""
     @State private var apiKey = ""
@@ -283,7 +283,7 @@ struct AdaptorProvidersScreen: View {
             hasApiKey: provider.hasApiKey,
             apiKeyMask: provider.apiKeyMask,
             keyStorage: provider.keyStorage,
-            hasLocalKey: localKeyProviderIDs.contains(provider.id)
+            hasLocalKey: localKeyPresence[Data(provider.id.utf8)] == true
         )
     }
 
@@ -372,12 +372,10 @@ struct AdaptorProvidersScreen: View {
         do {
             let fetched = try await connection.listAdaptorProviders()
             guard model.canApplyProviderOperation(context) else { return }
+            let keys = await CredentialReader.shared.providerKeys(hostID: host.id, ids: fetched.map(\.id))
+            guard !Task.isCancelled, model.canApplyProviderOperation(context) else { return }
             providers = .loaded(fetched)
-            localKeyProviderIDs = Set(
-                fetched.filter { provider in
-                    KeychainStore.loadProviderKey(hostID: host.id, providerId: provider.id) != nil
-                }.map(\.id)
-            )
+            localKeyPresence = keys
         } catch {
             guard model.canApplyProviderOperation(context) else { return }
             // 失败不清空：有旧数据就降级成 stale，没有就画原因 + 重试。

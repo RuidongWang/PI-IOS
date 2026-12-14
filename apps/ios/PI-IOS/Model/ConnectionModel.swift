@@ -23,8 +23,22 @@ final class ConnectionModel: ObservableObject {
     private(set) var onlineGeneration = 0
     var onlineWaiters: [UUID: CheckedContinuation<Bool, Never>] = [:]
     @Published var connectionStatus = ConnectionStatus()
-    @Published var projects: [RACPProjectSummary] = []
-    @Published var sessions: [RACPSessionSummary] = []
+    let catalog = HostCatalog()
+    var onCatalogChange: (() -> Void)?
+    var projects: [RACPProjectSummary] {
+        get { catalog.projects }
+        set {
+            catalog.projects = newValue
+            onCatalogChange?()
+        }
+    }
+    var sessions: [RACPSessionSummary] {
+        get { catalog.sessions }
+        set {
+            catalog.replaceSessions(newValue)
+            onCatalogChange?()
+        }
+    }
     @Published var info: RACPServerInfo?
     @Published var lastError: String?
     /// Invoked when the loopback PI-adaptor port is discovered over SSH so the owner
@@ -41,7 +55,10 @@ final class ConnectionModel: ObservableObject {
     var isRefreshingCatalog: Bool { catalogLoadStage != nil }
     var catalogRefreshTask: Task<Bool, Never>?
     var catalogActivityDuringLoad: [Data: RACPSessionActivity] = [:]
-    @Published var legacySessionListActivity: LegacySessionListActivity?
+    var legacySessionListActivity: LegacySessionListActivity? {
+        get { catalog.legacyActivity }
+        set { catalog.legacyActivity = newValue }
+    }
     var catalogSnapshotDuringRestore = false
     var catalogRefreshedAt: ContinuousClock.Instant?
     @Published var isTesting = false

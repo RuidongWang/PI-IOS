@@ -11,7 +11,6 @@ struct AppRootView: View {
     @EnvironmentObject private var connection: ConnectionModel
     @EnvironmentObject private var catalogStore: ModelsDevCatalogStore
     @Environment(\.scenePhase) private var scenePhase
-    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
 
     @AppStorage(NotificationPromptPolicy.userEnabledDefaultsKey)
     private var notificationsEnabled: Bool?
@@ -22,8 +21,10 @@ struct AppRootView: View {
     @State private var backgroundFlush: BackgroundFlushLease?
 
     var body: some View {
-        rootLayers
-        .animation(.easeOut(duration: 0.2), value: model.isSidebarOpen)
+        AppRootPages(navigation: model.navigation, session: connection.session)
+        .overlay(alignment: .topLeading) {
+            AppSidebarLayer(model: model)
+        }
         .overlay(alignment: .top) {
             VStack(spacing: PISpacing.s8) {
                 toastLayer
@@ -126,44 +127,6 @@ struct AppRootView: View {
         }
     }
 
-    /// 根图层栈。
-    ///
-    /// 抽出来是为了让玻璃容器只包住**内容层**：toast 与通知条是浮在
-    /// 玻璃之上的浮层，不该被卷进容器的合成里。
-    private var rootLayers: some View {
-        ZStack(alignment: .topLeading) {
-            rootContent
-
-            if model.isSidebarOpen {
-                scrim
-                SidebarView()
-                    .frame(width: dynamicTypeSize.isAccessibilitySize ? UIScreen.main.bounds.width : PIMetrics.sidebarWidth)
-                    .transition(.move(edge: .leading))
-            }
-        }
-    }
-
-    @ViewBuilder
-    private var rootContent: some View {
-        switch model.root {
-        case .projects:
-            ProjectsScreen()
-        case .conversation:
-            ConversationScreen(session: model.connection.session)
-        case .settings:
-            SettingsScreen()
-        }
-    }
-
-    private var scrim: some View {
-        PIColor.scrim
-            .ignoresSafeArea()
-            .transition(.opacity)
-            .onTapGesture { model.closeSidebar() }
-            .accessibilityAddTraits(.isButton)
-            .accessibilityLabel("关闭侧边栏")
-    }
-
     @ViewBuilder
     private var toastLayer: some View {
         if let toast = model.toast {
@@ -249,6 +212,50 @@ struct AppRootView: View {
     private func deferNotificationPrompt() {
         notificationsExplained = true
         showingNotificationPrompt = false
+    }
+}
+
+private let sidebarMotion = Animation.easeOut(duration: 0.2)
+
+private struct AppRootPages: View {
+    let navigation: AppModel.NavigationState
+    let session: SessionController
+
+    var body: some View {
+        ZStack(alignment: .topLeading) {
+            switch navigation.root {
+            case .projects:
+                ProjectsScreen()
+            case .conversation:
+                ConversationScreen(session: session)
+            case .settings:
+                SettingsScreen()
+            }
+        }
+        .animation(sidebarMotion, value: navigation.sidebarRootTransition)
+    }
+}
+
+private struct AppSidebarLayer: View {
+    let model: AppModel
+    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
+
+    var body: some View {
+        ZStack(alignment: .topLeading) {
+            if model.isSidebarOpen {
+                PIColor.scrim
+                    .ignoresSafeArea()
+                    .transition(.opacity)
+                    .onTapGesture { model.closeSidebar() }
+                    .accessibilityAddTraits(.isButton)
+                    .accessibilityLabel("关闭侧边栏")
+                SidebarView()
+                    .frame(width: dynamicTypeSize.isAccessibilitySize ? UIScreen.main.bounds.width : PIMetrics.sidebarWidth)
+                    .transition(.move(edge: .leading))
+            }
+        }
+        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+        .animation(sidebarMotion, value: model.isSidebarOpen)
     }
 }
 

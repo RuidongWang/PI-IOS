@@ -10,6 +10,18 @@ import PIiOSNet
 /// 2. 密码、私钥、设备令牌**不写** `state-v1.json`（AC-04.3 / AC-G4）；
 /// 3. 任何对外描述都不含凭证内容（AC-G2）。
 enum KeychainStore {
+    @MainActor static let changes = CredentialChanges()
+
+    private static func notifyChange(service: String) {
+        switch service {
+        case Service.providerKey:
+            Task { @MainActor in changes.providers &+= 1 }
+        case Service.credential, Service.deviceToken, Service.hostKey, Service.directTLS:
+            Task { @MainActor in changes.hosts &+= 1 }
+        default: break
+        }
+    }
+
     /// 服务名按用途分开，便于单独撤销。
     private enum Service {
         static let credential = "dev.piios.credential"
@@ -48,11 +60,16 @@ enum KeychainStore {
             kSecAttrAccessible as String: kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly,
         ]
         let result = SecItemUpdate(query as CFDictionary, attributes as CFDictionary)
-        if result == errSecSuccess { return errSecSuccess }
-        guard result == errSecItemNotFound else { return result }
-        var insert = query
-        attributes.forEach { insert[$0.key] = $0.value }
-        return SecItemAdd(insert as CFDictionary, nil)
+        let status: OSStatus
+        if result == errSecItemNotFound {
+            var insert = query
+            attributes.forEach { insert[$0.key] = $0.value }
+            status = SecItemAdd(insert as CFDictionary, nil)
+        } else {
+            status = result
+        }
+        if status == errSecSuccess { notifyChange(service: service) }
+        return status
     }
 
     /// 把 Keychain 状态码翻译成可执行的提示；不回显任何凭证内容。
@@ -85,6 +102,7 @@ enum KeychainStore {
     @discardableResult
     static func delete(service: String, account: String) -> Bool {
         let status = SecItemDelete(baseQuery(service: service, account: account) as CFDictionary)
+        if status == errSecSuccess { notifyChange(service: service) }
         return status == errSecSuccess || status == errSecItemNotFound
     }
 

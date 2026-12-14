@@ -1,5 +1,6 @@
 import Foundation
 import Combine
+import Observation
 import SwiftUI
 import UIKit
 import PIiOSCore
@@ -40,6 +41,21 @@ final class AppModel: ObservableObject {
         }
     }
 
+    @MainActor
+    @Observable
+    final class NavigationState {
+        var root: Root = .settings
+        var sidebarRootTransition = 0
+        var isSidebarOpen = false
+        var lastSessionId: String?
+        var lastProjectId: String?
+        var lastSessionByHost: [String: String] = [:]
+        var lastProjectByHost: [String: String] = [:]
+        var collapsedProjectGroups: [String] = []
+        var projectBrowserPaths: [String: String] = [:]
+        var resumedSessionUpdates = ForegroundSessionUpdateMarkers()
+    }
+
     @Published var hosts: [HostRecord] = []
     var pendingHostCredentialCleanup: [UUID: String] = [:]
     @Published var offlineCacheLimit: Int = PersistedState.defaultOfflineCacheLimit
@@ -48,12 +64,16 @@ final class AppModel: ObservableObject {
     /// 运行日志内核。默认即全局单例；测试可注入临时目录，避免污染真实 App 容器。
     let logStore: PILogger
     @Published var modelProviders: [StoredModelProvider] = []
-    @Published var projectBindings: [StoredProjectBinding] = []
-    @Published var sessionBindings: [StoredSessionBinding] = []
-    @Published var lastSessionByHost: [String: String] = [:]
-    @Published var lastProjectByHost: [String: String] = [:]
-    @Published var collapsedProjectGroups: [String] = []
-    @Published var projectBrowserPaths: [String: String] = [:]
+    let bindings = CatalogBindings()
+    var projectBindings: [StoredProjectBinding] {
+        get { bindings.projects.values }
+        set { bindings.projects.replace(with: newValue) }
+    }
+    var sessionBindings: [StoredSessionBinding] {
+        get { bindings.sessions.values }
+        set { bindings.sessions.replace(with: newValue) }
+    }
+    let navigation = NavigationState()
     var readingPositionsByHost: [String: [String: ConversationReadingPosition]] = [:]
     /// 本机状态文件读取异常时的说明；nil 表示正常。
     @Published var loadWarning: String?
@@ -66,7 +86,7 @@ final class AppModel: ObservableObject {
     let connection: ConnectionModel
     let usesUITestFixture: Bool
     var tunnelObservation: AnyCancellable?
-    var remoteObservation: AnyCancellable?
+    var pendingMetadataHostID: UUID?
     var connectionErrorObservation: AnyCancellable?
     var hostSwitchGeneration = 0
     var foregroundNotificationTransitionID: UUID?
@@ -95,14 +115,12 @@ final class AppModel: ObservableObject {
     var afterPersistBarrierHookForTesting: (() -> Void)?
 #endif
     var foregroundResumeTracker = ForegroundResumeTracker()
-    @Published var resumedSessionUpdates = ForegroundSessionUpdateMarkers()
-
-    @Published var root: Root = .settings
-    @Published var isSidebarOpen = false
+    var root: Root { navigation.root }
+    var isSidebarOpen: Bool { navigation.isSidebarOpen }
     @Published var toast: PIToast?
     /// 上次打开的会话与项目（AC-18.6：切回 host / 重启后恢复上下文）。
-    @Published var lastSessionId: String?
-    @Published var lastProjectId: String?
+    var lastSessionId: String? { navigation.lastSessionId }
+    var lastProjectId: String? { navigation.lastProjectId }
 
     /// `seed` is a test-only injection of persisted state; the app always uses the
     /// default (load from the state file).
@@ -132,14 +150,14 @@ final class AppModel: ObservableObject {
         pendingHostCredentialCleanup = outcome.state.pendingHostCredentialCleanup ?? [:]
         offlineCacheLimit = outcome.state.offlineCacheLimit
         modelProviders = outcome.state.modelProviders
-        lastSessionId = outcome.state.lastSessionId
-        lastProjectId = outcome.state.lastProjectId
+        navigation.lastSessionId = outcome.state.lastSessionId
+        navigation.lastProjectId = outcome.state.lastProjectId
         projectBindings = outcome.state.projectBindings
         sessionBindings = outcome.state.sessionBindings
-        lastSessionByHost = outcome.state.lastSessionByHost
-        lastProjectByHost = outcome.state.lastProjectByHost
-        collapsedProjectGroups = outcome.state.collapsedProjectGroups
-        projectBrowserPaths = outcome.state.projectBrowserPaths
+        navigation.lastSessionByHost = outcome.state.lastSessionByHost
+        navigation.lastProjectByHost = outcome.state.lastProjectByHost
+        navigation.collapsedProjectGroups = outcome.state.collapsedProjectGroups
+        navigation.projectBrowserPaths = outcome.state.projectBrowserPaths
         if usesUITestFixture {
             readingPositionsByHost = outcome.state.readingPositionsByHost
         } else if let storedPositions = ReadingPositionStore.load(from: readingPositionsFileURL) {
@@ -153,11 +171,11 @@ final class AppModel: ObservableObject {
             }
         }
         if let host = hosts.first(where: { $0.isCurrent }) ?? hosts.first {
-            if lastProjectByHost[host.id.uuidString] == nil {
-                lastProjectByHost[host.id.uuidString] = outcome.state.lastProjectId
+            if navigation.lastProjectByHost[host.id.uuidString] == nil {
+                navigation.lastProjectByHost[host.id.uuidString] = outcome.state.lastProjectId
             }
-            if lastSessionByHost[host.id.uuidString] == nil {
-                lastSessionByHost[host.id.uuidString] = outcome.state.lastSessionId
+            if navigation.lastSessionByHost[host.id.uuidString] == nil {
+                navigation.lastSessionByHost[host.id.uuidString] = outcome.state.lastSessionId
             }
         }
         loadWarning = outcome.warning
@@ -173,7 +191,7 @@ final class AppModel: ObservableObject {
             migrateLegacyDeviceTokens()
             recoverPromotedInstallReceipts()
         }
-        root = LandingRule.initialRoot(hosts: hosts)
+        navigation.root = LandingRule.initialRoot(hosts: hosts)
         connection.updateOfflineCacheLimit(offlineCacheLimit)
         connection.setCacheHostID(hosts.first(where: { $0.isCurrent })?.id ?? hosts.first?.id)
         connection.onResolvedHostPort = { [weak self] hostID, port in
@@ -213,10 +231,10 @@ final class AppModel: ObservableObject {
                 // 视觉验收可用 PI_IOS_UI_FIXTURE_ROOT 指定落屏根（settings / projects）。
                 let requestedRoot = ProcessInfo.processInfo.environment["PI_IOS_UI_FIXTURE_ROOT"]
                     .flatMap(Root.init(rawValue:))
-                root = requestedRoot ?? .conversation
+                navigation.root = requestedRoot ?? .conversation
                 // 抽屉默认打开（会话类 UI 用例依赖这一点）；
                 // 视觉验收要截内容本身时设 PI_IOS_UI_FIXTURE_SIDEBAR=0 收起。
-                isSidebarOpen = ProcessInfo.processInfo.environment["PI_IOS_UI_FIXTURE_SIDEBAR"] != "0"
+                navigation.isSidebarOpen = ProcessInfo.processInfo.environment["PI_IOS_UI_FIXTURE_SIDEBAR"] != "0"
             }
             return
         }
@@ -270,31 +288,33 @@ final class AppModel: ObservableObject {
     }
 
     /// 记住当前项目（切换 host 后用于恢复）。
-    func rememberProject(_ projectId: String?, persistImmediately: Bool = true) {
-        defer { if persistImmediately { persist() } }
-        lastProjectId = projectId
-        guard let hostID = currentHost?.id else { return }
-        lastProjectByHost[hostID.uuidString] = projectId
+    func rememberProject(_ projectId: String?) {
+        let hostKey = currentHost?.id.uuidString
+        guard lastProjectId != projectId || hostKey.flatMap({ navigation.lastProjectByHost[$0] }) != projectId else { return }
+        navigation.lastProjectId = projectId
+        if let hostKey { navigation.lastProjectByHost[hostKey] = projectId }
+        scheduleAutomaticPersist()
     }
 
     /// 记住当前会话（切换 host 后用于恢复）。
-    func rememberSession(_ sessionId: String?, persistImmediately: Bool = true) {
-        defer { if persistImmediately { persist() } }
-        lastSessionId = sessionId
+    func rememberSession(_ sessionId: String?) {
+        defer { scheduleAutomaticPersist() }
+        navigation.lastSessionId = sessionId
         guard let hostID = currentHost?.id else { return }
         if let sessionId {
             foregroundResumeTracker.open(hostID: hostID, sessionID: sessionId)
-            resumedSessionUpdates.open(hostID: hostID, sessionID: sessionId)
-            lastSessionByHost[hostID.uuidString] = sessionId
-            if let index = sessionBindings.firstIndex(where: {
-                $0.hostID == hostID && $0.sessionID == sessionId
-            }) {
-                sessionBindings[index].lastOpenedAt = Date()
-                sessionBindings[index].isUnread = false
-                sessionBindings[index].updatedAt = Date()
+            navigation.resumedSessionUpdates.open(hostID: hostID, sessionID: sessionId)
+            navigation.lastSessionByHost[hostID.uuidString] = sessionId
+            if let index = bindings.sessions.index(hostID: hostID, id: sessionId) {
+                var binding = bindings.sessions[index]
+                let now = Date()
+                binding.lastOpenedAt = now
+                binding.isUnread = false
+                binding.updatedAt = now
+                bindings.sessions[index] = binding
             }
         } else {
-            lastSessionByHost.removeValue(forKey: hostID.uuidString)
+            navigation.lastSessionByHost.removeValue(forKey: hostID.uuidString)
         }
     }
 
@@ -304,19 +324,17 @@ final class AppModel: ObservableObject {
     func selectCachedSession(hostID: UUID, sessionID: String) {
         guard hosts.contains(where: { $0.id == hostID }) else { return }
         foregroundResumeTracker.open(hostID: hostID, sessionID: sessionID)
-        resumedSessionUpdates.open(hostID: hostID, sessionID: sessionID)
-        if let index = sessionBindings.firstIndex(where: {
-            $0.hostID == hostID && $0.sessionID == sessionID
-        }) {
-            sessionBindings[index].isUnread = false
+        navigation.resumedSessionUpdates.open(hostID: hostID, sessionID: sessionID)
+        if let index = bindings.sessions.index(hostID: hostID, id: sessionID), bindings.sessions[index].isUnread {
+            bindings.sessions[index].isUnread = false
         }
-        lastSessionId = sessionID
-        lastSessionByHost[hostID.uuidString] = sessionID
-        persist()
+        navigation.lastSessionId = sessionID
+        navigation.lastSessionByHost[hostID.uuidString] = sessionID
+        scheduleAutomaticPersist()
     }
 
     func cachedSessionSelectionID(for hostID: UUID) -> String? {
-        lastSessionByHost[hostID.uuidString]
+        navigation.lastSessionByHost[hostID.uuidString]
     }
 
     func captureBackgroundBaseline() {
@@ -378,7 +396,7 @@ final class AppModel: ObservableObject {
             freshSince: resumeStartedAt
         )
         if connection.session.openingSessionID == nil,
-           let sessionID = connection.session.attachedSessionId ?? lastSessionByHost[hostID.uuidString] {
+           let sessionID = connection.session.attachedSessionId ?? lastSessionID(for: hostID) {
             if connection.session.isAttachedCurrent(to: sessionID) {
                 await connection.session.refreshView(source: "foreground")
             } else {
@@ -391,7 +409,7 @@ final class AppModel: ObservableObject {
               connection.currentConnectionGeneration == connectionGeneration,
               connection.hasCurrentCatalog(since: resumeStartedAt)
         else { return }
-        // Merge synchronously: the Combine observer schedules its merge on a later turn.
+        pendingMetadataHostID = nil
         mergeRemoteMetadata(
             hostID: hostID,
             projects: connection.projects,
@@ -399,7 +417,7 @@ final class AppModel: ObservableObject {
         )
         guard let snapshot = foregroundSnapshot() else { return }
         let updates = foregroundResumeTracker.complete(ticket, current: snapshot)
-        resumedSessionUpdates.record(updates)
+        navigation.resumedSessionUpdates.record(updates)
         if let transitionID = foregroundNotificationTransitionID {
             foregroundNotificationTransitionID = nil
             await LocalNotificationCoordinator.shared.completeForegroundTransition(
@@ -458,16 +476,16 @@ final class AppModel: ObservableObject {
     }
 
     func hasSessionUpdate(hostID: UUID, sessionID: String) -> Bool {
-        resumedSessionUpdates.contains(HostSessionReference(hostID: hostID, sessionID: sessionID))
+        navigation.resumedSessionUpdates.contains(HostSessionReference(hostID: hostID, sessionID: sessionID))
             || sessionBinding(hostID: hostID, sessionID: sessionID)?.isUnread == true
     }
 
     func lastProjectID(for hostID: UUID) -> String? {
-        lastProjectByHost[hostID.uuidString]
+        navigation.lastProjectByHost[hostID.uuidString]
     }
 
     func lastSessionID(for hostID: UUID) -> String? {
-        lastSessionByHost[hostID.uuidString]
+        navigation.lastSessionByHost[hostID.uuidString]
     }
 
 }

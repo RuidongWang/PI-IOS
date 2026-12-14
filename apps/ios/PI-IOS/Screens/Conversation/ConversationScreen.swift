@@ -6,23 +6,13 @@ import CoreTransferable
 import ImageIO
 import PIiOSCore
 import PIiOSNet
-#if DEBUG
-import CryptoKit
-
-/// Only IDs enter this probe: no message text, tool output or image bytes.
-enum ConversationStabilityIdentity {
-    static func digest(orderedItemIDs: [String]) -> String {
-        SHA256.hash(data: Data(orderedItemIDs.joined(separator: "\n").utf8))
-            .prefix(8).map { String(format: "%02x", $0) }.joined()
-    }
-}
-#endif
 
 /// Latest frame geometry for synchronous restore confirmation. Kept as an
 /// unobserved reference so scrolling does not schedule another SwiftUI render.
 final class ConversationFrameSnapshot {
-    var contextKey: String?
+    var contextKey: HostSessionReference?
     var frames: [String: CGRect] = [:]
+    var layout: ConversationContentLayout?
 }
 
 /// S-02 会话（根）。
@@ -56,11 +46,9 @@ struct ConversationScreen: View {
     @State var lastMeasuredTopItemID: String?
     @State var readingRestoreTargetItemID: String?
     @State var readingRestoreRequestID = 0
-    @State var activeReadingHostID: UUID?
-    @State var activeReadingSessionID: String?
+    @State var activeReadingContext: HostSessionReference?
     @State var isRestoringReadingPosition = false
     @State var newMessagesDuringRestore = false
-    @State var restoreBaselineReady = false
     @State var restoreBaselineCount = 0
     @State var restoreBaselineLastItemID: String?
     @State var readingRestoreGeneration = 0
@@ -70,7 +58,8 @@ struct ConversationScreen: View {
     @State var historyReadingAnchorID: String?
     @State var viewportMeasurement = ConversationViewportMeasurement()
     @State var frameSnapshot = ConversationFrameSnapshot()
-    @State var rowIndex: ConversationRowIndex
+    @State var laidOutReadingContext: HostSessionReference?
+    var rowIndex: ConversationRowIndex { session.timeline.index }
     /// Programmatic scroll target. `ScrollViewReader.scrollTo` cannot reach a
     /// `LazyVStack` row that has never been laid out, so restore/paging pin the
     /// anchor through `scrollPosition` first; the UIKit anchor then corrects the
@@ -79,7 +68,6 @@ struct ConversationScreen: View {
 #if DEBUG
     @State var activeAnchorCount = 0
     @State var measuredTopY: CGFloat = 0
-    @State var debugItemIdentity = ""
     @State var debugLastRowFrame = "unmeasured"
     @State var debugBottomDistance: CGFloat = 0
 #endif
@@ -101,14 +89,6 @@ struct ConversationScreen: View {
     @State var photoReadFailureCount = 0
     @State var photoReadSucceededCount = 0
     @State var photoReadAcknowledged = false
-
-    init(session: SessionController) {
-        self.session = session
-        _rowIndex = State(initialValue: ConversationRowIndex(items: session.view.items))
-#if DEBUG
-        _debugItemIdentity = State(initialValue: ConversationStabilityIdentity.digest(orderedItemIDs: session.view.items.map(\.id)))
-#endif
-    }
 
     var currentHost: HostRecord? { model.currentHost }
 
@@ -161,6 +141,9 @@ struct ConversationScreen: View {
                     Divider()
                 }
                 GeometryReader { viewport in
+                    let viewportHeight = viewport.size.height
+                    let context = liveReadingContext
+                    let restoreRequest = readingRestoreTaskKey
                     ScrollViewReader { proxy in
                         ScrollView {
                             VStack(alignment: .leading, spacing: PISpacing.s16) {
@@ -179,13 +162,15 @@ struct ConversationScreen: View {
                             }
                             .padding(.horizontal, PIMetrics.pageMargin)
                             .padding(.vertical, PISpacing.s16)
-                            .background {
-                                GeometryReader { content in
-                                    Color.clear.preference(
-                                        key: ConversationContentBottomKey.self,
-                                        value: content.frame(in: .named("conversation-scroll")).maxY
-                                    )
-                                }
+                            .onGeometryChange(for: ConversationContentLayout?.self) { content in
+                                guard viewportHeight > 0, content.size.height > 0 else { return nil }
+                                return ConversationContentLayout(
+                                    context: context,
+                                    bottomDistance: content.frame(in: .named("conversation-scroll")).maxY - viewportHeight
+                                )
+                            } action: { layout in
+                                guard let layout, layout.context == liveReadingContext else { return }
+                                updateContentLayout(layout)
                             }
                         }
                         .coordinateSpace(name: "conversation-scroll")
@@ -194,7 +179,7 @@ struct ConversationScreen: View {
                         .scrollDismissesKeyboard(.immediately)
                         // 点消息区任意空白处收起键盘；输入框在滚动区之外，不受影响。
                         .simultaneousGesture(TapGesture().onEnded { dismissKeyboard() })
-                        .id(readingContextKey ?? "unbound-reading-context")
+                        .id(readingContextKey)
                         .transaction { transaction in
                             if isRestoringReadingPosition || historyPagingID != nil {
                                 transaction.animation = nil
@@ -203,6 +188,7 @@ struct ConversationScreen: View {
                         }
                         .simultaneousGesture(
                             DragGesture(minimumDistance: 2).onChanged { _ in
+                                guard !isDraggingThread else { return }
                                 isDraggingThread = true
                                 automaticFollowTask?.cancel()
                                 automaticFollowTask = nil
@@ -210,27 +196,12 @@ struct ConversationScreen: View {
                                 cancelReadingPositionRestore()
                             }.onEnded { _ in isDraggingThread = false }
                         )
-                        .onPreferenceChange(ConversationContentBottomKey.self) { contentBottom in
-                            let distance = contentBottom - viewport.size.height
-#if DEBUG
-                            debugBottomDistance = distance
-#endif
-                            let near = distance <= 96
-                            let changed = isNearBottom != near
-                            if near {
-                                hasNewBelow = false
-                            }
-                            isNearBottom = near
-                            if changed {
-                                recordReadingPosition()
-                            }
-                        }
                         .onPreferenceChange(ConversationItemFrameKey.self) { frames in
-                            frameSnapshot.contextKey = readingContextKey
+                            guard let context, context == liveReadingContext else { return }
+                            frameSnapshot.contextKey = context
                             frameSnapshot.frames = frames
-                            let viewportBottom = viewport.size.height
                             let visibleItemID = ConversationViewportGeometry.firstVisibleItemID(
-                                frames: frames, viewportBottom: viewportBottom
+                                frames: frames, viewportBottom: viewportHeight
                             )
                             lastMeasuredTopItemID = visibleItemID
 #if DEBUG
@@ -245,16 +216,16 @@ struct ConversationScreen: View {
                             }
 #endif
 
+                            guard isReadingCurrentContext else { return }
                             if isRestoringReadingPosition {
                                 confirmReadingRestoreIfAligned(in: frames)
                                 return
                             }
 
-                            if let lastItemID = session.view.items.last?.id {
-                                let lastAnchor = rowIndex.anchorItemID(for: lastItemID)
+                            if let lastAnchor = rowIndex.rows.last?.anchorItemID {
                                 let lastFrame = frames[lastAnchor]
                                 let near = lastFrame.map {
-                                    $0.maxY > 0 && $0.minY <= viewportBottom + 96
+                                    $0.maxY > 0 && $0.minY <= viewportHeight + 96
                                 } ?? false
                                 if isNearBottom != near {
                                     isNearBottom = near
@@ -268,20 +239,16 @@ struct ConversationScreen: View {
                             topVisibleItemID = visibleItemID
                             recordReadingPosition()
                         }
-                        .onChange(of: session.view.items) { oldItems, newItems in
-                            rowIndex = ConversationRowIndex(items: newItems)
-#if DEBUG
-                            debugItemIdentity = ConversationStabilityIdentity.digest(orderedItemIDs: newItems.map(\.id))
-#endif
+                        .onChange(of: session.timeline) { previous, current in
                             recordVisibleMessageCount()
+                            guard isReadingCurrentContext else { return }
                             // 前置旧历史不是新消息，不应把读者拉回底部或显示“新消息”。
                             if historyPagingID != nil {
-                                if oldItems.last?.id != newItems.last?.id { hasNewBelow = true }
+                                if previous.items.last?.id != current.items.last?.id { hasNewBelow = true }
                                 return
                             }
                             guard !isRestoringReadingPosition else {
-                                if restoreBaselineReady,
-                                   session.view.items.count > restoreBaselineCount,
+                                if session.view.items.count > restoreBaselineCount,
                                    session.view.items.last?.id != restoreBaselineLastItemID {
                                     newMessagesDuringRestore = true
                                 }
@@ -312,12 +279,9 @@ struct ConversationScreen: View {
                             }
                             recordReadingPosition()
                         }
-                        .task(id: readingRestoreTaskKey) {
+                        .task(id: restoreRequest) {
+                            guard restoreRequest == readingRestoreTaskKey else { return }
                             await restoreReadingPosition(proxy: proxy)
-                        }
-                        .onChange(of: readingRestoreRetryNonce) { _, nonce in
-                            guard nonce > 0 else { return }
-                            Task { await restoreReadingPosition(proxy: proxy) }
                         }
                         .overlay(alignment: .bottomTrailing) {
                             scrollToLatestButton(proxy: proxy)
@@ -355,7 +319,7 @@ struct ConversationScreen: View {
                     .clipped()
                     .accessibilityIdentifier("conversation.debugRestorationState")
                     .allowsHitTesting(false)
-                Text(debugItemIdentity)
+                Text(session.timeline.debugIdentity)
                     .font(.system(size: 1))
                     .frame(width: 1, height: 1).clipped()
                     .accessibilityIdentifier("conversation.debugItemIdentity")
@@ -433,13 +397,20 @@ struct ConversationScreen: View {
             // A frame snapshot only describes the session that produced it. Do
             // not let a previous visit's geometry confirm a restore in a newly
             // attached session.
-            .onChange(of: readingContextKey) { _, _ in
+            .onChange(of: readingContextKey) { _, context in
                 cancelPromptEnhancement()
                 submissionID = nil
+                isDraggingThread = false
                 automaticFollowTask?.cancel()
                 automaticFollowTask = nil
-                frameSnapshot.contextKey = nil
-                frameSnapshot.frames = [:]
+                if frameSnapshot.contextKey != context {
+                    frameSnapshot.contextKey = nil
+                    frameSnapshot.frames = [:]
+                }
+                if laidOutReadingContext != context {
+                    laidOutReadingContext = nil
+                    frameSnapshot.layout = nil
+                }
             }
             .onDisappear {
                 cancelPromptEnhancement()
@@ -475,7 +446,7 @@ struct ConversationScreen: View {
         guard let sessionID = session.openingSessionID ?? session.attachedSessionId,
               let hostID = model.currentHost?.id
         else { return "会话" }
-        let fallback = connection.sessions.first(where: { $0.id == sessionID })?.title
+        let fallback = connection.catalog.title(for: sessionID)
             ?? (session.attachedSummary?.id == sessionID ? session.attachedSummary?.title : nil)
             ?? "会话 \(sessionID)"
         return model.sessionDisplayTitle(hostID: hostID, sessionID: sessionID, fallback: fallback)

@@ -13,7 +13,7 @@ struct SidebarView: View {
     @State private var searchText = ""
     @State private var dragSessionID: String?
     @State private var dropResolution: SessionDropResolution?
-    @State private var sessionRowFrames: [String: CGRect] = [:]
+    @State private var sessionRowFrames = SidebarSessionFrames()
     /// 契约 §4：破坏性确认统一请求；被删会话随请求带在 payload 里。
     @State private var sessionPendingDeleteRequest: PIDestructiveRequest?
     @State private var sessionActionSheet: SessionDeletionTarget?
@@ -223,7 +223,7 @@ struct SidebarView: View {
 
     private var conversationArea: some View {
         ScrollView {
-            VStack(alignment: .leading, spacing: PISpacing.s8) {
+            LazyVStack(alignment: .leading, spacing: PISpacing.s8) {
                 HStack(spacing: PISpacing.s8) {
                     Image(systemName: "magnifyingglass")
                         .font(.system(size: 13, weight: .semibold))
@@ -248,10 +248,11 @@ struct SidebarView: View {
                 )
                 .padding(.bottom, PISpacing.s8)
                 if connection.state.isOnline {
-                    if sidebarGroups.isEmpty {
+                    let groups = sidebarGroups
+                    if groups.isEmpty {
                         emptyLine(searchQuery.isEmpty ? "没有会话" : "没有匹配")
                     } else {
-                        ForEach(sidebarGroups) { group in
+                        ForEach(groups) { group in
                             projectGroup(group)
                         }
                     }
@@ -282,7 +283,7 @@ struct SidebarView: View {
                 }
             }
             .onPreferenceChange(SidebarSessionFramePreferenceKey.self) { frames in
-                sessionRowFrames = frames
+                sessionRowFrames.values = frames
             }
             .frame(maxWidth: .infinity, alignment: .leading)
             .padding(.horizontal, PISpacing.s16)
@@ -333,39 +334,29 @@ struct SidebarView: View {
                 && !model.isProjectArchived(hostID: hostID, projectID: $0.id)
         }
         let query = searchQuery
+        let byProject = Dictionary(grouping: connection.sessions, by: \.projectId)
         let groups = projects.compactMap { project -> SidebarGroup? in
             let name = model.projectDisplayName(
                 hostID: hostID,
                 projectID: project.id,
                 fallback: project.label ?? project.id
             )
-            let sessions = connection.sessions
-                .filter { $0.projectId == project.id }
-                .filter { session in
-                    guard let binding = model.sessionBinding(hostID: hostID, sessionID: session.id) else {
-                        return false
-                    }
-                    return !binding.isArchived && !binding.isDeleted
-                }
-                .filter { session in
+            var byID: [String: RACPSessionSummary] = [:]
+            var pinnedOrders: [String: Int] = [:]
+            var activity: [String: Date] = [:]
+            for session in byProject[project.id] ?? [] {
+                guard let binding = model.sessionBinding(hostID: hostID, sessionID: session.id),
+                      !binding.isArchived, !binding.isDeleted else { continue }
+                if !query.isEmpty {
                     let title = model.sessionDisplayTitle(for: session, hostID: hostID)
-                    return SidebarFilterPolicy.matches(
-                        title: title,
-                        projectName: name,
-                        query: query
-                    )
+                    guard SidebarFilterPolicy.matches(title: title, projectName: name, query: query) else { continue }
                 }
-            let byID = Dictionary(uniqueKeysWithValues: sessions.map { ($0.id, $0) })
-            let pinnedOrders = Dictionary(uniqueKeysWithValues: sessions.compactMap { session in
-                model.sessionBinding(hostID: hostID, sessionID: session.id)?
-                    .pinOrder
-                    .map { (session.id, $0) }
-            })
-            let activity = Dictionary(uniqueKeysWithValues: sessions.map { session in
-                (session.id, model.sessionBinding(hostID: hostID, sessionID: session.id)?.lastActivityAt ?? .distantPast)
-            })
+                byID[session.id] = session
+                pinnedOrders[session.id] = binding.pinOrder
+                activity[session.id] = binding.lastActivityAt
+            }
             let ordered = SessionOrderingPolicy.orderedIDs(
-                sessions.map(\.id),
+                Array(byID.keys),
                 pinnedOrders: pinnedOrders,
                 lastActivity: activity
             ).compactMap { byID[$0] }
@@ -524,7 +515,7 @@ struct SidebarView: View {
             query: searchQuery
         )
         let current = hostID.map { model.lastProjectID(for: $0) == group.projectID } ?? false
-        return VStack(alignment: .leading, spacing: 0) {
+        return LazyVStack(alignment: .leading, spacing: 0) {
             Button {
                 guard SidebarFilterPolicy.canToggleGroup(query: searchQuery), let hostID else { return }
                 model.toggleProjectGroup(hostID: hostID, projectID: group.projectID)
@@ -565,7 +556,6 @@ struct SidebarView: View {
                             guard let hostID else { return }
                             model.selectCachedSession(hostID: hostID, sessionID: sessionID)
                             model.switchRoot(.conversation)
-                            model.closeSidebar()
                         }
                     )
                     // 稳定标识：离线行标题现在是「本机保存的标题」，不再以会话 ID 开头，
@@ -586,7 +576,7 @@ struct SidebarView: View {
             query: searchQuery
         )
         let current = hostID.map { model.lastProjectID(for: $0) == group.project.id } ?? false
-        return VStack(alignment: .leading, spacing: 0) {
+        return LazyVStack(alignment: .leading, spacing: 0) {
             Button {
                 guard SidebarFilterPolicy.canToggleGroup(query: searchQuery), let hostID else { return }
                 model.toggleProjectGroup(hostID: hostID, projectID: group.project.id)
@@ -745,15 +735,13 @@ struct SidebarView: View {
         .padding(.horizontal, PISpacing.s8)
         .padding(.vertical, 6)
         .background {
-            GeometryReader { proxy in
-                Color.clear.preference(
-                    key: SidebarSessionFramePreferenceKey.self,
-                    value: [
-                        session.id: proxy.frame(
-                            in: .named(SidebarSessionCoordinates.list)
-                        ),
-                    ]
-                )
+            if isPinned && reorderableIDs.count > 1 {
+                GeometryReader { proxy in
+                    Color.clear.preference(
+                        key: SidebarSessionFramePreferenceKey.self,
+                        value: [session.id: proxy.frame(in: .named(SidebarSessionCoordinates.list))]
+                    )
+                }
             }
         }
         .background(
@@ -820,7 +808,7 @@ struct SidebarView: View {
                         reorderableIDs,
                         projectID: projectID
                     ),
-                    frames: sessionRowFrames
+                    frames: sessionRowFrames.values
                 )
             default:
                 break
@@ -838,7 +826,7 @@ struct SidebarView: View {
                         reorderableIDs,
                         projectID: projectID
                     ),
-                    frames: sessionRowFrames
+                    frames: sessionRowFrames.values
                 )
             } else {
                 resolution = dropResolution
@@ -1017,7 +1005,6 @@ struct SidebarView: View {
         connection.session.detach()
         model.rememberSession(nil)
         model.switchRoot(.projects)
-        model.closeSidebar()
     }
 
     // MARK: - 底部
@@ -1096,6 +1083,10 @@ struct SidebarView: View {
 
 private enum SidebarSessionCoordinates {
     static let list = "sidebar-session-list"
+}
+
+private final class SidebarSessionFrames {
+    var values: [String: CGRect] = [:]
 }
 
 private struct SidebarSessionFramePreferenceKey: PreferenceKey {

@@ -129,7 +129,7 @@ struct ProjectsScreen: View {
         }
     }
 
-    private var activeProjectId: String? {
+    private func activeProjectId(in activeProjects: [RACPProjectSummary]) -> String? {
         if let currentProjectId,
            activeProjects.contains(where: { $0.id == currentProjectId }) {
             return currentProjectId
@@ -170,8 +170,11 @@ struct ProjectsScreen: View {
         }
 
         if connection.hasLoadedCatalog, connection.state.isOnline || connection.isRefreshingCatalog || connection.catalogError != nil {
-            projectsSection
-            if activeProjectId != nil { sessionsSection }
+            let active = activeProjects
+            let selected = activeProjectId(in: active)
+            let sessions = model.projectSessions()
+            projectsSection(activeProjects: active, archivedProjects: archivedProjects, selected: selected, sessions: sessions)
+            if let selected { sessionsSection(projectID: selected, visible: sessions[selected]?.visible ?? []) }
         } else if !connection.state.isOnline, !connection.isRefreshingCatalog, connection.catalogError == nil {
             // R5：空态只留状态 + 一个动作，不再解释隧道。
             PIEmptyState(
@@ -226,7 +229,12 @@ struct ProjectsScreen: View {
 
     // MARK: - 项目
 
-    private var projectsSection: some View {
+    private func projectsSection(
+        activeProjects: [RACPProjectSummary],
+        archivedProjects: [RACPProjectSummary],
+        selected: String?,
+        sessions: [String: ProjectSessions]
+    ) -> some View {
         VStack(alignment: .leading, spacing: PISpacing.s8) {
             PISectionHeader(text: "项目")
             if activeProjects.isEmpty {
@@ -240,13 +248,14 @@ struct ProjectsScreen: View {
             } else {
                 PIGroup {
                     ForEach(Array(activeProjects.enumerated()), id: \.element.id) { index, project in
+                        let group = sessions[project.id] ?? ProjectSessions()
                         ProjectSummaryRow(
                             projectID: project.id,
                             name: projectDisplayName(project),
-                            sessionCount: sessionCount(for: project.id),
-                            runningCount: statusCount(for: project.id, kind: .running),
-                            pendingCount: statusCount(for: project.id, kind: .pending),
-                            isCurrent: activeProjectId == project.id,
+                            sessionCount: group.all.count,
+                            runningCount: group.runningCount,
+                            pendingCount: group.pendingCount,
+                            isCurrent: selected == project.id,
                             showsDivider: index < activeProjects.count - 1,
                             action: { openProjectDetails(project) }
                         )
@@ -290,59 +299,11 @@ struct ProjectsScreen: View {
         )
     }
 
-    private func sessionCount(for projectId: String) -> Int {
-        let excluded: Set<String>
-        if let hostID = model.currentHost?.id {
-            excluded = Set(
-                model.sessionBindings.lazy
-                    .filter { $0.hostID == hostID && $0.isDeleted }
-                    .map(\.sessionID)
-            )
-        } else {
-            excluded = []
-        }
-        return ProjectSessionRules.totalSessionCount(
-            connection.sessions,
-            projectID: projectId,
-            excludingSessionIDs: excluded
-        )
-    }
-
-    private enum SessionStatusKind {
-        case running
-        case pending
-    }
-
-    private func statusCount(for projectId: String, kind: SessionStatusKind) -> Int {
-        sessions(for: projectId).filter { session in
-            guard isSessionVisible(projectId: projectId, sessionID: session.id) else { return false }
-            switch kind {
-            case .running:
-                return connection.sessionListStatus(session) == .running
-            case .pending:
-                let status = connection.sessionListStatus(session)
-                return status == .pending || status == .queued
-            }
-        }.count
-    }
-
-    private func sessions(for projectId: String) -> [RACPSessionSummary] {
-        connection.sessions.filter { $0.projectId == projectId }
-    }
-
-    private func isSessionVisible(projectId: String, sessionID: String) -> Bool {
-        guard let hostID = model.currentHost?.id,
-              let binding = model.sessionBinding(hostID: hostID, sessionID: sessionID)
-        else { return false }
-        return !binding.isArchived && !binding.isDeleted
-    }
-
     // MARK: - 会话
 
-    private var sessionsSection: some View {
+    private func sessionsSection(projectID: String, visible: [RACPSessionSummary]) -> some View {
         VStack(alignment: .leading, spacing: PISpacing.s8) {
             PISectionHeader(text: "会话")
-            let visible = visibleSessions
             PIGroup {
                 if visible.isEmpty {
                     PIListRow(
@@ -363,33 +324,25 @@ struct ProjectsScreen: View {
                         .accessibilityIdentifier("projects.session.\(session.id)")
                     }
                 }
-                newSessionRow
+                newSessionRow(projectID: projectID)
             }
         }
     }
 
-    private var newSessionRow: some View {
+    private func newSessionRow(projectID: String) -> some View {
         PIListRow(
             title: "新建会话",
             icon: "plus.circle",
             iconTint: PIColor.accent,
-            isEnabled: connection.state.isOnline && activeProjectId != nil && !connection.sessionActionInFlight,
+            isEnabled: connection.state.isOnline && !connection.sessionActionInFlight,
             showsChevron: true,
             showsDivider: false,
             action: {
-                guard let projectID = activeProjectId, let hostID = model.currentHost?.id else { return }
+                guard let hostID = model.currentHost?.id else { return }
                 Task { await createSession(projectID: projectID, hostID: hostID) }
             }
         )
         .accessibilityIdentifier("projects.newSession")
-    }
-
-    private var visibleSessions: [RACPSessionSummary] {
-        guard let activeProjectId else { return [] }
-        return connection.sessions.filter {
-            $0.projectId == activeProjectId
-                && isSessionVisible(projectId: activeProjectId, sessionID: $0.id)
-        }
     }
 
     /// 副标题只放状态数据（R3）：状态 + 消息数。会话 ID 与 revision 属于机器数据，

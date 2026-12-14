@@ -495,10 +495,10 @@ extension ConnectionModel {
         record: HostRecord
     ) async throws -> (transport: SSHTransport, operationID: UUID, account: String) {
         let account = KeychainStore.account(username: record.username, host: record.host, port: record.port)
-        guard let credential = KeychainStore.loadCredential(account: account) else {
+        guard let (credential, pinned) = await CredentialReader.shared.sshCredentials(account: account) else {
             throw ConnectionPairingError.missingCredential
         }
-        let pinned = KeychainStore.loadHostKey(account: account)
+        try Task.checkCancellation()
         let (operationID, promptBroker) = makeHostKeyBroker(
             account: account,
             address: record.address

@@ -8,6 +8,40 @@ import PIiOSNet
 
 @MainActor
 final class SessionPerformanceRepairTests: XCTestCase {
+    func testTimelineReusesRowsUntilMessageContentOrSessionChanges() {
+        let session = SessionController()
+        let first = RACPItem(id: "user", payload: .object(["role": .string("user"), "text": .string("hello")]))
+        let reply = RACPItem(id: "reply", payload: .object(["role": .string("assistant"), "text": .string("part")]))
+        var snapshot = RACPSessionView.empty
+        snapshot.sessionId = "one"
+        snapshot.items = [first, reply]
+        session.installViewForTesting(snapshot, sessionId: "one")
+        let initial = session.timeline
+        XCTAssertEqual(ConversationScreen(session: session).rowIndex.rows, [.item(first), .item(reply)])
+
+        session.view.runningTurnId = "turn"
+        session.view.activeItems = [reply]
+        session.view.revision += 1
+        XCTAssertTrue(initial === session.timeline)
+        XCTAssertEqual(ConversationScreen(session: session).rowIndex, initial.index)
+
+        let complete = RACPItem(id: reply.id, payload: .object(["role": .string("assistant"), "text": .string("complete")]))
+        session.view.items[1] = complete
+        let streamed = session.timeline
+        XCTAssertFalse(initial === streamed)
+        XCTAssertEqual(streamed.index.rows.last, .item(complete))
+
+        let tool = RACPItem(id: "tool", payload: .object(["role": .string("tool"), "toolName": .string("read")]))
+        session.view.items.insert(tool, at: 1)
+        let grouped = session.timeline
+        XCTAssertEqual(grouped.index, ConversationRowIndex(items: session.view.items))
+        XCTAssertEqual(grouped.index.anchors[tool.id], tool.id)
+        session.view.sessionId = "two"
+        XCTAssertFalse(grouped === session.timeline)
+        session.detach()
+        XCTAssertTrue(session.timeline.index.rows.isEmpty)
+    }
+
     func testRepeatedDestinationsReuseOnlyValidSelectionsAndAttachments() async {
         await assertAsyncNoThrow(checkReopeningReadOnlySessionDoesNotReuseItsOldAttachment)
         checkPrepareSameDestinationDoesNotInvalidateSelectionTwice()

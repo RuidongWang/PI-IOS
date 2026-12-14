@@ -29,10 +29,14 @@ struct DirectConnectionSection: View {
         VStack(alignment: .leading, spacing: PISpacing.s24) {
             statusBanner
             configurationGroup
-            routeGroup
-            trustGroup
-            if preference == .directPreferred {
-                retryGroup
+            ServerFormSection(when: \.route) {
+                routeGroup
+            }
+            ServerFormSection(when: \.authentication) {
+                trustGroup
+                if preference == .directPreferred {
+                    retryGroup
+                }
             }
         }
         .accessibilityElement(children: .contain)
@@ -275,10 +279,11 @@ struct DirectConnectionSection: View {
 
     private var trustGroup: some View {
         PIGroup("证书") {
+            let state = trustState
             PIListRow(
-                title: trustState.title,
-                icon: trustState.icon,
-                iconTint: trustState.tint,
+                title: state.title,
+                icon: state.icon,
+                iconTint: state.tint,
                 isEnabled: false,
                 showsDivider: true
             )

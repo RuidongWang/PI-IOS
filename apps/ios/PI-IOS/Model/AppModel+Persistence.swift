@@ -18,10 +18,10 @@ extension AppModel {
             lastProjectId: lastProjectId,
             projectBindings: projectBindings,
             sessionBindings: sessionBindings,
-            lastSessionByHost: lastSessionByHost,
-            lastProjectByHost: lastProjectByHost,
-            collapsedProjectGroups: collapsedProjectGroups,
-            projectBrowserPaths: projectBrowserPaths,
+            lastSessionByHost: navigation.lastSessionByHost,
+            lastProjectByHost: navigation.lastProjectByHost,
+            collapsedProjectGroups: navigation.collapsedProjectGroups,
+            projectBrowserPaths: navigation.projectBrowserPaths,
             // Keep the legacy copy until the side file has been written successfully.
             readingPositionsByHost: usesUITestFixture || readingPositionMigrationPending ? readingPositionsByHost : [:],
             logConfiguration: logConfiguration
@@ -51,7 +51,7 @@ extension AppModel {
             } else {
                 try StateFile.save(state)
             }
-            if generation == persistenceGeneration {
+            if generation == persistenceGeneration, saveError != nil {
                 saveError = nil
             }
             return true
@@ -100,7 +100,7 @@ extension AppModel {
             } else {
                 try await StateFile.saveAsync(state)
             }
-            if !Task.isCancelled, generation == persistenceGeneration {
+            if !Task.isCancelled, generation == persistenceGeneration, saveError != nil {
                 saveError = nil
             }
             return attempt(true)

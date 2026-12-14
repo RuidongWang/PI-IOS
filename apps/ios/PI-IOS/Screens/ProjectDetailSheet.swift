@@ -135,41 +135,17 @@ struct ProjectDetailSheet: View {
         return model.projectBinding(hostID: hostID, projectID: project.id)
     }
 
-    private var sessions: [RACPSessionSummary] {
-        connection.sessions.filter { session in
-            guard session.projectId == project.id else { return false }
-            guard let hostID else { return true }
-            return !(model.sessionBinding(hostID: hostID, sessionID: session.id)?.isDeleted ?? false)
-        }
-    }
-
-    private var runningCount: Int {
-        sessions.filter { session in
-            connection.sessionListStatus(session) == .running
-                && hostID.flatMap { model.sessionBinding(hostID: $0, sessionID: session.id)?.isArchived } != true
-        }.count
-    }
-
-    private var activeSessionCount: Int {
-        guard let hostID else { return 0 }
-        return sessions.filter { session in
-            guard let binding = model.sessionBinding(hostID: hostID, sessionID: session.id) else {
-                return false
-            }
-            return !binding.isArchived && !binding.isDeleted
-        }.count
-    }
-
     private var isArchived: Bool {
         binding?.isArchived ?? false
     }
 
-    private var sessionStatisticsText: String {
+    private func sessionStatisticsText(_ group: ProjectSessions) -> String {
         guard connection.hasLoadedCatalog else {
             return "正在读取会话"
         }
         let suffix = isCatalogStale ? " · 上次同步" : ""
-        return "\(sessions.count) 个会话 · \(activeSessionCount) 个活跃 · 运行中 \(runningCount)\(suffix)"
+        let runningCount = group.runningCount + group.unboundRunningCount
+        return "\(group.all.count) 个会话 · \(group.visible.count) 个活跃 · 运行中 \(runningCount)\(suffix)"
     }
 
     private var isCatalogStale: Bool {
@@ -183,6 +159,7 @@ struct ProjectDetailSheet: View {
     }
 
     var body: some View {
+        let group = model.projectSessions(only: project.id)[project.id] ?? ProjectSessions()
         NavigationStack {
             ScrollView {
                 VStack(alignment: .leading, spacing: PISpacing.s24) {
@@ -195,7 +172,7 @@ struct ProjectDetailSheet: View {
                             .foregroundStyle(PIColor.text2)
                             .textSelection(.enabled)
                             .fixedSize(horizontal: false, vertical: true)
-                        Text(sessionStatisticsText)
+                        Text(sessionStatisticsText(group))
                             .font(PIFont.meta)
                             .foregroundStyle(PIColor.text3)
                     }
@@ -248,14 +225,14 @@ struct ProjectDetailSheet: View {
                                 isReadOnly: true,
                                 showsDivider: true
                             )
-                        } else if sessions.isEmpty {
+                        } else if group.all.isEmpty {
                             PIListRow(
                                 title: "没有会话",
                                 isReadOnly: true,
                                 showsDivider: true
                             )
                         } else {
-                            ForEach(Array(sessions.enumerated()), id: \.element.id) { _, session in
+                            ForEach(group.all, id: \.id) { session in
                                 sessionRow(session, showsDivider: true)
                             }
                         }

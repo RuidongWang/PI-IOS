@@ -11,6 +11,7 @@ import PIiOSNet
 ///
 /// 设置根只留「当前连接摘要」（读）与这一行的入口（写），读/写分离见 §5.3。
 struct ServersListScreen: View {
+    let hostCredentials: HostCredentialCache
     /// 由设置根注入的压栈出口。子页不自己持有路径栈，
     /// 这样「模型服务在服务器之下」这类父子关系由设置根一处决定。
     let push: (SettingsRoute) -> Void
@@ -19,14 +20,24 @@ struct ServersListScreen: View {
     @EnvironmentObject private var connection: ConnectionModel
 
     @State private var pendingRevokeRequest: PIDestructiveRequest?
+    @State private var connectStatus: (query: HostCredentialQuery, hasSSHCredential: Bool)?
 
     var body: some View {
+        let query = model.currentHost.map(HostCredentialQuery.init)
+        let offlineQuery = connection.state.isOnline ? nil : query
         SettingsPage(title: "服务器") {
             hostsSection
             if let host = model.currentHost {
                 currentConnectionSection(host)
             }
             capabilitySection
+        }
+        .task(id: query) { await hostCredentials.load(query) }
+        .task(id: offlineQuery) {
+            guard let query = offlineQuery else { return }
+            let hasCredential = await CredentialReader.shared.hasSSHCredential(for: query)
+            guard !Task.isCancelled, model.currentHost.map(HostCredentialQuery.init) == query else { return }
+            connectStatus = (query, hasCredential)
         }
         // 契约 §4：撤销配对走统一的破坏性确认（八类之一）。
         // 之前这里只设置了请求却没有消费它的弹层——点「撤销本机配对」不会有任何反应。
@@ -115,13 +126,15 @@ struct ServersListScreen: View {
                     )
                     .accessibilityIdentifier("servers.disconnect")
                 } else {
-                    let reason = connectDisabledReason(host)
+                    let query = HostCredentialQuery(host)
+                    let ready = connectStatus?.query == query && hostCredentials[query] != nil
+                    let reason = ready ? connectDisabledReason(for: query) : nil
                     PIListRow(
                         title: "连接",
                         subtitle: reason,
                         icon: "bolt",
                         iconTint: PIColor.accent,
-                        isEnabled: reason == nil,
+                        isEnabled: ready && reason == nil,
                         showsChevron: true,
                         showsDivider: true,
                         action: { Task { await model.setCurrentHost(id: host.id) } }
@@ -173,17 +186,9 @@ struct ServersListScreen: View {
         }
     }
 
-    // MARK: - 状态
-
-    private func connectDisabledReason(_ host: HostRecord) -> String? {
-        let account = KeychainStore.account(username: host.username, host: host.host, port: host.port)
-        if KeychainStore.loadCredential(account: account) == nil {
-            return "本机没有凭证：先在服务器页保存凭证"
-        }
-        if KeychainStore.loadDeviceToken(hostID: host.id) == nil {
-            return "本机没有设备令牌：先在服务器页完成配对"
-        }
+    private func connectDisabledReason(for query: HostCredentialQuery) -> String? {
+        if connectStatus?.hasSSHCredential == false { return "本机没有凭证：先在服务器页保存凭证" }
+        if hostCredentials[query]?.hasDeviceToken == false { return "本机没有设备令牌：先在服务器页完成配对" }
         return nil
     }
-
 }

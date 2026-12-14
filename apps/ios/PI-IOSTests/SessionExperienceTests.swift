@@ -1,4 +1,5 @@
 import Foundation
+import Combine
 import XCTest
 import PIiOSCore
 import PIiOSNet
@@ -6,6 +7,72 @@ import PIiOSNet
 
 @MainActor
 final class SessionExperienceTests: XCTestCase {
+    func testProjectNavigationCoalescesWritesAndActivityOnlyUpdatesTheCatalog() async throws {
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let url = directory.appendingPathComponent("state.json")
+        let current = host("A", current: true)
+        let other = host("B", current: false)
+        var seed = PersistedState(hosts: [current, other], sessionBindings: [
+            .init(hostID: other.id, sessionID: "one", projectID: "project", isArchived: true),
+            .init(hostID: current.id, sessionID: "one", projectID: "project", titleOverride: "Local"),
+            .init(hostID: current.id, sessionID: "two", projectID: "project", isArchived: true),
+            .init(hostID: current.id, sessionID: "gone", projectID: "project", isDeleted: true),
+        ])
+        for index in seed.sessionBindings.indices {
+            seed.sessionBindings[index].lastActivityAt = Date(timeIntervalSince1970: 1_720_000_000)
+            seed.sessionBindings[index].updatedAt = Date(timeIntervalSince1970: 1_720_000_000)
+        }
+        let connection = makeConnection()
+        let model = AppModel(seed: seed, stateFileURL: url, connectionOverride: connection)
+        let client = makeDisconnectedClient()
+        connection.installConnectionPiecesForTesting(oldClient: client, hostID: current.id)
+        connection.sessions = try ["one", "two", "gone"].map {
+            try summary($0, fields: ["projectId": .string("project"), "status": .string("running")])
+        }
+        let initial = try XCTUnwrap(model.projectSessions()["project"])
+        XCTAssertEqual(initial.all.map(\.id), ["one", "two"])
+        XCTAssertEqual(initial.visible.map(\.id), ["one"])
+        XCTAssertEqual(initial.runningCount, 1)
+
+        var notifications = 0
+        let observer = connection.objectWillChange.sink { notifications += 1 }
+        var catalogChanges = 0
+        let merge = connection.onCatalogChange
+        connection.onCatalogChange = {
+            catalogChanges += 1
+            merge?()
+        }
+        await connection.apply(activity("one", status: "queued"), client: client,
+                               generation: connection.currentConnectionGeneration)
+        observer.cancel()
+        XCTAssertEqual(notifications, 0)
+        XCTAssertEqual(catalogChanges, 0)
+        XCTAssertEqual(model.projectSessions()["project"]?.pendingCount, 1)
+        XCTAssertEqual(model.sessionBinding(hostID: current.id, sessionID: "one")?.titleOverride, "Local")
+
+        model.rememberProject("first")
+        model.rememberProject("project")
+        model.selectCachedSession(hostID: current.id, sessionID: "one")
+        model.toggleProjectGroup(hostID: current.id, projectID: "project")
+        XCTAssertFalse(FileManager.default.fileExists(atPath: url.path))
+        XCTAssertTrue(model.automaticStatePersistencePending)
+        let write = try XCTUnwrap(model.automaticStatePersistenceTask)
+        await write.value
+        XCTAssertEqual(model.persistenceGeneration, 1)
+        XCTAssertNil(model.automaticStatePersistenceTask)
+        let state = StateFile.load(from: url).state
+        XCTAssertEqual(state.lastSessionByHost[current.id.uuidString], "one")
+        XCTAssertEqual(state.lastProjectByHost[current.id.uuidString], "project")
+        XCTAssertEqual(state.collapsedProjectGroups, ["\(current.id.uuidString):project"])
+        XCTAssertEqual(state.sessionBindings, seed.sessionBindings)
+
+        model.rememberProjectBrowserPath(hostID: current.id, path: "/work")
+        let saved = await model.flushPersistentState()
+        XCTAssertTrue(saved)
+        XCTAssertEqual(StateFile.load(from: url).state.projectBrowserPaths[current.id.uuidString], "/work")
+    }
+
     func testHostActivityUpdatesUnattachedRowsAndDoesNotResurrectDeletedSessions() async throws {
         let connection = makeConnection()
         let client = makeDisconnectedClient()

@@ -41,6 +41,7 @@ struct SettingsScreen: View {
     @EnvironmentObject private var connection: ConnectionModel
 
     @State private var path: [SettingsRoute] = []
+    @State private var hostCredentials = HostCredentialCache()
     @State private var adaptorUnitSnapshot: AdaptorUnitSnapshot?
     @State private var adaptorUnitError: String?
     @State private var isLoadingAdaptorUnit = false
@@ -98,11 +99,11 @@ struct SettingsScreen: View {
             .navigationDestination(for: SettingsRoute.self) { route in
                 switch route {
                 case .servers:
-                    ServersListScreen(push: { path.append($0) })
+                    ServersListScreen(hostCredentials: hostCredentials, push: { path.append($0) })
                 case .addServer:
-                    ServersScreen(hostID: nil) { path.append($0) }
+                    serverForm(hostID: nil)
                 case .editServer(let hostID):
-                    ServersScreen(hostID: hostID) { path.append($0) }
+                    serverForm(hostID: hostID)
                 case .installAdaptor(let hostID, let directEndpoint):
                     InstallAdaptorScreen(hostID: hostID, initialDirectEndpoint: directEndpoint)
                 case .models:
@@ -143,6 +144,15 @@ struct SettingsScreen: View {
         }
     }
 
+    private func serverForm(hostID: UUID?) -> some View {
+        let host = hostID.flatMap { id in model.hosts.first { $0.id == id } }
+        return ServersScreen(
+            hostID: hostID,
+            draft: host.map(HostDraft.init(record:)) ?? HostDraft(),
+            hostCredentials: hostCredentials
+        ) { path.append($0) }
+    }
+
     /// 版本不匹配只说「期望什么、实际什么」；怎么做由同一屏的按钮承担。
     private func runtimeMismatchDetail(serverName: String, serverVersion: String) -> String {
         "期望 \(PIAdaptorRelease.runtimeServerName) \(AdaptorRuntimeVersionPolicy.bundledVersion)，"
@@ -157,14 +167,9 @@ struct SettingsScreen: View {
         return PairingEntryPolicy.authFailure(from: connection.connectionStatus)
     }
 
-    /// 当前服务器的设备令牌与重新配对入口策略。
-    private var currentPairingPolicy: PairingEntryPolicy? {
-        guard let host = model.currentHost else { return nil }
-        return PairingEntryPolicy(
-            hasDeviceToken: KeychainStore.loadDeviceToken(hostID: host.id) != nil,
-            isPaired: host.pairedAt != nil,
-            authFailure: currentAuthFailure
-        )
+    private var showsPairingRepair: Bool {
+        guard let host = model.currentHost else { return false }
+        return PairingEntryPolicy.shouldShowSettingsRepairRow(isPaired: host.pairedAt != nil, authFailure: currentAuthFailure)
     }
 
     /// 唯一意图槽的消费点（契约 §2「路由与意图交付」）。
@@ -280,7 +285,7 @@ struct SettingsScreen: View {
         let showsRestart = adaptorUnitSnapshot?.isActive != true || !connection.state.isOnline
         let hasLastError = connection.lastError != nil
         let hasMismatch = hasRuntimeVersionMismatch
-        let showsRepair = currentPairingPolicy?.shouldShowSettingsRepairRow == true
+        let showsRepair = showsPairingRepair
 
         return VStack(spacing: 0) {
             Button {
@@ -326,9 +331,9 @@ struct SettingsScreen: View {
 
             if showsAdvancedDiagnostics {
                 PIRowDivider()
-                if showsRepair, let repairPolicy = currentPairingPolicy {
+                if showsRepair {
                     PIListRow(
-                        title: repairPolicy.settingsRepairTitle,
+                        title: PairingEntryPolicy.settingsRepairTitle,
                         icon: "link",
                         // 可点击的入口 → accent + 浅底。状态语义由上一行的「需要处理」徽标承担。
                         iconTint: PIColor.accent,
@@ -406,7 +411,7 @@ struct SettingsScreen: View {
     /// 用 Host + 异常类别作为签名：新异常自动展开，清空后收起；持续异常时允许用户手动折叠。
     private var diagnosticFlags: [String] {
         var flags: [String] = []
-        if currentPairingPolicy?.shouldShowSettingsRepairRow == true { flags.append("pairing") }
+        if showsPairingRepair { flags.append("pairing") }
         if connection.lastError != nil { flags.append("connection") }
         if adaptorUnitError != nil { flags.append("unit-error") }
         if let adaptorUnitSnapshot, !adaptorUnitSnapshot.isActive { flags.append("unit-inactive") }

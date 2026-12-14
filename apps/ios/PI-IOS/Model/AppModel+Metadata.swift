@@ -10,7 +10,8 @@ extension AppModel {
     // MARK: - 本机项目元数据
 
     func projectBinding(hostID: UUID, projectID: String) -> StoredProjectBinding? {
-        projectBindings.first { $0.hostID == hostID && $0.projectID == projectID }
+        guard let index = bindings.projects.index(hostID: hostID, id: projectID) else { return nil }
+        return bindings.projects[index]
     }
 
     func projectBinding(hostID: UUID, path: String) -> StoredProjectBinding? {
@@ -42,7 +43,8 @@ extension AppModel {
             binding.hostID == hostID
                 && (binding.projectID == projectID || (path != nil && binding.path == path))
         }
-        projectBindings.removeAll { binding in
+        var remaining = projectBindings
+        remaining.removeAll { binding in
             guard binding.hostID == hostID else { return false }
             if binding.projectID == projectID { return true }
             guard let path, let oldPath = binding.path else { return false }
@@ -59,7 +61,8 @@ extension AppModel {
             createdAt: previous?.createdAt ?? Date(),
             updatedAt: Date()
         )
-        projectBindings.append(binding)
+        remaining.append(binding)
+        projectBindings = remaining
         persist()
         return binding
     }
@@ -73,13 +76,13 @@ extension AppModel {
     }
 
     func setProjectArchived(hostID: UUID, projectID: String, archived: Bool) {
-        guard let index = projectBindings.firstIndex(where: {
-            $0.hostID == hostID && $0.projectID == projectID
-        }) else { return }
-        projectBindings[index].isArchived = archived
-        projectBindings[index].updatedAt = Date()
-        if archived, lastProjectByHost[hostID.uuidString] == projectID {
-            lastProjectByHost.removeValue(forKey: hostID.uuidString)
+        guard let index = bindings.projects.index(hostID: hostID, id: projectID) else { return }
+        var binding = bindings.projects[index]
+        binding.isArchived = archived
+        binding.updatedAt = Date()
+        bindings.projects[index] = binding
+        if archived, lastProjectID(for: hostID) == projectID {
+            navigation.lastProjectByHost.removeValue(forKey: hostID.uuidString)
         }
         persist()
     }
@@ -137,10 +140,10 @@ extension AppModel {
         sessionBindings = next.sessionBindings
         readingPositionsByHost[hostKey] = remainingPositions
         persistReadingPositionsIfNeeded()
-        lastProjectByHost = next.lastProjectByHost
-        lastSessionByHost = next.lastSessionByHost
-        lastProjectId = next.lastProjectId
-        lastSessionId = next.lastSessionId
+        navigation.lastProjectByHost = next.lastProjectByHost
+        navigation.lastSessionByHost = next.lastSessionByHost
+        navigation.lastProjectId = next.lastProjectId
+        navigation.lastSessionId = next.lastSessionId
         connection.removeCachedSessions(removedSessionIDs, hostID: hostID)
         return true
     }
@@ -156,31 +159,30 @@ extension AppModel {
                 && $0.name == trimmed
         }
         guard !duplicate else { return false }
-        guard let index = projectBindings.firstIndex(where: {
-            $0.hostID == hostID && $0.projectID == projectID
-        }) else { return false }
+        guard let index = bindings.projects.index(hostID: hostID, id: projectID) else { return false }
         var next = snapshot
         next.projectBindings[index].name = trimmed
         next.projectBindings[index].updatedAt = Date()
         guard persist(next) else { return false }
-        projectBindings = next.projectBindings
+        bindings.projects[index] = next.projectBindings[index]
         return true
     }
 
     func projectBrowserPath(hostID: UUID) -> String? {
-        projectBrowserPaths[hostID.uuidString]
+        navigation.projectBrowserPaths[hostID.uuidString]
     }
 
     func rememberProjectBrowserPath(hostID: UUID, path: String) {
-        guard projectBrowserPaths[hostID.uuidString] != path else { return }
-        projectBrowserPaths[hostID.uuidString] = path
-        persist()
+        guard projectBrowserPath(hostID: hostID) != path else { return }
+        navigation.projectBrowserPaths[hostID.uuidString] = path
+        scheduleAutomaticPersist()
     }
 
     // MARK: - 本机会话元数据
 
     func sessionBinding(hostID: UUID, sessionID: String) -> StoredSessionBinding? {
-        sessionBindings.first { $0.hostID == hostID && $0.sessionID == sessionID }
+        guard let index = bindings.sessions.index(hostID: hostID, id: sessionID) else { return nil }
+        return bindings.sessions[index]
     }
 
     func readingPosition(
@@ -321,7 +323,6 @@ extension AppModel {
             do {
                 try await Task.sleep(for: .milliseconds(250))
             } catch {
-                self?.automaticStatePersistenceTask = nil
                 return
             }
             guard let self else { return }
@@ -331,6 +332,7 @@ extension AppModel {
             }
             self.automaticStatePersistencePending = false
             _ = await self.persistAsync()
+            guard !Task.isCancelled else { return }
             self.automaticStatePersistenceTask = nil
             if self.automaticStatePersistencePending {
                 self.scheduleAutomaticPersist()
@@ -363,20 +365,22 @@ extension AppModel {
         title: String?,
         now: Date = Date()
     ) {
-        sessionBindings.removeAll { $0.hostID == hostID && $0.sessionID == sessionID }
-        sessionBindings.append(
-            StoredSessionBinding(
-                hostID: hostID,
-                sessionID: sessionID,
-                projectID: projectID,
-                titleOverride: title,
-                source: .local,
-                isArchived: false,
-                lastOpenedAt: now,
-                lastActivityAt: now,
-                updatedAt: now
-            )
+        let binding = StoredSessionBinding(
+            hostID: hostID,
+            sessionID: sessionID,
+            projectID: projectID,
+            titleOverride: title,
+            source: .local,
+            isArchived: false,
+            lastOpenedAt: now,
+            lastActivityAt: now,
+            updatedAt: now
         )
+        if let index = bindings.sessions.index(hostID: hostID, id: sessionID) {
+            bindings.sessions[index] = binding
+        } else {
+            bindings.sessions.append(binding)
+        }
         persist()
     }
 
@@ -386,15 +390,14 @@ extension AppModel {
         messageCount: Int,
         markRead: Bool = true
     ) {
-        guard let index = sessionBindings.firstIndex(where: {
-            $0.hostID == hostID && $0.sessionID == sessionID
-        }) else { return }
-        sessionBindings[index].messageCount = messageCount
-        sessionBindings[index].lastActivityAt = Date()
-        if markRead {
-            sessionBindings[index].isUnread = false
-        }
-        sessionBindings[index].updatedAt = Date()
+        guard let index = bindings.sessions.index(hostID: hostID, id: sessionID) else { return }
+        var binding = bindings.sessions[index]
+        guard !binding.isDeleted else { return }
+        binding.messageCount = messageCount
+        binding.lastActivityAt = Date()
+        if markRead { binding.isUnread = false }
+        binding.updatedAt = binding.lastActivityAt
+        bindings.sessions[index] = binding
         scheduleAutomaticPersist()
     }
 
@@ -402,27 +405,25 @@ extension AppModel {
     func renameSession(hostID: UUID, sessionID: String, title: String) -> Bool {
         let trimmed = title.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else { return false }
-        guard let index = sessionBindings.firstIndex(where: {
-            $0.hostID == hostID && $0.sessionID == sessionID
-        }) else { return false }
+        guard let index = bindings.sessions.index(hostID: hostID, id: sessionID) else { return false }
         var next = snapshot
         next.sessionBindings[index].titleOverride = trimmed
         next.sessionBindings[index].updatedAt = Date()
         guard persist(next) else { return false }
-        sessionBindings = next.sessionBindings
+        bindings.sessions[index] = next.sessionBindings[index]
         return true
     }
 
     func setSessionArchived(hostID: UUID, sessionID: String, archived: Bool) {
-        guard let index = sessionBindings.firstIndex(where: {
-            $0.hostID == hostID && $0.sessionID == sessionID
-        }) else { return }
-        sessionBindings[index].isArchived = archived
+        guard let index = bindings.sessions.index(hostID: hostID, id: sessionID) else { return }
+        var binding = bindings.sessions[index]
+        binding.isArchived = archived
         if archived {
-            sessionBindings[index].isPinned = false
-            sessionBindings[index].pinOrder = nil
+            binding.isPinned = false
+            binding.pinOrder = nil
         }
-        sessionBindings[index].updatedAt = Date()
+        binding.updatedAt = Date()
+        bindings.sessions[index] = binding
         persist()
     }
 
@@ -432,7 +433,7 @@ extension AppModel {
         if let index = sessionBindings.firstIndex(where: {
             $0.hostID == hostID && $0.sessionID.utf8.elementsEqual(sessionID.utf8)
         }) {
-            sessionBindings[index].markDeleted()
+            bindings.sessions[index].markDeleted()
         }
         if let storedID = readingPositionsByHost[hostKey]?.keys.first(where: { $0.utf8.elementsEqual(sessionID.utf8) }) {
             readingPositionsByHost[hostKey]?.removeValue(forKey: storedID)
@@ -444,23 +445,23 @@ extension AppModel {
         deferredReadingPositionTask?.cancel()
         deferredReadingPositionTask = nil
         readingPositionsDirty = true
-        resumedSessionUpdates.open(hostID: hostID, sessionID: sessionID)
+        navigation.resumedSessionUpdates.open(hostID: hostID, sessionID: sessionID)
         foregroundResumeTracker.open(hostID: hostID, sessionID: sessionID)
-        if lastSessionByHost[hostKey]?.utf8.elementsEqual(sessionID.utf8) == true {
-            lastSessionByHost.removeValue(forKey: hostKey)
+        if navigation.lastSessionByHost[hostKey]?.utf8.elementsEqual(sessionID.utf8) == true {
+            navigation.lastSessionByHost.removeValue(forKey: hostKey)
         }
         if currentHost?.id == hostID, lastSessionId?.utf8.elementsEqual(sessionID.utf8) == true {
-            lastSessionId = nil
+            navigation.lastSessionId = nil
         }
         persist()
         persistReadingPositionsIfNeeded()
     }
 
     func pinSession(hostID: UUID, sessionID: String) {
-        guard let index = sessionBindings.firstIndex(where: {
-            $0.hostID == hostID && $0.sessionID == sessionID
-        }), !sessionBindings[index].isPinned else { return }
-        let projectID = sessionBindings[index].projectID
+        guard let index = bindings.sessions.index(hostID: hostID, id: sessionID),
+              !bindings.sessions[index].isPinned else { return }
+        var binding = bindings.sessions[index]
+        let projectID = binding.projectID
         let maxOrder = sessionBindings
             .filter {
                 $0.hostID == hostID
@@ -470,20 +471,21 @@ extension AppModel {
             }
             .compactMap(\.pinOrder)
             .max() ?? -1
-        sessionBindings[index].isPinned = true
-        sessionBindings[index].pinOrder = maxOrder + 1
-        sessionBindings[index].updatedAt = Date()
+        binding.isPinned = true
+        binding.pinOrder = maxOrder + 1
+        binding.updatedAt = Date()
+        bindings.sessions[index] = binding
         persist()
     }
 
     func unpinSession(hostID: UUID, sessionID: String) {
-        guard let index = sessionBindings.firstIndex(where: {
-            $0.hostID == hostID && $0.sessionID == sessionID
-        }) else { return }
-        sessionBindings[index].isPinned = false
-        sessionBindings[index].pinOrder = nil
-        sessionBindings[index].updatedAt = Date()
-        normalizePinOrders(hostID: hostID, projectID: sessionBindings[index].projectID)
+        guard let index = bindings.sessions.index(hostID: hostID, id: sessionID) else { return }
+        var binding = bindings.sessions[index]
+        binding.isPinned = false
+        binding.pinOrder = nil
+        binding.updatedAt = Date()
+        bindings.sessions[index] = binding
+        normalizePinOrders(hostID: hostID, projectID: binding.projectID)
         persist()
     }
 
@@ -511,12 +513,12 @@ extension AppModel {
             before: targetID
         )
         guard moved != orders else { return }
-        for (id, order) in moved {
-            guard let index = sessionBindings.firstIndex(where: {
-                $0.hostID == hostID && $0.sessionID == id
-            }) else { continue }
-            sessionBindings[index].pinOrder = order
+        var updated = bindings.sessions
+        for (id, order) in moved where orders[id] != order {
+            guard let index = updated.index(hostID: hostID, id: id) else { continue }
+            updated[index].pinOrder = order
         }
+        bindings.sessions = updated
         persist()
     }
 
@@ -529,24 +531,26 @@ extension AppModel {
                     && !$0.isDeleted
             }
             .sorted { ($0.pinOrder ?? Int.max) < ($1.pinOrder ?? Int.max) }
-        for (order, item) in pinned.enumerated() {
-            guard let index = sessionBindings.firstIndex(where: { $0.id == item.id }) else { continue }
-            sessionBindings[index].pinOrder = order
+        var updated = bindings.sessions
+        for (order, item) in pinned.enumerated() where item.pinOrder != order {
+            guard let index = updated.index(hostID: hostID, id: item.sessionID) else { continue }
+            updated[index].pinOrder = order
         }
+        bindings.sessions = updated
     }
 
     func isProjectGroupCollapsed(hostID: UUID, projectID: String) -> Bool {
-        collapsedProjectGroups.contains("\(hostID.uuidString):\(projectID)")
+        navigation.collapsedProjectGroups.contains("\(hostID.uuidString):\(projectID)")
     }
 
     func toggleProjectGroup(hostID: UUID, projectID: String) {
         let key = "\(hostID.uuidString):\(projectID)"
-        if let index = collapsedProjectGroups.firstIndex(of: key) {
-            collapsedProjectGroups.remove(at: index)
+        if let index = navigation.collapsedProjectGroups.firstIndex(of: key) {
+            navigation.collapsedProjectGroups.remove(at: index)
         } else {
-            collapsedProjectGroups.append(key)
+            navigation.collapsedProjectGroups.append(key)
         }
-        persist()
+        scheduleAutomaticPersist()
     }
 
     /// 当前服务器：`isCurrent` 优先，其次第一条（不合成「幽灵」记录）。

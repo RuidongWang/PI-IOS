@@ -238,7 +238,13 @@ struct PairingEntryPolicy: Equatable {
     var isRepairPromoted: Bool { hasDeviceToken && authFailure.isFailure }
 
     /// 设置页「服务器」分组里的重新配对入口是否出现（未配对或令牌已失效）。
-    var shouldShowSettingsRepairRow: Bool { !isPaired || authFailure.isFailure }
+    static func shouldShowSettingsRepairRow(isPaired: Bool, authFailure: PairingAuthFailure) -> Bool {
+        !isPaired || authFailure.isFailure
+    }
+
+    var shouldShowSettingsRepairRow: Bool {
+        Self.shouldShowSettingsRepairRow(isPaired: isPaired, authFailure: authFailure)
+    }
 
     var repairTitle: String {
         switch authFailure {
@@ -267,7 +273,8 @@ struct PairingEntryPolicy: Equatable {
         authFailure.isFailure ? "上次连接被服务器拒绝" : nil
     }
 
-    var settingsRepairTitle: String { "重新配对" }
+    static let settingsRepairTitle = "重新配对"
+    var settingsRepairTitle: String { Self.settingsRepairTitle }
 
     /// 从连接状态推导失败分类（只读现有状态，不新增写接口）。
     ///

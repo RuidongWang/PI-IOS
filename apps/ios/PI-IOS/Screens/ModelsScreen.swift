@@ -33,6 +33,7 @@ struct ModelsScreen: View {
     @State private var errorMessage: String?
     @State private var keyWarning: String?
     @State private var selectedProvider: StoredModelProvider?
+    @State private var keyStatus: (hostID: UUID, present: [Data: Bool])?
     @State private var deletionNotice: ProviderDeletionNotice?
     @State private var servicePreset: ProviderProtocolPreset = .openAIChatCompletions
     @State private var discoveryFingerprint: String?
@@ -64,8 +65,9 @@ struct ModelsScreen: View {
     private var currentHost: HostRecord? { model.currentHost }
 
     /// 本机模型记录没有服务端 `authKind`，只能按本机 Keychain 判断密钥是否还在。
-    private func hasLocalKey(_ provider: StoredModelProvider) -> Bool {
-        KeychainStore.loadProviderKey(hostID: provider.hostID, providerId: provider.providerId) != nil
+    private func hasLocalKey(_ provider: StoredModelProvider) -> Bool? {
+        guard let keyStatus, keyStatus.hostID == provider.hostID else { return nil }
+        return keyStatus.present[Data(provider.providerId.utf8)]
     }
 
     /// 导入前说明配对和连接状态，避免提交后才显示协议错误。
@@ -150,13 +152,17 @@ struct ModelsScreen: View {
     }
 
     var body: some View {
+        let providers = model.currentModelProviders
+        let query = currentHost.map {
+            ProviderKeyQuery(hostID: $0.id, ids: providers.map(\.providerId), revision: KeychainStore.changes.providers)
+        }
         SettingsPage(title: "模型服务") {
             if isFetching {
                 PIStatusBanner(kind: .info, text: "正在获取模型")
             } else if isImporting {
                 PIStatusBanner(kind: .info, text: "正在导入模型服务")
             }
-            configuredProviders
+            configuredProviders(providers)
             catalogEntry
             addService
             if !modelDrafts.isEmpty {
@@ -164,12 +170,22 @@ struct ModelsScreen: View {
             }
             serverRecords
         }
+        .task(id: query) {
+            guard let query else {
+                keyStatus = nil
+                return
+            }
+            let present = await CredentialReader.shared.providerKeys(hostID: query.hostID, ids: query.ids)
+            guard !Task.isCancelled, currentHost?.id == query.hostID,
+                  KeychainStore.changes.providers == query.revision else { return }
+            keyStatus = (query.hostID, present)
+        }
         .onChange(of: configurationFingerprint) { _, _ in invalidateDiscovery() }
         .onChange(of: currentHost.flatMap { model.providerOperationContext(for: $0) }) { _, _ in
             invalidateDiscovery()
         }
         .onChange(of: servicePreset) { _, _ in invalidateDiscovery() }
-        .onChange(of: model.currentModelProviders) { _, providers in
+        .onChange(of: providers) { _, providers in
             if let selected = selectedProvider {
                 guard let updated = providers.first(where: { $0.id == selected.id }) else {
                     selectedProvider = nil
@@ -200,6 +216,7 @@ struct ModelsScreen: View {
                 ModelProviderDetailSheet(
                     snapshot: provider,
                     host: host,
+                    hasLocalProviderKey: hasLocalKey(provider),
                     onDeleted: { notice in
                         deletionNotice = notice
                         selectedProvider = nil
@@ -225,16 +242,16 @@ struct ModelsScreen: View {
         }
     }
 
-    private var configuredProviders: some View {
+    private func configuredProviders(_ providers: [StoredModelProvider]) -> some View {
         PIGroup("本机模型清单") {
-            if model.currentModelProviders.isEmpty {
+            if providers.isEmpty {
                 PIListRow(
                     title: "还没有模型服务",
                     isReadOnly: true,
                     showsDivider: false
                 )
             } else {
-                ForEach(Array(model.currentModelProviders.enumerated()), id: \.element.id) { index, provider in
+                ForEach(Array(providers.enumerated()), id: \.element.id) { index, provider in
                     PIListRow(
                         title: provider.name,
                         subtitle: "\(provider.models.count) 个模型 · \(provider.baseURL)",
@@ -243,11 +260,11 @@ struct ModelsScreen: View {
                         iconTint: PIColor.accent,
                         isEnabled: true,
                         showsChevron: true,
-                        showsDivider: index != model.currentModelProviders.count - 1,
+                        showsDivider: index != providers.count - 1,
                         action: { selectedProvider = provider }
                     ) {
                         // 缺密钥需要用户处理：图标表达警告，文字保持可读的文本色。
-                        if !hasLocalKey(provider) {
+                        if hasLocalKey(provider) == false {
                             HStack(spacing: PISpacing.s4) {
                                 Image(systemName: "key.fill")
                                     .font(.system(size: 10, weight: .semibold))
