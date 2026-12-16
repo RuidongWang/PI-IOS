@@ -14,6 +14,15 @@ extension RACPClient {
             guard let waiter = pending.removeValue(forKey: id) else { return }
             if let error = envelope.error {
                 let code = error.normalizedCode
+                if code == .conflict, waiter.method == RACPMethod.turnStart.rawValue || waiter.method == RACPMethod.sessionCreate.rawValue {
+                    let reason = error.data?.value(at: ["reason"])?.stringValue
+                    let conflict = reason.flatMap(RACPSubmissionConflict.init(rawValue:))
+                        ?? (error.message == "idempotency key expired" ? .expired : nil)
+                    if let conflict {
+                        waiter.resolve(.failure(conflict))
+                        return
+                    }
+                }
                 if waiter.method == RACPMethod.providerDiscover.rawValue {
                     waiter.resolve(.failure(RACPProviderDiscoveryError(
                         code: code.rawValue,
@@ -135,8 +144,10 @@ extension RACPClient {
             case .applied:
                 if !sessionChangeCoalescingEnabled || (event.kind != "item.delta" && event.kind != "tool.updated") {
                     await emit(.event(event))
+                    await emit(.sessionChanged)
+                } else {
+                    scheduleStreamingRefresh()
                 }
-                await emit(.sessionChanged)
                 if let sessionLease, let durableSequence = event.durableSequence {
                     let ack = RACPEventsAckParams(
                         subscriptionId: sessionLease,

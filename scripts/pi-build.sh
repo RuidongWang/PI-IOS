@@ -10,7 +10,7 @@
 set -uo pipefail
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
-UDID="${PI_SIM_UDID:-08BEDA92-4CC5-4423-8D70-17A73BCA19C8}"
+UDID=$(python3 "$ROOT/scripts/pi_simulator.py") || exit 1
 ACTION="build"
 ONLY_TESTING=()
 if [[ "${1:-}" == "--tests" ]]; then

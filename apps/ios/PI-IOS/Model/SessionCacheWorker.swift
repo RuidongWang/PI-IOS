@@ -544,7 +544,11 @@ final class SessionCacheWorker: @unchecked Sendable {
             visitTestStage(.afterRead)
 #endif
             mutation(&next)
-            next = pruned(next)
+            if permit?.key.draft == true, next.drafts.count <= snapshot.drafts.count {
+                next.drafts = OfflineSessionCachePolicy.deduplicatedDrafts(next.drafts)
+            } else {
+                next = pruned(next)
+            }
             beforeCommitForTesting?()
 #if DEBUG
             visitTestStage(.beforeCommit)
@@ -672,6 +676,7 @@ final class SessionCacheWorker: @unchecked Sendable {
         lock.lock()
         let previous = mirror
         let previousStatus = status
+        let previousIndex = sessionsByHost
         lock.unlock()
         if previous == value && previousStatus.ready == ready && previousStatus.error == error {
             let readyCallbacks: [CheckedContinuation<Void, Never>]
@@ -691,14 +696,34 @@ final class SessionCacheWorker: @unchecked Sendable {
             return true
         }
         // Build lookup indexes on the worker, never while a SwiftUI getter runs.
-        let hosts = Set(value.sessions.map(\.hostID) + value.entries.map(\.hostID)
-            + value.cursors.map(\.hostID) + value.approvals.map(\.hostID) + value.drafts.map(\.hostID)).compactMap { $0 }
+        let sameHistory = previous.entries == value.entries
+        let entriesBySession = sameHistory ? [:] : Dictionary(grouping: value.entries) {
+            OfflineSessionCachePolicy.sessionKey(hostID: $0.hostID, sessionID: $0.sessionId)
+        }
+        var hosts = Set(value.sessions.compactMap(\.hostID) + value.cursors.compactMap(\.hostID)
+            + value.approvals.compactMap(\.hostID) + value.drafts.compactMap(\.hostID))
+        hosts.formUnion(value.entries.compactMap(\.hostID))
+        var metadata = value
+        metadata.entries = []
         var indexed: [UUID: [Data: OfflineCachedSession]] = [:]
         var ids: [UUID: [String]] = [:]
         for host in hosts {
             ids[host] = value.sessionIDs(hostID: host)
             for id in ids[host] ?? [] {
-                indexed[host, default: [:]][Data(id.utf8)] = value.cachedSession(hostID: host, sessionID: id)
+                let key = Data(id.utf8)
+                let entries: [OfflineSessionCacheEntry]
+                if sameHistory {
+                    entries = previousIndex[host]?[key]?.entries ?? []
+                } else {
+                    let group = OfflineSessionCachePolicy.sessionKey(hostID: host, sessionID: id)
+                    entries = OfflineSessionCachePolicy.deduplicatedEntries(entriesBySession[group] ?? [])
+                }
+                var session = metadata.cachedSession(hostID: host, sessionID: id)
+                if !entries.isEmpty {
+                    if session == nil { session = OfflineCachedSession(entries: [], cursor: nil, approvals: [], draft: nil) }
+                    session?.entries = entries
+                }
+                indexed[host, default: [:]][key] = session
             }
         }
 #if DEBUG

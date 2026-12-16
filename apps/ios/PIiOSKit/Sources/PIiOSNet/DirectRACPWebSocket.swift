@@ -312,9 +312,8 @@ final class DirectRACPSessionDelegate: NSObject, URLSessionWebSocketDelegate, @u
 // MARK: - 原生 WSS socket
 
 public final class DirectRACPWebSocket: RACPSocket, @unchecked Sendable {
-    public let inbound: AsyncStream<Data>
-
-    private let continuation: AsyncStream<Data>.Continuation
+    private let messages = RACPInboundBuffer()
+    public var inbound: AsyncStream<Data> { messages.stream }
     private let terminationState = RACPSocketTerminationState()
     private let task: URLSessionWebSocketTask
     private let session: URLSession
@@ -436,9 +435,6 @@ public final class DirectRACPWebSocket: RACPSocket, @unchecked Sendable {
         self.task = task
         self.session = session
         self.sessionDelegate = sessionDelegate
-        var sink: AsyncStream<Data>.Continuation!
-        self.inbound = AsyncStream<Data>(bufferingPolicy: .bufferingOldest(64)) { sink = $0 }
-        self.continuation = sink
     }
 
     public var terminationError: RACPSocketTermination {
@@ -473,7 +469,7 @@ public final class DirectRACPWebSocket: RACPSocket, @unchecked Sendable {
 
         task.cancel(with: .normalClosure, reason: nil)
         reader?.cancel()
-        continuation.finish()
+        messages.continuation.finish()
         terminationState.finish(RACPSocketTermination(closeCode: 1000, reason: "", category: .canceled))
         session.finishTasksAndInvalidate()
     }
@@ -518,7 +514,10 @@ public final class DirectRACPWebSocket: RACPSocket, @unchecked Sendable {
                 let message = try await task.receive()
                 switch message {
                 case .string(let text):
-                    continuation.yield(Data(text.utf8))
+                    guard messages.enqueue(Data(text.utf8)) else {
+                        await abort(RACPInboundBuffer.overflow)
+                        return
+                    }
                 case .data:
                     let reason = Data("text only".utf8)
                     task.cancel(with: .unsupportedData, reason: reason)
@@ -547,7 +546,7 @@ public final class DirectRACPWebSocket: RACPSocket, @unchecked Sendable {
         closed = true
         lock.unlock()
         guard !wasClosed else { return }
-        continuation.finish()
+        messages.continuation.finish()
         terminationState.finish(termination)
         session.finishTasksAndInvalidate()
     }

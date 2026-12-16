@@ -6,6 +6,25 @@ import XCTest
 @testable import PIiOSNet
 
 final class DirectRACPWebSocketTests: XCTestCase {
+    func testInboundOverflowStopsDeliveryBeforeAnyLaterAcknowledgement() async {
+        let buffer = RACPInboundBuffer(capacity: 2)
+        XCTAssertTrue(buffer.enqueue(Data([1])))
+        XCTAssertTrue(buffer.enqueue(Data([2])))
+        let termination = RACPSocketTerminationState()
+        buffer.continuation.onTermination = { _ in termination.finish(.localCanceled) }
+        XCTAssertFalse(buffer.enqueue(Data([3])) { termination.finish(RACPInboundBuffer.overflow) })
+        XCTAssertEqual(termination.snapshot()?.category, .socketInterrupted)
+        var iterator = buffer.stream.makeAsyncIterator()
+        let first = await iterator.next()
+        XCTAssertEqual(first, Data([1]))
+        XCTAssertFalse(buffer.enqueue(Data([4])))
+        let second = await iterator.next()
+        let end = await iterator.next()
+        XCTAssertEqual(second, Data([2]))
+        XCTAssertNil(end)
+        XCTAssertEqual(RACPInboundBuffer.overflow.category, .socketInterrupted)
+    }
+
     func testDirectRequestsRequireExactEndpointAndHeaderOnlyAuthentication() throws {
         for host in ["2001:db8::1", "[2001:db8::1]"] {
             XCTAssertEqual(

@@ -32,6 +32,32 @@ final class StatePersistenceTests: XCTestCase {
     }
 
     @MainActor
+    func testRebindingRetiresOldCredentialsAndResumesInterruptedCleanup() throws {
+        let old = HostRecord(id: UUID(), name: "Original", host: "a.local", port: 22,
+                             username: String(UUID().uuidString.prefix(25)), authKind: .password, createdAt: Date(), isCurrent: true)
+        let oldAccount = KeychainStore.account(username: old.username, host: old.host, port: old.port)
+        defer {
+            KeychainStore.deleteCredential(account: oldAccount)
+            KeychainStore.deleteAllProviderKeys(hostID: old.id)
+        }
+        XCTAssertTrue(KeychainStore.saveCredential(.password("fixture"), kind: .password, account: oldAccount))
+        let app = AppModel(seed: PersistedState(hosts: [old]), stateFileURL: stateURL)
+        var draft = HostDraft(record: old)
+        draft.host = "b.local"
+        XCTAssertTrue(app.updateHost(id: old.id, with: draft))
+        XCTAssertNil(KeychainStore.loadCredential(account: oldAccount))
+        XCTAssertTrue(KeychainStore.saveProviderKey("fixture", hostID: old.id, providerId: "same", baseURL: "https://example.com"))
+        app.pendingHostCredentialCleanup = [old.id: oldAccount]
+        XCTAssertNil(app.providerCredentialForTurn(providerId: "same", hostID: old.id))
+        XCTAssertNil(app.prepareHostConnection(id: old.id))
+        XCTAssertTrue(app.persist())
+        let reopened = AppModel(stateFileURL: stateURL)
+        XCTAssertTrue(reopened.pendingHostCredentialCleanup.isEmpty)
+        XCTAssertNil(KeychainStore.loadProviderKey(hostID: old.id, providerId: "same"))
+        XCTAssertEqual(reopened.prepareHostConnection(id: old.id)?.host, "b.local")
+    }
+
+    @MainActor
     func testRestartFinishesCredentialCleanupWithoutDeletingSharedSSHAccount() throws {
         let deleted = UUID()
         let remaining = HostRecord(id: UUID(), name: "Shared", host: "localhost", port: 22,
@@ -264,6 +290,9 @@ final class StatePersistenceTests: XCTestCase {
         XCTAssertTrue(model.renameProject(hostID: host, projectID: "P", name: " new-project "))
         XCTAssertTrue(model.renameSession(hostID: host, sessionID: "S", title: " new-session "))
         XCTAssertNil(model.saveError)
+        let raw = try String(contentsOf: stateURL, encoding: .utf8)
+        XCTAssertFalse(raw.contains("new-session"))
+        XCTAssertTrue(raw.contains("enc:v1:"))
         let recovered = StateFile.load(from: stateURL).state
         XCTAssertEqual(recovered.projectBindings.first?.name, "new-project")
         XCTAssertEqual(recovered.sessionBindings.first?.titleOverride, "new-session")

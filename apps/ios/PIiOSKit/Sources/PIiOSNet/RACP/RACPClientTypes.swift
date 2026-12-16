@@ -437,6 +437,18 @@ public struct RACPSessionView: Equatable, Sendable {
     )
 }
 
+public enum RACPSubmissionConflict: String, Error, Sendable, LocalizedError {
+    case expired = "idempotency_key_expired"
+    case unknown = "idempotency_outcome_unknown"
+
+    public var errorDescription: String? {
+        switch self {
+        case .expired: return "上次提交的回执已过期，请先核对服务器记录，避免重复执行。"
+        case .unknown: return "服务器未能确认上次提交结果，请先核对服务器记录，避免重复执行。"
+        }
+    }
+}
+
 public enum RACPClientError: Error, Equatable, CustomStringConvertible {
     case notConnected
     case protocolMismatch(String)

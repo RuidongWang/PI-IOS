@@ -13,7 +13,6 @@
 set -uo pipefail
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
-UDID="${PI_SIM_UDID:-08BEDA92-4CC5-4423-8D70-17A73BCA19C8}"
 if [[ $# == 2 && $1 == --all && $2 =~ ^PI-IOS(UI)?Tests$ ]]; then
   TARGET=$2
 elif [[ $# == 1 && ( $1 =~ ^PI-IOS(UI)?Tests/[[:alnum:]_]+/test[[:alnum:]_]+$ || $1 == PI-IOSUITests/VisualReviewUITests ) ]]; then
@@ -22,6 +21,7 @@ else
   printf 'Expected PI-IOS[UI]Tests/Class/testMethod or --all PI-IOS[UI]Tests\n' >&2
   exit 2
 fi
+UDID=$(python3 "$ROOT/scripts/pi_simulator.py") || exit 1
 LOG="${PI_TEST_LOG:-/tmp/pi-uitest.log}"
 RESULT="${PI_TEST_RESULT:-/tmp/pi-uitest.xcresult}"
 

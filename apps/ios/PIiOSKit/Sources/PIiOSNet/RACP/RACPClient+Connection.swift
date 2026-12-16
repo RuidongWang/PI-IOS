@@ -562,6 +562,8 @@ extension RACPClient {
     }
 
     func teardown(reason: String?, failing error: Error? = nil) async {
+        streamingRefresh?.task.cancel()
+        streamingRefresh = nil
         // Phase 1：先同步失效所有指针与 generation（不 await）。
         // 失败路径不能被 EventLoopFuture.get() 这类不响应取消的关闭操作卡住，
         // 旧 generation 必须在进入 Phase 2 之前就不可用（契约 §7.2 资源关闭 best-effort）。
@@ -682,6 +684,8 @@ extension RACPClient {
             return
         }
         if case .sessionChanged = update, sessionChangeCoalescingEnabled {
+            streamingRefresh?.task.cancel()
+            streamingRefresh = nil
             guard sessionChangeDelivery.invalidate(sessionChangeKey) else { return }
             yieldSessionChangeSignal()
             return

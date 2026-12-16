@@ -23,6 +23,7 @@ public actor RACPClient {
     let sessionChangeClientID = UUID()
     var sessionChangeCoalescingEnabled = false
     var sessionChangeDelivery = SessionChangeDelivery()
+    var streamingRefresh: (key: SessionChangeDelivery.Key, task: Task<Void, Never>)?
     var runTask: Task<Void, Never>?
     var subscriptionTerminalReason: String?
 
@@ -296,6 +297,24 @@ public actor RACPClient {
             session: sessionId ?? subscribedSessionId,
             attachmentGeneration: sessionAttachGeneration
         )
+    }
+
+    func scheduleStreamingRefresh() {
+        let key = sessionChangeKey
+        guard streamingRefresh?.key != key else { return }
+        streamingRefresh?.task.cancel()
+        let task = Task { [weak self] in
+            do { try await Task.sleep(for: .milliseconds(40)) } catch { return }
+            await self?.deliverStreamingRefresh(for: key)
+        }
+        streamingRefresh = (key, task)
+    }
+
+    private func deliverStreamingRefresh(for key: SessionChangeDelivery.Key) async {
+        guard !Task.isCancelled, streamingRefresh?.key == key else { return }
+        streamingRefresh = nil
+        guard sessionChangeKey == key else { return }
+        await emit(.sessionChanged)
     }
 
 }

@@ -1,4 +1,5 @@
 import Foundation
+import os
 
 // MARK: - 等级
 
@@ -949,7 +950,11 @@ public enum PILog {
 
     /// 测试专用：注入临时目录 logger，避免单测写入真实 Application Support。
     /// 生产代码不设置；仅 `@testable import PIiOSCore` 的测试可见。
-    static var sharedLoggerForTesting: PILogger?
+    private static let overrideLogger = OSAllocatedUnfairLock<PILogger?>(initialState: nil)
+    static var sharedLoggerForTesting: PILogger? {
+        get { overrideLogger.withLock { $0 } }
+        set { overrideLogger.withLock { $0 = newValue } }
+    }
 
     private static var activeLogger: PILogger { sharedLoggerForTesting ?? shared }
 

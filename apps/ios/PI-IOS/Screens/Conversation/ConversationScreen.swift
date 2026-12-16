@@ -85,6 +85,7 @@ struct ConversationScreen: View {
     @State var photoReadTotalCount = 0
     @State var selectedPhotos: [PhotosPickerItem] = []
     @State var photoSelectionID = UUID()
+    @State var photoReadTask: Task<Void, Never>?
     /// U16：最近一次选图的读取失败数 / 成功读取数 / 部分失败是否已确认发送子集。
     @State var photoReadFailureCount = 0
     @State var photoReadSucceededCount = 0
@@ -398,6 +399,7 @@ struct ConversationScreen: View {
             // not let a previous visit's geometry confirm a restore in a newly
             // attached session.
             .onChange(of: readingContextKey) { _, context in
+                cancelPhotoRead()
                 cancelPromptEnhancement()
                 submissionID = nil
                 isDraggingThread = false
@@ -413,6 +415,7 @@ struct ConversationScreen: View {
                 }
             }
             .onDisappear {
+                cancelPhotoRead()
                 cancelPromptEnhancement()
                 submissionID = nil
                 recordReadingPosition()
@@ -420,6 +423,7 @@ struct ConversationScreen: View {
                 automaticFollowTask = nil
             }
             .onChange(of: session.openingSessionID) { _, _ in
+                cancelPhotoRead()
                 cancelPromptEnhancement()
                 previewWindowLimit = 80
                 submissionID = nil

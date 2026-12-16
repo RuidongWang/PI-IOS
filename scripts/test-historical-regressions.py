@@ -14,6 +14,7 @@ import sys
 import tempfile
 from collections import Counter
 from pathlib import Path
+from pi_simulator import select_simulator
 
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -91,14 +92,7 @@ def kit(out, env):
 
 
 def simulator(out, env, udid):
-    if not udid:
-        query = subprocess.check_output(["arch", "-arm64", "xcrun", "simctl", "list", "devices", "available", "-j"], env=env)
-        devices = [device for runtime, group in json.loads(query)["devices"].items()
-                   if ".iOS-" in runtime for device in group if device.get("isAvailable", True)]
-        if not devices:
-            raise RuntimeError("No available iOS simulator. Install an iOS runtime or select a device with --simulator.")
-        booted = [device for device in devices if device["state"] == "Booted"]
-        udid = (booted or devices)[0]["udid"]
+    udid = udid or select_simulator(env)
     print(f"Simulator: {udid}", flush=True)
     xcode = ["arch", "-arm64", "xcodebuild", "-project", "apps/ios/PI-IOS.xcodeproj", "-scheme", "PI-IOS",
              "-destination", f"platform=iOS Simulator,id={udid}", "-derivedDataPath", "apps/ios/build/DerivedData",

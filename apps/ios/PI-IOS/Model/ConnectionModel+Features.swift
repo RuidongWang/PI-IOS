@@ -200,9 +200,9 @@ extension ConnectionModel {
     }
 
     /// 把会话标题写回服务器，保证其他客户端看到同一个名字。
-    func renameSession(sessionId: String, title: String) async throws {
+    func renameSession(sessionId: String, title: String) async throws -> RACPSessionSummary {
         guard let client, state.isOnline else { throw RACPV2Error.notConnected }
-        try await client.renameSession(sessionId: sessionId, title: title)
+        return try await client.renameSession(sessionId: sessionId, title: title)
     }
 
     func listAdaptorProviders() async throws -> [RACPV2Provider] {

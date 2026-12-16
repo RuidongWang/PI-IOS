@@ -75,7 +75,7 @@ public struct SessionRequestAttempt: Codable, Equatable, Sendable {
 
 /// Stores only SHA-256 identities and random keys, never text, answers or credentials.
 /// A failed read/write is fatal to preparation: an unpersisted key must never reach the network.
-public final class SessionRequestKeyStore {
+public final class SessionRequestKeyStore: Sendable {
     private struct Payload: Codable {
         var version = 1
         var pending: [String: SessionRequestAttempt] = [:]
@@ -90,16 +90,35 @@ public final class SessionRequestKeyStore {
 
     private static let lock = NSLock()
     private let fileURL: URL?
-    private let setResourceValues: (URL) throws -> Void
+    private let setResourceValues: @Sendable (URL) throws -> Void
+    private static let io = DispatchQueue(label: "dev.piios.submission-keys", qos: .userInitiated)
 
     public init(fileURL: URL?) {
         self.fileURL = fileURL
-        self.setResourceValues = Self.excludeFromBackup
+        self.setResourceValues = { try Self.excludeFromBackup($0) }
     }
 
-    init(fileURL: URL?, setResourceValues: @escaping (URL) throws -> Void) {
+    init(fileURL: URL?, setResourceValues: @escaping @Sendable (URL) throws -> Void) {
         self.fileURL = fileURL
         self.setResourceValues = setResourceValues
+    }
+
+    public func prepareAsync(
+        _ identity: SessionRequestIdentity, admission: RACPTurnAdmission? = nil
+    ) async throws -> (attempt: SessionRequestAttempt, isRetry: Bool) {
+        try await withCheckedThrowingContinuation { continuation in
+            Self.io.async { [self] in
+                continuation.resume(with: Result { try prepareSubmission(identity, admission: admission) })
+            }
+        }
+    }
+
+    public func acknowledgeAsync(_ attempt: SessionRequestAttempt) async throws {
+        try await withCheckedThrowingContinuation { continuation in
+            Self.io.async { [self] in
+                continuation.resume(with: Result { try acknowledge(attempt) })
+            }
+        }
     }
 
     public func prepare(

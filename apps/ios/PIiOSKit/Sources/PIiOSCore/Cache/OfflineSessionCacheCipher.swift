@@ -11,6 +11,7 @@ public enum OfflineCacheEncryptionError: Error, LocalizedError {
 #if canImport(CryptoKit) && canImport(Security)
 import CryptoKit
 import Security
+import os
 
 /// 离线缓存敏感内容的静态加密（契约「缓存需加密容器」）。
 ///
@@ -64,14 +65,18 @@ public enum OfflineCacheCipher {
 
     // MARK: - Keychain 密钥
 
-    private static let keyLock = NSLock()
-    private static var cachedKey: SymmetricKey?
+    private static let keyCache = OSAllocatedUnfairLock<SymmetricKey?>(initialState: nil)
 
     private static func loadKey(createIfMissing: Bool = true) -> SymmetricKey? {
-        keyLock.lock()
-        defer { keyLock.unlock() }
-        if let cached = cachedKey { return cached }
+        keyCache.withLock { cached in
+            if let cached { return cached }
+            let key = readKey(createIfMissing: createIfMissing)
+            cached = key
+            return key
+        }
+    }
 
+    private static func readKey(createIfMissing: Bool) -> SymmetricKey? {
         let query: [String: Any] = [
             kSecClass as String: kSecClassGenericPassword,
             kSecAttrService as String: service,
@@ -82,9 +87,7 @@ public enum OfflineCacheCipher {
         var item: CFTypeRef?
         let status = SecItemCopyMatching(query as CFDictionary, &item)
         if status == errSecSuccess, let data = item as? Data, data.count == 32 {
-            let key = SymmetricKey(data: data)
-            cachedKey = key
-            return key
+            return SymmetricKey(data: data)
         }
 
         // Only generate a new key if Keychain confirmed the item does NOT exist.
@@ -106,18 +109,14 @@ public enum OfflineCacheCipher {
         ]
         let addStatus = SecItemAdd(addAttributes as CFDictionary, nil)
         if addStatus == errSecSuccess {
-            let key = SymmetricKey(data: data)
-            cachedKey = key
-            return key
+            return SymmetricKey(data: data)
         } else if addStatus == errSecDuplicateItem {
             // Concurrent key creation by another thread/process: re-read the winning key.
             // Never overwrite existing keys with SecItemUpdate, which would corrupt previously encrypted data.
             var retryItem: CFTypeRef?
             if SecItemCopyMatching(query as CFDictionary, &retryItem) == errSecSuccess,
                let retryData = retryItem as? Data, retryData.count == 32 {
-                let key = SymmetricKey(data: retryData)
-                cachedKey = key
-                return key
+                return SymmetricKey(data: retryData)
             }
         }
         return nil

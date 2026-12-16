@@ -408,10 +408,34 @@ extension AppModel {
         guard let index = bindings.sessions.index(hostID: hostID, id: sessionID) else { return false }
         var next = snapshot
         next.sessionBindings[index].titleOverride = trimmed
+        next.sessionBindings[index].sealedTitle = nil
+        next.sessionBindings[index].syncedTitleRevision = nil
         next.sessionBindings[index].updatedAt = Date()
         guard persist(next) else { return false }
         bindings.sessions[index] = next.sessionBindings[index]
         return true
+    }
+
+    func syncSessionTitle(hostID: UUID, sessionID: String, title: String) async {
+        let generation = connection.currentConnectionGeneration
+        let title = title.piTrimmed
+        func currentIndex() -> Int? {
+            guard currentHost?.id == hostID, connection.currentCatalogHostID == hostID,
+                  connection.currentConnectionGeneration == generation,
+                  let index = bindings.sessions.index(hostID: hostID, id: sessionID),
+                  bindings.sessions[index].titleOverride?.utf8.elementsEqual(title.utf8) == true,
+                  !bindings.sessions[index].isDeleted else { return nil }
+            return index
+        }
+        guard currentIndex() != nil, !usesUITestFixture else { return }
+        do {
+            let summary = try await connection.renameSession(sessionId: sessionID, title: title)
+            guard let index = currentIndex() else { return }
+            bindings.sessions[index].syncedTitleRevision = summary.revision
+            scheduleAutomaticPersist()
+        } catch {
+            if currentIndex() != nil { showToast("标题仅保存在本机。请在会话空闲且在线时重新保存。") }
+        }
     }
 
     func setSessionArchived(hostID: UUID, sessionID: String, archived: Bool) {

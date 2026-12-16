@@ -20,6 +20,9 @@ struct ProjectsScreen: View {
             ScrollView {
                 VStack(alignment: .leading, spacing: PISpacing.s24) {
                     serverCard
+                    if let hostID = model.currentHost?.id {
+                        ActiveTasksSection(hostID: hostID).id(hostID)
+                    }
                     content
                 }
                 .padding(.horizontal, PIMetrics.pageMargin)

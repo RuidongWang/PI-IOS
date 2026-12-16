@@ -7,6 +7,25 @@ import PIiOSNet
 
 @MainActor
 final class SessionExperienceTests: XCTestCase {
+    func testActiveTasksAreHostScopedAndPrioritizeApprovalsAcrossProjects() throws {
+        let current = host("A", current: true)
+        let connection = makeConnection()
+        let statuses = ["queued", "idle", "running", "waiting_approval", "running"]
+        let bindings = statuses.indices.map { index in
+            StoredSessionBinding(hostID: current.id, sessionID: String(index), projectID: String(index), isArchived: index == 4)
+        }
+        let model = AppModel(seed: PersistedState(hosts: [current], sessionBindings: bindings), connectionOverride: connection)
+        connection.onCatalogChange = nil
+        connection.state = .online
+        connection.sessions = try statuses.indices.map { index in
+            try summary(String(index), fields: ["status": .string(statuses[index]), "projectId": .string(String(index))])
+        }
+        XCTAssertEqual(model.activeTasks(hostID: current.id).map(\.session.id), ["3", "2", "0"])
+        XCTAssertTrue(model.activeTasks(hostID: UUID()).isEmpty)
+        connection.state = .offline(reason: nil)
+        XCTAssertTrue(model.activeTasks(hostID: current.id).isEmpty)
+    }
+
     func testProjectNavigationCoalescesWritesAndActivityOnlyUpdatesTheCatalog() async throws {
         let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: directory) }

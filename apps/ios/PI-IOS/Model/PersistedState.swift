@@ -258,6 +258,30 @@ struct PersistedState: Codable, Equatable {
         return min(max(value, lower), upper)
     }
 
+    func sealingTitles() throws -> PersistedState {
+        var copy = self
+        for index in sessionBindings.indices {
+            guard let title = sessionBindings[index].titleOverride else { continue }
+            copy.sessionBindings[index].sealedTitle = try OfflineCacheCipher.seal(title)
+            copy.sessionBindings[index].titleOverride = nil
+        }
+        return copy
+    }
+
+    mutating func restoreTitles() -> Bool {
+        var complete = true
+        for index in sessionBindings.indices {
+            guard let sealed = sessionBindings[index].sealedTitle else { continue }
+            guard sealed.hasPrefix("enc:v1:"), let title = OfflineCacheCipher.openOrNil(sealed) else {
+                complete = false
+                continue
+            }
+            sessionBindings[index].titleOverride = title
+            sessionBindings[index].sealedTitle = nil
+        }
+        return complete
+    }
+
     mutating func removeHostDerivedData(_ id: UUID, wasCurrent: Bool) {
         let key = id.uuidString
         modelProviders.removeAll { $0.hostID == id }

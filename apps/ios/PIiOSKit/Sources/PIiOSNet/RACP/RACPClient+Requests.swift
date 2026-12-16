@@ -508,12 +508,36 @@ extension RACPClient {
     }
 
     public func listSessions(timeout: TimeInterval = 20) async throws -> [RACPSessionSummary] {
-        let result: RACPSessionListResult = try await request(
-            .sessionList,
-            params: RACPEmptyParams(),
-            timeout: timeout
-        )
-        return result.sessions
+        let paginated = serverInfo?.capabilities?.value(at: ["sessionPagination"])?.boolValue == true
+        let deadline = ContinuousClock.now + .seconds(timeout)
+        let source = socket
+        var params: [String: JSONValue] = paginated ? ["limit": .number(200)] : [:]
+        var seen = Set<Data>()
+        var cursors = Set<String>()
+        var sessions: [RACPSessionSummary] = []
+        var expected: Int?
+        while true {
+            try Task.checkCancellation()
+            let duration = ContinuousClock.now.duration(to: deadline).components
+            let remaining = Double(duration.seconds) + Double(duration.attoseconds) / 1e18
+            guard remaining > 0 else { throw RACPClientError.timedOut("session/list") }
+            let page: RACPSessionListResult = try await request(.sessionList, params: .object(params), timeout: remaining)
+            guard socket === source else { throw RACPClientError.notConnected }
+            if !paginated && page.nextCursor == nil && page.total == nil { return page.sessions }
+            guard paginated, let total = page.total, total >= 0, expected == nil || total == expected,
+                  page.sessions.count <= 200, page.sessions.allSatisfy({ seen.insert(Data($0.id.utf8)).inserted })
+            else { throw RACPClientError.protocolMismatch("会话目录分页不一致") }
+            expected = total
+            sessions.append(contentsOf: page.sessions)
+            guard let cursor = page.nextCursor else {
+                guard sessions.count == total else { throw RACPClientError.protocolMismatch("会话目录不完整") }
+                return sessions
+            }
+            guard !cursor.isEmpty, !page.sessions.isEmpty, sessions.count < total, cursors.insert(cursor).inserted else {
+                throw RACPClientError.protocolMismatch("会话目录游标无效")
+            }
+            params["cursor"] = .string(cursor)
+        }
     }
 
     public func getSession(id: String) async throws -> RACPSessionSummary {
@@ -616,12 +640,16 @@ extension RACPClient {
                 ])
             ])
         )
-        let chunkSize = max(1, created.chunkSize)
+        guard (1...700_000).contains(created.chunkSize) else {
+            throw RACPClientError.protocolMismatch("图片分片大小无效")
+        }
+        let chunkSize = created.chunkSize
         var offset = 0
         while offset < data.count {
+            try Task.checkCancellation()
             let end = min(data.count, offset + chunkSize)
             let chunk = data.subdata(in: offset..<end)
-            let _: RACPV2AttachmentChunkResult = try await request(
+            let receipt: RACPV2AttachmentChunkResult = try await request(
                 .attachmentChunk,
                 params: .object([
                     "attachmentId": .string(created.attachmentId),
@@ -633,8 +661,12 @@ extension RACPClient {
                     ])
                 ])
             )
+            guard receipt.receivedBytes == end else {
+                throw RACPClientError.protocolMismatch("图片上传进度与服务器回执不一致")
+            }
             offset = end
         }
+        try Task.checkCancellation()
         let completed: RACPV2AttachmentEnvelope = try await request(
             .attachmentComplete,
             params: .object([
@@ -880,16 +912,22 @@ extension RACPClient {
     }
 
     /// 把服务器上的会话改名（AI 标题确认后写入）。
-    public func renameSession(sessionId: String, title: String) async throws {
+    @discardableResult
+    public func renameSession(sessionId: String, title: String) async throws -> RACPSessionSummary {
         let params: JSONValue = .object([
             "context": .object(["requestId": .string(UUID().uuidString)]),
             "sessionId": .string(sessionId),
             "title": .string(title),
         ])
-        let _: RACPV2SessionResult = try await request(
+        let result: RACPV2SessionResult = try await request(
             .sessionRename,
             params: params
         )
+        guard result.session.id.utf8.elementsEqual(sessionId.utf8),
+              result.session.title?.utf8.elementsEqual(title.utf8) == true else {
+            throw RACPClientError.protocolMismatch("标题回执与当前会话不一致")
+        }
+        return result.session
     }
 
     /// 归档或恢复会话。这里只发送 Host 请求，不提前修改本地目录或缓存。

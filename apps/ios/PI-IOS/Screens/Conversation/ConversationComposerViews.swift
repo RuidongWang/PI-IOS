@@ -17,6 +17,14 @@ extension ConversationScreen {
         let allowsAttachments = session.sendAdmission.isAllowed
         return VStack(alignment: .leading, spacing: PISpacing.s8) {
             composerModelAvailabilityNotice
+            if let review = session.submissionReview, review.intent == session.makeSendIntent() {
+                Button("已核对记录，允许下次作为新指令发送") {
+                    Task { await session.confirmReviewedSubmission(review) }
+                }
+                .font(PIFont.meta)
+                .disabled(session.isBusy || !session.sendAdmission.isAllowed)
+                .accessibilityIdentifier("composer.reviewSubmission")
+            }
             steeringAction
             if isReadingPhotos {
                 ProgressView("正在处理图片 \(photoReadCompletedCount)/\(photoReadTotalCount)",
@@ -94,12 +102,12 @@ extension ConversationScreen {
                         .frame(width: PIMetrics.minHitTarget, height: PIMetrics.minHitTarget)
                         .contentShape(Circle())
                 }
-                .disabled(!session.sendAdmission.isAllowed || session.attachedSessionId == nil)
+                .disabled(!session.sendAdmission.isAllowed || session.attachedSessionId == nil || isReadingPhotos)
                 .accessibilityLabel("添加图片附件")
                 .accessibilityHint("最多选择 10 张 JPEG、PNG 或 WebP 图片")
                 .onChange(of: selectedPhotos) { items in
-                    guard !items.isEmpty else { return }
-                    let selection = session.attachmentSelectionGeneration
+                    guard !items.isEmpty, let destination = session.imageDestination else { return }
+                    photoReadTask?.cancel()
                     let photoSelection = UUID()
                     photoSelectionID = photoSelection
                     photoReadFailureCount = 0
@@ -108,11 +116,11 @@ extension ConversationScreen {
                     isReadingPhotos = true
                     photoReadCompletedCount = 0
                     photoReadTotalCount = items.count
-                    Task {
+                    photoReadTask = Task { @MainActor in
                         var failed = 0
                         var succeeded = 0
                         for item in items {
-                            guard session.attachmentSelectionGeneration == selection,
+                            guard !Task.isCancelled, destination == session.imageDestination,
                                   photoSelectionID == photoSelection else { break }
                             // U16：读取失败不再静默跳过；计数后在输入栏上方明确呈现，
                             defer {
@@ -130,6 +138,8 @@ extension ConversationScreen {
                                 failed += 1
                                 continue
                             }
+                            guard !Task.isCancelled, photoSelectionID == photoSelection,
+                                  destination == session.imageDestination else { break }
                             guard let mime = imageMimeType(data) else {
                                 // 不支持解码的格式（例如 HEIC）不能直接标成 JPEG。
                                 failed += 1
@@ -139,16 +149,17 @@ extension ConversationScreen {
                             let added = await session.addImage(
                                 data: data,
                                 mimeType: mime,
-                                fileName: "photo-\(UUID().uuidString).\(ext)"
+                                fileName: "photo-\(UUID().uuidString).\(ext)", to: destination
                             )
                             if added { succeeded += 1 } else { failed += 1 }
                         }
-                        guard session.attachmentSelectionGeneration == selection,
+                        guard !Task.isCancelled, destination == session.imageDestination,
                               photoSelectionID == photoSelection else {
-                            if photoSelectionID == photoSelection { isReadingPhotos = false }
+                            if photoSelectionID == photoSelection { cancelPhotoRead() }
                             return
                         }
                         isReadingPhotos = false
+                        photoReadTask = nil
                         photoReadFailureCount = failed
                         photoReadSucceededCount = succeeded
                         photoReadAcknowledged = false
@@ -272,6 +283,17 @@ extension ConversationScreen {
         .ignoresSafeArea(.container, edges: .bottom)
     }
 
+    func cancelPhotoRead() {
+        photoReadTask?.cancel()
+        photoReadTask = nil
+        photoSelectionID = UUID()
+        selectedPhotos = []
+        isReadingPhotos = false
+        photoReadFailureCount = 0
+        photoReadSucceededCount = 0
+        photoReadAcknowledged = false
+    }
+
     /// 用 ImageIO 判定真实格式，不能按扩展名或「非 PNG 即 JPEG」猜测。
     /// 只接受上传协议支持的 JPEG/PNG/WebP；HEIC 等返回 nil 由调用方明确拒绝。
     func imageMimeType(_ data: Data) -> String? {
@@ -309,6 +331,7 @@ extension ConversationScreen {
     /// 发送按钮可用性：附件部分读取失败且未确认时禁止发送（U16）。
     var canTapSend: Bool {
         session.canSend && !session.isBusy && !isSubmitting && !isReadingPhotos && !photoReadNeedsConfirmation
+            && (session.submissionReview == nil || session.submissionReview?.intent != session.makeSendIntent())
     }
 
     /// 输入框为空且会话有任务正在执行时，发送按钮切换成中止按钮；
@@ -514,7 +537,7 @@ extension ConversationScreen {
         guard latest.isEmpty || latest == "New session" || latest == "新会话" else { return }
         guard model.renameSession(hostID: hostID, sessionID: sessionID, title: cleaned) else { return }
         // 本机标题先生效；服务器写入失败不回滚本机名称，下次打开仍能看到。
-        try? await connection.renameSession(sessionId: sessionID, title: cleaned)
+        await model.syncSessionTitle(hostID: hostID, sessionID: sessionID, title: cleaned)
     }
 
     func sanitizedTitle(_ raw: String?) -> String? {

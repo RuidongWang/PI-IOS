@@ -15,12 +15,25 @@ enum ConversationStabilityIdentity {
 @MainActor
 final class ConversationTimeline: Equatable {
     let items: [RACPItem]
-    private(set) lazy var index = ConversationRowIndex(items: items)
+    private var cachedIndex: ConversationRowIndex?
+    var index: ConversationRowIndex {
+        if let cachedIndex { return cachedIndex }
+        let built = ConversationRowIndex(items: items)
+        cachedIndex = built
+        return built
+    }
 #if DEBUG
     private(set) lazy var debugIdentity = ConversationStabilityIdentity.digest(orderedItemIDs: items.map(\.id))
 #endif
 
-    init(items: [RACPItem]) { self.items = items }
+    init(items: [RACPItem], previous: ConversationTimeline? = nil) {
+        self.items = items
+        if let previous, let cached = previous.cachedIndex, let last = items.last,
+           previous.items.count == items.count, previous.items.last?.id == last.id,
+           previous.items.dropLast().elementsEqual(items.dropLast()) {
+            cachedIndex = cached.replacingLastReply(last)
+        }
+    }
 
     nonisolated static func == (left: ConversationTimeline, right: ConversationTimeline) -> Bool {
         left === right
@@ -110,7 +123,7 @@ final class SessionController: ObservableObject {
     @Published var view: RACPSessionView = .empty {
         didSet {
             if oldValue.sessionId != view.sessionId || oldValue.items != view.items {
-                timeline = ConversationTimeline(items: view.items)
+                timeline = ConversationTimeline(items: view.items, previous: oldValue.sessionId == view.sessionId ? timeline : nil)
             }
         }
     }
@@ -122,6 +135,13 @@ final class SessionController: ObservableObject {
     @Published var isAttaching = false
     @Published var lastError: String?
     @Published var notice: String?
+    @Published private(set) var submissionReview: SubmissionReview?
+
+    struct SubmissionReview {
+        let intent: SendIntent
+        let attempt: SessionRequestAttempt
+        let conflict: RACPSubmissionConflict
+    }
     @Published var isBusy = false
     @Published var isLoadingEarlierHistory = false
     @Published var historyError: String?
@@ -147,6 +167,7 @@ final class SessionController: ObservableObject {
 
     /// 由 `ConnectionModel` 注入：按 PI-adaptor/连接代次门控后写入离线缓存。
     var onDraftChanged: ((String, String, String?) -> Void)?
+    var cachedDraft: ((String) -> OfflineSessionDraft?)?
     /// Flush the outgoing session's coalesced cache before changing `attachedSessionId`.
     var onSessionWillChange: (() async -> Void)?
 
@@ -173,6 +194,7 @@ final class SessionController: ObservableObject {
     private var busyTokens: Set<UUID> = []
     private var attachmentUploads: Set<UUID> = []
     private var draftSessionID: String?
+    private var draftNeedsRestore = false
     private var isReplacingDraft = false
     var modelAvailabilityCheck: (date: Date, binding: String, bind: Int, selection: Int)?
 #if DEBUG
@@ -234,26 +256,33 @@ final class SessionController: ObservableObject {
 
     private func prepareDraft(for sessionID: String) {
         guard draftSessionID?.utf8.elementsEqual(sessionID.utf8) != true else { return }
-        if let previousSessionID = draftSessionID {
-            let normalized = draftText.trimmingCharacters(in: .whitespacesAndNewlines)
-            onDraftChanged?(
-                previousSessionID,
-                normalized.isEmpty ? "" : draftText,
-                normalized.isEmpty ? nil : draftPreview?.key
-            )
-        }
         isReplacingDraft = true
         draftText = ""
         draftPreview = nil
         draftSessionID = sessionID
         isReplacingDraft = false
+        draftNeedsRestore = true
+        restoreDraftIfNeeded()
+    }
+
+    func restoreDraftIfNeeded() {
+        guard draftNeedsRestore, draftText.isEmpty, let sessionID = draftSessionID,
+              attachedSessionId?.utf8.elementsEqual(sessionID.utf8) == true,
+              let draft = cachedDraft?(sessionID), draft.sessionId.utf8.elementsEqual(sessionID.utf8) else { return }
+        draftNeedsRestore = false
+        isReplacingDraft = true
+        draftText = draft.text
+        draftPreview = (trimmedDraft, draft.idempotencyKey)
+        isReplacingDraft = false
     }
 
     private func persistDraftIfNeeded() {
+        submissionReview = nil
         guard !isReplacingDraft,
               let sessionID = attachedSessionId,
               draftSessionID?.utf8.elementsEqual(sessionID.utf8) == true
         else { return }
+        draftNeedsRestore = false
         let normalized = draftText.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !normalized.isEmpty else {
             draftPreview = nil
@@ -270,6 +299,7 @@ final class SessionController: ObservableObject {
 
     /// 连接建立/断开时由 `ConnectionModel` 调用。
     func bind(client: RACPClient?, online: Bool, preserveView: Bool = false) {
+        submissionReview = nil
         bindGeneration &+= 1
         sessionSelectionGeneration &+= 1
         pendingUserEchoes.removeAll()
@@ -282,10 +312,12 @@ final class SessionController: ObservableObject {
         isAttaching = false
         modelAvailabilityCheck = nil
         self.client = client
-        attachedHostID = nil
         if !preserveView {
+            attachedHostID = nil
             draftSessionID = nil
             draftPreview = nil
+            draftNeedsRestore = false
+            draftText = ""
         }
         isOnline = online
         busyTokens.removeAll()
@@ -571,6 +603,7 @@ final class SessionController: ObservableObject {
     /// Also matches a failed preview retained for retry.
     func cancelPendingAttach(for sessionID: String? = nil) {
         if let sessionID, pendingAttachSessionId != sessionID, openingSessionID != sessionID { return }
+        submissionReview = nil
         sessionSelectionGeneration &+= 1
         cancelRefresh()
         attachTask?.cancel()
@@ -598,6 +631,10 @@ final class SessionController: ObservableObject {
         isBusy = false
         attachedSessionId = nil
         attachedSummary = nil
+        draftSessionID = nil
+        draftNeedsRestore = false
+        draftPreview = nil
+        draftText = ""
         view = .empty
         runningTurnId = nil
         selectedProviderId = nil
@@ -612,12 +649,23 @@ final class SessionController: ObservableObject {
 
     /// 上传一张图片。返回 false 表示没有进入待发送附件（无会话、超限或上传失败），
     /// 调用方必须把它计入失败集合，不能假定附件已就绪。
+    struct ImageDestination: Equatable {
+        let clientID: ObjectIdentifier
+        let sessionID: Data
+        let generation: Int
+        let selection: Int
+    }
+
+    var imageDestination: ImageDestination? {
+        guard let client, let sessionID = attachedSessionId, sendAdmission.isAllowed, !isAttaching else { return nil }
+        return ImageDestination(clientID: ObjectIdentifier(client), sessionID: Data(sessionID.utf8),
+                                generation: bindGeneration, selection: sessionSelectionGeneration)
+    }
+
     @discardableResult
-    func addImage(data: Data, mimeType: String, fileName: String) async -> Bool {
-        guard let sessionId = attachedSessionId, let client else {
-            lastError = "还没有打开会话"
-            return false
-        }
+    func addImage(data: Data, mimeType: String, fileName: String, to destination: ImageDestination) async -> Bool {
+        guard !Task.isCancelled, destination == imageDestination,
+              let sessionId = attachedSessionId, let client else { return false }
         guard pendingAttachments.count + attachmentUploads.count < 10 else {
             lastError = "每条消息最多 10 张图片"
             return false
@@ -636,8 +684,7 @@ final class SessionController: ObservableObject {
                 mimeType: mimeType,
                 fileName: fileName
             )
-            guard isCurrent(client, generation: generation, selection: selection),
-                  attachedSessionId == sessionId else { return false }
+            guard !Task.isCancelled, destination == imageDestination else { return false }
             pendingAttachments.append(attachment)
             lastError = nil
             return true
@@ -720,6 +767,7 @@ final class SessionController: ObservableObject {
             notice = "会话、模型或草稿已变化：本次发送已取消，草稿已保留"
             return
         }
+        guard let frozen = makeSendIntent() else { return }
         let credential = selectedProviderId.flatMap { providerCredential?($0) }
         let providerBinding: RACPProviderKeyBinding?
         if let credential, let providerID = selectedProviderId {
@@ -731,15 +779,19 @@ final class SessionController: ObservableObject {
         } else {
             providerBinding = nil
         }
+        var submitted: SessionRequestAttempt?
         do {
             let attachmentIDs = pendingAttachments.map(\.id)
             let action: SessionRequestAction = attachmentIDs.isEmpty
                 ? .turn(text: text)
                 : .turnAttachments(text: text, attachmentIds: attachmentIDs)
-            let (attempt, isRetry) = try requestKeys.prepareSubmission(
+            let (attempt, isRetry) = try await requestKeys.prepareAsync(
                 SessionRequestIdentity(hostID: hostID, sessionID: sessionId, action: action),
                 admission: sendAdmission.turnAdmission
             )
+            guard !Task.isCancelled, isCurrent(client, generation: generation, selection: selection),
+                  makeSendIntent() == frozen, sendAdmission.isAllowed, modelAvailability.allowsSending else { return }
+            submitted = attempt
             draftPreview = (text, attempt.idempotencyKey)
             onDraftChanged?(sessionId, draftText, attempt.idempotencyKey)
             // 密钥只从本机 Keychain 取一次并随这次请求透传；不缓存、不写日志。
@@ -761,7 +813,7 @@ final class SessionController: ObservableObject {
                 providerBinding: providerBinding,
                 isRetry: isRetry
             )
-            try requestKeys.acknowledge(attempt)
+            try await requestKeys.acknowledgeAsync(attempt)
             guard isCurrent(client, generation: generation, selection: selection) else { return }
             guard result.accepted else {
                 PILog.warn("Session", "turn/start rejected session=\(sessionId.prefix(8))")
@@ -820,6 +872,11 @@ final class SessionController: ObservableObject {
             }
             if status == "failed", lastError == nil { lastError = Self.turnExecutionFailure }
             await refreshView()
+        } catch let conflict as RACPSubmissionConflict {
+            guard let submitted, isCurrent(client, generation: generation, selection: selection),
+                  makeSendIntent() == frozen else { return }
+            submissionReview = SubmissionReview(intent: frozen, attempt: submitted, conflict: conflict)
+            lastError = conflict.localizedDescription
         } catch {
             // 保留草稿与幂等键：重试必须复用同一个键，否则服务器会当成第二条指令。
             guard isCurrent(client, generation: generation, selection: selection) else { return }
@@ -828,6 +885,22 @@ final class SessionController: ObservableObject {
             PILog.warn("Session", "turn/start error session=\(sessionId.prefix(8)) category=\(category)")
             lastError = message
             modelAvailabilityCheck = nil
+        }
+    }
+
+    func confirmReviewedSubmission(_ review: SubmissionReview) async {
+        guard !isBusy, sendAdmission.isAllowed, makeSendIntent() == review.intent,
+              submissionReview?.attempt == review.attempt else { return }
+        let token = beginBusy()
+        defer { endBusy(token) }
+        do {
+            try await requestKeys.acknowledgeAsync(review.attempt)
+            guard submissionReview?.attempt == review.attempt, makeSendIntent() == review.intent else { return }
+            submissionReview = nil
+            lastError = nil
+            notice = "已保留草稿。再次点发送将作为新指令提交。"
+        } catch {
+            if submissionReview?.attempt == review.attempt { lastError = "未能更新本机回执，草稿已保留。" }
         }
     }
 

@@ -206,6 +206,10 @@ final class ConnectionModel: ObservableObject {
                                           hostID: self.cacheHostID, sessionID: sessionID, active: self.client != nil)
         }
         updateCacheContext()
+        session.cachedDraft = { [weak self] sessionID in
+            guard let self, self.cacheStore.status.ready else { return nil }
+            return self.cacheStore.cachedSession(hostID: self.cacheHostID, sessionID: sessionID)?.draft
+        }
         session.onDraftChanged = { [weak self] sessionID, text, idempotencyKey in
             self?.scheduleDraftCache(
                 sessionID: sessionID,

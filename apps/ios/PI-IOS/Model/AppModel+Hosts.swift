@@ -89,6 +89,8 @@ extension AppModel {
 
     @discardableResult
     func updateHost(id: UUID, with draft: HostDraft) -> Bool {
+        if pendingHostCredentialCleanup[id] != nil { retryHostCredentialCleanup() }
+        guard pendingHostCredentialCleanup[id] == nil else { return false }
         guard let index = hosts.firstIndex(where: { $0.id == id }) else { return false }
         let errors = HostValidator.validate(draft, requiresSecret: false)
         guard errors.isValid else { return false }
@@ -123,7 +125,12 @@ extension AppModel {
 
         var next = snapshot
         next.hosts[index] = edited
-        if pairingChanged { next.removeHostDerivedData(id, wasCurrent: wasCurrent) }
+        if pairingChanged {
+            next.removeHostDerivedData(id, wasCurrent: wasCurrent)
+            var cleanup = pendingHostCredentialCleanup
+            cleanup[id] = KeychainStore.account(username: previous.username, host: previous.host, port: previous.port)
+            next.pendingHostCredentialCleanup = cleanup
+        }
         let invalidatesDirectPin = pairingChanged || endpointChanged
         guard persistHostChanges(next, invalidatingDirectPinFor: invalidatesDirectPin ? id : nil) else { return false }
         if pairingChanged || authChanged || endpointChanged { bumpInstallIdentityGeneration(id) }
@@ -132,11 +139,10 @@ extension AppModel {
             if wasCurrent { foregroundResumeTracker.capture(nil) }
         }
         if pairingChanged {
-            let oldAccount = KeychainStore.account(username: previous.username, host: previous.host, port: previous.port)
-            let clearOldAccount = sshAddressChanged && !usesSSHAccount(oldAccount, excluding: id)
-            KeychainStore.deleteDeviceToken(hostID: id, legacyAccount: oldAccount, deleteLegacy: clearOldAccount)
-            if clearOldAccount { KeychainStore.deleteHostKey(account: oldAccount) }
+            pendingHostCredentialCleanup = next.pendingHostCredentialCleanup ?? [:]
             applyHostDataRemoval(next, hostID: id, wasCurrent: wasCurrent)
+            retryHostCredentialCleanup()
+            return pendingHostCredentialCleanup[id] == nil
         } else {
             hosts = next.hosts
         }
@@ -145,6 +151,8 @@ extension AppModel {
 
     @discardableResult
     func deleteHost(id: UUID) async -> Bool {
+        if pendingHostCredentialCleanup[id] != nil { retryHostCredentialCleanup() }
+        guard pendingHostCredentialCleanup[id] == nil else { return false }
         guard let host = hosts.first(where: { $0.id == id }) else { return false }
         let wasCurrent = currentHost?.id == id
         if wasCurrent || pendingHostID == id {
@@ -167,7 +175,7 @@ extension AppModel {
         next.pendingHostCredentialCleanup = pending
         guard persist(next) else { return false }
         pendingHostCredentialCleanup = pending
-        applyHostDataRemoval(next, hostID: id, wasCurrent: wasCurrent, cleanProviderKeys: false)
+        applyHostDataRemoval(next, hostID: id, wasCurrent: wasCurrent)
         if wasCurrent { connection.setCacheHostID(currentHost?.id) }
         if pendingHostID == id { pendingHostID = nil }
         retryHostCredentialCleanup()
@@ -178,33 +186,25 @@ extension AppModel {
 
     func retryHostCredentialCleanup() {
         guard !pendingHostCredentialCleanup.isEmpty else { return }
+        var remaining = pendingHostCredentialCleanup
         for (id, account) in pendingHostCredentialCleanup {
-            guard !hosts.contains(where: { $0.id == id }) else { continue }
-            let shared = usesSSHAccount(account, excluding: id)
+            if let record = hosts.first(where: { $0.id == id }), record.pairedAt != nil { continue }
+            let shared = hosts.contains { KeychainStore.account(username: $0.username, host: $0.host, port: $0.port) == account }
             guard shared || (KeychainStore.deleteCredential(account: account) && KeychainStore.deleteHostKey(account: account)),
                   KeychainStore.deleteDeviceToken(hostID: id, legacyAccount: account, deleteLegacy: !shared),
                   KeychainStore.deleteDirectTLSTrustPin(hostID: id),
                   KeychainStore.deleteAllProviderKeys(hostID: id) else { continue }
-            pendingHostCredentialCleanup[id] = nil
+            remaining[id] = nil
         }
-        _ = persist()
-        if !pendingHostCredentialCleanup.isEmpty { saveError = "服务器记录已删除，部分本机凭证尚未清除。解锁后重启应用会重试。" }
+        if remaining != pendingHostCredentialCleanup {
+            var next = snapshot
+            next.pendingHostCredentialCleanup = remaining.isEmpty ? nil : remaining
+            if persist(next) { pendingHostCredentialCleanup = remaining }
+        }
+        if !pendingHostCredentialCleanup.isEmpty { saveError = "旧服务器凭证清理尚未完成。请解锁后重启应用重试，清理前无法重新连接或配对。" }
     }
 
-    func usesSSHAccount(_ account: String, excluding id: UUID) -> Bool {
-        hosts.contains { host in
-            host.id != id && KeychainStore.account(username: host.username, host: host.host, port: host.port) == account
-        }
-    }
-
-    func applyHostDataRemoval(_ state: PersistedState, hostID id: UUID, wasCurrent: Bool, cleanProviderKeys: Bool = true) {
-        // Provider 密钥按 host UUID + providerId 存储，而 UUID 在改绑/删除后可能
-        // 指向另一台服务器。这里必须按前缀清掉全部历史 provider key（含 legacy
-        // 与已从本机投影移除的 ID），否则新端点复用同名 providerId 时会取到旧
-        // 服务器的密钥。失败时不能静默，留给用户可操作提示。
-        if cleanProviderKeys && !KeychainStore.deleteAllProviderKeys(hostID: id) {
-            showToast("部分旧服务的 API Key 未能从 Keychain 清除，请重启应用后重试")
-        }
+    func applyHostDataRemoval(_ state: PersistedState, hostID id: UUID, wasCurrent: Bool) {
         hosts = state.hosts
         modelProviders = state.modelProviders
         projectBindings = state.projectBindings
@@ -325,13 +325,14 @@ extension AppModel {
     }
 
     func recoverPromotedInstallReceipts() {
-        for index in hosts.indices {
+        for index in hosts.indices where pendingHostCredentialCleanup[hosts[index].id] == nil {
             _ = recoverPromotedInstallReceipt(at: index, afterReload: true)
         }
     }
 
     func prepareHostConnection(id: UUID) -> HostRecord? {
-        guard let index = hosts.firstIndex(where: { $0.id == id }),
+        guard pendingHostCredentialCleanup[id] == nil,
+              let index = hosts.firstIndex(where: { $0.id == id }),
               recoverPromotedInstallReceipt(at: index) else { return nil }
         return hosts[index]
     }
@@ -458,6 +459,7 @@ extension AppModel {
     }
 
     func providerCredentialForTurn(providerId: String, hostID: UUID) -> KeychainStore.ProviderKeyRecord? {
+        guard pendingHostCredentialCleanup[hostID] == nil else { return nil }
         let stored = storedProvider(hostID: hostID, providerId: providerId)
         var key = KeychainStore.loadProviderKeyRecord(hostID: hostID, providerId: providerId)
         if key?.baseURL == nil, let endpoint = stored?.baseURL, !endpoint.isEmpty {
@@ -614,6 +616,11 @@ extension AppModel {
                 let stored = updatedSessions[index]
                 if stored.isDeleted { continue }
                 var binding = stored
+                if let synced = binding.syncedTitleRevision, let revision = session.revision, revision > synced,
+                   let title = session.title, !title.isEmpty {
+                    binding.titleOverride = title
+                    binding.syncedTitleRevision = revision
+                }
                 if binding.projectID != session.projectId {
                     binding.projectID = session.projectId
                 }

@@ -100,7 +100,13 @@ enum StateFile {
                     canSave: false
                 )
             }
-            return LoadOutcome(state: try decoder.decode(PersistedState.self, from: data), warning: nil)
+            var state = try decoder.decode(PersistedState.self, from: data)
+#if os(iOS)
+            if !state.restoreTitles() {
+                return LoadOutcome(state: state, warning: "部分本机会话标题暂时无法解密，已保留加密记录。请解锁后重试。")
+            }
+#endif
+            return LoadOutcome(state: state, warning: nil)
         } catch {
             // 解析失败不直接覆盖：先把原文件改名备份，再以空数据启动，并如实告知备份文件名。
             let backupName = renameToCorruptBackup(url: url)
@@ -194,7 +200,11 @@ enum StateFile {
         let encoder = JSONEncoder()
         encoder.dateEncodingStrategy = .iso8601
         encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
+#if os(iOS)
+        let data = try encoder.encode(state.sealingTitles())
+#else
         let data = try encoder.encode(state)
+#endif
         try invokeBeforeWriteHook(url)
         try ProtectedFile.write(data, to: url)
     }

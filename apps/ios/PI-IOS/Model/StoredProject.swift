@@ -45,6 +45,8 @@ struct StoredSessionBinding: Codable, Equatable, Identifiable {
     var sessionID: String
     var projectID: String?
     var titleOverride: String?
+    var sealedTitle: String?
+    var syncedTitleRevision: Int?
     var messageCount: Int?
     var source: StoredEntitySource = .local
     var isArchived = false
@@ -64,6 +66,8 @@ struct StoredSessionBinding: Codable, Equatable, Identifiable {
         isDeleted = true
         isArchived = true
         titleOverride = nil
+        sealedTitle = nil
+        syncedTitleRevision = nil
         messageCount = nil
         lastOpenedAt = nil
         lastKnownRevision = nil

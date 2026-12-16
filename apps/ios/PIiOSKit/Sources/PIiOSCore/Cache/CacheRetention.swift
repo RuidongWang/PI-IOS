@@ -188,9 +188,10 @@ public enum CacheRetention {
         guard limit >= 0 else { return CacheRetentionPlan(kept: [], evicted: items.map(\.id)) }
         var kept: [String] = []
         var evicted: [String] = []
+        let itemsBySession = Dictionary(grouping: items) { Data($0.sessionId.utf8) }
         for sessionId in orderedSessionIds(items) {
             var groups: [Data: (id: String, items: [CacheItemRecord])] = [:]
-            for item in items where equalUTF8(item.sessionId, sessionId) {
+            for item in itemsBySession[Data(sessionId.utf8)] ?? [] {
                 let id = item.turnId ?? "item:\(item.id)"
                 groups[Data(id.utf8), default: (id, [])].items.append(item)
             }

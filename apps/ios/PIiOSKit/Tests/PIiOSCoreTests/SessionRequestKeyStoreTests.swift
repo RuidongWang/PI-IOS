@@ -7,6 +7,21 @@ final class SessionRequestKeyStoreTests: XCTestCase {
     private var fileURL: URL { directory.appendingPathComponent("requests.json") }
     private var store: SessionRequestKeyStore { SessionRequestKeyStore(fileURL: fileURL) }
 
+    func testAsyncRetryRequiresRetirementAndRejectsLateConfirmation() async throws {
+        let request = identity()
+        let first = try await store.prepareAsync(request, admission: .queue)
+        let retry = try await store.prepareAsync(request)
+        XCTAssertFalse(first.isRetry)
+        XCTAssertTrue(retry.isRetry)
+        XCTAssertEqual(first.attempt, retry.attempt)
+        try await store.acknowledgeAsync(retry.attempt)
+        let next = try await store.prepareAsync(request)
+        XCTAssertNotEqual(next.attempt, first.attempt)
+        try await store.acknowledgeAsync(first.attempt)
+        let latest = try await store.prepareAsync(request)
+        XCTAssertEqual(latest.attempt, next.attempt)
+    }
+
     override func setUpWithError() throws { try createFixture() }
     override func tearDownWithError() throws { try removeFixture() }
 

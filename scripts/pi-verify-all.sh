@@ -109,7 +109,8 @@ fi
 LOG_DIR=$(mktemp -d "${TMPDIR:-/tmp}/pi-verify.XXXXXX") || exit 1
 : > "$REPORT" || exit 1
 export DEVELOPER_DIR=/Applications/Xcode.app/Contents/Developer
-export PI_SIM_UDID="${PI_SIM_UDID:-D42DED1E-C917-4CFE-A872-DB228D9F08FF}"
+PI_SIM_UDID=$(python3 "$ROOT/scripts/pi_simulator.py") || exit 1
+export PI_SIM_UDID
 # Keep new live test flags and forwarded credentials out of the offline run too.
 for key in ${!PI_@} ${!TEST_RUNNER_PI_@}; do
   case $key in PI_SIM_UDID|PI_VERIFY_REPORT) continue ;; esac
@@ -124,6 +125,7 @@ if ! grep -E '^[[:space:]]*(Test Files|Tests)[[:space:]]' "$LOG_DIR/L1-host.log"
 fi
 
 run_stage architecture python3 "$ROOT/scripts/check-ios-architecture.py" "$ROOT"
+run_stage release-consistency python3 "$ROOT/scripts/check-host-release-consistency.py" --metadata-only
 
 run_stage L2-swift arch -arm64 swift test --package-path "$ROOT/apps/ios/PIiOSKit" --disable-sandbox
 report_swiftpm "$LOG_DIR/L2-swift.log"

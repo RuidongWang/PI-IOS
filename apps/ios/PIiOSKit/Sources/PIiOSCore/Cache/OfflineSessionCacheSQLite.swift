@@ -218,6 +218,7 @@ public final class OfflineSessionCacheSQLite {
     private func delta<Row: Equatable>(
         _ old: [Row], _ new: [Row], key: (Row) -> [String]
     ) throws -> Delta<Row> {
+        if old == new { return Delta(removed: [], inserted: []) }
         // SQLite BINARY compares each PRIMARY KEY component by bytes.
         let oldKeys = old.map(key)
         let oldBytes = oldKeys.map { $0.map { Data($0.utf8) } }

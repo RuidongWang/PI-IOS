@@ -56,13 +56,15 @@ final class GitHubReleaseListTests: XCTestCase {
         let parts = PIAdaptorRelease.releaseVersion.split(separator: ".").compactMap { Int($0) }
         let major = parts.first ?? 0
         let minor = parts.count > 1 ? parts[1] : 0
-        let base = "\(major).\(minor).0"
-        let middle = "\(major).\(minor).1"
-        let highest = "\(major).\(minor).2"
+        let patch = parts.count > 2 ? parts[2] : 0
+        let base = PIAdaptorRelease.releaseVersion
+        let middle = "\(major).\(minor).\(patch + 1)"
+        let highest = "\(major).\(minor).\(patch + 2)"
         let entries = [base, highest, middle].map { version in
             let archive = "pi-adaptor-\(version)-linux-arm64.tar.gz"
             return Self.entry(tag: "pi-adaptor-v\(version)", assets: [archive, archive + ".sha256"])
         }
+        XCTAssertEqual(AdaptorReleaseSelection.latest(from: entries, target: .linuxArm64, clientVersion: base)?.version, base)
         XCTAssertEqual(AdaptorReleaseSelection.latest(from: entries, target: .linuxArm64, clientVersion: middle)?.version, middle)
         XCTAssertEqual(AdaptorReleaseSelection.latest(from: entries, target: .linuxArm64, clientVersion: highest)?.version, highest)
     }

@@ -6,6 +6,25 @@ import XCTest
 @testable import PIiOSNet
 
 final class RACPRouteFallbackTests: XCTestCase {
+    func testPagedCatalogOnlyReturnsCompleteDistinctSessions() async throws {
+        for incomplete in [false, true] {
+            let socket = ScriptedSocket()
+            socket.incompleteCatalog = incomplete
+            let client = makeClient(factory: ScriptedFactory(results: [.success(RACPConnection(socket: socket, route: .direct))]))
+            await client.start()
+            _ = try await waitForStatus(client) { $0.phase == .online(.direct) }
+            do {
+                let sessions = try await client.listSessions()
+                XCTAssertFalse(incomplete)
+                XCTAssertEqual(sessions.map(\.id), ["one", "two"])
+            } catch RACPClientError.protocolMismatch {
+                XCTAssertTrue(incomplete)
+            }
+            XCTAssertEqual(socket.methods.filter { $0 == "session/list" }.count, 2)
+            await client.stop()
+        }
+    }
+
     func testSessionCreateSendsTheSameOperationKeyOnRetry() async throws {
         let socket = ScriptedSocket()
         let client = RACPClient(testingSocket: socket, subscriptionId: nil, subscribedSessionId: nil)
@@ -801,6 +820,7 @@ private final class ScriptedSocket: RACPSocket, @unchecked Sendable {
     var pingErrorCode: String?
     var subscribeErrorCode: String?
     var hostReplayComplete = true
+    var incompleteCatalog: Bool?
     var historyText: Data?
     var discoveryUpstreamStatus: Int?
     var directTransportCapability: Bool? = true
@@ -868,6 +888,7 @@ private final class ScriptedSocket: RACPSocket, @unchecked Sendable {
         }
         if method == "connection/initialize" {
             var capabilities: [String: Any] = [:]
+            if incompleteCatalog != nil { capabilities["sessionPagination"] = true }
             if let directTransportCapability {
                 capabilities["directTransport"] = directTransportCapability
             }
@@ -909,6 +930,14 @@ private final class ScriptedSocket: RACPSocket, @unchecked Sendable {
             return
         }
         if method == "session/list" {
+            if let incompleteCatalog, let params = object["params"] as? [String: Any], params["limit"] as? Int == 200 {
+                if params["cursor"] as? String == "second" {
+                    yieldResult(id: id, result: ["sessions": [["id": incompleteCatalog ? "one" : "two"]], "total": 2])
+                } else {
+                    yieldResult(id: id, result: ["sessions": [["id": "one"]], "total": 2, "nextCursor": "second"])
+                }
+                return
+            }
             yieldResult(id: id, result: ["sessions": []])
             return
         }

@@ -8,6 +8,61 @@ import PIiOSNet
 
 @MainActor
 final class ConversationReconnectTests: XCTestCase {
+    func testDraftRestoresOnlyForMatchingHostAndNeverReplacesNewEdits() async {
+        let host = UUID()
+        let other = UUID()
+        let drafts = [host, other].map { id in
+            OfflineSessionDraft(hostID: id, sessionId: "one", text: id.uuidString, idempotencyKey: "draft", updatedAt: Date())
+        }
+        let store = SessionCacheStore(offlineCacheLimit: 200, inMemory: .init(drafts: drafts))
+        let connection = ConnectionModel(cacheStoreOverride: store)
+        await connection.waitForOfflineCacheReady()
+        let session = connection.session
+        connection.setCacheHostID(host)
+        session.installViewForTesting(.empty, sessionId: "one")
+        XCTAssertEqual(session.draftText, host.uuidString)
+        session.installViewForTesting(.empty, sessionId: "two")
+        XCTAssertTrue(session.draftText.isEmpty)
+        session.installViewForTesting(.empty, sessionId: "one")
+        XCTAssertEqual(session.draftText, host.uuidString)
+        session.bind(client: nil, online: false)
+        connection.setCacheHostID(other)
+        session.installViewForTesting(.empty, sessionId: "one")
+        XCTAssertEqual(session.draftText, other.uuidString)
+        session.detach()
+        let loader = session.cachedDraft
+        session.cachedDraft = nil
+        session.installViewForTesting(.empty, sessionId: "one")
+        session.draftText = "new edit"
+        session.cachedDraft = loader
+        session.restoreDraftIfNeeded()
+        XCTAssertEqual(session.draftText, "new edit")
+        session.draftText = ""
+        session.restoreDraftIfNeeded()
+        XCTAssertTrue(session.draftText.isEmpty)
+    }
+
+    func testLatePhotoReadCannotUploadToAnotherSessionOrHost() async throws {
+        let session = SessionController()
+        let first = makeDisconnectedClient()
+        let second = makeDisconnectedClient()
+        session.bind(client: first, online: true)
+        session.installViewForTesting(.empty, sessionId: "one")
+        let target = try XCTUnwrap(session.imageDestination)
+        session.prepareToOpen(sessionId: "two")
+        session.installViewForTesting(.empty, sessionId: "two")
+        let switched = await session.addImage(data: Data([1]), mimeType: "image/png", fileName: "test.png", to: target)
+        XCTAssertFalse(switched)
+        session.bind(client: second, online: true)
+        session.installViewForTesting(.empty, sessionId: "one")
+        let rebound = await session.addImage(data: Data([1]), mimeType: "image/png", fileName: "test.png", to: target)
+        XCTAssertFalse(rebound)
+        XCTAssertNil(session.lastError)
+        XCTAssertTrue(session.pendingAttachments.isEmpty)
+        await first.stop()
+        await second.stop()
+    }
+
     func testRebindingDistinguishesSameHostRecoveryFromHostReplacement() async {
         XCTAssertNoThrow(try checkModelCheckContextChangesWhenTheSameConnectionRecovers())
         await assertAsyncNoThrow(checkPreserveViewAcrossSameHostBindKeepsLiveViewAndMarksAttachmentStale)

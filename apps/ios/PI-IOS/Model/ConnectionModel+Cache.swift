@@ -399,7 +399,7 @@ extension ConnectionModel {
             client = candidate
             candidateClient = nil
             didInstallCandidate = true
-            session.bind(client: candidate, online: true)
+            session.bind(client: candidate, online: true, preserveView: true)
             connectionStatus = candidateStatus
             info = candidateInfo
             state = .online
@@ -449,17 +449,17 @@ extension ConnectionModel {
                     switch previousStatus.phase {
                     case .online:
                         state = .online
-                        session.bind(client: oldClient, online: true)
+                        session.bind(client: oldClient, online: true, preserveView: true)
                     case .reconnecting(_, let attempt, let delay):
                         state = .reconnecting(
                             attempt: attempt,
                             delay: delay,
                             reason: error.localizedDescription
                         )
-                        session.bind(client: oldClient, online: false)
+                        session.bind(client: oldClient, online: false, preserveView: true)
                     default:
                         state = .offline(reason: error.localizedDescription)
-                        session.bind(client: oldClient, online: false)
+                        session.bind(client: oldClient, online: false, preserveView: true)
                     }
                     lastError = ConnectionErrorText.describe(error)
                 }
@@ -783,16 +783,25 @@ extension ConnectionModel {
         if let created = try fixtureCreateSessionIfApplicable(params) { return created }
         guard let client, let hostID = cacheHostID, state.isOnline else { throw RACPClientError.notConnected }
         let connection = connectionGeneration
-        let attempt = try requestKeys.prepare(SessionRequestIdentity(
+        let (attempt, _) = try await requestKeys.prepareAsync(SessionRequestIdentity(
             hostID: hostID.uuidString,
             sessionID: projectId ?? "no-project",
             action: .sessionCreate(params)
         ))
-        var created = try await client.createSession(params, idempotencyKey: attempt.idempotencyKey)
+        guard !Task.isCancelled, self.client === client, connectionGeneration == connection,
+              cacheHostID == hostID, state.isOnline else { throw ConnectionLifecycleError.connectionChanged }
+        var created: RACPSessionSummary
+        do {
+            created = try await client.createSession(params, idempotencyKey: attempt.idempotencyKey)
+        } catch let conflict as RACPSubmissionConflict {
+            try await requestKeys.acknowledgeAsync(attempt)
+            if self.client === client, connectionGeneration == connection { await refreshRemote() }
+            throw conflict
+        }
+        try await requestKeys.acknowledgeAsync(attempt)
         guard self.client === client, connectionGeneration == connection, cacheHostID == hostID else {
             throw ConnectionLifecycleError.connectionChanged
         }
-        try requestKeys.acknowledge(attempt)
         if created.projectId == nil { created.projectId = projectId }
         if catalogRefreshTask != nil {
             invalidateCatalogLoads()
@@ -1457,6 +1466,7 @@ extension ConnectionModel {
         guard status.revision > cacheStatusRevision else { return }
         cacheStatusRevision = max(cacheStatusRevision, status.revision)
         if offlineCacheReady != status.ready { offlineCacheReady = status.ready }
+        if status.ready { session.restoreDraftIfNeeded() }
         if offlineCacheLoadError != status.error { offlineCacheLoadError = status.error }
     }
 

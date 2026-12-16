@@ -34,11 +34,14 @@ final class InteractionSmoothnessUITests: XCTestCase {
     }
 
     func testLatestSelectionWinsWhenOpeningAnotherSession() {
-        launch()
+        launch(openDelayMilliseconds: 8_000)
         open("S2", fromSidebar: true)
+        XCTAssertTrue(app.navigationBars["Fixture S2 Beta"].waitForExistence(timeout: 3))
+        XCTAssertTrue(app.buttons["sidebar.close"].waitForNonExistence(timeout: 2))
+        XCTAssertTrue(element("conversation.sessionOpening").exists)
         open("S1")
         XCTAssertTrue(app.navigationBars["Fixture S1 Alpha"].waitForExistence(timeout: 3))
-        XCTAssertTrue(element("conversation.composer").waitForExistence(timeout: 8))
+        XCTAssertTrue(element("conversation.composer").waitForExistence(timeout: 12))
         XCTAssertFalse(element("conversation.agentMessage.reading-S2-040").exists)
     }
 

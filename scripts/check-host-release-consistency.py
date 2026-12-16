@@ -340,7 +340,9 @@ def validate_published(manifest: dict) -> None:
 
 def parse_arguments(argv: list[str] | None) -> argparse.Namespace:
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument(
+    mode = parser.add_mutually_exclusive_group()
+    mode.add_argument("--metadata-only", action="store_true", help="validate source coordinates without local archives")
+    mode.add_argument(
         "--published",
         action="store_true",
         help="also verify the GitHub release metadata, both dual-architecture assets, and checksums",
@@ -468,12 +470,13 @@ def main(argv: list[str] | None = None) -> int:
     if "pi-host.js" in service or ".pi-desktop/pi-host" in service:
         fail("pi-adaptor.service still references the legacy pi-host runtime")
 
-    validate_local_artifacts(
-        artifacts,
-        version,
-        install_script.encode("utf-8"),
-        os.path.abspath(arguments.dist),
-    )
+    if not arguments.metadata_only:
+        validate_local_artifacts(
+            artifacts,
+            version,
+            install_script.encode("utf-8"),
+            os.path.abspath(arguments.dist),
+        )
 
     if arguments.published and not problems:
         validate_published(manifest)
@@ -487,7 +490,7 @@ def main(argv: list[str] | None = None) -> int:
     print(
         "PI-adaptor release consistency passed: "
         f"version={version} tag={tag} artifacts={','.join(sorted(artifacts))} "
-        f"mode={'local+published' if arguments.published else 'local'}"
+        f"mode={'metadata' if arguments.metadata_only else 'local+published' if arguments.published else 'local'}"
     )
     return 0
 

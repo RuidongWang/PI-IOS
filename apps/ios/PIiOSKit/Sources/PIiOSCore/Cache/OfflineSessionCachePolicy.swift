@@ -198,9 +198,9 @@ public enum OfflineSessionCachePolicy {
         sessionID: String
     ) -> [OfflineSessionCacheEntry] {
         guard let hostID else { return [] }
-        return deduplicatedEntries(entries).filter {
+        return deduplicatedEntries(entries.filter {
             $0.hostID == hostID && equalUTF8($0.sessionId, sessionID)
-        }
+        })
     }
 
     /// 当前 PI-adaptor 已缓存过的会话 ID（按最近条目时间新→旧）。PI-adaptor 未确定时返回空。

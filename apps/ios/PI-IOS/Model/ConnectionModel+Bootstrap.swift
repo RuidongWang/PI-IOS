@@ -204,6 +204,7 @@ extension ConnectionModel {
     ///
     /// `pairOnce` 只交换设备凭证并立即断开；调用方随后必须用已保存的设备令牌重新建连。
     func pair(record: HostRecord, credential: SSHCredential, pairingToken: String) async throws {
+        guard prepareHostConnection(record) != nil else { throw ConnectionLifecycleError.connectionChanged }
         guard let token = RACPPairingToken.normalize(pairingToken) else {
             throw ConnectionPairingError.invalidToken
         }
@@ -267,6 +268,7 @@ extension ConnectionModel {
         installAdaptorCallCountForTesting += 1
 #endif
         let record = request.record
+        guard prepareHostConnection(record) != nil else { throw AdaptorInstallError.installationSuperseded }
         guard activeAdaptorInstalls.insert(record.id).inserted else {
             throw BootstrapRunnerError.installationBusy
         }

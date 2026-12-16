@@ -170,7 +170,7 @@ public enum ConversationRow: Equatable, Sendable {
 /// A complete row snapshot and its item lookup are replaced together. Building
 /// visits each original item once; resolving a saved item never scans the rows.
 public struct ConversationRowIndex: Equatable, Sendable {
-    public let rows: [ConversationRow]
+    public private(set) var rows: [ConversationRow]
     public let anchors: [String: String]
     public let indexedItemCount: Int
 
@@ -201,6 +201,15 @@ public struct ConversationRowIndex: Equatable, Sendable {
 
     public func anchorItemID(for itemID: String) -> String {
         anchors[itemID] ?? itemID
+    }
+
+    public func replacingLastReply(_ replacement: RACPItem) -> Self? {
+        guard case .item(let last) = rows.last, last.role == "assistant", replacement.role == last.role,
+              last.id.utf8.elementsEqual(replacement.id.utf8), !last.isToolItem, !replacement.isToolItem,
+              !last.isCompactionItem, !replacement.isCompactionItem, !replacement.isBlankNonToolItem else { return nil }
+        var updated = self
+        updated.rows[rows.count - 1] = .item(replacement)
+        return updated
     }
 }
 

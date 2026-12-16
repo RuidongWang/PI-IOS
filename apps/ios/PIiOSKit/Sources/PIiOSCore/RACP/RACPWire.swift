@@ -458,6 +458,8 @@ public struct RACPSessionActivity: Decodable, Equatable, Sendable {
 
 public struct RACPSessionListResult: Codable, Equatable, Sendable {
     public var sessions: [RACPSessionSummary]
+    public var total: Int?
+    public var nextCursor: String?
 }
 
 public struct RACPSessionGetParams: Codable, Equatable, Sendable {

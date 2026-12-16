@@ -24,3 +24,35 @@ jobs:
           persist-credentials: false
       - run: python3 scripts/pi-one.py HostV2WireTests/testMethodInventoryIncludesEveryV2Family
       - run: python3 scripts/pi-one.py RACPRouteFallbackTests/testHandshakeSendsV2InitializeContract
+      - run: python3 scripts/pi-one.py DirectRACPWebSocketTests/testInboundOverflowStopsDeliveryBeforeAnyLaterAcknowledgement
+      - run: python3 scripts/pi-one.py RACPRouteFallbackTests/testPagedCatalogOnlyReturnsCompleteDistinctSessions
+      - run: python3 scripts/pi-one.py SessionRequestKeyStoreTests/testAsyncRetryRequiresRetirementAndRejectsLateConfirmation
+      - run: python3 scripts/pi-one.py SessionChangeDeliveryTests/testBackpressurePreservesReliableOrderingOrExplicitlyDisconnects
+      - run: python3 scripts/pi-one.py AdaptorReleaseManifestTests/testBundledReleaseMatchesManifestAndPinnedArtifacts
+      - run: python3 scripts/pi-one.py GitHubReleaseListTests/testSelectsHighestCompatibleStableReleaseWithCompleteTargetAssets
+      - run: python3 scripts/pi-one.py PI-IOSTests/ConversationReconnectTests/testDraftRestoresOnlyForMatchingHostAndNeverReplacesNewEdits
+      - run: python3 scripts/pi-one.py PI-IOSTests/ConversationReconnectTests/testLatePhotoReadCannotUploadToAnotherSessionOrHost
+      - run: python3 scripts/pi-one.py PI-IOSTests/StatePersistenceTests/testRebindingRetiresOldCredentialsAndResumesInterruptedCleanup
+      - run: python3 scripts/pi-one.py PI-IOSTests/SessionExperienceTests/testActiveTasksAreHostScopedAndPrioritizeApprovalsAcrossProjects
+
+  host-release:
+    needs: guardrails
+    runs-on: ubuntu-latest
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          submodules: true
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - uses: pnpm/action-setup@v4
+        with:
+          version: 12.8.1
+      - run: python3 scripts/check-host-release-consistency.py --metadata-only
+      - run: pnpm --dir apps/pi-adaptor install --frozen-lockfile --ignore-scripts
+      - run: pnpm --dir apps/pi-adaptor typecheck
+      - run: python3 scripts/pi-one.py test/contract.test.ts -t 'covers each method exactly once with validated golden fixtures'
+      - run: python3 scripts/pi-one.py test/session-experience.test.ts -t 'pages one stable catalog without rescanning or mixing devices'
+      - run: python3 scripts/pi-one.py test/host-hardening.test.ts -t 'scopes and expires idempotency records without persisting token secrets'

@@ -25,6 +25,7 @@ let package = Package(
         .target(
             name: "PIiOSCore",
             resources: [.process("Resources")],
+            swiftSettings: [.enableExperimentalFeature("StrictConcurrency")],
             linkerSettings: [.linkedLibrary("sqlite3")]
         ),
         .target(

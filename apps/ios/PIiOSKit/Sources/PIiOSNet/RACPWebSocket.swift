@@ -83,6 +83,29 @@ extension RACPSocket {
     }
 }
 
+struct RACPInboundBuffer: Sendable {
+    let stream: AsyncStream<Data>
+    let continuation: AsyncStream<Data>.Continuation
+
+    init(capacity: Int = 128) {
+        (stream, continuation) = AsyncStream<Data>.makeStream(bufferingPolicy: .bufferingOldest(capacity))
+    }
+
+    static let overflow = RACPSocketTermination(closeCode: 1006, reason: "inbound backlog", category: .socketInterrupted)
+
+    func enqueue(_ message: Data, onOverflow: () -> Void = {}) -> Bool {
+        switch continuation.yield(message) {
+        case .enqueued: return true
+        case .terminated: return false
+        case .dropped:
+            onOverflow()
+            continuation.finish()
+            return false
+        @unknown default: return false
+        }
+    }
+}
+
 public final class RACPWebSocket: RACPSocket, @unchecked Sendable {
     /// 契约 §2.1 的上游常量。
     public static let path = "/v1/racp/ws"
@@ -146,8 +169,8 @@ public final class RACPWebSocket: RACPSocket, @unchecked Sendable {
         // ERROR (fatalError under SWIFTNIO_STRICT) and, for `get()`, a wait that
         // can never be resumed.
         let socketClosed = NetworkResult<Void>()
-        var continuation: AsyncStream<Data>.Continuation!
-        let stream = AsyncStream<Data> { continuation = $0 }
+        let inbound = RACPInboundBuffer()
+        let continuation = inbound.continuation
         let terminationState = RACPSocketTerminationState()
         let receiveProgress = RACPReceiveProgress()
         let handler = WebSocketClientHandler(
@@ -156,7 +179,9 @@ public final class RACPWebSocket: RACPSocket, @unchecked Sendable {
             expectedSubprotocol: subprotocol,
             receiveProgress: receiveProgress,
             closeGrace: closeGrace,
-            onText: { continuation.yield($0) },
+            onText: { message in
+                inbound.enqueue(message) { terminationState.finish(RACPInboundBuffer.overflow) }
+            },
             onTermination: { termination in
                 terminationState.finish(termination)
             },
@@ -189,7 +214,7 @@ public final class RACPWebSocket: RACPSocket, @unchecked Sendable {
         let socket = RACPWebSocket(
             channel: channel,
             handler: handler,
-            inbound: stream,
+            inbound: inbound.stream,
             continuation: continuation,
             terminationState: terminationState,
             receiveProgress: receiveProgress,
@@ -466,7 +491,7 @@ private final class WebSocketClientHandler: ChannelDuplexHandler, @unchecked Sen
     private let expectedSubprotocol: String
     private let receiveProgress: RACPReceiveProgress
     private let closeGrace: TimeInterval
-    private let onText: @Sendable (Data) -> Void
+    private let onText: @Sendable (Data) -> Bool
     private let onTermination: @Sendable (RACPSocketTermination) -> Void
     private let onClosed: @Sendable (RACPSocketTermination) -> Void
     private let ready: EventLoopPromise<Void>
@@ -485,7 +510,7 @@ private final class WebSocketClientHandler: ChannelDuplexHandler, @unchecked Sen
         expectedSubprotocol: String,
         receiveProgress: RACPReceiveProgress,
         closeGrace: TimeInterval,
-        onText: @escaping @Sendable (Data) -> Void,
+        onText: @escaping @Sendable (Data) -> Bool,
         onTermination: @escaping @Sendable (RACPSocketTermination) -> Void,
         onClosed: @escaping @Sendable (RACPSocketTermination) -> Void,
         ready: EventLoopPromise<Void>
@@ -557,7 +582,11 @@ private final class WebSocketClientHandler: ChannelDuplexHandler, @unchecked Sen
             for frame in try decoder.drainFrames() {
                 switch frame.opcode {
                 case .text:
-                    onText(frame.payload)
+                    guard onText(frame.payload) else {
+                        recordTermination(RACPInboundBuffer.overflow)
+                        context.close(promise: nil)
+                        return
+                    }
                 case .binary:
                     // 契约 §2.1：只接受文本帧，二进制帧以 1003 关闭。
                     recordTermination(
