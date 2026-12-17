@@ -6,6 +6,55 @@ import XCTest
 @testable import PIiOSNet
 
 final class RACPInboundAckTests: XCTestCase {
+    func testBufferedDirectAcksStayWithTheirSubscriptionAndStopWithTheSocket() async throws {
+        let socket = AckingSocket()
+        let client = RACPClient(testingSocket: socket, subscriptionId: "original", subscribedSessionId: "session")
+        await client.setOnlineForTesting(route: .direct)
+        let pump = Task {
+            for await data in socket.inbound { await client.receiveForTesting(data) }
+        }
+        defer { pump.cancel() }
+        func event(_ sequence: Int) -> Data {
+            Data(#"{"jsonrpc":"2.0","method":"events/event","params":{"event":{"scope":"session","sessionId":"session","kind":"item.delta","epoch":"epoch","sequence":\#(sequence),"payload":{"itemId":"item","delta":"hi"}}}}"#.utf8)
+        }
+        await client.receiveForTesting(event(1))
+        await client.setSessionSubscriptionForTesting("new")
+        await client.receiveForTesting(event(2))
+        await fulfillment(of: [socket.firstAck], timeout: 2)
+        XCTAssertEqual(socket.ackRecords(), [RecordedAck(subscriptionId: "new", sequence: 2)])
+        await client.receiveForTesting(event(3))
+        await client.stop()
+        let pending = await client.liveAcks
+        let timer = await client.liveAckTimer
+        XCTAssertTrue(pending.isEmpty)
+        XCTAssertNil(timer)
+        XCTAssertEqual(socket.ackRecords().count, 1)
+    }
+
+    func testDirectStreamingBatchesAcknowledgementsAndFlushesTheLastSequence() async throws {
+        let socket = AckingSocket()
+        let client = RACPClient(testingSocket: socket, subscriptionId: "sub", subscribedSessionId: "session")
+        await client.setOnlineForTesting(route: .direct)
+        let pump = Task {
+            for await data in socket.inbound { await client.receiveForTesting(data) }
+        }
+        defer { pump.cancel() }
+        for sequence in 1...80 {
+            let event = #"{"jsonrpc":"2.0","method":"events/event","params":{"event":{"scope":"session","kind":"item.delta","sessionId":"session","epoch":"epoch","sequence":\#(sequence),"payload":{"itemId":"item","itemType":"message","delta":"hi"}}}}"#
+            await client.receiveForTesting(Data(event.utf8))
+            try await Task.sleep(for: .milliseconds(10))
+        }
+        let deadline = ContinuousClock.now + .seconds(2)
+        while socket.ackRecords().last?.sequence != 80, ContinuousClock.now < deadline {
+            try await Task.sleep(for: .milliseconds(10))
+        }
+        let records = socket.ackRecords()
+        XCTAssertEqual(records.last, RecordedAck(subscriptionId: "sub", sequence: 80))
+        XCTAssertLessThanOrEqual(records.count, 6)
+        XCTAssertEqual(records.map(\.sequence), Set(records.map(\.sequence)).sorted())
+        await client.stop()
+    }
+
     func testReceiveLoopAcknowledgesSessionAndWrappedEvents() async {
         await assertAsyncNoThrow(checkSessionAckResponseIsConsumedWhileReceiveLoopContinues)
         await assertAsyncNoThrow(checkV2WrappedEventEnvelopeIsDecodedAndAcknowledged)

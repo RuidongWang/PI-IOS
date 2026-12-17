@@ -98,7 +98,7 @@ extension RACPClient {
         using transport: SSHTransport,
         hostPort: Int,
         pairingToken: String,
-        clientVersion: String = "0.0.1",
+        clientVersion: String = PIAdaptorRelease.clientReleaseVersion,
         deviceLabel: String? = nil
     ) async throws -> RACPPairResult {
         guard (1...65_535).contains(hostPort),
@@ -120,7 +120,7 @@ extension RACPClient {
         using transport: SSHTransport,
         hostPort: Int,
         deviceToken: String,
-        clientVersion: String = "0.0.1"
+        clientVersion: String = PIAdaptorRelease.clientReleaseVersion
     ) async throws -> RACPServerInfo {
         guard (1...65_535).contains(hostPort),
               !deviceToken.isEmpty,
@@ -142,7 +142,7 @@ extension RACPClient {
         using transport: SSHTransport,
         hostPort: Int,
         deviceToken: String,
-        clientVersion: String = "0.0.1"
+        clientVersion: String = PIAdaptorRelease.clientReleaseVersion
     ) async throws -> RACPDeviceIdentity {
         guard (1...65_535).contains(hostPort),
               !deviceToken.isEmpty,
@@ -562,6 +562,7 @@ extension RACPClient {
     }
 
     func teardown(reason: String?, failing error: Error? = nil) async {
+        cancelLiveAcks()
         streamingRefresh?.task.cancel()
         streamingRefresh = nil
         // Phase 1：先同步失效所有指针与 generation（不 await）。
@@ -633,6 +634,7 @@ extension RACPClient {
     /// runner can continue polling and then use the same transport to verify
     /// the device token.
     func closeWebSocketPreservingTransport() async {
+        cancelLiveAcks()
         let oldConnection = connection
         connection = nil
         let socket = self.socket

@@ -171,22 +171,19 @@ def app_build_versions(pbxproj: str) -> set[str]:
     return set(re.findall(r"(?m)^\s*CURRENT_PROJECT_VERSION\s*=\s*([^;]+);", pbxproj))
 
 
-def validate_app_bundle_version(pbxproj: str, version: str) -> None:
-    """The shipped iOS app must pin the same PI-adaptor release it was released with.
-
-    事故现场（2026-11-06）：App 版本先升到 0.0.3 并构建了 IPA，`BootstrapRelease`
-    还停在 0.0.2。GitHub API 被限流时 App 会回退到内置发布，于是“安装 0.0.3”实际
-    给服务器下发的是 0.0.2。发布门禁必须让这种版本坐标漂移在构建/发布前失败。
-    """
+def validate_app_bundle_version(pbxproj: str, client_version: str, minimum_client: str) -> None:
+    if not all(re.fullmatch(r"[0-9]+\.[0-9]+\.[0-9]+", value) for value in (client_version, minimum_client)):
+        fail("BootstrapRelease requires numeric clientReleaseVersion and minimumBundledClientVersion")
+    elif tuple(map(int, client_version.split("."))) < tuple(map(int, minimum_client.split("."))):
+        fail(f"iOS App {client_version} does not meet the bundled PI-adaptor client minimum {minimum_client}")
     marketing = {value.strip().strip('"') for value in app_marketing_versions(pbxproj)}
     if not marketing:
         fail("apps/ios/PI-IOS.xcodeproj/project.pbxproj is missing MARKETING_VERSION")
         return
-    if marketing != {version}:
+    if marketing != {client_version}:
         fail(
             "iOS App MARKETING_VERSION"
-            f"({','.join(sorted(marketing))}) != PI-adaptor release version({version})"
-            "：App 版本与内置 PI-adaptor 发布坐标漂移"
+            f"({','.join(sorted(marketing))}) != BootstrapRelease.clientReleaseVersion({client_version})"
         )
     # Check the app target blocks separately: UI test settings cannot supply an app build number.
     config_blocks = re.findall(r"(?ms)^\s*buildSettings\s*=\s*\{(.*?)\n\s*\};", pbxproj)
@@ -195,6 +192,8 @@ def validate_app_bundle_version(pbxproj: str, version: str) -> None:
     if not app_blocks:
         fail("apps/ios/PI-IOS.xcodeproj/project.pbxproj is missing PI-IOS app build settings")
     for block in app_blocks:
+        if {value.strip().strip('"') for value in app_marketing_versions(block)} != {client_version}:
+            fail("PI-IOS app build configuration must declare the expected MARKETING_VERSION")
         versions = app_build_versions(block)
         if not versions:
             fail("PI-IOS app build configuration is missing CURRENT_PROJECT_VERSION")
@@ -449,7 +448,8 @@ def main(argv: list[str] | None = None) -> int:
 
     with open(APP_PROJECT_PATH, encoding="utf-8") as handle:
         pbxproj = handle.read()
-    validate_app_bundle_version(pbxproj, version)
+    client_version = swift_string(swift, "clientReleaseVersion") or ""
+    validate_app_bundle_version(pbxproj, client_version, swift_string(swift, "minimumBundledClientVersion") or "")
 
     if "pi-adaptor-$VERSION-$target" not in build_script:
         fail("build-release.sh does not name architecture-specific PI-adaptor assets")
@@ -489,7 +489,7 @@ def main(argv: list[str] | None = None) -> int:
 
     print(
         "PI-adaptor release consistency passed: "
-        f"version={version} tag={tag} artifacts={','.join(sorted(artifacts))} "
+        f"client={client_version} version={version} tag={tag} artifacts={','.join(sorted(artifacts))} "
         f"mode={'metadata' if arguments.metadata_only else 'local+published' if arguments.published else 'local'}"
     )
     return 0

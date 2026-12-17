@@ -367,7 +367,7 @@ public struct RACPConfiguration: Sendable {
         ssh: SSHConnectionRequest?,
         hostPort: Int?,
         deviceToken: String?,
-        clientVersion: String = "0.0.1",
+        clientVersion: String = PIAdaptorRelease.clientReleaseVersion,
         connectionPreference: ConnectionPreference = .sshOnly,
         direct: DirectRACPConfiguration? = nil
     ) {

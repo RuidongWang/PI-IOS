@@ -3,6 +3,18 @@ import XCTest
 @testable import PIiOSCore
 
 final class BootstrapBundleVersionPolicyTests: XCTestCase {
+    func testClientOnlyReleaseAcceptsItsPinnedHostButWarnsOnUnplannedDrift() {
+        XCTAssertNil(BootstrapBundleVersionPolicy.fallbackWarning(
+            appVersion: PIAdaptorRelease.clientReleaseVersion, bundledReleaseVersion: PIAdaptorRelease.releaseVersion
+        ))
+        XCTAssertNotNil(BootstrapBundleVersionPolicy.fallbackWarning(
+            appVersion: PIAdaptorRelease.clientReleaseVersion, bundledReleaseVersion: "0.0.2"
+        ))
+        XCTAssertNotNil(BootstrapBundleVersionPolicy.fallbackWarning(
+            appVersion: "99.0.0", bundledReleaseVersion: PIAdaptorRelease.releaseVersion
+        ))
+    }
+
     func testWarnsOnlyForAnOlderParseableBundledRelease() throws {
         let cases: [(String?, String)] = [
             ("0.0.3", "0.0.3"), ("v0.0.3", "0.0.3"),

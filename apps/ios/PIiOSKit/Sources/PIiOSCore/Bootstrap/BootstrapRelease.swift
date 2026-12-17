@@ -2,9 +2,9 @@ import Foundation
 
 /// Pure release coordinates for a PI-adaptor artifact.
 ///
-/// The app version selects the bundle, checksum, install root and systemd unit.
 /// Production callers use `patched`, which always pins a checksum.
 public struct PIAdaptorRelease: Equatable, Sendable {
+    public static let clientReleaseVersion = "0.1.5"
     public static let defaultRepository = "RuidongWang/PI-adaptor"
     public static let releaseRepository = "RuidongWang/PI-adaptor"
     public static let releaseVersion = "0.1.4"

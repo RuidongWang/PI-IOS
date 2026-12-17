@@ -1064,8 +1064,9 @@ extension ConnectionModel {
                 scheduleCacheSessionState()
             }
             await client.finishSessionChangeConsumption(receipt)
-#if DEBUG
         case .event(let event):
+            if let hostID = cacheHostID { catalog.recordTask(event, hostID: hostID) }
+#if DEBUG
             if SessionController.observesUITestTurnOutcome,
                ["turn.completed", "turn.failed", "turn.interrupted", "turn.canceled"].contains(event.kind),
                let turn = event.payload.value(at: ["payload", "turn"]),
@@ -1073,9 +1074,6 @@ extension ConnectionModel {
                outcome.sessionId == session.attachedSessionId {
                 uiTestTerminalTurn = outcome
             }
-#else
-        case .event:
-            break
 #endif
         case .error(let code, _):
             lastError = ConnectionFailureClassifier.userMessage(forRACPCode: code)
@@ -1274,10 +1272,12 @@ extension ConnectionModel {
             )
             return
         }
+        catalog.removeTasks(hostID: hostID, sessionIDs: Set(sessionIDs.map { Data($0.utf8) }))
         cacheStore.removeSessions(hostID: hostID, sessionIDs: sessionIDs)
     }
 
     func removeCachedHost(_ hostID: UUID) {
+        catalog.removeTasks(hostID: hostID)
         cacheStore.removeHost(hostID)
     }
 

@@ -41,7 +41,6 @@ struct InstallAdaptorScreen: View {
         initialDirectEndpoint != nil || !directEndpoint.piTrimmed.isEmpty
     }
 
-    /// 本机 App 版本（发布门禁要求它等于内置 PI-adaptor 版本）。
     private var appVersion: String? {
         Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String
     }
@@ -272,7 +271,6 @@ struct InstallAdaptorScreen: View {
         }
     }
 
-    /// App 版本与内置 PI-adaptor 回退版本不一致：必须显式提示，避免静默装旧版本。
     @ViewBuilder
     private var bundleVersionWarningCard: some View {
         if let warning = bundleVersionWarning {

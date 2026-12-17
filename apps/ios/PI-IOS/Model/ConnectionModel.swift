@@ -180,7 +180,7 @@ final class ConnectionModel: ObservableObject {
     init(fixture: UITestFixture? = nil, releaseCatalog: (any AdaptorReleaseResolving)? = nil,
          cacheStoreOverride: SessionCacheStore? = nil) {
         let appVersion = Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String
-            ?? PIAdaptorRelease.releaseVersion
+            ?? PIAdaptorRelease.clientReleaseVersion
         self.releaseCatalog = releaseCatalog
             ?? Self.fixtureReleaseCatalog(for: fixture)
             ?? AdaptorReleaseCatalog(clientVersion: appVersion, compatibilityDefaults: .standard)

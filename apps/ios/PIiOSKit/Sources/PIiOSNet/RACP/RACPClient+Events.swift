@@ -105,13 +105,7 @@ extension RACPClient {
                 await emit(.hostChanged(observation.change))
             }
             if let hostLease, let durableSequence = event.durableSequence {
-                let ack = RACPEventsAckParams(
-                    subscriptionId: hostLease,
-                    sequence: durableSequence
-                )
-                Task { [weak self] in
-                    await self?.queueHostAck(ack, from: socket)
-                }
+                scheduleLiveAck(.host, subscription: hostLease, sequence: durableSequence, from: socket)
             } else if isHostSubscriptionPending, let durableSequence = event.durableSequence {
                 pendingHostAckDuringSubscribe = max(
                     pendingHostAckDuringSubscribe ?? 0,
@@ -126,17 +120,11 @@ extension RACPClient {
                     // grow this far, drop the socket so the reconnect path takes a
                     // fresh authoritative snapshot instead of exhausting memory.
                     bufferedSessionEventsDuringAttach.removeAll()
-                    await socket.close()
+                    await socket.abort(.transportAborted)
                     return
                 }
                 if let sessionLease, let durableSequence = event.durableSequence {
-                    let ack = RACPEventsAckParams(
-                        subscriptionId: sessionLease,
-                        sequence: durableSequence
-                    )
-                    Task { [weak self] in
-                        await self?.queueSessionAck(ack, from: socket)
-                    }
+                    scheduleLiveAck(.session, subscription: sessionLease, sequence: durableSequence, from: socket)
                 }
                 return
             }
@@ -149,13 +137,7 @@ extension RACPClient {
                     scheduleStreamingRefresh()
                 }
                 if let sessionLease, let durableSequence = event.durableSequence {
-                    let ack = RACPEventsAckParams(
-                        subscriptionId: sessionLease,
-                        sequence: durableSequence
-                    )
-                    Task { [weak self] in
-                        await self?.queueSessionAck(ack, from: socket)
-                    }
+                    scheduleLiveAck(.session, subscription: sessionLease, sequence: durableSequence, from: socket)
                 } else if let durableSequence = event.durableSequence,
                           pendingSessionSubscriptionAttempt != nil,
                           pendingSessionSubscriptionSessionId == subscribedSessionId,
@@ -201,6 +183,41 @@ extension RACPClient {
         )
     }
 
+    private func scheduleLiveAck(
+        _ scope: RACPSubscriptionScope, subscription: String, sequence: Int, from socket: any RACPSocket
+    ) {
+        guard self.socket === socket,
+              (scope == .host ? hostSubscription.subscriptionID : subscriptionId) == subscription else { return }
+        if let previous = liveAcks[scope], previous.subscriptionId == subscription, previous.sequence >= sequence { return }
+        liveAcks[scope] = RACPEventsAckParams(subscriptionId: subscription, sequence: sequence)
+        guard liveAckTimer == nil else { return }
+        let direct = status.activeRoute == .direct || status.phase == .restoring(.direct)
+        liveAckTimer = Task { [weak self] in
+            if direct {
+                do { try await Task.sleep(for: .milliseconds(500)) } catch { return }
+            }
+            guard !Task.isCancelled else { return }
+            await self?.flushLiveAcks(from: socket)
+        }
+    }
+
+    private func flushLiveAcks(from socket: any RACPSocket) {
+        guard self.socket === socket, !Task.isCancelled else { return }
+        liveAckTimer = nil
+        if let ack = liveAcks.removeValue(forKey: .session) {
+            Task { [weak self] in await self?.queueSessionAck(ack, from: socket) }
+        }
+        if let ack = liveAcks.removeValue(forKey: .host) {
+            Task { [weak self] in await self?.queueHostAck(ack, from: socket) }
+        }
+    }
+
+    func cancelLiveAcks() {
+        liveAckTimer?.cancel()
+        liveAckTimer = nil
+        liveAcks.removeAll()
+    }
+
     func queueSessionAck(_ ack: RACPEventsAckParams, from socket: any RACPSocket) async {
         guard self.socket === socket, subscriptionId == ack.subscriptionId else { return }
         if let pending = pendingSessionAck,
@@ -221,7 +238,7 @@ extension RACPClient {
     func drainSessionAcks(from socket: any RACPSocket) async {
         guard !isDrainingSessionAcks else { return }
         isDrainingSessionAcks = true
-        defer { isDrainingSessionAcks = false }
+        defer { if self.socket === socket { isDrainingSessionAcks = false } }
 
         while let ack = pendingSessionAck, self.socket === socket {
             pendingSessionAck = nil
@@ -252,8 +269,8 @@ extension RACPClient {
                 }
                 if await rebuildFromSnapshot(from: socket) == .failed {
                     await socket.abort(.transportAborted)
+                    break
                 }
-                break
             }
         }
     }
@@ -359,7 +376,7 @@ extension RACPClient {
     func drainHostAcks(from socket: any RACPSocket) async {
         guard !isDrainingHostAcks else { return }
         isDrainingHostAcks = true
-        defer { isDrainingHostAcks = false }
+        defer { if self.socket === socket { isDrainingHostAcks = false } }
 
         while let ack = pendingHostAck, self.socket === socket {
             pendingHostAck = nil
@@ -400,8 +417,8 @@ extension RACPClient {
                     try await subscribeHost()
                 } catch {
                     await socket.abort(.transportAborted)
+                    break
                 }
-                break
             }
         }
     }

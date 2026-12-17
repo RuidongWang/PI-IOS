@@ -97,7 +97,7 @@ public enum AdaptorReleaseSelection {
         from data: Data,
         target: BootstrapArtifactTarget,
         repository: String = PIAdaptorRelease.releaseRepository,
-        clientVersion: String = PIAdaptorRelease.releaseVersion,
+        clientVersion: String = PIAdaptorRelease.clientReleaseVersion,
         minimumHostVersion: String = PIAdaptorRelease.releaseVersion
     ) -> AdaptorReleaseCandidate? {
         guard let entries = try? JSONDecoder().decode([GitHubReleaseListEntry].self, from: data) else {
@@ -113,7 +113,7 @@ public enum AdaptorReleaseSelection {
         from entries: [GitHubReleaseListEntry],
         target: BootstrapArtifactTarget,
         repository: String = PIAdaptorRelease.releaseRepository,
-        clientVersion: String = PIAdaptorRelease.releaseVersion,
+        clientVersion: String = PIAdaptorRelease.clientReleaseVersion,
         minimumHostVersion: String = PIAdaptorRelease.releaseVersion
     ) -> AdaptorReleaseCandidate? {
         var selected: (version: SemverParts, candidate: AdaptorReleaseCandidate)?

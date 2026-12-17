@@ -64,6 +64,8 @@ public actor RACPClient {
     var bufferedSessionEventsDuringAttach: [RACPEvent] = []
     var rebuildingSnapshots: Set<String> = []
     var hostSubscription = RACPHostSubscriptionTracker()
+    var liveAcks: [RACPSubscriptionScope: RACPEventsAckParams] = [:]
+    var liveAckTimer: Task<Void, Never>?
     var pendingHostAck: RACPEventsAckParams?
     var isDrainingHostAcks = false
     var pendingSessionAck: RACPEventsAckParams?

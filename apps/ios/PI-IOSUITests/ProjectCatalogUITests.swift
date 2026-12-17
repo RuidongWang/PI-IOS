@@ -1,6 +1,56 @@
 import XCTest
 
 final class ProjectCatalogUITests: XCTestCase {
+    func testTaskCenterOpensWithNoActiveTasksAndOffline() {
+        let app = XCUIApplication()
+        app.launchArguments = ["-AppleLanguages", "(zh-Hans)", "-AppleLocale", "zh_CN"]
+        app.launchEnvironment["PI_IOS_UI_FIXTURE_ROOT"] = "projects"
+        app.launchEnvironment["PI_IOS_UI_FIXTURE_SIDEBAR"] = "0"
+        for (scenario, status) in [("online-project-lifecycle", "暂无运行中的任务"),
+                                   ("offline-two-hosts", "连接服务器后可查看任务"),
+                                   ("empty-state", "添加服务器后可查看任务")] {
+            app.launchEnvironment["PI_IOS_UI_FIXTURE_SCENARIO"] = scenario
+            app.launch()
+            defer { app.terminate() }
+            if scenario == "empty-state" {
+                app.buttons["打开侧边栏"].tap()
+                app.buttons["sidebar.root.projects"].tap()
+            }
+            let entry = app.buttons["tasks.center"]
+            XCTAssertTrue(entry.waitForExistence(timeout: 8), scenario)
+            XCTAssertTrue(entry.label.contains("任务中心") && entry.label.contains(status), entry.label)
+            entry.tap()
+            XCTAssertTrue(app.navigationBars["任务中心"].waitForExistence(timeout: 5))
+            XCTAssertTrue(app.staticTexts[status].exists)
+            app.navigationBars["任务中心"].buttons["完成"].tap()
+            XCTAssertTrue(app.navigationBars["任务中心"].waitForNonExistence(timeout: 5))
+            XCTAssertTrue(entry.exists)
+        }
+    }
+
+    func testTaskCenterShowsOnlyActiveSessionsAndOpensTheSelectedTask() {
+        let app = XCUIApplication()
+        app.launchArguments = ["-AppleLanguages", "(zh-Hans)", "-AppleLocale", "zh_CN"]
+        app.launchEnvironment["PI_IOS_UI_FIXTURE_SCENARIO"] = "online-two-sessions"
+        app.launchEnvironment["PI_IOS_UI_FIXTURE_ROOT"] = "projects"
+        app.launchEnvironment["PI_IOS_UI_FIXTURE_SIDEBAR"] = "0"
+        app.launch()
+        defer { app.terminate() }
+        let entry = app.buttons["tasks.center"]
+        XCTAssertTrue(entry.waitForExistence(timeout: 8))
+        XCTAssertTrue(entry.label.contains("1 项活跃"))
+        XCTAssertTrue(app.buttons["tasks.open.S2"].exists)
+        XCTAssertFalse(app.buttons["tasks.open.S1"].exists)
+        entry.tap()
+        XCTAssertTrue(app.navigationBars["任务中心"].waitForExistence(timeout: 5))
+        let task = app.buttons["tasks.center.open.S2"]
+        XCTAssertTrue(task.waitForExistence(timeout: 3))
+        XCTAssertTrue(task.isHittable)
+        task.tap()
+        XCTAssertTrue(app.navigationBars["Fixture S2 Beta"].waitForExistence(timeout: 5))
+        XCTAssertFalse(app.navigationBars["任务中心"].exists)
+    }
+
     func testCatalogProgressKeepsExistingProjectsAndRetriesAfterTimeout() {
         let app = XCUIApplication()
         app.launchEnvironment["PI_IOS_UI_FIXTURE_SCENARIO"] = "online-project-catalog-retry"
@@ -20,6 +70,7 @@ final class ProjectCatalogUITests: XCTestCase {
         let retry = app.buttons["projects.catalog.retry"]
         XCTAssertTrue(retry.waitForExistence(timeout: 5))
         XCTAssertTrue(row.exists)
+        XCTAssertTrue(app.buttons["tasks.center"].label.contains("任务状态未同步"))
 
         retry.tap()
         XCTAssertTrue(projectsStage.waitForExistence(timeout: 3))
@@ -27,5 +78,6 @@ final class ProjectCatalogUITests: XCTestCase {
         XCTAssertTrue(sessionsStage.waitForNonExistence(timeout: 5))
         XCTAssertTrue(row.exists)
         XCTAssertFalse(retry.exists)
+        XCTAssertTrue(app.buttons["tasks.center"].label.contains("暂无运行中的任务"))
     }
 }

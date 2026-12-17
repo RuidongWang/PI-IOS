@@ -14,6 +14,21 @@ VIOLATIONS = runpy.run_path(str(SCRIPTS / 'check-ios-architecture.py'))['violati
 
 
 class Guardrails(unittest.TestCase):
+    def test_client_only_release_checks_the_declared_client_and_host_minimum(self):
+        gate = runpy.run_path(str(SCRIPTS / 'check-host-release-consistency.py'))
+        settings = '''buildSettings = {
+            PRODUCT_BUNDLE_IDENTIFIER = "dev.piios.PI-IOS";
+            MARKETING_VERSION = 0.1.5;
+            CURRENT_PROJECT_VERSION = 26;
+        };'''
+        for client, minimum, valid in [('0.1.5', '0.1.4', True), ('0.1.5', '0.1.5', True),
+                                       ('0.1.5', '0.1.10', False), ('0.1.6', '0.1.4', False),
+                                       ('0.1.5', '', False)]:
+            with self.subTest(client=client, minimum=minimum):
+                gate['problems'].clear()
+                gate['validate_app_bundle_version'](settings, client, minimum)
+                self.assertEqual(not gate['problems'], valid, gate['problems'])
+
     def test_layers(self):
         for text in ('@testable import NIOCore', 'import class FoundationNetworking.URLSession',
                      'import Network', 'let x = URLSession.shared'):

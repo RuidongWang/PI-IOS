@@ -7,6 +7,37 @@ import PIiOSNet
 
 @MainActor
 final class SessionExperienceTests: XCTestCase {
+    func testTaskResultsRejectStaleEventsAndKeepHostsSeparate() async throws {
+        let connection = makeConnection()
+        let client = makeDisconnectedClient()
+        let firstHost = UUID(), secondHost = UUID()
+        connection.installConnectionPiecesForTesting(oldClient: client, hostID: firstHost)
+        let generation = connection.currentConnectionGeneration
+        func result(_ turn: String, status: String) -> RACPClientUpdate {
+            .event(RACPEvent(sequence: 1, payload: .object([
+                "kind": .string("turn.\(status)"), "sessionId": .string("one"),
+                "payload": .object(["turn": .object([
+                    "id": .string(turn), "sessionId": .string("one"), "status": .string(status),
+                    "settledAt": .string("2026-12-16T09:00:00.000Z")
+                ])])
+            ])))
+        }
+        await connection.apply(result("stale", status: "failed"), client: client, generation: generation - 1)
+        await connection.apply(result("not-settled", status: "started"), client: client, generation: generation)
+        await connection.apply(result("first", status: "completed"), client: client, generation: generation)
+        await connection.apply(result("second", status: "failed"), client: client, generation: generation)
+        await connection.apply(result("first", status: "completed"), client: client, generation: generation)
+        XCTAssertEqual(connection.catalog.recentTasks.map(\.outcome), [.failed, .completed])
+        XCTAssertNotNil(connection.catalog.recentTasks.first?.settledAt)
+        connection.setCacheHostID(secondHost)
+        await connection.apply(result("first", status: "completed"), client: client, generation: generation)
+        XCTAssertEqual(connection.catalog.recentTasks.map(\.hostID), [secondHost, firstHost, firstHost])
+        connection.removeCachedSessions(["one"], hostID: firstHost)
+        XCTAssertEqual(connection.catalog.recentTasks.map(\.hostID), [secondHost])
+        connection.removeCachedHost(secondHost)
+        XCTAssertTrue(connection.catalog.recentTasks.isEmpty)
+    }
+
     func testActiveTasksAreHostScopedAndPrioritizeApprovalsAcrossProjects() throws {
         let current = host("A", current: true)
         let connection = makeConnection()

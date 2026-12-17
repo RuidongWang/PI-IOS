@@ -81,8 +81,6 @@ final class AdaptorReleaseManifestTests: XCTestCase {
             XCTFail("ManifestArtifactsMatchPinnedChecksumsAndNames: \(error)")
         }
 
-        // App 版本与内置 PI-adaptor 发布坐标必须同步：发布用的 IPA 里 App 显示 0.0.3、
-        // 内置发布却还是 0.0.2 时，GitHub API 限流会让“安装 0.0.3”实际下发 0.0.2。
         var url = URL(fileURLWithPath: #filePath)
         for _ in 0..<6 { url.deleteLastPathComponent() }
         url.appendPathComponent("apps/ios/PI-IOS.xcodeproj/project.pbxproj")
@@ -90,11 +88,13 @@ final class AdaptorReleaseManifestTests: XCTestCase {
 
         let marketing = Self.pbxprojValues("MARKETING_VERSION", in: pbxproj)
         XCTAssertFalse(marketing.isEmpty, "project.pbxproj 必须声明 MARKETING_VERSION")
-        XCTAssertEqual(
-            marketing,
-            [PIAdaptorRelease.patchedReleaseVersion],
-            "App MARKETING_VERSION 必须等于内置 PI-adaptor 版本（host-release.json / BootstrapRelease）"
-        )
+        XCTAssertEqual(marketing, [PIAdaptorRelease.clientReleaseVersion])
+        XCTAssertTrue(AdaptorReleaseSelection.meetsMinimum(
+            version: PIAdaptorRelease.clientReleaseVersion, minimum: PIAdaptorRelease.minimumBundledClientVersion
+        ))
+        XCTAssertNil(BootstrapBundleVersionPolicy.fallbackWarning(
+            appVersion: PIAdaptorRelease.clientReleaseVersion, bundledReleaseVersion: PIAdaptorRelease.releaseVersion
+        ))
 
         let buildNumbers = Self.pbxprojValues("CURRENT_PROJECT_VERSION", in: pbxproj)
         XCTAssertFalse(buildNumbers.isEmpty, "project.pbxproj 必须声明 CURRENT_PROJECT_VERSION")

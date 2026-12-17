@@ -8,6 +8,19 @@ struct LegacySessionListActivity: Equatable {
     let status: SessionStatusDisplay
 }
 
+struct RecentTask: Identifiable {
+    enum Outcome: String {
+        case completed = "已完成"
+        case failed = "失败"
+    }
+
+    let hostID: UUID
+    let sessionID: String
+    let id: Data
+    let outcome: Outcome
+    let settledAt: Date?
+}
+
 @MainActor
 @Observable
 final class HostCatalog {
@@ -15,6 +28,41 @@ final class HostCatalog {
     private(set) var sessions: [RACPSessionSummary] = []
     private var index: [Data: (position: Int, title: String?)] = [:]
     var legacyActivity: LegacySessionListActivity?
+    private(set) var recentTasks: [RecentTask] = []
+
+    func recordTask(_ event: RACPEvent, hostID: UUID) {
+        let outcome: RecentTask.Outcome
+        switch event.kind {
+        case "turn.completed": outcome = .completed
+        case "turn.failed": outcome = .failed
+        default: return
+        }
+        guard let turn = event.payload.value(at: ["payload", "turn"]),
+              let turnID = turn.value(at: ["id"])?.stringValue, !turnID.isEmpty,
+              let sessionID = turn.value(at: ["sessionId"])?.stringValue, !sessionID.isEmpty,
+              event.sessionId?.utf8.elementsEqual(sessionID.utf8) != false,
+              event.payload.value(at: ["turnId"])?.stringValue?.utf8.elementsEqual(turnID.utf8) != false,
+              turn.value(at: ["status"])?.stringValue == (outcome == .completed ? "completed" : "failed") else { return }
+        let id = Data(turnID.utf8)
+        guard !recentTasks.contains(where: { $0.hostID == hostID && $0.id == id }) else { return }
+        let settledAt = turn.value(at: ["settledAt"])?.stringValue.flatMap { timestamp in
+            (try? Date.ISO8601FormatStyle(includingFractionalSeconds: true).parse(timestamp))
+                ?? (try? Date.ISO8601FormatStyle().parse(timestamp))
+        }
+        recentTasks.insert(RecentTask(hostID: hostID, sessionID: sessionID, id: id, outcome: outcome, settledAt: settledAt), at: 0)
+        if recentTasks.count > 50 { recentTasks.removeLast() }
+    }
+
+    func removeTasks(hostID: UUID, sessionIDs: Set<Data>? = nil) {
+        recentTasks.removeAll { task in
+            task.hostID == hostID && (sessionIDs?.contains(Data(task.sessionID.utf8)) ?? true)
+        }
+    }
+
+    func session(for sessionID: String) -> RACPSessionSummary? {
+        guard let position = index[Data(sessionID.utf8)]?.position else { return nil }
+        return sessions[position]
+    }
 
     func replaceSessions(_ summaries: [RACPSessionSummary]) {
         var updated: [Data: (position: Int, title: String?)] = [:]

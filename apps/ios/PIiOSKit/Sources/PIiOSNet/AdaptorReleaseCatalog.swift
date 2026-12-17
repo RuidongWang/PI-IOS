@@ -154,7 +154,7 @@ public actor AdaptorReleaseCatalog: AdaptorReleaseResolving {
     public init(
         http: any AdaptorReleaseHTTP = URLSessionAdaptorReleaseHTTP(),
         repository: String = AdaptorReleaseCatalog.defaultRepository,
-        clientVersion: String = PIAdaptorRelease.releaseVersion,
+        clientVersion: String = PIAdaptorRelease.clientReleaseVersion,
         listCacheLifetime: TimeInterval = AdaptorReleaseCatalog.listCacheLifetime,
         now: @escaping @Sendable () -> Date = { Date() },
         compatibilityDefaults: UserDefaults? = nil

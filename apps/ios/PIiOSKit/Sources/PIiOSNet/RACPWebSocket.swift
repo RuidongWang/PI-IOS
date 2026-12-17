@@ -83,26 +83,44 @@ extension RACPSocket {
     }
 }
 
-struct RACPInboundBuffer: Sendable {
-    let stream: AsyncStream<Data>
+final class RACPInboundBuffer: @unchecked Sendable {
+    private let input: AsyncStream<Data>
     let continuation: AsyncStream<Data>.Continuation
+    private let lock = NSLock()
+    private let byteLimit: Int
+    private var bufferedBytes = 0
 
-    init(capacity: Int = 128) {
-        (stream, continuation) = AsyncStream<Data>.makeStream(bufferingPolicy: .bufferingOldest(capacity))
+    init(capacity: Int = 2 * 512 + 32, byteLimit: Int = 8 * 1024 * 1024) {
+        self.byteLimit = byteLimit
+        (input, continuation) = AsyncStream<Data>.makeStream(bufferingPolicy: .bufferingOldest(capacity))
+    }
+
+    var stream: AsyncStream<Data> {
+        AsyncStream(unfolding: { [self] in
+            var iterator = input.makeAsyncIterator()
+            guard let message = await iterator.next() else { return nil }
+            lock.withLock { bufferedBytes -= message.count }
+            return message
+        }, onCancel: { [continuation] in continuation.finish() })
     }
 
     static let overflow = RACPSocketTermination(closeCode: 1006, reason: "inbound backlog", category: .socketInterrupted)
 
     func enqueue(_ message: Data, onOverflow: () -> Void = {}) -> Bool {
-        switch continuation.yield(message) {
-        case .enqueued: return true
-        case .terminated: return false
-        case .dropped:
-            onOverflow()
-            continuation.finish()
-            return false
-        @unknown default: return false
+        let admitted = lock.withLock {
+            guard message.count <= byteLimit - bufferedBytes else { return false }
+            bufferedBytes += message.count
+            return true
         }
+        if admitted {
+            let result = continuation.yield(message)
+            if case .enqueued = result { return true }
+            lock.withLock { bufferedBytes -= message.count }
+            if case .terminated = result { return false }
+        }
+        onOverflow()
+        continuation.finish()
+        return false
     }
 }
 

@@ -6,6 +6,35 @@ import XCTest
 @testable import PIiOSNet
 
 final class DirectRACPWebSocketTests: XCTestCase {
+    func testInboundBufferPreservesReplayAndSubscribeResponseBeforeReaderCatchesUp() async {
+        let buffer = RACPInboundBuffer()
+        let frames = ["host", "session"].flatMap { scope in
+            (1...512).map { Data("\(scope)-\($0)".utf8) } + [Data("subscribed-\(scope)".utf8)]
+        }
+        for (index, frame) in frames.enumerated() {
+            guard buffer.enqueue(frame) else { return XCTFail("Dropped replay frame \(index + 1)") }
+        }
+        buffer.continuation.finish()
+        var received: [Data] = []
+        for await frame in buffer.stream { received.append(frame) }
+        XCTAssertEqual(received, frames)
+    }
+
+    func testInboundByteBudgetIsReclaimedAndOverflowDoesNotDeliverLaterFrames() async {
+        let buffer = RACPInboundBuffer(capacity: 8, byteLimit: 4)
+        var reader = buffer.stream.makeAsyncIterator()
+        XCTAssertTrue(buffer.enqueue(Data([1, 2, 3, 4])))
+        let first = await reader.next()
+        XCTAssertEqual(first, Data([1, 2, 3, 4]))
+        XCTAssertTrue(buffer.enqueue(Data([5, 6, 7])))
+        XCTAssertFalse(buffer.enqueue(Data([8, 9])))
+        XCTAssertFalse(buffer.enqueue(Data([10])))
+        let last = await reader.next()
+        let end = await reader.next()
+        XCTAssertEqual(last, Data([5, 6, 7]))
+        XCTAssertNil(end)
+    }
+
     func testInboundOverflowStopsDeliveryBeforeAnyLaterAcknowledgement() async {
         let buffer = RACPInboundBuffer(capacity: 2)
         XCTAssertTrue(buffer.enqueue(Data([1])))
