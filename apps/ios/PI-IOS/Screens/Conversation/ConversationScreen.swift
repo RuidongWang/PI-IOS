@@ -25,6 +25,10 @@ struct ConversationScreen: View {
     @ObservedObject var session: SessionController
 
     @State var showingConfig = false
+    @State var showingUsage = false
+    @State var showingBudget = false
+    @State var compactionIntent: SendIntent?
+    @State var filePicker: ProjectFilePickerTarget?
     @State var showingRename = false
     @State var renameDraft = ""
     @State var isNearBottom = true
@@ -292,6 +296,22 @@ struct ConversationScreen: View {
                 if session.openingSessionID == nil { composer }
             }
             .environment(\.conversationHistoryTextLoader, historyTextLoader)
+            .environment(\.branchConversation, branchAction)
+            .sheet(isPresented: $showingUsage) {
+                TurnUsageSheet(session: session)
+            }
+            .sheet(isPresented: $showingBudget) {
+                TurnBudgetSheet(session: session)
+            }
+            .sheet(item: $filePicker) { target in
+                ProjectFilePicker(session: session, target: target)
+            }
+            .confirmationDialog("用当前模型压缩上下文？", isPresented: compactionConfirmation, presenting: compactionIntent) { intent in
+                Button("压缩上下文") { Task { await session.compact(expected: intent) } }
+                Button("取消", role: .cancel) {}
+            } message: { _ in
+                Text("原始历史会保留。摘要将用于后续对话，生成摘要会消耗模型 Token。")
+            }
             .piPageBackground()
             .sheet(item: $approvalFullInput) { item in
                 ApprovalInputSheet(item: item, load: session.loadApprovalInput) { digest in
@@ -358,6 +378,22 @@ struct ConversationScreen: View {
 #endif
                     Button("会话配置") { showingConfig = true }
                         .disabled(!canOpenSessionConfig)
+                    if supports("turnProgress") {
+                        Button("任务用量", systemImage: "chart.bar") { showingUsage = true }
+                            .disabled(displayedTurn?.progress == nil)
+                    }
+                    if supports("turnBudget") {
+                        Button("下次发送预算", systemImage: "gauge.with.dots.needle.50percent") { showingBudget = true }
+                            .accessibilityIdentifier("conversation.setBudget")
+                            .disabled(!session.sendAdmission.isAllowed || session.isBusy || isSubmitting || session.attachedSessionId == nil)
+                    }
+                    if supports("manualCompaction") {
+                        Button("压缩上下文", systemImage: "rectangle.compress.vertical") { compactionIntent = session.makeSendIntent() }
+                            .disabled(!session.canCompact || isSubmitting)
+                    }
+                    if supportsProjectFiles {
+                        Button("引用项目文件", systemImage: "at") { openFilePicker() }
+                    }
                     Button("重命名会话") {
                         renameDraft = sessionTitle
                         showingRename = true
@@ -399,6 +435,10 @@ struct ConversationScreen: View {
             // not let a previous visit's geometry confirm a restore in a newly
             // attached session.
             .onChange(of: readingContextKey) { _, context in
+                filePicker = nil
+                compactionIntent = nil
+                showingBudget = false
+                showingUsage = false
                 cancelPhotoRead()
                 cancelPromptEnhancement()
                 submissionID = nil
@@ -513,6 +553,9 @@ struct ConversationScreen: View {
                     .lineLimit(2)
                     .fixedSize(horizontal: false, vertical: true)
                 Spacer(minLength: 0)
+                if connection.state.isOnline, session.openingSessionID == nil, let progress = displayedTurn?.progress {
+                    TurnUsageButton(progress: progress) { showingUsage = true }
+                }
             }
             if !connection.state.isOnline {
                 HStack(alignment: .firstTextBaseline, spacing: PISpacing.s8) {
@@ -534,7 +577,7 @@ struct ConversationScreen: View {
         .padding(.vertical, PISpacing.s8)
         .frame(maxWidth: .infinity, alignment: .leading)
         .background(PIColor.surface)
-        .accessibilityElement(children: .combine)
+        .accessibilityElement(children: connection.state.isOnline ? .contain : .combine)
         .piOptionalIdentifier(connection.state.isOnline ? nil : "conversation.offlineNotice")
         .simultaneousGesture(TapGesture().onEnded { dismissKeyboard() })
     }
@@ -618,7 +661,16 @@ struct ConversationScreen: View {
     /// 与旧线程内的「正在生成…」同义：纯工具长任务期间 activeItems 为空，
     /// 只看 activeItems 会缺这段时间的状态。
     var streamingStatusText: String {
-        session.activeItems.isEmpty ? "运行中" : "运行中 · \(session.activeItems.count) 条"
+        if !session.pendingApprovals.isEmpty { return "等待工具审批" }
+        if let progress = session.view.activeTurn?.progress, progress.phase == "retrying" {
+            guard let retry = progress.retry else { return "正在重试…" }
+            let seconds = (Double(retry.delayMs) / 1000).formatted(.number.precision(.fractionLength(0...1)))
+            return "正在重试（\(retry.attempt)/\(retry.maxAttempts)）· 间隔 \(seconds) 秒"
+        }
+        if session.view.activeTurn?.progress?.phase == "compacting" || session.view.activeTurn?.compact == true {
+            return "正在压缩上下文…"
+        }
+        return session.activeItems.isEmpty ? "运行中" : "运行中 · \(session.activeItems.count) 条"
     }
 
     @ViewBuilder

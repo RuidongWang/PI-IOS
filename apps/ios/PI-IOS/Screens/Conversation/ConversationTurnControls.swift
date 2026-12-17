@@ -1,0 +1,202 @@
+import SwiftUI
+import PIiOSCore
+import PIiOSNet
+
+private struct BranchConversationKey: EnvironmentKey {
+    static let defaultValue: (@MainActor (String) -> Void)? = nil
+}
+
+extension EnvironmentValues {
+    var branchConversation: (@MainActor (String) -> Void)? {
+        get { self[BranchConversationKey.self] }
+        set { self[BranchConversationKey.self] = newValue }
+    }
+}
+
+extension ConversationScreen {
+    func supports(_ capability: String) -> Bool {
+        connection.info?.capabilities?.value(at: [capability])?.boolValue == true
+    }
+
+    var displayedTurn: RACPTurnRef? {
+        session.isTurnRunning ? session.view.activeTurn : session.view.lastTurn
+    }
+
+    var compactionConfirmation: Binding<Bool> {
+        Binding(get: { compactionIntent != nil }, set: { if !$0 { compactionIntent = nil } })
+    }
+
+    var branchAction: (@MainActor (String) -> Void)? {
+        guard supports("sessionBranches"), session.isOnline, session.openingSessionID == nil,
+              session.view.summary?.readOnlyReason == nil, let hostID = currentHost?.id,
+              connection.currentCatalogHostID == hostID else { return nil }
+        let selection = session.attachmentSelectionGeneration
+        return { entryID in
+            guard session.attachmentSelectionGeneration == selection, !isSubmitting, !session.isBusy,
+                  let intent = session.makeSendIntent(), connection.beginSessionAction() else { return }
+            let generation = connection.currentConnectionGeneration
+            Task { @MainActor in
+                defer { connection.endSessionAction() }
+                guard let child = await session.branch(from: entryID, expected: intent),
+                      currentHost?.id == hostID, connection.currentCatalogHostID == hostID,
+                      generation == connection.currentConnectionGeneration else { return }
+                model.recordCreatedSession(hostID: hostID, sessionID: child.id, projectID: child.projectId, title: child.title)
+                if !connection.sessions.contains(where: { $0.id == child.id }) { connection.sessions.insert(child, at: 0) }
+                if let projectID = child.projectId { model.rememberProject(projectID) }
+                model.rememberSession(child.id)
+                session.prepareToOpen(sessionId: child.id)
+                await session.attach(sessionId: child.id, source: "branch")
+            }
+        }
+    }
+
+    @ViewBuilder var referenceAndBudgetBar: some View {
+        if let budget = session.nextTurnBudget {
+            Button { showingBudget = true } label: {
+                Label("下次发送 · " + budget.label, systemImage: "gauge.with.dots.needle.50percent")
+                    .font(PIFont.meta).foregroundStyle(PIColor.accent)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+            }
+            .disabled(isSubmitting || session.isBusy)
+            .accessibilityIdentifier("composer.pendingBudget")
+        }
+        if supportsProjectFiles, let target = fileTarget, let mention = target.mention {
+            ProjectFileSuggestions(session: session, target: target, query: mention.query) { path in
+                openFilePicker(path: path)
+            }
+        }
+    }
+}
+
+private extension RACPTurnBudget {
+    var label: String {
+        [maxRequests.map { "\($0) 次请求" }, maxTokens.map { "\(PIFormat.compactTokens($0)) Token" },
+         maxSeconds.map { "\($0) 秒" }].compactMap { $0 }.joined(separator: " · ")
+    }
+}
+
+struct TurnUsageButton: View {
+    let progress: RACPTurnProgress
+    let action: () -> Void
+
+    var body: some View {
+        Button(action: action) {
+            HStack(spacing: PISpacing.s4) {
+                Text("\(PIFormat.compactTokens(progress.tokens.total)) Token")
+                if let fraction = progress.context?.fraction {
+                    ProgressView(value: min(fraction, 1)).frame(width: 36)
+                        .tint(fraction > 0.85 ? PIColor.warning : PIColor.accent)
+                        .accessibilityHidden(true)
+                    Text(fraction.formatted(.percent.precision(.fractionLength(0))))
+                }
+            }
+            .font(PIFont.metaSmall.monospacedDigit())
+            .lineLimit(1)
+            .foregroundStyle(PIColor.text2)
+        }
+        .accessibilityLabel("任务用量与上下文占用")
+        .accessibilityValue("\(progress.tokens.total) Token，\(progress.context?.fraction?.formatted(.percent) ?? "暂无估算")")
+        .accessibilityIdentifier("conversation.usage")
+    }
+}
+
+struct TurnUsageSheet: View {
+    @ObservedObject var session: SessionController
+    @Environment(\.dismiss) private var dismiss
+
+    var body: some View {
+        NavigationStack {
+            List {
+                if let turn = session.isTurnRunning ? session.view.activeTurn : session.view.lastTurn, let progress = turn.progress {
+                    Section(session.isTurnRunning ? "本轮用量" : "最近一轮用量") {
+                        LabeledContent("模型请求", value: progress.requests.formatted())
+                        LabeledContent("输入", value: progress.tokens.input.formatted())
+                        LabeledContent("输出", value: progress.tokens.output.formatted())
+                        LabeledContent("缓存读取", value: progress.tokens.cacheRead.formatted())
+                        LabeledContent("缓存写入", value: progress.tokens.cacheWrite.formatted())
+                        LabeledContent("总计", value: "\(progress.tokens.total.formatted()) Token")
+                        if let budget = turn.budget { LabeledContent("执行预算", value: budget.label) }
+                    }
+                    Section {
+                        if let total = progress.sessionTokens {
+                            LabeledContent("会话累计", value: "\(total.formatted()) Token")
+                        }
+                        if let context = progress.context {
+                            if let tokens = context.tokens, let fraction = context.fraction {
+                                LabeledContent("上下文估算", value: "\(tokens.formatted()) / \(context.contextWindow.formatted())")
+                                ProgressView(value: min(1, fraction))
+                            } else {
+                                LabeledContent("上下文估算", value: "等待下一次模型回复")
+                            }
+                        }
+                    } footer: {
+                        Text("用量以模型返回的数据为准，未上报的 Token 不计入统计。上下文占用不等于累计用量。")
+                    }
+                } else {
+                    Text("暂无任务用量").foregroundStyle(PIColor.text2)
+                }
+            }
+            .navigationTitle("任务用量")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar { Button("完成") { dismiss() } }
+        }
+        .onChange(of: session.attachmentSelectionGeneration) { _, _ in dismiss() }
+    }
+}
+
+struct TurnBudgetSheet: View {
+    @ObservedObject var session: SessionController
+    @Environment(\.dismiss) private var dismiss
+    @State private var requests: String
+    @State private var tokens: String
+    @State private var seconds: String
+    private let selection: Int
+
+    init(session: SessionController) {
+        self.session = session
+        selection = session.attachmentSelectionGeneration
+        _requests = State(initialValue: session.nextTurnBudget?.maxRequests.map(String.init) ?? "")
+        _tokens = State(initialValue: session.nextTurnBudget?.maxTokens.map(String.init) ?? "")
+        _seconds = State(initialValue: session.nextTurnBudget?.maxSeconds.map(String.init) ?? "")
+    }
+
+    private var budget: RACPTurnBudget {
+        func limit(_ text: String) -> Int? { text.isEmpty ? nil : Int(text) ?? 0 }
+        return RACPTurnBudget(maxRequests: limit(requests), maxTokens: limit(tokens), maxSeconds: limit(seconds))
+    }
+
+    var body: some View {
+        NavigationStack {
+            Form {
+                Section {
+                    LabeledContent("模型请求次数") { TextField("1–1000", text: $requests).accessibilityIdentifier("budget.requests") }
+                    LabeledContent("总 Token") { TextField("1–100000000", text: $tokens) }
+                    LabeledContent("执行秒数") { TextField("1–86400", text: $seconds) }
+                } header: {
+                    Text("仅下一次发送 · 留空表示不限")
+                } footer: {
+                    Text("任一项超限即停止本轮，不撤回已完成的操作。时间含审批和重试，不含排队。Token 在模型返回后核算，单次请求可能超额；未上报用量时停止。")
+                }
+                .keyboardType(.numberPad)
+                .multilineTextAlignment(.trailing)
+                if session.nextTurnBudget != nil {
+                    Button("移除预算", role: .destructive) { save(nil) }
+                }
+            }
+            .navigationTitle("下次发送预算")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) { Button("取消") { dismiss() } }
+                ToolbarItem(placement: .confirmationAction) {
+                    Button("应用") { save(budget) }.disabled(!budget.isValid || session.isBusy)
+                }
+            }
+        }
+        .onChange(of: session.attachmentSelectionGeneration) { _, _ in dismiss() }
+    }
+
+    private func save(_ value: RACPTurnBudget?) {
+        if selection == session.attachmentSelectionGeneration && session.isOnline { session.nextTurnBudget = value }
+        dismiss()
+    }
+}

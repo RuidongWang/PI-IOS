@@ -1,0 +1,101 @@
+import Foundation
+import XCTest
+@testable import PIiOSCore
+
+final class TurnControlTests: XCTestCase {
+    func testProgressSurvivesReconnectAndLateEventsDoNotReviveTurn() throws {
+        let reducer = SessionViewModel()
+        func event(_ sequence: Int, _ kind: String, _ id: String, _ phase: String, status: String = "running") throws -> RACPEvent {
+            let data = Data("""
+            {"sequence":\(sequence),"epoch":"ep","kind":"\(kind)","turnId":"\(id)","payload":{"turn":{
+              "id":"\(id)","status":"\(status)","budget":{"maxTokens":100},"progress":{
+                "requests":2,"phase":"\(phase)","retry":{"attempt":1,"maxAttempts":3,"delayMs":2000},
+                "tokens":{"input":10,"output":5,"cacheRead":8,"cacheWrite":0,"total":23},
+                "context":{"tokens":25,"contextWindow":100},"sessionTokens":99
+              }
+            }}}
+            """.utf8)
+            return try JSONDecoder().decode(RACPEvent.self, from: data)
+        }
+        reducer.applyEvents([try event(1, "turn.started", "one", "running"), try event(2, "agent.progress", "one", "retrying")])
+        let snapshot = try XCTUnwrap(reducer.recoverySnapshot)
+        let restored = SessionViewModel()
+        restored.applySnapshot(try JSONDecoder().decode(RACPSnapshot.self, from: JSONEncoder().encode(snapshot)), replayComplete: true)
+        XCTAssertEqual(restored.activeTurn?.progress?.retry?.attempt, 1)
+        XCTAssertEqual(restored.activeTurn?.progress?.context?.fraction, 0.25)
+        XCTAssertEqual(restored.activeTurn?.budget?.maxTokens, 100)
+        restored.applyEvents([try event(3, "agent.progress", "one", "compacting"), try event(4, "agent.progress", "other", "retrying")])
+        XCTAssertEqual(restored.activeTurn?.progress?.phase, "compacting")
+        restored.recordActiveTurn(id: "one", details: snapshot.activeTurn)
+        XCTAssertEqual(restored.activeTurn?.progress?.phase, "compacting")
+        restored.applyEvents([try event(5, "turn.completed", "one", "running", status: "completed"), try event(6, "agent.progress", "one", "retrying")])
+        XCTAssertNil(restored.activeTurn)
+        XCTAssertNil(restored.activeTurnId)
+        XCTAssertNil(restored.lastTurnFailure)
+        XCTAssertEqual(restored.lastTurn?.progress?.tokens.total, 23)
+        restored.recordSettledTurn(id: "one", details: snapshot.activeTurn)
+        XCTAssertEqual(restored.lastTurn?.status, "completed")
+        XCTAssertEqual(restored.recoverySnapshot?.lastTurn?.progress?.sessionTokens, 99)
+        let failure = try JSONDecoder().decode(RACPEvent.self, from: Data(#"{"epoch":"ep","sequence":7,"kind":"turn.failed","payload":{"turn":{"id":"two","status":"failed","settledReason":"budget_time"}}}"#.utf8))
+        restored.applyEvents([failure])
+        XCTAssertEqual(restored.lastTurnFailure, .controlled(turnID: "two", reason: "budget_time"))
+        restored.resetForSession()
+        XCTAssertNil(restored.lastTurn)
+        XCTAssertNil(restored.lastTurnFailure)
+    }
+
+    func testToolDurationAndBranchIdentityUseCanonicalHistoryData() throws {
+        let model = SessionViewModel()
+        let completion = try JSONDecoder().decode(RACPEvent.self, from: Data(#"{"sequence":1,"kind":"tool.completed","payload":{"itemId":"tool","durationMs":0,"status":"completed","result":{}}}"#.utf8))
+        let item = try JSONDecoder().decode(RACPEvent.self, from: Data(#"{"sequence":2,"kind":"item.completed","payload":{"item":{"id":"tool","role":"toolResult","itemType":"tool","text":"ok"}}}"#.utf8))
+        model.applyEvents([completion, item])
+        XCTAssertEqual(model.items.first?.toolDurationMs, 0)
+        XCTAssertNil(model.items.first?.branchEntryID)
+        let live = try RACPItem(payload: .object(["id": .string("temp"), "historyItemId": .string("native"), "role": .string("user")]))
+        XCTAssertEqual(live.branchEntryID, "native")
+        let history = try RACPItem(payload: .object(["id": .string("saved"), "status": .string("completed"), "role": .string("assistant")]))
+        XCTAssertEqual(history.branchEntryID, "saved")
+        let echo = try RACPItem(payload: .object(["id": .string("local-user-1"), "role": .string("user")]))
+        XCTAssertNil(echo.branchEntryID)
+    }
+
+    func testFileMentionsReplaceOnlyTheFinalTokenAndRespectSpaces() throws {
+        XCTAssertNil(ProjectFileMention(draft: "dev@example.com"))
+        XCTAssertNil(ProjectFileMention(draft: "@previous file"))
+        XCTAssertNil(ProjectFileMention(draft: "@" + String(repeating: "文", count: 86)))
+        let mention = try XCTUnwrap(ProjectFileMention(draft: "对照 @old\n@src/新"))
+        XCTAssertEqual(mention.query, "src/新")
+        XCTAssertEqual(mention.inserting("src/新 文件.swift"), "对照 @old\n\"./src/新 文件.swift\" ")
+        XCTAssertNil(ProjectFileMention(draft: mention.inserting("src/新 文件.swift")))
+    }
+
+    func testBudgetRetriesPreserveLimitsAndMutationKeysDoNotCollide() throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let keys = SessionRequestKeyStore(fileURL: root.appendingPathComponent("keys.json"))
+        func key(_ action: SessionRequestAction, item: String? = nil) throws -> String {
+            try keys.prepare(.init(hostID: "host", sessionID: "session", itemID: item, action: action)).idempotencyKey
+        }
+        let budget = RACPTurnBudget(maxRequests: 2, maxTokens: 10_000, maxSeconds: 120)
+        XCTAssertTrue(budget.isValid)
+        XCTAssertFalse(RACPTurnBudget().isValid)
+        XCTAssertFalse(RACPTurnBudget(maxSeconds: 86_401).isValid)
+        let action = SessionRequestAction.turn(text: "draft")
+        let identity = SessionRequestIdentity(hostID: "host", sessionID: "session", action: action)
+        let first = try keys.prepareSubmission(identity, admission: .queue, budget: budget)
+        let reopened = SessionRequestKeyStore(fileURL: root.appendingPathComponent("keys.json"))
+        let retry = try reopened.prepareSubmission(identity)
+        XCTAssertTrue(retry.isRetry)
+        XCTAssertEqual(retry.attempt, first.attempt)
+        XCTAssertEqual(retry.attempt.budget, budget)
+        try reopened.acknowledge(retry.attempt)
+        XCTAssertNil(try keys.prepare(identity).budget)
+        XCTAssertNotEqual(try key(.branch, item: "entry1"), try key(.branch, item: "entry2"))
+        XCTAssertNotEqual(try key(.compact(providerID: "p", modelID: "m")), try key(action))
+        let params = RACPTurnStartParams(sessionId: "session", input: .init(text: "draft"), context: .init(requestId: "req"), budget: budget)
+        let json = try JSONDecoder().decode(JSONValue.self, from: JSONEncoder().encode(params))
+        XCTAssertEqual(json.value(at: ["budget", "maxTokens"])?.intValue, 10_000)
+        XCTAssertNil(json.value(at: ["input", "budget"]))
+    }
+}

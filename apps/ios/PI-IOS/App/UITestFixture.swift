@@ -795,9 +795,16 @@ struct UITestFixture {
         if let catalog = fixture.catalog {
             var info = catalog.info
             info.allowedPermissionModes = [.ask, .auto]
-            info.capabilities = .object(["promptEnhancement": .bool(true)])
+            info.capabilities = .object(["promptEnhancement": .bool(true), "turnProgress": .bool(true),
+                                         "turnBudget": .bool(true), "projectFiles": .bool(true),
+                                         "manualCompaction": .bool(true), "sessionBranches": .bool(true)])
             fixture.catalog = Catalog(projects: catalog.projects, sessions: catalog.sessions, info: info)
         }
+        fixture.sessionSnapshots["S1"]?.lastTurn = try? JSONDecoder().decode(RACPTurnRef.self, from: Data("""
+        {"id":"usage_fixture","status":"completed","progress":{"phase":"running","requests":2,
+         "tokens":{"input":17,"output":5,"cacheRead":3,"cacheWrite":0,"total":25},
+         "context":{"tokens":250,"contextWindow":1000},"sessionTokens":350}}
+        """.utf8))
         fixture.supportsFixtureSessionCreation = true
         fixture.sessionOpenBehavior = (2_500, nil)
         return fixture

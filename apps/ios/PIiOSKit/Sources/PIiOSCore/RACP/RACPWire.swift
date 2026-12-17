@@ -37,6 +37,8 @@ public enum RACPMethod: String, CaseIterable, Sendable {
     case deviceList = "device/list"
     case projectList = "project/list"
     case projectBrowse = "project/browse"
+    case projectFiles = "project/files"
+    case projectPreview = "project/preview"
     case projectRegister = "project/register"
     case projectUpdate = "project/update"
     case projectDelete = "project/delete"
@@ -52,6 +54,7 @@ public enum RACPMethod: String, CaseIterable, Sendable {
     case sessionEnhancePrompt = "session/enhance-prompt"
     case sessionArchive = "session/archive"
     case sessionBranch = "session/branch"
+    case sessionCompact = "session/compact"
     case sessionDelete = "session/delete"
     case eventsSubscribe = "events/subscribe"
     case eventsUnsubscribe = "events/unsubscribe"
@@ -650,6 +653,7 @@ public struct RACPProviderKeyBinding: Codable, Equatable, Sendable {
 
 public struct RACPTurnStartParams: Codable, Equatable, Sendable {
     public var sessionId: String
+    public var budget: RACPTurnBudget?
     /// 只放在 `context.idempotencyKey`，顶层不再传（契约 §3.1 要点）。
     public var admission: RACPTurnAdmission?
     public var input: RACPTurnInput
@@ -666,11 +670,13 @@ public struct RACPTurnStartParams: Codable, Equatable, Sendable {
         admission: RACPTurnAdmission? = nil,
         input: RACPTurnInput,
         context: RACPContext,
+        budget: RACPTurnBudget? = nil,
         apiKey: String? = nil,
         providerBinding: RACPProviderKeyBinding? = nil
     ) {
         self.sessionId = sessionId
         self.admission = admission
+        self.budget = budget
         self.input = input
         self.context = context
         self.apiKey = apiKey
@@ -683,6 +689,9 @@ public struct RACPTurnRef: Codable, Equatable, Sendable {
     public var sessionId: String?
     public var status: String?
     public var settledReason: String? = nil
+    public var progress: RACPTurnProgress? = nil
+    public var budget: RACPTurnBudget? = nil
+    public var compact: Bool? = nil
 }
 
 public struct RACPTurnStartResult: Codable, Equatable, Sendable {

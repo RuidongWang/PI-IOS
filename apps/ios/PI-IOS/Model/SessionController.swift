@@ -147,6 +147,7 @@ final class SessionController: ObservableObject {
     @Published var historyError: String?
     @Published var isOnline = false
     @Published var runningTurnId: String?
+    @Published var nextTurnBudget: RACPTurnBudget?
 #if DEBUG
     static let observesUITestTurnOutcome = ProcessInfo.processInfo.environment["PI_IOS_UI_TEST_TURN_OUTCOME"] == "1"
     @Published var uiTestSubmittedTurnID: String?
@@ -256,6 +257,7 @@ final class SessionController: ObservableObject {
 
     private func prepareDraft(for sessionID: String) {
         guard draftSessionID?.utf8.elementsEqual(sessionID.utf8) != true else { return }
+        nextTurnBudget = nil
         isReplacingDraft = true
         draftText = ""
         draftPreview = nil
@@ -314,6 +316,7 @@ final class SessionController: ObservableObject {
         self.client = client
         if !preserveView {
             attachedHostID = nil
+            nextTurnBudget = nil
             draftSessionID = nil
             draftPreview = nil
             draftNeedsRestore = false
@@ -417,6 +420,8 @@ final class SessionController: ObservableObject {
             case .execution(let turnID):
                 lastError = Self.turnExecutionFailure
                 PILog.warn("Session", "turn failed turn=\(turnID.prefix(8)) reason=execution_failed")
+            case .controlled(_, let reason):
+                lastError = Self.failureMessage(reason)
             }
         }
         if view != next { view = next }
@@ -632,6 +637,7 @@ final class SessionController: ObservableObject {
         attachedSessionId = nil
         attachedSummary = nil
         draftSessionID = nil
+        nextTurnBudget = nil
         draftNeedsRestore = false
         draftPreview = nil
         draftText = ""
@@ -710,7 +716,8 @@ final class SessionController: ObservableObject {
             bindingKey: selectedBindingKey,
             draftText: trimmedDraft,
             attachmentIDs: pendingAttachments.map(\.id),
-            selectionGeneration: sessionSelectionGeneration
+            selectionGeneration: sessionSelectionGeneration,
+            budget: nextTurnBudget
         )
     }
 
@@ -787,10 +794,15 @@ final class SessionController: ObservableObject {
                 : .turnAttachments(text: text, attachmentIds: attachmentIDs)
             let (attempt, isRetry) = try await requestKeys.prepareAsync(
                 SessionRequestIdentity(hostID: hostID, sessionID: sessionId, action: action),
-                admission: sendAdmission.turnAdmission
+                admission: sendAdmission.turnAdmission, budget: frozen.budget
             )
             guard !Task.isCancelled, isCurrent(client, generation: generation, selection: selection),
                   makeSendIntent() == frozen, sendAdmission.isAllowed, modelAvailability.allowsSending else { return }
+            if isRetry, attempt.budget != frozen.budget {
+                nextTurnBudget = attempt.budget
+                lastError = "上次提交还没有确认，已恢复当时的预算。请核对后再点发送以重试。"
+                return
+            }
             submitted = attempt
             draftPreview = (text, attempt.idempotencyKey)
             onDraftChanged?(sessionId, draftText, attempt.idempotencyKey)
@@ -809,6 +821,7 @@ final class SessionController: ObservableObject {
                 attachments: attachmentIDs,
                 admission: attempt.admission,
                 idempotencyKey: attempt.idempotencyKey,
+                budget: attempt.budget,
                 apiKey: apiKey,
                 providerBinding: providerBinding,
                 isRetry: isRetry
@@ -870,7 +883,8 @@ final class SessionController: ObservableObject {
                 }
                 notice = confirmedQueued ? "已排队：当前 turn 结束后自动开始（\(result.turn.id)）" : nil
             }
-            if status == "failed", lastError == nil { lastError = Self.turnExecutionFailure }
+            if status != "uncertain", nextTurnBudget == frozen.budget { nextTurnBudget = nil }
+            if status == "failed", lastError == nil { lastError = Self.failureMessage(result.turn.settledReason) }
             await refreshView()
         } catch let conflict as RACPSubmissionConflict {
             guard let submitted, isCurrent(client, generation: generation, selection: selection),
@@ -919,7 +933,8 @@ final class SessionController: ObservableObject {
             bindingKey: state.bindingKey,
             draftText: state.draftText,
             attachmentIDs: state.attachmentIDs,
-            selectionGeneration: state.selectionGeneration
+            selectionGeneration: state.selectionGeneration,
+            budget: state.budget
         )
     }
 
@@ -929,6 +944,7 @@ final class SessionController: ObservableObject {
 
     var canSteerDraft: Bool {
         isOnline && openingSessionID == nil && !isBusy && runningTurnId != nil
+            && view.activeTurn?.compact != true
             && view.summary?.readOnlyReason == nil && pendingAttachments.isEmpty
             && !trimmedDraft.isEmpty && trimmedDraft.utf8.count <= Self.composerActionMaxBytes
     }
@@ -969,6 +985,84 @@ final class SessionController: ObservableObject {
 
     func matchesComposerDraft(_ intent: SendIntent, original: String) -> Bool {
         isOnline && openingSessionID == nil && intentIsCurrent(intent) && draftText.utf8.elementsEqual(original.utf8)
+    }
+
+    static func failureMessage(_ reason: String?) -> String {
+        switch reason {
+        case "budget_requests": return "已达到本轮模型请求次数上限，任务已停止。"
+        case "budget_tokens": return "已达到本轮 Token 上限，任务已停止。"
+        case "budget_time": return "已达到本轮执行时间上限，任务已停止。"
+        case "budget_usage_unavailable": return "模型没有返回用量，无法核对 Token 预算，任务已停止。"
+        case "nothing_to_compact": return "当前上下文较短或刚完成压缩，暂时无需压缩。"
+        case "compaction_failed": return "未能压缩上下文，请检查模型服务后重试。"
+        default: return turnExecutionFailure
+        }
+    }
+
+    var canCompact: Bool {
+        isOnline && !isTurnRunning && !isBusy && !isAttaching && openingSessionID == nil
+            && queuedTurns.isEmpty && pendingApprovals.isEmpty && view.summary?.readOnlyReason == nil
+            && !view.items.isEmpty && selectedProviderId != nil && selectedModelId != nil && modelAvailability.allowsSending
+    }
+
+    func compact(expected intent: SendIntent) async {
+        guard canCompact, intentIsCurrent(intent), let client, let hostID = currentRequestHostID(),
+              let providerID = selectedProviderId, let modelID = selectedModelId else { return }
+        let credential = providerCredential?(providerID)
+        let binding = credential?.baseURL.flatMap { $0.isEmpty ? nil : RACPProviderKeyBinding(providerId: providerID, baseUrl: $0) }
+        guard credential == nil || binding != nil else {
+            lastError = "本机密钥没有绑定服务地址，请重新保存 API Key"
+            return
+        }
+        let generation = bindGeneration
+        let selection = sessionSelectionGeneration
+        let busy = beginBusy()
+        defer { endBusy(busy) }
+        lastError = nil
+        notice = nil
+        do {
+            let (attempt, retry) = try await requestKeys.prepareAsync(SessionRequestIdentity(
+                hostID: hostID, sessionID: intent.sessionID, action: .compact(providerID: providerID, modelID: modelID)
+            ))
+            guard isCurrent(client, generation: generation, selection: selection), intentIsCurrent(intent),
+                  !isTurnRunning, openingSessionID == nil, !Task.isCancelled else { return }
+            let result = try await client.compactSession(sessionID: intent.sessionID, providerID: providerID, modelID: modelID,
+                apiKey: credential?.value, providerBinding: binding, idempotencyKey: attempt.idempotencyKey, isRetry: retry)
+            try await requestKeys.acknowledgeAsync(attempt)
+            guard isCurrent(client, generation: generation, selection: selection) else { return }
+            if result.turn.status == "failed" { lastError = Self.failureMessage(result.turn.settledReason) }
+            if result.turn.status == "uncertain" { notice = "压缩结果不确定，请先核对会话历史。" }
+            await refreshView()
+        } catch {
+            guard isCurrent(client, generation: generation, selection: selection) else { return }
+            lastError = ConnectionErrorText.describe(error)
+        }
+    }
+
+    func branch(from entryID: String, expected intent: SendIntent) async -> RACPSessionSummary? {
+        guard !isBusy, !isAttaching, openingSessionID == nil, intentIsCurrent(intent),
+              view.summary?.readOnlyReason == nil, let client, let hostID = currentRequestHostID() else { return nil }
+        let generation = bindGeneration
+        let selection = sessionSelectionGeneration
+        let busy = beginBusy()
+        defer { endBusy(busy) }
+        lastError = nil
+        do {
+            let (attempt, _) = try await requestKeys.prepareAsync(SessionRequestIdentity(
+                hostID: hostID, sessionID: intent.sessionID, itemID: entryID, action: .branch
+            ))
+            guard isCurrent(client, generation: generation, selection: selection), intentIsCurrent(intent),
+                  openingSessionID == nil, !Task.isCancelled else { return nil }
+            let child = try await client.branchSession(sessionID: intent.sessionID, entryID: entryID, idempotencyKey: attempt.idempotencyKey)
+            try await requestKeys.acknowledgeAsync(attempt)
+            guard isCurrent(client, generation: generation, selection: selection), openingSessionID == nil,
+                  intentIsCurrent(intent), !Task.isCancelled else { return nil }
+            return child
+        } catch {
+            guard isCurrent(client, generation: generation, selection: selection) else { return nil }
+            lastError = ConnectionErrorText.describe(error)
+            return nil
+        }
     }
 
     func enhanceDraft(expected intent: SendIntent, original: String) async throws -> String? {

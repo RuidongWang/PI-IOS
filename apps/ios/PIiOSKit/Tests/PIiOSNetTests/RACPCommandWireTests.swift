@@ -8,6 +8,40 @@ import XCTest
 /// 断言走解码后的结构，而不是原始字符串：`JSONEncoder` 会把 `/` 转义成 `\/`，
 /// 拿字符串比对会把「编码器行为」当成契约失败。
 final class RACPCommandWireTests: XCTestCase {
+    func testTurnControlsRequireCapabilitiesAndBindOperationsToTheAttachedSession() async throws {
+        let socket = RevokeRecordingSocket(sessionReply: #"{"id":"child","projectId":"p"}"#)
+        let client = RACPClient(testingSocket: socket, subscriptionId: nil, subscribedSessionId: "s")
+        let pump = Task { for await data in socket.inbound { await client.receiveForTesting(data) } }
+        defer { pump.cancel() }
+        do {
+            _ = try await client.startTurn(sessionId: "s", text: "hello", admission: nil, idempotencyKey: "k", budget: .init(maxRequests: 1))
+            XCTFail("A budget must not be dropped on legacy servers")
+        } catch let error as RACPClientError { XCTAssertEqual(error, .server(code: .capabilityUnavailable, message: nil)) }
+        XCTAssertNil(socket.request())
+        await client.enableTurnFeatures()
+        let branch = try await client.branchSession(sessionID: "s", entryID: "native", idempotencyKey: "branch-key")
+        XCTAssertEqual(branch.id, "child")
+        XCTAssertEqual(socket.request()?.idempotencyKey, "branch-key")
+        XCTAssertEqual(socket.request()?.params["fromItemId"], .string("native"))
+        let compact = try await client.compactSession(sessionID: "s", providerID: "p", modelID: "m", apiKey: "transient",
+            providerBinding: .init(providerId: "p", baseUrl: "https://example.org"), idempotencyKey: "compact-key", isRetry: false)
+        XCTAssertEqual(compact.turn.id, "compact")
+        let view = await client.sessionView()
+        XCTAssertEqual(view.activeTurn?.compact, true)
+        XCTAssertEqual(socket.request()?.method, "session/compact")
+        XCTAssertEqual(socket.request()?.params["apiKey"], .string("transient"))
+        XCTAssertNil(socket.request()?.params["input"])
+        let files = try await client.projectFiles(sessionID: "s", query: "main")
+        XCTAssertEqual(files.paths, ["src/main.ts"])
+        let preview = try await client.projectPreview(sessionID: "s", path: "src/main.ts")
+        XCTAssertEqual(preview.text, "hello")
+        do {
+            _ = try await client.projectPreview(sessionID: "other", path: "src/main.ts")
+            XCTFail("stale session")
+        } catch let error as RACPClientError { XCTAssertEqual(error, .notConnected) }
+        await socket.close()
+    }
+
     func testConfigureRespectsSupportedModesProvidedOptionsAndReturnedLevel() async {
         await assertAsyncNoThrow(checkConfigureUsesReturnedThinkingLevelIncludingExplicitNull)
         XCTAssertNoThrow(try checkSessionConfigureSupportsExactlyTheHostSessionModes())
@@ -190,8 +224,18 @@ final class RACPCommandWireTests: XCTestCase {
     }
 }
 
+private extension RACPClient {
+    func enableTurnFeatures() {
+        serverInfo = RACPServerInfo(protocolVersion: "2.0.0", serverName: "pi-adaptor", serverVersion: "fixture",
+            hostId: "host", connectionId: "connection", roles: ["owner"], capabilities: .object([
+                "sessionBranches": .bool(true), "manualCompaction": .bool(true), "projectFiles": .bool(true)
+            ]))
+    }
+}
+
 private struct RecordedRevokeRequest: Sendable {
     let method: String
+    let params: [String: JSONValue]
     let deviceId: String?
     let requestId: String?
     let idempotencyKey: String?
@@ -219,9 +263,11 @@ private final class RevokeRecordingSocket: RACPSocket, @unchecked Sendable {
               let params = object["params"] as? [String: Any]
         else { return }
         let context = params["context"] as? [String: Any]
+        let payload = try JSONDecoder().decode([String: JSONValue].self, from: JSONSerialization.data(withJSONObject: params))
         lock.withLock {
             recorded = RecordedRevokeRequest(
                 method: method,
+                params: payload,
                 deviceId: params["deviceId"] as? String,
                 requestId: context?["requestId"] as? String,
                 idempotencyKey: context?["idempotencyKey"] as? String
@@ -229,6 +275,9 @@ private final class RevokeRecordingSocket: RACPSocket, @unchecked Sendable {
         }
         var result: [String: Any] = ["revoked": true]
         if let sessionReply { result = ["session": try JSONSerialization.jsonObject(with: Data(sessionReply.utf8))] }
+        if method == "session/compact" { result = ["turn": ["id": "compact", "sessionId": "s", "status": "running", "compact": true]] }
+        if method == "project/files" { result = ["paths": ["src/main.ts"], "truncated": false] }
+        if method == "project/preview" { result = ["path": "src/main.ts", "text": "hello", "truncated": false] }
         let response = try JSONSerialization.data(withJSONObject: [
             "jsonrpc": "2.0",
             "id": id,

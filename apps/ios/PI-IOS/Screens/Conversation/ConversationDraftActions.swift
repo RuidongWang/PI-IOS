@@ -44,7 +44,7 @@ extension ConversationScreen {
     @ViewBuilder
     var steeringAction: some View {
         if connection.info?.capabilities?.value(at: ["turnSteering"])?.boolValue == true,
-           session.openingSessionID == nil, session.isOnline, session.runningTurnId != nil,
+           session.openingSessionID == nil, session.isOnline, session.runningTurnId != nil, session.view.activeTurn?.compact != true,
            !session.trimmedDraft.isEmpty {
             let canSteer = session.canSteerDraft && !isSubmitting && !isReadingPhotos && !photoReadNeedsConfirmation
             HStack(spacing: PISpacing.s8) {

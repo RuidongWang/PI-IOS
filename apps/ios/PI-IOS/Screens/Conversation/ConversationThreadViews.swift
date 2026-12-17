@@ -964,7 +964,29 @@ extension EnvironmentValues {
 
 /// A separate action leaves the system text-selection gesture available.
 private func copyMessageButton(_ item: RACPItem) -> some View {
-    ConversationItemCopyButton(item: item)
+    MessageActions(item: item)
+}
+
+private struct MessageActions: View {
+    let item: RACPItem
+    @Environment(\.branchConversation) private var branch
+
+    var body: some View {
+        VStack(spacing: 0) {
+            ConversationItemCopyButton(item: item)
+            if let branch, let entryID = item.branchEntryID {
+                Button { branch(entryID) } label: {
+                    Image(systemName: "arrow.triangle.branch")
+                        .font(PIFont.caption)
+                        .foregroundStyle(PIColor.text2)
+                        .frame(width: PIMetrics.minHitTarget, height: PIMetrics.minHitTarget)
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel("从这里创建新会话")
+                .accessibilityIdentifier("conversation.branch.\(item.id)")
+            }
+        }
+    }
 }
 
 private struct ConversationItemCopyButton: View {
@@ -1137,9 +1159,7 @@ private struct ToolItemCard: View {
                 icon: ToolVisuals.icon(for: item.status),
                 iconTint: ToolVisuals.iconTint(for: item.status),
                 title: toolTitle,
-                statusText: showsStatus
-                    ? (ToolStatusPresentation.label(for: item.status) ?? "状态未知")
-                    : nil,
+                statusText: toolStatusText,
                 statusTint: ToolVisuals.statusTint(for: item.status),
                 summary: collapsedSummary,
                 isExpanded: expanded,
@@ -1286,6 +1306,13 @@ private struct ToolItemCard: View {
     }
 
     /// 工具名就是标题：图标已经说明这是工具调用，不再加「工具 · 」前缀。
+    private var toolStatusText: String? {
+        let status = showsStatus ? ToolStatusPresentation.label(for: item.status) ?? "状态未知" : nil
+        guard let milliseconds = item.toolDurationMs else { return status }
+        let duration = milliseconds < 1000 ? "\(milliseconds) ms" : String(format: "%.1f s", Double(milliseconds) / 1000)
+        return [status, duration].compactMap { $0 }.joined(separator: " · ")
+    }
+
     private var toolTitle: String {
         let name = item.toolName?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
         return name.isEmpty ? "工具调用" : name

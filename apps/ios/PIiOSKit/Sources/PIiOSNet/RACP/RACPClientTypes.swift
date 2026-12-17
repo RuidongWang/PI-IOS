@@ -390,6 +390,8 @@ public struct RACPSessionView: Equatable, Sendable {
     /// 排队中的补充指令（AC-13.1）；元素形状未冻结，只解析出可用于取消的 id。
     public var queuedTurns: [QueuedTurn]
     public var lastTurnFailure: RACPTurnFailure?
+    public var activeTurn: RACPTurnRef?
+    public var lastTurn: RACPTurnRef?
     public var pendingApprovals: [RACPApprovalRequest]
     /// 曾出现、但已不在快照里的审批卡（AC-14.5：显示为失效且不可点击）。
     public var expiredApprovalIds: Set<String>
@@ -413,7 +415,9 @@ public struct RACPSessionView: Equatable, Sendable {
         replayComplete: Bool,
         hasMoreHistory: Bool,
         runningTurnId: String?,
-        lastTurnFailure: RACPTurnFailure? = nil
+        lastTurnFailure: RACPTurnFailure? = nil,
+        activeTurn: RACPTurnRef? = nil,
+        lastTurn: RACPTurnRef? = nil
     ) {
         self.sessionId = sessionId
         self.summary = summary
@@ -421,6 +425,8 @@ public struct RACPSessionView: Equatable, Sendable {
         self.activeItems = activeItems
         self.queuedTurns = queuedTurns
         self.lastTurnFailure = lastTurnFailure
+        self.activeTurn = activeTurn
+        self.lastTurn = lastTurn
         self.pendingApprovals = pendingApprovals
         self.expiredApprovalIds = expiredApprovalIds
         self.cursor = cursor

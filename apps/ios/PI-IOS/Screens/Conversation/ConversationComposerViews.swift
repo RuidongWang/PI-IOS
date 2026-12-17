@@ -26,6 +26,7 @@ extension ConversationScreen {
                 .accessibilityIdentifier("composer.reviewSubmission")
             }
             steeringAction
+            referenceAndBudgetBar
             if isReadingPhotos {
                 ProgressView("正在处理图片 \(photoReadCompletedCount)/\(photoReadTotalCount)",
                              value: Double(photoReadCompletedCount), total: Double(max(1, photoReadTotalCount)))
@@ -177,7 +178,7 @@ extension ConversationScreen {
                     .frame(minHeight: PIMetrics.minHitTarget)
                     .overlay(alignment: .leading) {
                         if session.draftText.isEmpty {
-                            Text("给 Agent 的指令")
+                            Text(supportsProjectFiles ? "给 Agent 的指令，@ 引用文件" : "给 Agent 的指令")
                                 .font(PIFont.body)
                                 .foregroundStyle(PIColor.text3)
                                 .allowsHitTesting(false)

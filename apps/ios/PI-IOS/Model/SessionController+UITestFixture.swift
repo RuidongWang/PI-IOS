@@ -15,6 +15,27 @@ struct SessionControllerFixtureState {}
 #endif
 
 extension SessionController {
+    func projectFiles(sessionID: String, query: String) async throws -> RACPProjectFiles {
+        if let client { return try await client.projectFiles(sessionID: sessionID, query: query) }
+#if DEBUG
+        if ProcessInfo.processInfo.environment["PI_IOS_UI_FIXTURE_SCENARIO"] == "online-session-experience" {
+            let paths = ["src/main.ts", "src/app.ts"].filter { query.isEmpty || $0.localizedCaseInsensitiveContains(query) }
+            return try RACPProjectFiles.decoded(from: .object(["paths": .array(paths.map(JSONValue.string)), "truncated": .bool(false)]))
+        }
+#endif
+        throw RACPClientError.notConnected
+    }
+
+    func projectPreview(sessionID: String, path: String) async throws -> RACPProjectPreview {
+        if let client { return try await client.projectPreview(sessionID: sessionID, path: path) }
+#if DEBUG
+        if ProcessInfo.processInfo.environment["PI_IOS_UI_FIXTURE_SCENARIO"] == "online-session-experience" {
+            return try RACPProjectPreview.decoded(from: .object(["path": .string(path), "text": .string("fixture_main();"), "truncated": .bool(false)]))
+        }
+#endif
+        throw RACPClientError.notConnected
+    }
+
 #if DEBUG
     func configureUITestSnapshots(_ snapshots: [String: RACPSessionView]) {
         guard client == nil, !snapshots.isEmpty else { return }

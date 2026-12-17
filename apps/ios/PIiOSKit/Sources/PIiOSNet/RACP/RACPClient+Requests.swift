@@ -709,10 +709,32 @@ extension RACPClient {
         attachments: [String] = [],
         admission: RACPTurnAdmission?,
         idempotencyKey: String,
+        budget: RACPTurnBudget? = nil,
         apiKey: String? = nil,
         providerBinding: RACPProviderKeyBinding? = nil,
         isRetry: Bool = false,
         timeout: TimeInterval = 30
+    ) async throws -> RACPTurnStartResult {
+        if let budget {
+            try requireCapability("turnBudget", sessionID: sessionId)
+            guard budget.isValid else { throw RACPClientError.server(code: .invalidArgument, message: "任务预算超出范围") }
+        }
+        let params = RACPTurnStartParams(
+            sessionId: sessionId,
+            admission: admission,
+            input: RACPTurnInput(text: text, attachments: attachments.map(JSONValue.string)),
+            context: makeContext(idempotencyKey: idempotencyKey),
+            budget: budget,
+            apiKey: apiKey,
+            providerBinding: providerBinding
+        )
+        return try await submitTurn(.turnStart, params: params, sessionId: sessionId, text: text,
+                                    admission: admission, isRetry: isRetry, timeout: timeout)
+    }
+
+    func submitTurn<Params: Encodable & Sendable>(
+        _ method: RACPMethod, params: Params, sessionId: String, text: String,
+        admission: RACPTurnAdmission?, isRetry: Bool, timeout: TimeInterval
     ) async throws -> RACPTurnStartResult {
         var attachGeneration = sessionAttachGeneration
         var snapshotGeneration = viewModel.historySnapshotGeneration
@@ -725,17 +747,9 @@ extension RACPClient {
         if self.sessionId?.utf8.elementsEqual(sessionId.utf8) == true, let reason = attachedSession?.readOnlyReason {
             throw RACPClientError.server(code: .sessionReadOnly, message: reason)
         }
-        let params = RACPTurnStartParams(
-            sessionId: sessionId,
-            admission: admission,
-            input: RACPTurnInput(text: text, attachments: attachments.map(JSONValue.string)),
-            context: makeContext(idempotencyKey: idempotencyKey),
-            apiKey: apiKey,
-            providerBinding: providerBinding
-        )
         var result: RACPTurnStartResult
         do {
-            result = try await request(.turnStart, params: params, timeout: timeout)
+            result = try await request(method, params: params, timeout: timeout)
         } catch let error as RACPClientError {
             if case .server(.sessionReadOnly, let reason) = error,
                socket === requestSocket, self.sessionId?.utf8.elementsEqual(sessionId.utf8) == true,
@@ -803,13 +817,13 @@ extension RACPClient {
             viewModel.recordQueuedTurn(id: result.turn.id, text: text)
         case "running", "waiting_approval", "waiting_input", "in_progress":
             viewModel.removeQueuedTurn(id: result.turn.id)
-            viewModel.recordActiveTurn(id: result.turn.id)
+            viewModel.recordActiveTurn(id: result.turn.id, details: result.turn)
         case "failed":
             viewModel.recordSettledTurn(id: result.turn.id, failure: SessionViewModel.turnFailure(
                 id: result.turn.id, reason: result.turn.settledReason
-            ))
+            ), details: result.turn)
         case "completed", "interrupted", "canceled", "cancelled", "uncertain":
-            viewModel.recordSettledTurn(id: result.turn.id)
+            viewModel.recordSettledTurn(id: result.turn.id, details: result.turn)
         default:
             if admission == .queue {
                 viewModel.recordQueuedTurn(id: result.turn.id, text: text)
@@ -968,11 +982,14 @@ extension RACPClient {
     /// 中止正在运行的 turn（AC-09.1）。
     public func interruptTurn(turnId: String) async throws {
         let attachGeneration = sessionAttachGeneration
-        let _: RACPTurnResult = try await request(
+        let result: RACPTurnResult = try await request(
             .turnInterrupt,
             params: RACPTurnIDParams(turnId: turnId, context: makeContext())
         )
-        if attachGeneration == sessionAttachGeneration { viewModel.recordSettledTurn(id: turnId) }
+        if attachGeneration == sessionAttachGeneration {
+            let failure = result.turn.status == "failed" ? SessionViewModel.turnFailure(id: turnId, reason: result.turn.settledReason) : nil
+            viewModel.recordSettledTurn(id: turnId, failure: failure, details: result.turn)
+        }
     }
 
     /// 取消一条排队中的 turn（AC-13.2）。
@@ -1107,7 +1124,9 @@ extension RACPClient {
             replayComplete: viewModel.lastReplayComplete,
             hasMoreHistory: viewModel.hasMoreHistory,
             runningTurnId: viewModel.activeTurnId,
-            lastTurnFailure: viewModel.lastTurnFailure
+            lastTurnFailure: viewModel.lastTurnFailure,
+            activeTurn: viewModel.activeTurn,
+            lastTurn: viewModel.lastTurn
         )
     }
 
@@ -1276,7 +1295,7 @@ extension RACPClient {
         var methods = restoringMethods
         methods.formUnion([
             .providerList, .providerDiscover, .skillList, .skillGet,
-            .attachmentRead, .extensionList, .sessionExtensions,
+            .attachmentRead, .extensionList, .sessionExtensions, .projectFiles, .projectPreview,
         ])
         return methods
     }()

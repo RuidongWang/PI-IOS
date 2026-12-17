@@ -13,6 +13,51 @@ final class SessionExperienceUITests: XCTestCase {
 
     override func tearDownWithError() throws { app.terminate() }
 
+    func testFileReferencePreviewsTextAndInsertsOnlyTheRelativePath() {
+        app.buttons["sidebar.session.S1"].tap()
+        let input = app.textFields["conversation.composer"]
+        XCTAssertTrue(input.waitForExistence(timeout: 8))
+        input.tap()
+        input.typeText("Read @main")
+        let suggestion = app.buttons["composer.previewFile"]
+        XCTAssertTrue(suggestion.waitForExistence(timeout: 4))
+        XCTAssertTrue(suggestion.label.contains("src/main.ts"))
+        suggestion.tap()
+        XCTAssertTrue(app.staticTexts["fixture_main();"].waitForExistence(timeout: 4))
+        app.buttons["composer.insertFile"].tap()
+        XCTAssertTrue(input.waitForExistence(timeout: 3))
+        XCTAssertEqual(input.value as? String, "Read \"./src/main.ts\" ")
+        XCTAssertFalse(suggestion.exists)
+    }
+
+    func testUsageAndOneShotBudgetPreserveTheDraft() {
+        app.buttons["sidebar.session.S1"].tap()
+        let input = app.textFields["conversation.composer"]
+        XCTAssertTrue(input.waitForExistence(timeout: 8))
+        let usage = app.buttons["conversation.usage"].firstMatch
+        XCTAssertTrue(usage.waitForExistence(timeout: 3))
+        usage.tap()
+        XCTAssertTrue(app.navigationBars["任务用量"].waitForExistence(timeout: 3))
+        XCTAssertTrue(app.staticTexts["25 Token"].waitForExistence(timeout: 3))
+        app.navigationBars["任务用量"].buttons["完成"].tap()
+        input.tap()
+        input.typeText("Keep my draft")
+        app.buttons["会话操作"].tap()
+        app.buttons["下次发送预算"].tap()
+        let requests = app.textFields["budget.requests"]
+        XCTAssertTrue(requests.waitForExistence(timeout: 3))
+        requests.tap()
+        requests.typeText("3")
+        app.navigationBars["下次发送预算"].buttons["应用"].tap()
+        let chip = app.buttons["composer.pendingBudget"]
+        XCTAssertTrue(waitForLabel(chip, containing: "3 次请求"))
+        XCTAssertEqual(input.value as? String, "Keep my draft")
+        chip.tap()
+        app.buttons["移除预算"].tap()
+        XCTAssertTrue(chip.waitForNonExistence(timeout: 4))
+        XCTAssertEqual(input.value as? String, "Keep my draft")
+    }
+
     func testEnhancementPreviewsAndCanReplaceTheDraftWithoutSending() {
         app.buttons["sidebar.session.S1"].tap()
         let input = app.textFields["conversation.composer"]

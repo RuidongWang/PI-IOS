@@ -5,6 +5,8 @@ import CryptoKit
 
 public enum SessionRequestAction: Codable, Equatable, Sendable {
     case sessionCreate(RACPSessionCreateParams)
+    case branch
+    case compact(providerID: String, modelID: String)
     case turn(text: String)
     case turnAttachments(text: String, attachmentIds: [String])
     case steer(text: String)
@@ -13,6 +15,9 @@ public enum SessionRequestAction: Codable, Equatable, Sendable {
 
     public static func == (lhs: SessionRequestAction, rhs: SessionRequestAction) -> Bool {
         switch (lhs, rhs) {
+        case (.branch, .branch): return true
+        case let (.compact(leftProvider, leftModel), .compact(rightProvider, rightModel)):
+            return equalUTF8(leftProvider, rightProvider) && equalUTF8(leftModel, rightModel)
         case let (.sessionCreate(left), .sessionCreate(right)):
             return equalUTF8(left.title, right.title)
                 && equalUTF8(left.projectId, right.projectId)
@@ -71,6 +76,14 @@ public struct SessionRequestAttempt: Codable, Equatable, Sendable {
     public let idempotencyKey: String
     // Admission is part of the wire payload: a timeout must not turn a start into a queue.
     public let admission: RACPTurnAdmission?
+    public private(set) var budget: RACPTurnBudget?
+
+    init(fingerprint: String, idempotencyKey: String, admission: RACPTurnAdmission?, budget: RACPTurnBudget? = nil) {
+        self.fingerprint = fingerprint
+        self.idempotencyKey = idempotencyKey
+        self.admission = admission
+        self.budget = budget
+    }
 }
 
 /// Stores only SHA-256 identities and random keys, never text, answers or credentials.
@@ -104,11 +117,11 @@ public final class SessionRequestKeyStore: Sendable {
     }
 
     public func prepareAsync(
-        _ identity: SessionRequestIdentity, admission: RACPTurnAdmission? = nil
+        _ identity: SessionRequestIdentity, admission: RACPTurnAdmission? = nil, budget: RACPTurnBudget? = nil
     ) async throws -> (attempt: SessionRequestAttempt, isRetry: Bool) {
         try await withCheckedThrowingContinuation { continuation in
             Self.io.async { [self] in
-                continuation.resume(with: Result { try prepareSubmission(identity, admission: admission) })
+                continuation.resume(with: Result { try prepareSubmission(identity, admission: admission, budget: budget) })
             }
         }
     }
@@ -131,11 +144,12 @@ public final class SessionRequestKeyStore: Sendable {
     /// Reports whether this submission reuses an attempt that may already have reached the Host.
     public func prepareSubmission(
         _ identity: SessionRequestIdentity,
-        admission: RACPTurnAdmission? = nil
+        admission: RACPTurnAdmission? = nil,
+        budget: RACPTurnBudget? = nil
     ) throws -> (attempt: SessionRequestAttempt, isRetry: Bool) {
         Self.lock.lock()
         defer { Self.lock.unlock() }
-        guard !identity.hostID.isEmpty, !identity.sessionID.isEmpty else {
+        guard !identity.hostID.isEmpty, !identity.sessionID.isEmpty, budget?.isValid != false else {
             throw StoreError.invalidIdentity
         }
         let fingerprint = try identity.fingerprint()
@@ -147,7 +161,8 @@ public final class SessionRequestKeyStore: Sendable {
         let attempt = SessionRequestAttempt(
             fingerprint: fingerprint,
             idempotencyKey: "request_\(UUID().uuidString)",
-            admission: admission
+            admission: admission,
+            budget: budget
         )
         payload.pending[fingerprint] = attempt
         try save(payload, requireResourceValues: true)
@@ -180,6 +195,7 @@ public final class SessionRequestKeyStore: Sendable {
             guard fingerprint.utf8.count == 64,
                   fingerprint.utf8.allSatisfy({ (48...57).contains($0) || (97...102).contains($0) }),
                   attempt.fingerprint == fingerprint,
+                  attempt.budget?.isValid != false,
                   !attempt.idempotencyKey.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
                   keys.insert(attempt.idempotencyKey).inserted
             else { throw StoreError.corrupt }
@@ -436,6 +452,7 @@ public enum SessionRebuildReason: Equatable, Sendable, CustomStringConvertible {
 public enum RACPTurnFailure: Equatable, Sendable {
     case execution(turnID: String)
     case queuedStart(turnID: String)
+    case controlled(turnID: String, reason: String)
 }
 
 /// 单会话视图归约器（契约 §3.2、§6；spec AC-14.1 / AC-14.2 / AC-14.5 / AC-14.6）。
@@ -450,6 +467,8 @@ public final class SessionViewModel {
     public private(set) var items: [RACPItem] = []
     public private(set) var activeItems: [RACPItem] = []
     public private(set) var activeTurnId: String?
+    public private(set) var activeTurn: RACPTurnRef?
+    public private(set) var lastTurn: RACPTurnRef?
     private static let terminalTurnLimit: UInt64 = 128
     private var terminalTurnGenerations: [Data: UInt64] = [:]
     public private(set) var turnCompletionGeneration: UInt64 = 0
@@ -484,7 +503,8 @@ public final class SessionViewModel {
             revision: revision,
             items: items,
             activeItems: activeItems,
-            activeTurn: activeTurnId.map { RACPTurnRef(id: $0) },
+            activeTurn: activeTurn ?? activeTurnId.map { RACPTurnRef(id: $0) },
+            lastTurn: lastTurn,
             queuedTurns: queuedTurns,
             pendingApprovals: pendingApprovals,
             hasMoreHistory: hasMoreHistory
@@ -500,6 +520,8 @@ public final class SessionViewModel {
         items = []
         activeItems = []
         activeTurnId = nil
+        activeTurn = nil
+        lastTurn = nil
         terminalTurnGenerations = [:]
         turnCompletionGeneration &+= Self.terminalTurnLimit + 1
         queuedTurns = []
@@ -560,6 +582,13 @@ public final class SessionViewModel {
             item.turnId.map { !isSettledTurn($0) } ?? !settledSnapshotTurn
         }
         activeTurnId = settledSnapshotTurn ? Self.inferredActiveTurnId(from: activeItems) : snapshotTurnID
+        activeTurn = equalUTF8(activeTurnId, snapshot.activeTurn?.id) ? snapshot.activeTurn : nil
+        if !settledSnapshotTurn {
+            lastTurn = snapshot.lastTurn
+            if let lastTurn, lastTurn.status == "failed", activeTurnId == nil {
+                lastTurnFailure = Self.turnFailure(id: lastTurn.id, reason: lastTurn.settledReason)
+            }
+        }
         items = Self.mergingActiveItems(activeItems, into: Self.deduplicatedByID(snapshot.items))
         itemIndexByID = Self.indexByID(items)
         let liveQueue = snapshot.queuedTurns.filter { turn in
@@ -784,18 +813,27 @@ public final class SessionViewModel {
                   ?? event.payload.value(at: ["payload", "turnId"])?.stringValue
               )
         else { return }
+        func turnDetails() -> RACPTurnRef? {
+            guard let raw = event.payload.value(at: ["payload", "turn"]),
+                  let turn = try? RACPTurnRef.decoded(from: raw), equalUTF8(turn.id, turnId) else { return nil }
+            return turn
+        }
         switch kind {
         case "turn.queued":
             recordQueuedTurn(id: turnId, text: nil)
         case "turn.started":
             guard !isSettledTurn(turnId) else { return }
             activeTurnId = turnId
+            activeTurn = turnDetails()
             removeQueuedTurn(id: turnId)
+        case "agent.progress":
+            guard equalUTF8(activeTurnId, turnId), !isSettledTurn(turnId), let turn = turnDetails() else { return }
+            activeTurn = turn
         case "turn.completed", "turn.interrupted", "turn.failed", "turn.canceled":
             let reason = event.payload.value(at: ["payload", "turn", "settledReason"])?.stringValue
             let failure: RACPTurnFailure? = kind == "turn.failed"
                 ? Self.turnFailure(id: turnId, reason: reason) : nil
-            recordSettledTurn(id: turnId, failure: failure)
+            recordSettledTurn(id: turnId, failure: failure, details: turnDetails())
             // Legacy events may omit the turn id from active rows.
             if activeTurnId == nil { activeItems.removeAll { $0.turnId == nil } }
         default:
@@ -810,13 +848,20 @@ public final class SessionViewModel {
     }
 
     public static func turnFailure(id: String, reason: String?) -> RACPTurnFailure {
-        reason == "queue_start_failed" ? .queuedStart(turnID: id) : .execution(turnID: id)
+        if let reason, reason.hasPrefix("budget_") || ["nothing_to_compact", "compaction_failed"].contains(reason) {
+            return .controlled(turnID: id, reason: reason)
+        }
+        return reason == "queue_start_failed" ? .queuedStart(turnID: id) : .execution(turnID: id)
     }
 
-    public func recordSettledTurn(id: String, failure: RACPTurnFailure? = nil) {
+    public func recordSettledTurn(id: String, failure: RACPTurnFailure? = nil, details: RACPTurnRef? = nil) {
         guard let id = Self.validTurnId(id) else { return }
         let key = Data(id.utf8)
         if terminalTurnGenerations[key] == nil {
+            if let details, equalUTF8(details.id, id), activeTurnId == nil || equalUTF8(activeTurnId, id),
+               details.status != "canceled", details.status != "cancelled" {
+                lastTurn = details
+            }
             if let failure { lastTurnFailure = failure }
             turnCompletionGeneration &+= 1
             terminalTurnGenerations[key] = turnCompletionGeneration
@@ -829,6 +874,7 @@ public final class SessionViewModel {
         }
         if equalUTF8(activeTurnId, id) {
             activeTurnId = nil
+            activeTurn = nil
             activeItems.removeAll()
         } else {
             activeItems.removeAll { equalUTF8($0.turnId, id) }
@@ -840,12 +886,15 @@ public final class SessionViewModel {
         terminalTurnGenerations[Data(id.utf8)] != nil
     }
 
-    public func recordActiveTurn(id: String?) {
+    public func recordActiveTurn(id: String?, details: RACPTurnRef? = nil) {
         guard let id = Self.validTurnId(id) else {
             activeTurnId = nil
+            activeTurn = nil
             return
         }
         guard !isSettledTurn(id) else { return }
+        if !equalUTF8(activeTurn?.id, id) { activeTurn = nil }
+        if let details, equalUTF8(details.id, id), activeTurn?.progress == nil { activeTurn = details }
         activeTurnId = id
     }
 

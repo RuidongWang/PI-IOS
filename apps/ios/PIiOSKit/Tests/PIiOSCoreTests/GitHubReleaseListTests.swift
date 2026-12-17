@@ -51,15 +51,14 @@ final class GitHubReleaseListTests: XCTestCase {
     }
 
     private func checkChoosesHighestCompatibleVersionFromUnsortedReleases() {
-        // 夹具版本必须 ≥ 当前内置的最低 Host 版本（`PIAdaptorRelease.releaseVersion`），
-        // 否则会被兼容性门槛全部挡掉，返回 nil。跟着发布版本走，下一次升版不会失效。
+        // 排序只测未内置的发布；内置 Host 的最低 App 版本可以高于 Host 自身版本。
         let parts = PIAdaptorRelease.releaseVersion.split(separator: ".").compactMap { Int($0) }
         let major = parts.first ?? 0
         let minor = parts.count > 1 ? parts[1] : 0
         let patch = parts.count > 2 ? parts[2] : 0
-        let base = PIAdaptorRelease.releaseVersion
-        let middle = "\(major).\(minor).\(patch + 1)"
-        let highest = "\(major).\(minor).\(patch + 2)"
+        let base = "\(major).\(minor).\(patch + 1)"
+        let middle = "\(major).\(minor).\(patch + 2)"
+        let highest = "\(major).\(minor).\(patch + 3)"
         let entries = [base, highest, middle].map { version in
             let archive = "pi-adaptor-\(version)-linux-arm64.tar.gz"
             return Self.entry(tag: "pi-adaptor-v\(version)", assets: [archive, archive + ".sha256"])
@@ -67,6 +66,25 @@ final class GitHubReleaseListTests: XCTestCase {
         XCTAssertEqual(AdaptorReleaseSelection.latest(from: entries, target: .linuxArm64, clientVersion: base)?.version, base)
         XCTAssertEqual(AdaptorReleaseSelection.latest(from: entries, target: .linuxArm64, clientVersion: middle)?.version, middle)
         XCTAssertEqual(AdaptorReleaseSelection.latest(from: entries, target: .linuxArm64, clientVersion: highest)?.version, highest)
+    }
+
+    func testBundledHostEnforcesItsOwnClientMinimumEvenWhenReleaseNotesAreLessStrict() {
+        let version = PIAdaptorRelease.releaseVersion
+        let archive = BootstrapPlatformProbe.artifactName(version: version, target: .linuxArm64)
+        let entry = GitHubReleaseListEntry(
+            tagName: PIAdaptorRelease.releaseTag, draft: false, prerelease: false,
+            assets: [.init(name: archive), .init(name: archive + ".sha256")],
+            body: "<!-- pi-ios-min-version: 0.0.0 -->"
+        )
+        func selected(_ client: String) -> String? {
+            AdaptorReleaseSelection.latest(from: [entry], target: .linuxArm64, clientVersion: client)?.version
+        }
+        XCTAssertNil(selected("0.0.0"))
+        XCTAssertEqual(selected(PIAdaptorRelease.minimumBundledClientVersion), version)
+        XCTAssertEqual(selected(PIAdaptorRelease.clientReleaseVersion), version)
+        if !AdaptorReleaseSelection.meetsMinimum(version: version, minimum: PIAdaptorRelease.minimumBundledClientVersion) {
+            XCTAssertNil(selected(version))
+        }
     }
 
     // MARK: - 跳过不稳定与非 PI-adaptor 发布

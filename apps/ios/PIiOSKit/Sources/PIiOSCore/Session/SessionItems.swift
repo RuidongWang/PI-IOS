@@ -85,6 +85,17 @@ public struct RACPItem: Equatable, Sendable {
         payload.value(at: ["textByteLength"])?.intValue
             ?? contentObject?.value(at: ["result", "textByteLength"])?.intValue
     }
+    public var branchEntryID: String? {
+        guard role == "user" || role == "assistant", !isToolItem,
+              !id.hasPrefix("local-user-"), status != "streaming" else { return nil }
+        if let entry = payload.value(at: ["historyItemId"])?.stringValue, !entry.isEmpty { return entry }
+        return turnId == nil && status == "completed" ? id : nil
+    }
+    public var toolDurationMs: Int? {
+        guard isToolItem, let duration = payload.value(at: ["durationMs"])?.intValue
+            ?? contentObject?.value(at: ["durationMs"])?.intValue, duration >= 0 else { return nil }
+        return duration
+    }
     public var role: String? {
         payload.value(at: ["role"])?.stringValue
             ?? contentObject?.value(at: ["role"])?.stringValue
@@ -157,6 +168,9 @@ public struct RACPItem: Equatable, Sendable {
         }
         if historyTextByteLength == nil, let length = previous.historyTextByteLength {
             object["textByteLength"] = .number(Double(length))
+        }
+        if toolDurationMs == nil, let duration = previous.toolDurationMs {
+            object["durationMs"] = .number(Double(duration))
         }
         return RACPItem(id: id, payload: .object(object))
     }
@@ -245,6 +259,7 @@ public struct RACPSnapshot: Equatable, Sendable {
     public var activeItems: [RACPItem]
     /// PI-adaptor's authoritative running/waiting turn, when present.
     public var activeTurn: RACPTurnRef?
+    public var lastTurn: RACPTurnRef?
     /// `queuedTurns` 的元素形状在 FROZEN 契约里未定义，保留原始 JSON。
     public var queuedTurns: [JSONValue]
     public var pendingApprovals: [RACPApprovalRequest]
@@ -256,6 +271,7 @@ public struct RACPSnapshot: Equatable, Sendable {
         items: [RACPItem] = [],
         activeItems: [RACPItem] = [],
         activeTurn: RACPTurnRef? = nil,
+        lastTurn: RACPTurnRef? = nil,
         queuedTurns: [JSONValue] = [],
         pendingApprovals: [RACPApprovalRequest] = [],
         hasMoreHistory: Bool = false
@@ -265,6 +281,7 @@ public struct RACPSnapshot: Equatable, Sendable {
         self.items = items
         self.activeItems = activeItems
         self.activeTurn = activeTurn
+        self.lastTurn = lastTurn
         self.queuedTurns = queuedTurns
         self.pendingApprovals = pendingApprovals
         self.hasMoreHistory = hasMoreHistory
@@ -273,7 +290,7 @@ public struct RACPSnapshot: Equatable, Sendable {
 
 extension RACPSnapshot: Codable {
     private enum CodingKeys: String, CodingKey {
-        case cursor, revision, items, activeItems, activeTurn, queuedTurns, pendingApprovals, hasMoreHistory
+        case cursor, revision, items, activeItems, activeTurn, lastTurn, queuedTurns, pendingApprovals, hasMoreHistory
     }
 
     public init(from decoder: Decoder) throws {
@@ -284,6 +301,7 @@ extension RACPSnapshot: Codable {
         items = try container.decodeIfPresent([RACPItem].self, forKey: .items) ?? []
         activeItems = try container.decodeIfPresent([RACPItem].self, forKey: .activeItems) ?? []
         activeTurn = try container.decodeIfPresent(RACPTurnRef.self, forKey: .activeTurn)
+        lastTurn = try container.decodeIfPresent(RACPTurnRef.self, forKey: .lastTurn)
         queuedTurns = try container.decodeIfPresent([JSONValue].self, forKey: .queuedTurns) ?? []
         pendingApprovals = try container.decodeIfPresent([RACPApprovalRequest].self, forKey: .pendingApprovals) ?? []
         hasMoreHistory = try container.decodeIfPresent(Bool.self, forKey: .hasMoreHistory) ?? false
