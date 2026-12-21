@@ -70,6 +70,14 @@ struct SidebarView: View {
                             .foregroundStyle(PIColor.text)
                             .fixedSize(horizontal: false, vertical: true)
                             .frame(maxWidth: .infinity, alignment: .leading)
+                        let pinned = model.sessionBinding(hostID: target.hostID, sessionID: target.session.id)?.isPinned == true
+                        PIApprovalSecondaryButton(title: pinned ? "取消置顶" : "置顶会话") {
+                            sessionActionSheet = nil
+                            guard model.currentHost?.id == target.hostID else { return }
+                            if pinned { model.unpinSession(hostID: target.hostID, sessionID: target.session.id) }
+                            else { model.pinSession(hostID: target.hostID, sessionID: target.session.id) }
+                        }
+                        .accessibilityIdentifier("sidebar.pin.\(target.session.id)")
                         PIApprovalSecondaryButton(title: "归档") {
                             sessionActionSheet = nil
                             archiveSession(target)
@@ -87,7 +95,7 @@ struct SidebarView: View {
                 }
                 .navigationTitle("会话操作")
                 .navigationBarTitleDisplayMode(.inline)
-                .presentationDetents(dynamicTypeSize.isAccessibilitySize ? [.large] : [.height(280)])
+                .presentationDetents(dynamicTypeSize.isAccessibilitySize ? [.large] : [.height(340)])
                 .presentationDragIndicator(.visible)
             }
         }
@@ -229,14 +237,12 @@ struct SidebarView: View {
                         .font(.system(size: 13, weight: .semibold))
                         .foregroundStyle(PIColor.text2)
                         .accessibilityHidden(true)
-                    TextField("搜索", text: $searchText)
-                        .accessibilityIdentifier("sidebar.search")
+                    TextField("搜索会话", text: $searchText)
                         .textInputAutocapitalization(.never)
                         .autocorrectionDisabled()
                         .textFieldStyle(.plain)
                         .font(PIFont.body)
                         .accessibilityIdentifier("sidebar.search")
-                        .onSubmit {}
                 }
                 .padding(.horizontal, PISpacing.s12)
                 .frame(minHeight: PIMetrics.minHitTarget)
@@ -714,23 +720,6 @@ struct SidebarView: View {
                         .foregroundStyle(PIColor.accent)
                 }
             }
-            if let hostID {
-                Button {
-                    if isPinned {
-                        model.unpinSession(hostID: hostID, sessionID: session.id)
-                    } else {
-                        model.pinSession(hostID: hostID, sessionID: session.id)
-                    }
-                } label: {
-                    Image(systemName: isPinned ? "pin.fill" : "pin")
-                        .font(.system(size: 12, weight: .semibold))
-                        .foregroundStyle(isPinned ? PIColor.accent : PIColor.text3)
-                        .frame(width: PIMetrics.minHitTarget, height: PIMetrics.minHitTarget)
-                }
-                .buttonStyle(.plain)
-                .accessibilityLabel(isPinned ? "取消置顶" : "置顶会话")
-                .accessibilityIdentifier("sidebar.pin.\(session.id)")
-            }
         }
         .padding(.horizontal, PISpacing.s8)
         .padding(.vertical, 6)
@@ -1009,16 +998,16 @@ struct SidebarView: View {
 
     // MARK: - 底部
 
-    /// 抽屉底部只有两件事：**一个动作**（新建会话）与**一处目的地列表**（三个根）。
-    ///
-    /// quiet-v2 §6：旧的三个等宽描边方块既像分段控件又像按钮，只能靠图标+文字才读懂。
-    /// 现在分成两种一眼可辨的形态：
-    /// - 动作 = 实心强调色按钮（唯一的实心块，不可误读成「当前选中」）；
-    /// - 根 = 单选目的地列表（一行一个根，当前项用强调色 + 勾选表达）。
     private var bottomBar: some View {
-        VStack(alignment: .leading, spacing: PISpacing.s16) {
+        VStack(alignment: .leading, spacing: PISpacing.s8) {
+            let waiting = model.pendingTaskCount
+            PIListRow(title: "任务中心", value: waiting > 0 ? "\(waiting) 项待处理" : nil, icon: "checklist", showsChevron: true, showsDivider: false) {
+                model.closeSidebar()
+                model.navigation.taskSheet = TaskSheet(hostID: model.currentHost?.id)
+            }
+            .accessibilityIdentifier("sidebar.tasks")
             PIPrimaryButton(
-                title: "新建会话",
+                title: "新建任务",
                 isEnabled: connection.state.isOnline && !connection.sessionActionInFlight,
                 identifier: "sidebar.newSession"
             ) {
@@ -1046,16 +1035,15 @@ struct SidebarView: View {
         .padding(.bottom, PISpacing.s16)
     }
 
-    private static let rootOrder: [AppModel.Root] = [.conversation, .projects, .settings]
+    private static let rootOrder: [AppModel.Root] = [.projects, .settings]
 
-    /// 一级导航：三个纯图标横向并列；文字仅保留给辅助技术。
     private func rootRow(_ root: AppModel.Root) -> some View {
         let isCurrent = model.root == root
         return Button {
             model.switchRoot(root)
         } label: {
-            Image(systemName: rootIcon(root))
-                .font(.system(size: 18, weight: isCurrent ? .semibold : .regular))
+            Label(root.title, systemImage: root == .projects ? "folder" : "gearshape")
+                .font(PIFont.captionStrong)
                 .foregroundStyle(isCurrent ? PIColor.accent : PIColor.text2)
                 .frame(maxWidth: .infinity)
                 .frame(minHeight: PIMetrics.minHitTarget)
@@ -1069,14 +1057,6 @@ struct SidebarView: View {
         .accessibilityLabel(root.title)
         .accessibilityAddTraits(isCurrent ? .isSelected : [])
         .accessibilityIdentifier("sidebar.root.\(root.rawValue)")
-    }
-
-    private func rootIcon(_ root: AppModel.Root) -> String {
-        switch root {
-        case .conversation: return "bubble.left.and.bubble.right"
-        case .projects: return "folder"
-        case .settings: return "gearshape"
-        }
     }
 
 }

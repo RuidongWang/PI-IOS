@@ -18,8 +18,8 @@ final class ModelConfigChipUITests: XCTestCase {
         XCTAssertTrue(modelChip.waitForExistence(timeout: 8))
         XCTAssertTrue(modelChip.label.contains("Alpha Pro"))
         let thinkingChip = app.buttons["composer.thinkingChip"]
-        XCTAssertTrue(thinkingChip.exists)
-        XCTAssertTrue(thinkingChip.label.contains("low"))
+        XCTAssertFalse(thinkingChip.exists)
+        XCTAssertTrue(modelChip.label.contains("low"))
 
         modelChip.tap()
         XCTAssertTrue(app.navigationBars["会话配置"].waitForExistence(timeout: 5))

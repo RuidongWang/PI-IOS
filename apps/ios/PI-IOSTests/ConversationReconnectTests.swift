@@ -8,6 +8,31 @@ import PIiOSNet
 
 @MainActor
 final class ConversationReconnectTests: XCTestCase {
+    func testRecoverPendingAttachmentsBudgetAndLeaveNewEditsUntouched() async throws {
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let store = SessionRequestKeyStore(fileURL: directory.appendingPathComponent("attempts"))
+        let identity = SessionRequestIdentity(hostID: "server", sessionID: "one", action: .turnAttachments(text: "draft", attachmentIds: ["image"]))
+        let budget = RACPTurnBudget(maxSeconds: 45)
+        let attempt = try store.prepareSubmission(identity, admission: .queue, budget: budget).attempt
+        let attachment = UITestFixture.makeAttachment(id: "image", sessionId: "one", kind: "input", fileName: "photo.png",
+            mimeType: "image/png", byteLength: 100, sha256: String(repeating: "0", count: 64), state: "ready", createdAt: "2026-12-21T10:00:00Z")
+        let entry = TaskIndex.Submission(sessionID: "one", attempt: attempt, created: Date(), draft: "draft", attachments: [attachment])
+        let session = SessionController(requestKeys: store)
+        var view = RACPSessionView.empty
+        view.sessionId = "one"
+        session.installViewForTesting(view, sessionId: "one")
+        XCTAssertTrue(session.restoreSubmission(entry))
+        XCTAssertEqual(session.nextTurnBudget, budget)
+        XCTAssertEqual(session.pendingAttachments, [attachment])
+        XCTAssertEqual(try store.prepare(identity), attempt)
+        session.draftText = "new text"
+        session.discardConfirmedDraft(keys: [entry.id], submission: entry)
+        XCTAssertFalse(session.restoreSubmission(entry))
+        XCTAssertEqual(session.draftText, "new text")
+    }
+
     func testDraftRestoresOnlyForMatchingHostAndNeverReplacesNewEdits() async {
         let host = UUID()
         let other = UUID()

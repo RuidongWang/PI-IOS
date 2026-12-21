@@ -16,8 +16,11 @@ final class LiveChatUITests: XCTestCase {
 
     func testLiveChatRoundTrip() throws {
         app.showRoot("项目")
+        let project = app.buttons.matching(NSPredicate(format: "identifier BEGINSWITH %@ AND label CONTAINS %@", "projects.row.", "当前项目")).firstMatch
+        XCTAssertTrue(project.waitForExistence(timeout: 15))
+        project.tap()
         let session = app.buttons
-            .matching(NSPredicate(format: "label CONTAINS[c] %@", "rev "))
+            .matching(NSPredicate(format: "identifier BEGINSWITH %@ AND NOT label CONTAINS %@", "projectDetail.session.", "已归档"))
             .firstMatch
         for _ in 0..<4 where !session.exists {
             app.swipeUp()
@@ -25,11 +28,7 @@ final class LiveChatUITests: XCTestCase {
         if session.waitForExistence(timeout: 10) {
             session.tap()
         } else {
-            // 0.0.4 起「新建会话」直接进入会话页：服务器上没有历史会话时用它作为聊天对象，
-            // 顺便覆盖首条指令后 AI 生成标题的新链路。
-            let create = app.buttons
-                .matching(NSPredicate(format: "label CONTAINS %@", "新建会话"))
-                .firstMatch
+            let create = app.buttons["projectDetail.newSession"]
             for _ in 0..<4 where !create.exists {
                 app.swipeUp()
             }

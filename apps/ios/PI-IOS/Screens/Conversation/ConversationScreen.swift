@@ -82,12 +82,15 @@ struct ConversationScreen: View {
     /// authoritative until the user scrolls or a later correction applies.
     @State var readingPositionHoldAnchorID: String?
     @State var approvalFullInput: ApprovalFullInput?
+    @State var approvalPreviewHeight: CGFloat = 24
+    @State var sessionGrant: RACPApprovalRequest?
     @State var reviewedApprovalDigests: [String: (revision: Int?, digest: String)] = [:]
     /// 选图批次的读取/上传仍在进行时禁止发送，避免用户看不到尚未完成的图片。
     @State var isReadingPhotos = false
     @State var photoReadCompletedCount = 0
     @State var photoReadTotalCount = 0
     @State var selectedPhotos: [PhotosPickerItem] = []
+    @State var showingPhotos = false
     @State var photoSelectionID = UUID()
     @State var photoReadTask: Task<Void, Never>?
     /// U16：最近一次选图的读取失败数 / 成功读取数 / 部分失败是否已确认发送子集。
@@ -117,13 +120,8 @@ struct ConversationScreen: View {
     var body: some View {
         NavigationStack {
             VStack(spacing: 0) {
-                header
-                // 页头或状态条只保留一条底部分隔，避免相邻 Divider 与自定义描边叠成双线。
-                if statusLines.isEmpty { Divider() }
-                // 常驻状态条：运行中 / 排队 / 最近一次操作结果。
-                // 这些状态不能只活在被自动滚动带走的线程里——用户从别处回来，
-                // 第一眼要看到「现在什么状态、要不要我动手」。
                 sessionStatusStrip
+                Divider()
                 readingRestoreRetryStrip
                 // 待审批卡片固定在滚动区之上，不随会话滚动：它是「工具正在等你的决定」的
                 // 唯一入口，放进滚动内容时会被自动滚到底部的逻辑顶出视口（长历史下差上千点），
@@ -132,17 +130,12 @@ struct ConversationScreen: View {
                    session.attachedSessionId != nil,
                    session.openingSessionID == nil,
                    !session.pendingApprovals.isEmpty {
-                    ScrollView {
-                        approvalSection
-                            .padding(.horizontal, PIMetrics.pageMargin)
-                            .padding(.vertical, PISpacing.s8)
-                    }
-                    .frame(maxHeight: 260)
-                    .scrollBounceBehavior(.basedOnSize)
-                    .accessibilityElement(children: .contain)
-                    .piOptionalIdentifier(
-                        session.pendingApprovals.count > 1 ? "conversation.pendingApprovalsNotice" : nil
-                    )
+                    approvalSection
+                        .padding(.horizontal, PIMetrics.pageMargin)
+                        .padding(.vertical, PISpacing.s8)
+                        .layoutPriority(1)
+                        .accessibilityElement(children: .contain)
+                        .piOptionalIdentifier(session.pendingApprovals.count > 1 ? "conversation.pendingApprovalsNotice" : nil)
                     Divider()
                 }
                 GeometryReader { viewport in
@@ -159,6 +152,7 @@ struct ConversationScreen: View {
                                     if shouldShowLiveThread {
                                         queueSection
                                         threadSection(proxy: proxy)
+                                        latestReportLink
                                     } else if !connection.state.isOnline, let sessionId = cachedSessionId {
                                         offlineThread(sessionId: sessionId)
                                     }
@@ -274,6 +268,13 @@ struct ConversationScreen: View {
                         .onChange(of: session.view.queuedTurns) { _, _ in
                             scheduleAutomaticFollow(proxy: proxy)
                         }
+                        .onChange(of: connection.tasks.focusedQueueTurn) { _, focus in
+                            guard let focus, focus.sessionId == session.attachedSessionId,
+                                  session.queuedTurns.contains(where: { $0.id == focus.id }) else { return }
+                            cancelReadingPositionRestore()
+                            connection.tasks.focusedQueueTurn = nil
+                            proxy.scrollTo("queued-\(focus.id)", anchor: .top)
+                        }
                         .onChange(of: scrollToBottomRequest) { _, _ in
                             cancelHistoryPaging()
                             cancelReadingPositionRestore()
@@ -293,7 +294,9 @@ struct ConversationScreen: View {
                         }
                     }
                 }
-                if session.openingSessionID == nil { composer }
+                if session.openingSessionID == nil, connection.state.isOnline, session.attachedSessionId != nil {
+                    composer
+                }
             }
             .environment(\.conversationHistoryTextLoader, historyTextLoader)
             .environment(\.branchConversation, branchAction)
@@ -323,6 +326,23 @@ struct ConversationScreen: View {
             }
             .onChange(of: session.pendingApprovals.map(\.id)) { _, ids in
                 reviewedApprovalDigests = reviewedApprovalDigests.filter { ids.contains($0.key) }
+                if let selected = connection.tasks.focusApprovalID, !ids.contains(selected) { connection.tasks.focusApprovalID = nil }
+                if !ids.isEmpty { dismissKeyboard() }
+            }
+            .task(id: session.notice) {
+                guard let notice = session.notice, ["已中止", "已加入队列", "已取消排队项", "已提交审批结果", "会话配置已更新", "引导已提交给当前任务"].contains(notice) else { return }
+                do { try await Task.sleep(for: .seconds(3)) } catch { return }
+                if session.notice == notice { session.clearNotice() }
+            }
+            .alert("允许本会话使用此工具？", isPresented: Binding(get: { sessionGrant != nil }, set: { if !$0 { sessionGrant = nil } }), presenting: sessionGrant) { card in
+                Button("取消", role: .cancel) {}
+                Button("确认本会话允许") {
+                    let review = reviewedApprovalDigests[card.id]
+                    guard card.inputByteLength == nil || (review != nil && review?.revision == card.revision) else { return }
+                    Task { await session.decide(approvalId: card.id, decision: .allowSession, reviewedInputDigest: review?.digest, displayed: card) }
+                }
+            } message: { card in
+                Text("本会话后续使用同名工具「\(card.toolName ?? "未知工具")」时可能不再询问，授权不限于这次参数。只想批准当前请求，请选允许一次。")
             }
             .overlay(alignment: .topLeading) {
 #if DEBUG
@@ -369,6 +389,7 @@ struct ConversationScreen: View {
             // 会话页内容自带常驻状态区，用 inline 标题：大标题会跟着内嵌滚动视图
             // 下拉进出，压在状态区上（标题被同步下拉）。
             .piRootNavBar(sessionTitle, displayMode: .inline, onMenu: model.openSidebar) {
+                TaskCenterButton(onlyPending: true, excludingSessionID: session.pendingApprovals.isEmpty ? nil : session.attachedSessionId)
                 Menu {
 #if DEBUG
                     if UITestFixture.stabilityControlsEnabled {
@@ -376,23 +397,13 @@ struct ConversationScreen: View {
                             .accessibilityIdentifier("conversation.fixture.appendMessage")
                     }
 #endif
-                    Button("会话配置") { showingConfig = true }
-                        .disabled(!canOpenSessionConfig)
-                    if supports("turnProgress") {
+                    if supports("turnProgress"), displayedTurn?.progress != nil {
                         Button("任务用量", systemImage: "chart.bar") { showingUsage = true }
-                            .disabled(displayedTurn?.progress == nil)
-                    }
-                    if supports("turnBudget") {
-                        Button("下次发送预算", systemImage: "gauge.with.dots.needle.50percent") { showingBudget = true }
-                            .accessibilityIdentifier("conversation.setBudget")
-                            .disabled(!session.sendAdmission.isAllowed || session.isBusy || isSubmitting || session.attachedSessionId == nil)
+                            .accessibilityIdentifier("conversation.usage")
                     }
                     if supports("manualCompaction") {
                         Button("压缩上下文", systemImage: "rectangle.compress.vertical") { compactionIntent = session.makeSendIntent() }
                             .disabled(!session.canCompact || isSubmitting)
-                    }
-                    if supportsProjectFiles {
-                        Button("引用项目文件", systemImage: "at") { openFilePicker() }
                     }
                     Button("重命名会话") {
                         renameDraft = sessionTitle
@@ -408,7 +419,7 @@ struct ConversationScreen: View {
                         .font(.system(size: 17, weight: .semibold))
                         .frame(width: PIMetrics.minHitTarget, height: PIMetrics.minHitTarget)
                 }
-                .disabled(session.openingSessionID != nil)
+                .disabled(session.openingSessionID != nil || session.attachedSessionId == nil || !connection.state.isOnline)
                 .accessibilityLabel("会话操作")
             }
             .sheet(isPresented: $showingConfig) {
@@ -436,6 +447,10 @@ struct ConversationScreen: View {
             // attached session.
             .onChange(of: readingContextKey) { _, context in
                 filePicker = nil
+                showingPhotos = false
+                sessionGrant = nil
+                approvalFullInput = nil
+                reviewedApprovalDigests.removeAll()
                 compactionIntent = nil
                 showingBudget = false
                 showingUsage = false
@@ -487,7 +502,7 @@ struct ConversationScreen: View {
     }
 
     var sessionTitle: String {
-        guard let sessionID = session.openingSessionID ?? session.attachedSessionId,
+        guard let sessionID = session.openingSessionID ?? (!connection.state.isOnline ? cachedSessionId : nil) ?? session.attachedSessionId,
               let hostID = model.currentHost?.id
         else { return "会话" }
         let fallback = connection.catalog.title(for: sessionID)
@@ -525,117 +540,36 @@ struct ConversationScreen: View {
         }
     }
 
-    // MARK: - 头部（常驻，AC-08.12）
-
-    /// 一行说清「连的是谁、现在什么状态」。
-    ///
-    /// quiet-v2：原来这里是「服务器名 · 地址 · 模型」三段挤一行，12pt 下必然中间截断，
-    /// 而且「模型」和输入栏上方的模型 chip 是同一事实的两次展示（R9）。
-    /// 现在只留状态 + 服务器名；地址在服务器页，模型状态在它自己的 chip 上。
-    var statusLine: String {
-        guard let host = currentHost else { return connection.state.displayText }
-        // 离线详情由下方唯一状态行表达，页头这里只保留 Host 身份，避免同义复述。
-        return connection.state.isOnline ? "\(connection.state.displayText) · \(host.name)" : host.name
-    }
-
-    var header: some View {
-        VStack(alignment: .leading, spacing: PISpacing.s4) {
-            HStack(spacing: PISpacing.s8) {
-                if connection.state.isOnline {
-                    Circle()
-                        .fill(PIColor.success)
-                        .frame(width: 7, height: 7)
-                        .accessibilityHidden(true)
-                }
-                Text(statusLine)
-                    .font(PIFont.captionStrong)
-                    .foregroundStyle(PIColor.text)
-                    .lineLimit(2)
-                    .fixedSize(horizontal: false, vertical: true)
-                Spacer(minLength: 0)
-                if connection.state.isOnline, session.openingSessionID == nil, let progress = displayedTurn?.progress {
-                    TurnUsageButton(progress: progress) { showingUsage = true }
-                }
-            }
-            if !connection.state.isOnline {
-                HStack(alignment: .firstTextBaseline, spacing: PISpacing.s8) {
-                    Circle()
-                        // 与侧栏、项目页同一口径：只有需要用户处理的状态才用 warning，
-                        // 「连接中 / 认证中 / 握手中」是正常过渡，用中性色。
-                        .fill(connection.state.dotTint)
-                        .frame(width: 6, height: 6)
-                        .accessibilityHidden(true)
-                    Text(offlineStatusText)
-                        .font(PIFont.meta)
-                        .foregroundStyle(PIColor.text2)
-                        .lineLimit(2)
-                        .fixedSize(horizontal: false, vertical: true)
-                }
-            }
-        }
-        .padding(.horizontal, PIMetrics.pageMargin)
-        .padding(.vertical, PISpacing.s8)
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .background(PIColor.surface)
-        .accessibilityElement(children: connection.state.isOnline ? .contain : .combine)
-        .piOptionalIdentifier(connection.state.isOnline ? nil : "conversation.offlineNotice")
-        .simultaneousGesture(TapGesture().onEnded { dismissKeyboard() })
-    }
-
-    // MARK: - 常驻状态
-
-    /// 状态条的一行：一条事实 + 可选关闭动作。id 同时用作 accessibilityIdentifier。
-    struct StatusLine: Identifiable {
+    struct StatusLine {
         let id: String
         let text: String
         let tint: Color
         var dismiss: (() -> Void)?
     }
 
-    /// 只放「现在什么状态」。日常可用时整条不出现，不占一行空白。
-    var statusLines: [StatusLine] {
-        var lines: [StatusLine] = []
-        guard session.openingSessionID == nil else { return lines }
-        if isSubmitting {
-            lines.append(StatusLine(id: "conversation.submitting", text: "正在提交…", tint: PIColor.text2))
-        }
-        if session.isTurnRunning {
-            lines.append(StatusLine(
-                id: "conversation.streamingCount",
-                text: streamingStatusText,
-                tint: PIColor.text2
-            ))
-        }
-        if !session.queuedTurns.isEmpty {
-            lines.append(StatusLine(
-                id: "conversation.queuedNotice",
-                text: "排队 \(session.queuedTurns.count)",
-                tint: PIColor.text2
-            ))
-        }
+    var currentStatus: StatusLine? {
+        guard session.openingSessionID == nil else { return nil }
         if let error = connection.offlineCacheLoadError,
            error == OfflineCacheEncryptionError.unavailable.localizedDescription {
-            lines.append(StatusLine(id: "conversation.cacheEncryptionError", text: error, tint: PIColor.danger))
+            return StatusLine(id: "conversation.cacheEncryptionError", text: error, tint: PIColor.danger)
         }
-        if let error = session.lastError, !duplicatesModelAvailabilityWarning(error) {
-            lines.append(StatusLine(
-                id: "conversation.errorNotice",
-                text: error,
-                tint: PIColor.danger,
-                dismiss: { session.clearError() }
-            ))
-        } else if session.sendAdmission == .blockedReadOnly {
-            lines.append(StatusLine(id: "conversation.readOnly", text: RACPErrorCode.sessionReadOnly.userMessage, tint: PIColor.text2))
-        } else if let notice = session.notice {
-            // 完成提示是中性事实（「已中止」不是成功），用状态色只在失败时出现。
-            lines.append(StatusLine(
-                id: "conversation.notice",
-                text: notice,
-                tint: PIColor.text2,
-                dismiss: { session.clearNotice() }
-            ))
+        if isSubmitting { return StatusLine(id: "conversation.submitting", text: "正在提交…", tint: PIColor.text2) }
+        if let error = session.lastError, session.isTurnRunning || !duplicatesModelAvailabilityWarning(error) {
+            return StatusLine(id: "conversation.errorNotice", text: error, tint: PIColor.danger, dismiss: session.clearError)
         }
-        return lines
+        if session.sendAdmission == .blockedReadOnly {
+            return StatusLine(id: "conversation.readOnly", text: RACPErrorCode.sessionReadOnly.userMessage, tint: PIColor.text2)
+        }
+        if let notice = session.notice, notice != "已加入队列" {
+            return StatusLine(id: "conversation.notice", text: notice, tint: PIColor.text2, dismiss: session.clearNotice)
+        }
+        guard session.pendingApprovals.isEmpty else { return nil }
+        let queued = session.queuedTurns.isEmpty ? nil : "排队 \(session.queuedTurns.count)"
+        if session.isTurnRunning {
+            return StatusLine(id: "conversation.streamingCount", text: [streamingStatusText, queued].compactMap { $0 }.joined(separator: " · "), tint: PIColor.text2)
+        }
+        if let queued { return StatusLine(id: "conversation.queuedNotice", text: queued, tint: PIColor.text2) }
+        return nil
     }
 
     /// 发送前的模型准入失败会同时写入 lastError；同一原因已由模型警告表达时不再画第二条。
@@ -648,14 +582,6 @@ struct ConversationScreen: View {
         case .available, .checking:
             return false
         }
-    }
-
-    var offlineStatusText: String {
-        if let detail = connection.state.detail, !detail.isEmpty {
-            return "离线 · \(detail)"
-        }
-        // 缓存只读与可能过期由离线线程说明；顶部只保留连接事实，避免同义复述。
-        return "离线"
     }
 
     /// 与旧线程内的「正在生成…」同义：纯工具长任务期间 activeItems 为空，
@@ -675,48 +601,30 @@ struct ConversationScreen: View {
 
     @ViewBuilder
     var sessionStatusStrip: some View {
-        let lines = statusLines
-        if !lines.isEmpty {
-            VStack(alignment: .leading, spacing: PISpacing.s4) {
-                ForEach(lines) { line in
-                    HStack(alignment: .firstTextBaseline, spacing: PISpacing.s8) {
-                        Circle()
-                            .fill(line.tint)
-                            .frame(width: 6, height: 6)
-                            .accessibilityHidden(true)
-                        Text(line.text)
-                            .font(PIFont.meta.weight(.semibold))
-                            .foregroundStyle(PIColor.text)
-                            .lineLimit(2)
-                            .fixedSize(horizontal: false, vertical: true)
-                            .accessibilityIdentifier(line.id)
-                        Spacer(minLength: PISpacing.s4)
-                        if let dismiss = line.dismiss {
-                            Button(action: dismiss) {
-                                Image(systemName: "xmark")
-                                    .font(.system(size: 11, weight: .semibold))
-                                    .foregroundStyle(PIColor.text3)
-                                    .frame(width: 28, height: 28)
-                                    .contentShape(Rectangle())
-                            }
-                            .buttonStyle(.plain)
-                            .accessibilityLabel("关闭提示")
-                            .accessibilityIdentifier("\(line.id).dismiss")
+        if !connection.state.isOnline {
+            TaskRecoveryRow().padding(.horizontal, PIMetrics.pageMargin)
+        } else if currentStatus != nil || model.hosts.count > 1 {
+            HStack(spacing: PISpacing.s8) {
+                if model.hosts.count > 1, let currentHost {
+                    Text(currentHost.name).foregroundStyle(PIColor.text2).lineLimit(1).truncationMode(.middle)
+                        .accessibilityIdentifier("conversation.host")
+                }
+                if let line = currentStatus {
+                    Text(line.text).foregroundStyle(line.tint).fixedSize(horizontal: false, vertical: true)
+                        .accessibilityIdentifier(line.id)
+                    if let dismiss = line.dismiss {
+                        Spacer(minLength: 0)
+                        Button(action: dismiss) {
+                            Image(systemName: "xmark").frame(width: PIMetrics.minHitTarget, height: PIMetrics.minHitTarget)
                         }
+                        .accessibilityLabel("关闭提示")
+                        .accessibilityIdentifier("\(line.id).dismiss")
                     }
                 }
             }
+            .font(PIFont.captionStrong)
             .padding(.horizontal, PIMetrics.pageMargin)
-            .padding(.vertical, PISpacing.s8)
-            .frame(maxWidth: .infinity, alignment: .leading)
-            .background(PIColor.surface)
-            .overlay(alignment: .bottom) {
-                Rectangle()
-                    .fill(PIColor.separator)
-                    .frame(height: PIMetrics.hairline)
-            }
-            // `.contain`：容器有 identifier 时不能合并子元素，否则每条状态自己的
-            // identifier（离线 / 运行中 / 排队）会被吞掉。
+            .frame(maxWidth: .infinity, minHeight: 30, alignment: .leading)
             .accessibilityElement(children: .contain)
             .accessibilityIdentifier("conversation.statusStrip")
         }
@@ -757,8 +665,8 @@ struct ConversationScreen: View {
         if connection.state.isOnline, session.attachedSessionId == nil {
             PIEmptyState(
                 title: "还没有打开会话",
-                actionTitle: "去项目页",
-                action: { model.switchRoot(.projects) },
+                actionTitle: "选择会话",
+                action: model.openSidebar,
                 actionIdentifier: "conversation.openProjects",
                 icon: "bubble.left.and.text.bubble.right"
             )

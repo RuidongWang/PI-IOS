@@ -10,8 +10,6 @@ struct ProjectSummaryRow: View {
     let projectID: String
     let name: String
     let sessionCount: Int
-    let runningCount: Int
-    let pendingCount: Int
     let isCurrent: Bool
     let showsDivider: Bool
     let action: () -> Void
@@ -39,12 +37,6 @@ struct ProjectSummaryRow: View {
                             Text("\(sessionCount) 个会话")
                                 .font(PIFont.caption)
                                 .foregroundStyle(PIColor.text2)
-                            if runningCount > 0 {
-                                statusChip("运行 \(runningCount)", tint: PIColor.success)
-                            }
-                            if pendingCount > 0 {
-                                statusChip("待处理 \(pendingCount)", tint: PIColor.warning)
-                            }
                         }
                     }
                     Spacer(minLength: PISpacing.s8)
@@ -63,30 +55,12 @@ struct ProjectSummaryRow: View {
                 .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
-            .accessibilityLabel("\(name)，\(isCurrent ? "当前项目，" : "")\(summary)")
+            .accessibilityLabel("\(name)，\(isCurrent ? "当前项目，" : "")\(sessionCount) 个会话")
             .accessibilityIdentifier("projects.row.\(projectID)")
             if showsDivider { PIRowDivider() }
         }
     }
 
-    private func statusChip(_ text: String, tint: Color) -> some View {
-        HStack(spacing: PISpacing.s4) {
-            Circle()
-                .fill(tint)
-                .frame(width: 5, height: 5)
-                .accessibilityHidden(true)
-            Text(text)
-                .font(PIFont.metaSmall)
-                .foregroundStyle(PIColor.text2)
-        }
-    }
-
-    private var summary: String {
-        var parts: [String] = ["\(sessionCount) 个会话"]
-        if runningCount > 0 { parts.append("运行 \(runningCount)") }
-        if pendingCount > 0 { parts.append("待处理 \(pendingCount)") }
-        return parts.joined(separator: " · ")
-    }
 }
 
 struct ProjectDetailSheet: View {
@@ -103,6 +77,7 @@ struct ProjectDetailSheet: View {
     let onRestore: () -> Void
 
     @State private var projectName: String
+    @State private var renaming = false
     @State private var nameError: String?
     /// 契约 §4：破坏性确认统一请求。
     @State private var pendingDeleteRequest: PIDestructiveRequest?
@@ -139,19 +114,6 @@ struct ProjectDetailSheet: View {
         binding?.isArchived ?? false
     }
 
-    private func sessionStatisticsText(_ group: ProjectSessions) -> String {
-        guard connection.hasLoadedCatalog else {
-            return "正在读取会话"
-        }
-        let suffix = isCatalogStale ? " · 上次同步" : ""
-        let runningCount = group.runningCount + group.unboundRunningCount
-        return "\(group.all.count) 个会话 · \(group.visible.count) 个活跃 · 运行中 \(runningCount)\(suffix)"
-    }
-
-    private var isCatalogStale: Bool {
-        !connection.state.isOnline || connection.catalogError != nil
-    }
-
     private var canCreateSession: Bool {
         connection.state.isOnline
             && !isArchived
@@ -163,23 +125,16 @@ struct ProjectDetailSheet: View {
         NavigationStack {
             ScrollView {
                 VStack(alignment: .leading, spacing: PISpacing.s24) {
-                    PICard {
-                        Text(binding?.name ?? initialName)
-                            .font(PIFont.display)
-                            .foregroundStyle(PIColor.text)
-                        Text(binding?.path ?? "路径未记录")
+                    if let path = binding?.path {
+                        Text(path)
                             .font(PIFont.metaMono)
                             .foregroundStyle(PIColor.text2)
                             .textSelection(.enabled)
-                            .fixedSize(horizontal: false, vertical: true)
-                        Text(sessionStatisticsText(group))
-                            .font(PIFont.meta)
-                            .foregroundStyle(PIColor.text3)
+                            .lineLimit(2).truncationMode(.middle)
                     }
 
-
-                    if !connection.hasLoadedCatalog {
-                        PIInlineMessage(kind: .info, text: "正在读取")
+                    if !connection.state.isOnline {
+                        TaskRecoveryRow()
                     } else if let catalogError = connection.catalogError {
                         VStack(alignment: .leading, spacing: PISpacing.s8) {
                             PIInlineMessage(
@@ -193,31 +148,12 @@ struct ProjectDetailSheet: View {
                             .disabled(connection.isRefreshingCatalog)
                             .accessibilityIdentifier("projectDetail.retry")
                         }
-                    } else if !connection.state.isOnline {
-                        PIInlineMessage(kind: .warning, text: "服务器离线 · 上次同步数据")
                     }
 
-                    PIGroup("项目名称") {
-                        VStack(alignment: .leading, spacing: PISpacing.s8) {
-                            TextField("项目名称", text: $projectName)
-                                .piFieldChrome()
-                                .accessibilityIdentifier("projectDetail.name")
-                            if let nameError {
-                                PIInlineMessage(kind: .danger, text: nameError)
-                            }
-                            // quiet-v2：整宽实心只留给「一页一个主操作」。
-                            // 改名是次要提交，降为次级按钮。
-                            PISecondaryButton(
-                                title: "保存名称",
-                                isEnabled: canSaveName
-                            ) {
-                                saveName()
-                            }
-                            .accessibilityIdentifier("projectDetail.saveName")
-                        }
-                        .padding(PISpacing.s16)
+                    if let nameError {
+                        PIInlineMessage(kind: .danger, text: nameError)
                     }
-
+                    PIPrimaryButton(title: "新建任务", isEnabled: canCreateSession, identifier: "projectDetail.newSession", action: onNewSession)
                     PIGroup("会话") {
                         if !connection.hasLoadedCatalog {
                             PIListRow(
@@ -233,59 +169,49 @@ struct ProjectDetailSheet: View {
                             )
                         } else {
                             ForEach(group.all, id: \.id) { session in
-                                sessionRow(session, showsDivider: true)
+                                sessionRow(session, showsDivider: session.id != group.all.last?.id)
                             }
                         }
-                        PIListRow(
-                            title: "新建会话",
-                            icon: "plus.circle",
-                            iconTint: PIColor.accent,
-                            isEnabled: canCreateSession,
-                            showsChevron: true,
-                            showsDivider: false,
-                            action: onNewSession
-                        )
-                        .accessibilityIdentifier("projectDetail.newSession")
-                    }
-
-                    PIGroup("项目状态") {
-                        PIListRow(
-                            title: isArchived ? "恢复项目" : "归档项目",
-                            showsDivider: true,
-                            action: {
-                                if isArchived {
-                                    onRestore()
-                                } else {
-                                    onArchive()
-                                }
-                            }
-                        )
-                        .accessibilityIdentifier("projectDetail.archive")
-                        PIDangerRow(
-                            title: "从本机删除项目",
-                            action: {
-                                pendingDeleteRequest = PIDestructiveRequest(
-                                    id: "project.delete",
-                                    title: "删除「\(displayName)」？",
-                                    consequence: "本机的项目记录、会话记录与缓存都会清除。",
-                                    confirmIdentifier: "project.delete.confirm",
-                                    cancelIdentifier: "project.delete.cancel"
-                                )
-                            }
-                        )
-                        .accessibilityIdentifier("projectDetail.delete")
                     }
                 }
                 .padding(.horizontal, PIMetrics.pageMargin)
                 .padding(.vertical, PISpacing.s16)
             }
             .piPageBackground()
-            .piDetailNavBar("项目详情")
+            .piDetailNavBar(displayName)
             .toolbar {
-                ToolbarItem(placement: .confirmationAction) {
+                ToolbarItem(placement: .cancellationAction) {
                     Button("完成") { dismiss() }
                         .disabled(isRestoringSession)
                 }
+                ToolbarItem(placement: .topBarTrailing) {
+                    Menu {
+                        Button("重命名项目", systemImage: "pencil") {
+                            projectName = displayName
+                            nameError = nil
+                            renaming = true
+                        }
+                        .accessibilityIdentifier("projectDetail.rename")
+                        Button(isArchived ? "恢复项目" : "归档项目", systemImage: "archivebox", action: isArchived ? onRestore : onArchive)
+                            .accessibilityIdentifier("projectDetail.archive")
+                        Button("从本机删除项目", systemImage: "trash", role: .destructive) {
+                            pendingDeleteRequest = PIDestructiveRequest(
+                                id: "project.delete", title: "删除「\(displayName)」？",
+                                consequence: "本机的项目记录、会话记录与缓存都会清除。",
+                                confirmIdentifier: "project.delete.confirm", cancelIdentifier: "project.delete.cancel"
+                            )
+                        }
+                        .accessibilityIdentifier("projectDetail.delete")
+                    } label: { Image(systemName: "ellipsis") }
+                    .disabled(isRestoringSession)
+                    .accessibilityLabel("项目操作")
+                    .accessibilityIdentifier("projectDetail.actions")
+                }
+            }
+            .alert("重命名项目", isPresented: $renaming) {
+                TextField("项目名称", text: $projectName).accessibilityIdentifier("projectDetail.name")
+                Button("取消", role: .cancel) {}
+                Button("保存", action: saveName).disabled(!canSaveName)
             }
             // R7：确认框只说后果。标题写动作，一行 message 写会失去什么；不写安抚性保证。
             // 契约 §4：八类破坏性确认统一为同一种系统 alert。
@@ -356,7 +282,7 @@ struct ProjectDetailSheet: View {
                     .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
-                .disabled(archived && isRestoringSession)
+                .disabled(!connection.state.isOnline || isRestoringSession)
                 .accessibilityIdentifier("projectDetail.session.\(session.id)")
                 if archived {
                     Button("恢复") { restoreSession(session) }
@@ -364,7 +290,7 @@ struct ProjectDetailSheet: View {
                         .foregroundStyle(PIColor.accent)
                         .frame(minWidth: PIMetrics.minHitTarget, minHeight: PIMetrics.minHitTarget)
                         .contentShape(Rectangle())
-                        .disabled(isRestoringSession)
+                        .disabled(!connection.state.isOnline || isRestoringSession)
                         .accessibilityIdentifier("projectDetail.restoreSession.\(session.id)")
                 }
             }

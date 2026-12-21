@@ -68,10 +68,11 @@ final class LocalNotificationCoordinator: NSObject, UNUserNotificationCenterDele
 
     func completeForegroundTransition(
         id: UUID,
-        current: BackgroundNotificationSnapshot
+        current: BackgroundNotificationSnapshot,
+        suppressAlert: Bool = false
     ) async {
         let decision = foregroundTracker.resolve(transitionID: id, current: current)
-        guard case let .notify(updatedSessionCount, newApprovalCount) = decision else {
+        guard !suppressAlert, case let .notify(updatedSessionCount, newApprovalCount) = decision else {
             return
         }
         // 同一 transition 使用稳定标识；即使系统层被重复提交，也只保留一条。

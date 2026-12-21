@@ -631,12 +631,12 @@ struct ServersScreen: View {
         let operationGeneration = model.beginHostOperation(hostID: host.id)
         Task {
             do {
-                try await connection.pair(
+                let pairedHost = try await connection.pair(
                     record: host,
                     credential: credential,
                     pairingToken: token
                 )
-                model.markHostPaired(id: host.id)
+                model.markHostPaired(id: host.id, adaptorHostId: pairedHost)
                 await MainActor.run {
                     pairingToken = ""
                     isRepairingWithNewToken = false

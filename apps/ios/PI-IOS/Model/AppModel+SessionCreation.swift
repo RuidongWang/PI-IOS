@@ -71,8 +71,12 @@ extension AppModel {
     }
 
     func focusedProjectForNewSession(hostID: UUID) -> String? {
-        guard connection.currentCatalogHostID == hostID,
-              let sessionID = connection.session.openingSessionID ?? connection.session.attachedSessionId else { return nil }
+        guard currentHost?.id == hostID, connection.currentCatalogHostID == hostID else { return nil }
+        guard let sessionID = connection.session.openingSessionID ?? connection.session.attachedSessionId else {
+            if let remembered = lastProjectID(for: hostID), isUsableSessionProject(remembered, hostID: hostID) { return remembered }
+            let available = connection.projects.filter { !isProjectArchived(hostID: hostID, projectID: $0.id) && !isProjectDeleted(hostID: hostID, projectID: $0.id) }
+            return available.count == 1 ? available.first?.id : nil
+        }
         let summary = connection.sessions.first { $0.id == sessionID }
             ?? (connection.session.attachedSummary?.id == sessionID ? connection.session.attachedSummary : nil)
         let projectID = if let summary {

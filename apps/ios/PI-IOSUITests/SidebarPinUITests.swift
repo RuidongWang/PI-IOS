@@ -19,28 +19,21 @@ final class SidebarPinUITests: XCTestCase {
     }
 
     func testPinControlsKeepInsertionOrderAndUnpinRestoresActivityOrder() {
-        XCTAssertEqual(pin("S1").label, "置顶会话")
-        XCTAssertEqual(pin("S2").label, "置顶会话")
-
-        pin("S1").tap()
-        XCTAssertEqual(pin("S1").label, "取消置顶")
+        changePin("S1", expecting: "置顶会话")
         assertOrder("S1", before: "S2")
 
-        pin("S2").tap()
-        XCTAssertEqual(pin("S2").label, "取消置顶")
+        changePin("S2", expecting: "置顶会话")
         assertOrder("S1", before: "S2")
 
-        pin("S1").tap()
-        XCTAssertEqual(pin("S1").label, "置顶会话")
+        changePin("S1", expecting: "取消置顶")
         assertOrder("S2", before: "S1")
-        pin("S2").tap()
-        XCTAssertEqual(pin("S2").label, "置顶会话")
+        changePin("S2", expecting: "取消置顶")
         assertOrder("S2", before: "S1")
     }
 
     func testPinnedHandleReordersTheSession() {
-        pin("S1").tap()
-        pin("S2").tap()
+        changePin("S1", expecting: "置顶会话")
+        changePin("S2", expecting: "置顶会话")
         assertOrder("S1", before: "S2")
 
         let handle = app.descendants(matching: .any)["sidebar.reorder.S1"].firstMatch
@@ -53,7 +46,15 @@ final class SidebarPinUITests: XCTestCase {
     }
 
     private func row(_ id: String) -> XCUIElement { app.buttons["sidebar.session.\(id)"] }
-    private func pin(_ id: String) -> XCUIElement { app.buttons["sidebar.pin.\(id)"] }
+    private func changePin(_ id: String, expecting title: String) {
+        let action = app.buttons["sidebar.pin.\(id)"]
+        XCTAssertFalse(action.exists)
+        row(id).press(forDuration: 0.8)
+        XCTAssertTrue(action.waitForExistence(timeout: 4))
+        XCTAssertEqual(action.label, title)
+        action.tap()
+        XCTAssertTrue(action.waitForNonExistence(timeout: 4))
+    }
 
     private func assertOrder(_ first: String, before second: String, file: StaticString = #filePath, line: UInt = #line) {
         let upper = row(first)

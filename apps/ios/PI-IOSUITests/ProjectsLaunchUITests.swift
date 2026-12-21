@@ -31,7 +31,7 @@ final class ProjectsLaunchUITests: XCTestCase {
         app.launchArguments += ["-AppleLanguages", "(zh-Hans)", "-AppleLocale", "zh_CN"]
         app.launch()
         showRoot("项目")
-        let address = app.staticTexts.matching(NSPredicate(format: "label CONTAINS %@", "@\(expectedHost):")).firstMatch
+        let address = app.descendants(matching: .any).matching(NSPredicate(format: "identifier == %@ AND value CONTAINS %@", "projects.host", "@\(expectedHost):")).firstMatch
         XCTAssertTrue(address.waitForExistence(timeout: 10), "The current adaptor must match PI_IOS_EXPECTED_HOST.")
     }
 
@@ -254,6 +254,7 @@ final class ProjectsLaunchUITests: XCTestCase {
         showRoot("设置")
         openModelServices()
 
+        if app.buttons["models.addService"].exists { app.buttons["models.addService"].tap() }
         let baseURLField = app.textFields["models.baseURL"]
         XCTAssertTrue(baseURLField.waitForExistence(timeout: 5))
         baseURLField.tap()
@@ -342,8 +343,11 @@ final class ProjectsLaunchUITests: XCTestCase {
             throw XCTSkip("Provide PI_IOS_LIVE_HISTORY_EXPECTED for the live history projection probe.")
         }
         try launchOnConfiguredHost()
+        let project = app.buttons.matching(NSPredicate(format: "identifier BEGINSWITH %@ AND label CONTAINS %@", "projects.row.", "当前项目")).firstMatch
+        XCTAssertTrue(project.waitForExistence(timeout: 8))
+        project.tap()
         let session = app.buttons
-            .matching(NSPredicate(format: "identifier BEGINSWITH %@", "projects.session."))
+            .matching(NSPredicate(format: "identifier BEGINSWITH %@ AND NOT label CONTAINS %@", "projectDetail.session.", "已归档"))
             .firstMatch
         for _ in 0..<4 where !session.exists {
             app.swipeUp()
@@ -401,7 +405,6 @@ final class ProjectsLaunchUITests: XCTestCase {
     /// 侧边栏根入口按 identifier 定位（quiet-v2 §7：定位与文案解耦）。
     private static func sidebarRootIdentifier(for title: String) -> String {
         switch title {
-        case "会话": return "sidebar.root.conversation"
         case "项目": return "sidebar.root.projects"
         case "设置": return "sidebar.root.settings"
         default: return "sidebar.root.\(title)"

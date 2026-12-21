@@ -48,10 +48,11 @@ final class InteractionSmoothnessUITests: XCTestCase {
     func testComposerButtonsHaveAtLeast44PointHitTargets() {
         app.launchEnvironment["PI_IOS_UI_FIXTURE_SCENARIO"] = "online-model-config"
         app.launch()
-        if app.buttons["sidebar.close"].waitForExistence(timeout: 3) { app.buttons["sidebar.close"].tap() }
+        XCTAssertTrue(app.buttons["sidebar.session.S1"].waitForExistence(timeout: 8))
+        app.buttons["sidebar.session.S1"].tap()
         let send = app.buttons["conversation.send"]
         XCTAssertTrue(send.waitForExistence(timeout: 5))
-        let photos = app.buttons["添加图片附件"]
+        let photos = app.buttons["composer.actions"]
         XCTAssertGreaterThanOrEqual(send.frame.width, 44)
         XCTAssertGreaterThanOrEqual(send.frame.height, 44)
         XCTAssertGreaterThanOrEqual(photos.frame.width, 44)

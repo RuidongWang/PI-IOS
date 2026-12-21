@@ -13,6 +13,26 @@ final class SessionExperienceUITests: XCTestCase {
 
     override func tearDownWithError() throws { app.terminate() }
 
+    func testCompactComposerShowsOneLineHintAndKeepsMultilineInput() {
+        app.buttons["sidebar.session.S1"].tap()
+        let input = app.textFields["conversation.composer"]
+        XCTAssertTrue(input.waitForExistence(timeout: 8))
+        XCTAssertEqual(input.placeholderValue, "输入任务…")
+        let originalHeight = input.frame.height
+        XCTAssertLessThanOrEqual(originalHeight, 44)
+        XCTAssertFalse(app.buttons["conversation.enhancePrompt"].exists)
+        XCTAssertFalse(app.buttons["composer.thinkingChip"].exists)
+        input.tap()
+        input.typeText("A long instruction that should wrap as the user keeps typing without changing the original content of their draft.")
+        XCTAssertTrue((input.value as? String)?.hasSuffix("of their draft.") == true)
+        XCTAssertGreaterThan(input.frame.height, originalHeight)
+        app.buttons["composer.actions"].tap()
+        XCTAssertTrue(app.buttons["添加图片"].waitForExistence(timeout: 3))
+        XCTAssertTrue(app.buttons["引用项目文件"].exists)
+        XCTAssertTrue(app.buttons["优化提示词"].exists)
+        XCTAssertTrue(app.buttons["设置任务预算"].exists)
+    }
+
     func testFileReferencePreviewsTextAndInsertsOnlyTheRelativePath() {
         app.buttons["sidebar.session.S1"].tap()
         let input = app.textFields["conversation.composer"]
@@ -34,16 +54,19 @@ final class SessionExperienceUITests: XCTestCase {
         app.buttons["sidebar.session.S1"].tap()
         let input = app.textFields["conversation.composer"]
         XCTAssertTrue(input.waitForExistence(timeout: 8))
-        let usage = app.buttons["conversation.usage"].firstMatch
+        app.buttons["会话操作"].tap()
+        let usage = app.buttons["任务用量"].firstMatch
         XCTAssertTrue(usage.waitForExistence(timeout: 3))
         usage.tap()
         XCTAssertTrue(app.navigationBars["任务用量"].waitForExistence(timeout: 3))
-        XCTAssertTrue(app.staticTexts["25 Token"].waitForExistence(timeout: 3))
+        let total = app.descendants(matching: .any)["usage.turnTotal"].firstMatch
+        XCTAssertTrue(total.waitForExistence(timeout: 3))
+        XCTAssertEqual(total.value as? String, "25 Token")
         app.navigationBars["任务用量"].buttons["完成"].tap()
         input.tap()
         input.typeText("Keep my draft")
-        app.buttons["会话操作"].tap()
-        app.buttons["下次发送预算"].tap()
+        app.buttons["composer.actions"].tap()
+        app.buttons["设置任务预算"].tap()
         let requests = app.textFields["budget.requests"]
         XCTAssertTrue(requests.waitForExistence(timeout: 3))
         requests.tap()
@@ -62,14 +85,16 @@ final class SessionExperienceUITests: XCTestCase {
         app.buttons["sidebar.session.S1"].tap()
         let input = app.textFields["conversation.composer"]
         XCTAssertTrue(input.waitForExistence(timeout: 8))
-        let enhance = app.buttons["conversation.enhancePrompt"]
-        XCTAssertFalse(enhance.isEnabled)
+        let actions = app.buttons["composer.actions"]
+        let enhance = app.buttons["优化提示词"]
+        XCTAssertFalse(enhance.exists)
         input.tap()
         input.typeText("Keep the API unchanged")
+        actions.tap()
         let enabled = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in enhance.isEnabled }, object: nil)
         XCTAssertEqual(XCTWaiter.wait(for: [enabled], timeout: 5), .completed)
         XCTAssertGreaterThanOrEqual(enhance.frame.width, 44)
-        XCTAssertLessThan(enhance.frame.midX, app.buttons["conversation.send"].frame.midX)
+        XCTAssertLessThan(actions.frame.midX, app.buttons["conversation.send"].frame.midX)
         enhance.tap()
         let preview = app.staticTexts["conversation.enhancedDraft"]
         XCTAssertTrue(preview.waitForExistence(timeout: 5))
@@ -77,6 +102,7 @@ final class SessionExperienceUITests: XCTestCase {
         app.buttons["conversation.keepOriginalDraft"].tap()
         XCTAssertTrue(input.waitForExistence(timeout: 4))
         XCTAssertEqual(input.value as? String, "Keep the API unchanged")
+        actions.tap()
         enhance.tap()
         let replace = app.buttons["conversation.applyEnhancedDraft"]
         XCTAssertTrue(replace.waitForExistence(timeout: 5))
@@ -88,7 +114,8 @@ final class SessionExperienceUITests: XCTestCase {
 
     func testProjectRowNavigatesWhileTheSessionIsStillLoading() {
         app.buttons["sidebar.root.projects"].tap()
-        let target = app.buttons["projects.session.S1"]
+        app.buttons["projects.row.P1"].tap()
+        let target = app.buttons["projectDetail.session.S1"]
         XCTAssertTrue(target.waitForExistence(timeout: 5))
         target.tap()
         XCTAssertTrue(app.navigationBars["Alpha One"].waitForExistence(timeout: 3))

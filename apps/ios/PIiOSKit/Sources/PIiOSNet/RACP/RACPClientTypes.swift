@@ -362,6 +362,7 @@ public struct RACPConfiguration: Sendable {
     public var clientVersion: String
     public var connectionPreference: ConnectionPreference
     public var direct: DirectRACPConfiguration?
+    public var pairedHostID: String?
 
     public init(
         ssh: SSHConnectionRequest?,
@@ -369,7 +370,8 @@ public struct RACPConfiguration: Sendable {
         deviceToken: String?,
         clientVersion: String = PIAdaptorRelease.clientReleaseVersion,
         connectionPreference: ConnectionPreference = .sshOnly,
-        direct: DirectRACPConfiguration? = nil
+        direct: DirectRACPConfiguration? = nil,
+        pairedHostID: String? = nil
     ) {
         self.ssh = ssh
         self.hostPort = hostPort
@@ -377,6 +379,7 @@ public struct RACPConfiguration: Sendable {
         self.clientVersion = clientVersion
         self.connectionPreference = connectionPreference
         self.direct = direct
+        self.pairedHostID = pairedHostID
     }
 }
 

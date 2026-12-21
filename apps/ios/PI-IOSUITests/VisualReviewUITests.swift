@@ -58,7 +58,8 @@ final class VisualReviewUITests: XCTestCase {
         try tap("sidebar.root.projects", screen: "03-project-detail")
         try require("projects.add", screen: "03-project-detail")
         try tap("projects.row.P1", screen: "03-project-detail")
-        try require("projectDetail.name", screen: "03-project-detail")
+        try require("projectDetail.actions", screen: "03-project-detail")
+        try require("projectDetail.session.S1", screen: "03-project-detail")
         capture("03-project-detail")
     }
 
@@ -121,6 +122,7 @@ final class VisualReviewUITests: XCTestCase {
         try tap("sidebar.root.settings", screen: "08-adaptor-v2-provider")
         try tap("settings.servers", screen: "08-adaptor-v2-provider", scrollIfNeeded: true)
         try tap("servers.models", screen: "08-adaptor-v2-provider", scrollIfNeeded: true)
+        try tap("models.advanced", screen: "08-adaptor-v2-provider", scrollIfNeeded: true)
         try tap("models.serverRecords", screen: "08-adaptor-v2-provider", scrollIfNeeded: true)
         // 夹具下这里可能只有「新增 provider」表单，也可能读到真实 provider 列表；
         // 两者取其一即可成屏，缺两者才算 skip。
@@ -160,8 +162,7 @@ final class VisualReviewUITests: XCTestCase {
         launch("online-long-history-pending-approval")
         try tap("sidebar.session.S1", screen: "11-conversation-approval")
         try require("conversation.approval.approval-bash-1", screen: "11-conversation-approval")
-        // 审批卡上方的常驻状态条（运行中 / 排队 / 离线）是这一轮的验收重点之一。
-        try require("conversation.statusStrip", screen: "11-conversation-approval")
+        try require("conversation.approval.approval-bash-1.deny", screen: "11-conversation-approval")
         capture("11-conversation-approval")
     }
 
@@ -205,8 +206,8 @@ final class VisualReviewUITests: XCTestCase {
         // 返回后偏好页应显示当前值。
         goBack()
         XCTAssertTrue(app.navigationBars["本机偏好"].waitForExistence(timeout: 5), "返回本机偏好")
-        let appearanceRow = app.descendants(matching: .any)["preferences.appearance"]
-        XCTAssertTrue(appearanceRow.staticTexts[title].waitForExistence(timeout: 3), "偏好页当前值不是 \(title)")
+        let appearanceRow = app.buttons["preferences.appearance"]
+        XCTAssertTrue(appearanceRow.waitForExistence(timeout: 3) && appearanceRow.label.contains(title), "偏好页当前值不是 \(title)")
         capture("15-settings-colors")
     }
 
@@ -219,8 +220,7 @@ final class VisualReviewUITests: XCTestCase {
         try tap("sidebar.root.settings", screen: "16-color-theme", allowsSkip: false)
         try require("settings.preferences", screen: "16-color-theme", scrollIfNeeded: true, allowsSkip: false)
         try tap("settings.preferences", screen: "16-color-theme", scrollIfNeeded: true, allowsSkip: false)
-        try require("preferences.colorTheme", screen: "16-color-theme", scrollIfNeeded: true, allowsSkip: false)
-        try tap("preferences.colorTheme", screen: "16-color-theme", scrollIfNeeded: true, allowsSkip: false)
+        try tap("preferences.appearance", screen: "16-color-theme", scrollIfNeeded: true, allowsSkip: false)
 
         let warm = app.buttons["preferences.colorTheme.warm"].firstMatch
         XCTAssertTrue(warm.waitForExistence(timeout: 5), "找不到暖纸方案")
@@ -260,9 +260,9 @@ final class VisualReviewUITests: XCTestCase {
 
         goBack()
         XCTAssertTrue(app.navigationBars["本机偏好"].waitForExistence(timeout: 5), "返回本机偏好")
-        let themeRow = app.descendants(matching: .any)["preferences.colorTheme"]
+        let themeRow = app.buttons["preferences.appearance"]
         XCTAssertTrue(
-            themeRow.staticTexts["暖纸"].waitForExistence(timeout: 3),
+            themeRow.waitForExistence(timeout: 3) && themeRow.label.contains("暖纸"),
             "偏好页当前方案不是暖纸"
         )
         capture("16-color-theme-preferences")

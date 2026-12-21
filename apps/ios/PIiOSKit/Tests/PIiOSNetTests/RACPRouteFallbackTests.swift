@@ -6,6 +6,27 @@ import XCTest
 @testable import PIiOSNet
 
 final class RACPRouteFallbackTests: XCTestCase {
+    func testTaskPagesRejectDuplicateTurnsAndLookupDoesNotSubmit() async throws {
+        for duplicate in [false, true] {
+            let socket = ScriptedSocket()
+            socket.duplicateTask = duplicate
+            let client = makeClient(factory: ScriptedFactory(results: [.success(RACPConnection(socket: socket, route: .direct))]))
+            await client.start()
+            _ = try await waitForStatus(client) { $0.phase == .online(.direct) }
+            do {
+                let result = try await client.taskHistory()
+                XCTAssertFalse(duplicate)
+                XCTAssertEqual(result.turns.map(\.id), ["first", "second"])
+            } catch RACPClientError.protocolMismatch {
+                XCTAssertTrue(duplicate)
+            }
+            let receipt = try await client.lookupSubmission(sessionID: "one", key: "original")
+            XCTAssertNil(receipt)
+            XCTAssertFalse(socket.methods.contains("turn/start"))
+            await client.stop()
+        }
+    }
+
     func testPagedCatalogOnlyReturnsCompleteDistinctSessions() async throws {
         for incomplete in [false, true] {
             let socket = ScriptedSocket()
@@ -821,6 +842,7 @@ private final class ScriptedSocket: RACPSocket, @unchecked Sendable {
     var subscribeErrorCode: String?
     var hostReplayComplete = true
     var incompleteCatalog: Bool?
+    var duplicateTask: Bool?
     var historyText: Data?
     var discoveryUpstreamStatus: Int?
     var directTransportCapability: Bool? = true
@@ -889,12 +911,13 @@ private final class ScriptedSocket: RACPSocket, @unchecked Sendable {
         if method == "connection/initialize" {
             var capabilities: [String: Any] = [:]
             if incompleteCatalog != nil { capabilities["sessionPagination"] = true }
+            if duplicateTask != nil { capabilities["taskHistory"] = true }
             if let directTransportCapability {
                 capabilities["directTransport"] = directTransportCapability
             }
             yieldResult(id: id, result: [
                 "protocolVersion": "2.0.0",
-                "server": ["name": "test", "version": "1", "hostId": "untrusted-initialize-id"],
+                "server": ["name": "test", "version": "1", "hostId": duplicateTask == nil ? "untrusted-initialize-id" : pingHostID],
                 "connectionId": "connection_1",
                 "principal": ["roles": ["owner"]],
                 "capabilities": capabilities,
@@ -927,6 +950,18 @@ private final class ScriptedSocket: RACPSocket, @unchecked Sendable {
         }
         if method == "project/list" {
             yieldResult(id: id, result: ["projects": []])
+            return
+        }
+        if method == "turn/list", let duplicateTask, let params = object["params"] as? [String: Any] {
+            let first = params["cursor"] == nil
+            var page: [String: Any] = ["turns": [["id": first || duplicateTask ? "first" : "second", "sessionId": "one", "status": "completed"]],
+                                       "total": 2, "retention": 1000]
+            if first { page["nextCursor"] = "next" }
+            yieldResult(id: id, result: page)
+            return
+        }
+        if method == "turn/lookup" {
+            yieldResult(id: id, result: ["turn": NSNull()])
             return
         }
         if method == "session/list" {

@@ -19,8 +19,12 @@ struct ProjectsScreen: View {
         NavigationStack {
             ScrollView {
                 VStack(alignment: .leading, spacing: PISpacing.s24) {
-                    serverCard
-                    ActiveTasksSection(hostID: model.currentHost?.id).id(model.currentHost?.id)
+                    if let host = model.currentHost, connection.state.isOnline {
+                        Label(host.name, systemImage: "server.rack")
+                            .font(PIFont.captionStrong).foregroundStyle(PIColor.text2).lineLimit(1)
+                            .accessibilityValue(host.address)
+                            .accessibilityIdentifier("projects.host")
+                    }
                     content
                 }
                 .padding(.horizontal, PIMetrics.pageMargin)
@@ -30,16 +34,20 @@ struct ProjectsScreen: View {
             .piPageBackground()
             .piMessageAlert(title: "操作未完成", message: $actionError)
             .piRootNavBar("项目", onMenu: model.openSidebar) {
-                Button(action: openProjectBrowser) {
-                    Image(systemName: "plus")
-                        .font(.system(size: 17, weight: .semibold))
-                        .foregroundStyle(PIColor.text)
-                        .frame(width: PIMetrics.minHitTarget, height: PIMetrics.minHitTarget)
-                        .contentShape(Rectangle())
+                HStack(spacing: PISpacing.s4) {
+                    TaskCenterButton()
+                    if !activeProjects.isEmpty, canOpenProjectBrowser {
+                        Button(action: openProjectBrowser) {
+                            Image(systemName: "plus")
+                                .font(.system(size: 17, weight: .semibold))
+                                .foregroundStyle(PIColor.text)
+                                .frame(width: PIMetrics.minHitTarget, height: PIMetrics.minHitTarget)
+                                .contentShape(Rectangle())
+                        }
+                        .accessibilityLabel("添加项目")
+                        .accessibilityIdentifier("projects.add")
+                    }
                 }
-                .accessibilityLabel("添加项目")
-                .accessibilityIdentifier("projects.add")
-                .disabled(!canOpenProjectBrowser)
             }
             .refreshable {
                 if connection.state.isOnline { await refresh() }
@@ -145,7 +153,9 @@ struct ProjectsScreen: View {
 
     @ViewBuilder
     private var content: some View {
-        if let stage = connection.catalogLoadStage {
+        if !connection.state.isOnline, model.currentHost != nil {
+            TaskRecoveryRow()
+        } else if let stage = connection.catalogLoadStage {
             ProgressView(value: stage == .projects ? 0 : 1, total: 2) {
                 Text(stage == .projects ? "正在加载服务器项目" : "正在加载会话")
                     .font(PIFont.captionStrong)
@@ -170,61 +180,13 @@ struct ProjectsScreen: View {
             }
         }
 
-        if connection.hasLoadedCatalog, connection.state.isOnline || connection.isRefreshingCatalog || connection.catalogError != nil {
+        if connection.hasLoadedCatalog, connection.state.isOnline {
             let active = activeProjects
             let selected = activeProjectId(in: active)
             let sessions = model.projectSessions()
             projectsSection(activeProjects: active, archivedProjects: archivedProjects, selected: selected, sessions: sessions)
-            if let selected { sessionsSection(projectID: selected, visible: sessions[selected]?.visible ?? []) }
-        } else if !connection.state.isOnline, !connection.isRefreshingCatalog, connection.catalogError == nil {
-            // R5：空态只留状态 + 一个动作，不再解释隧道。
-            PIEmptyState(
-                title: connection.state.displayText,
-                actionTitle: "打开设置",
-                action: { model.switchRoot(.settings) },
-                actionIdentifier: "projects.openSettings"
-            )
-        }
-    }
-
-    private var serverCard: some View {
-        // 顶部身份摘要用 inset 表面（分段槽），和下面的项目/会话清单区分开。
-        PICard(surface: .inset) {
-            if let host = model.currentHost {
-                VStack(alignment: .leading, spacing: PISpacing.s8) {
-                    HStack(alignment: .center, spacing: PISpacing.s12) {
-                        Image(systemName: "server.rack")
-                            .font(.system(size: 17, weight: .regular))
-                            .foregroundStyle(PIColor.text2)
-                            .frame(width: 24)
-                            .accessibilityHidden(true)
-                        Text(host.name)
-                            .font(PIFont.listTitle.weight(.semibold))
-                            .foregroundStyle(PIColor.text)
-                            .fixedSize(horizontal: false, vertical: true)
-                        Spacer(minLength: PISpacing.s8)
-                        HStack(spacing: 5) {
-                            Circle()
-                                .fill(connection.state.dotTint)
-                                .frame(width: 6, height: 6)
-                                .accessibilityHidden(true)
-                            Text(connection.state.displayText)
-                                .font(PIFont.caption)
-                                .foregroundStyle(PIColor.text2)
-                        }
-                        .layoutPriority(1)
-                    }
-                    Text("\(host.address) · \(host.pairingText)")
-                        .font(PIFont.metaMono)
-                        .foregroundStyle(PIColor.text2)
-                        .fixedSize(horizontal: false, vertical: true)
-                        .padding(.leading, 36)
-                }
-            } else {
-                Label("未配置服务器", systemImage: "server.rack")
-                    .font(PIFont.listTitle)
-                    .foregroundStyle(PIColor.text2)
-            }
+        } else if model.currentHost == nil {
+            PIEmptyState(title: "还没有服务器", actionTitle: "添加服务器", action: { model.showSettings(.addServer) }, actionIdentifier: "projects.openSettings")
         }
     }
 
@@ -237,14 +199,13 @@ struct ProjectsScreen: View {
         sessions: [String: ProjectSessions]
     ) -> some View {
         VStack(alignment: .leading, spacing: PISpacing.s8) {
-            PISectionHeader(text: "项目")
             if activeProjects.isEmpty {
                 // R5：一句话 + 一个动作。加号与这里执行同一件事，只保留可见的那个。
                 PIEmptyState(
                     title: "没有项目",
                     actionTitle: "添加项目",
                     action: openProjectBrowser,
-                    actionIdentifier: "projects.addProject"
+                    actionIdentifier: "projects.add"
                 )
             } else {
                 PIGroup {
@@ -254,8 +215,6 @@ struct ProjectsScreen: View {
                             projectID: project.id,
                             name: projectDisplayName(project),
                             sessionCount: group.all.count,
-                            runningCount: group.runningCount,
-                            pendingCount: group.pendingCount,
                             isCurrent: selected == project.id,
                             showsDivider: index < activeProjects.count - 1,
                             action: { openProjectDetails(project) }
@@ -298,63 +257,6 @@ struct ProjectsScreen: View {
             projectID: project.id,
             fallback: project.label ?? project.id
         )
-    }
-
-    // MARK: - 会话
-
-    private func sessionsSection(projectID: String, visible: [RACPSessionSummary]) -> some View {
-        VStack(alignment: .leading, spacing: PISpacing.s8) {
-            PISectionHeader(text: "会话")
-            PIGroup {
-                if visible.isEmpty {
-                    PIListRow(
-                        title: "没有会话",
-                        isReadOnly: true,
-                        showsDivider: true
-                    )
-                } else {
-                    ForEach(Array(visible.enumerated()), id: \.element.id) { _, session in
-                        PIListRow(
-                            title: model.sessionDisplayTitle(for: session, hostID: model.currentHost?.id),
-                            subtitle: sessionSubtitle(session),
-                            icon: "bubble.left.and.bubble.right",
-                            showsChevron: true,
-                            showsDivider: true,
-                            action: { open(session) }
-                        )
-                        .accessibilityIdentifier("projects.session.\(session.id)")
-                    }
-                }
-                newSessionRow(projectID: projectID)
-            }
-        }
-    }
-
-    private func newSessionRow(projectID: String) -> some View {
-        PIListRow(
-            title: "新建会话",
-            icon: "plus.circle",
-            iconTint: PIColor.accent,
-            isEnabled: connection.state.isOnline && !connection.sessionActionInFlight,
-            showsChevron: true,
-            showsDivider: false,
-            action: {
-                guard let hostID = model.currentHost?.id else { return }
-                Task { await createSession(projectID: projectID, hostID: hostID) }
-            }
-        )
-        .accessibilityIdentifier("projects.newSession")
-    }
-
-    /// 副标题只放状态数据（R3）：状态 + 消息数。会话 ID 与 revision 属于机器数据，
-    /// 用户不需要核对，所以不显示。
-    private func sessionSubtitle(_ session: RACPSessionSummary) -> String {
-        var parts = [connection.sessionListStatus(session).text]
-        if let hostID = model.currentHost?.id,
-           let count = model.sessionBinding(hostID: hostID, sessionID: session.id)?.messageCount {
-            parts.append("\(count) 条")
-        }
-        return parts.joined(separator: " · ")
     }
 
     // MARK: - 动作

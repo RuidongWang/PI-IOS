@@ -55,9 +55,11 @@ final class SidebarSessionDeleteUITests: XCTestCase {
 
     func testLongPressPinnedSessionCanArchiveIt() {
         app.launch()
+        openSessionActions()
         let pin = app.buttons["sidebar.pin.S1"]
         XCTAssertTrue(pin.waitForExistence(timeout: 8))
         pin.tap()
+        XCTAssertTrue(pin.waitForNonExistence(timeout: 4))
         openSessionActions()
         archiveButton.tap()
         XCTAssertTrue(row.waitForNonExistence(timeout: 5))

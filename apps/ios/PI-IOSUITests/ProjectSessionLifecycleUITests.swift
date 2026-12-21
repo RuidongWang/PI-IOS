@@ -61,10 +61,11 @@ final class ProjectSessionLifecycleUITests: XCTestCase {
         XCTAssertTrue(focusedProject.label.contains("2 个会话"))
     }
 
-    func testSidebarNewSessionOpensProjectsWithoutAFocusedSession() {
+    func testNewTaskUsesRememberedProjectWithoutAFocusedSession() {
         app.buttons["sidebar.newSession"].tap()
-        XCTAssertTrue(app.navigationBars["项目"].waitForExistence(timeout: 5))
-        XCTAssertTrue(app.buttons["projects.newSession"].exists)
+        XCTAssertTrue(app.navigationBars["新会话"].waitForExistence(timeout: 5))
+        app.buttons["打开侧边栏"].tap()
+        XCTAssertTrue(app.buttons["sidebar.project.P1"].label.contains("3 个会话"))
     }
 
     func testSessionRenameAndArchiveFallsThroughToNextSession() {

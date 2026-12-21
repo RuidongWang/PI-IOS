@@ -259,6 +259,7 @@ extension AppModel {
     /// 配对成功后更新本机记录；设备令牌本身只存 Keychain。
     func markHostPaired(id: UUID, adaptorHostId: String? = nil) {
         guard let index = hosts.firstIndex(where: { $0.id == id }) else { return }
+        connection.resetTaskBinding(id)
         hosts[index].pairedAt = Date()
         if let adaptorHostId, !adaptorHostId.isEmpty {
             hosts[index].adaptorHostId = adaptorHostId
@@ -379,6 +380,7 @@ extension AppModel {
             directListenerPortOverride: commit.directListenerPortOverride
         )
         if persistHostChanges(next, invalidatingDirectPinFor: endpointChanged ? commit.hostID : nil) {
+            connection.resetTaskBinding(commit.hostID)
             hosts = next.hosts
             KeychainStore.clearPendingInstall(hostID: commit.hostID, attemptId: commit.attemptId)
             return .committed
@@ -699,7 +701,7 @@ extension AppModel {
         if waitForOnline {
             if await connection.waitUntilOnline(),
                let lastSession = lastSessionID(for: host.id),
-               hostSwitchGeneration == generation {
+               hostSwitchGeneration == generation, !openingTaskNotice {
                 await connection.session.attach(sessionId: lastSession, source: "connectionRestore")
             }
         }
@@ -758,6 +760,7 @@ extension AppModel {
             KeychainStore.deleteCredential(account: account)
         }
         hosts[index].pairedAt = nil
+        connection.resetTaskBinding(hostID)
         hosts[index].tunnelUpAt = nil
         persist()
         await connection.disconnect(ifHostID: hostID)

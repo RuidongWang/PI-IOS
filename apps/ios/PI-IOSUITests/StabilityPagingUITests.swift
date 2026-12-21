@@ -132,12 +132,12 @@ final class StabilityPagingUITests: XCTestCase {
 
         // The top probe may be partially clipped by the header; pick the first
         // fully hit-testable row among the next few so the post-load check is stable.
-        var userItem = app.staticTexts["conversation.userMessage.\(scrolledTop)"]
+        var userItem = element("conversation.userMessage.\(scrolledTop)")
         var userItemID = scrolledTop
         if !userItem.isHittable, let number = Int(scrolledTop.suffix(2)) {
             for offset in 1...3 {
                 let candidateID = String(format: "paging-newer-%02d", min(number + offset, 40))
-                let candidate = app.staticTexts["conversation.userMessage.\(candidateID)"]
+                let candidate = element("conversation.userMessage.\(candidateID)")
                 if candidate.exists && candidate.isHittable {
                     userItem = candidate
                     userItemID = candidateID
@@ -188,7 +188,7 @@ final class StabilityPagingUITests: XCTestCase {
     }
 
     private var newestItem: XCUIElement {
-        app.staticTexts["conversation.userMessage.paging-newer-40"]
+        element("conversation.userMessage.paging-newer-40")
     }
 
     private func element(_ identifier: String) -> XCUIElement {

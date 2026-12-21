@@ -502,6 +502,15 @@ extension RACPClient {
             params: RACPEmptyParams(),
             timeout: 20
         )
+        if ["taskHistory", "taskReports", "taskNotifications"].contains(where: {
+            serverInfo?.capabilities?.value(at: [$0])?.boolValue == true
+        }) {
+            guard result.ok == true, result.pong == true, let identity = result.hostId, !identity.isEmpty,
+                  configuration.pairedHostID?.utf8.elementsEqual(identity.utf8) != false,
+                  serverInfo?.hostId?.utf8.elementsEqual(identity.utf8) == true else {
+                throw RACPConnectionError(category: .hostIdentity)
+            }
+        }
         // 旧 sshOnly adaptor 允许只有 ok/serverTime；direct 与 directPreferred 的 SSH
         // 回退必须严格检查 pong + 认证 ping.hostId，initialize.hostId 不作信任依据。
         guard route == .direct || configuration.connectionPreference == .directPreferred else {

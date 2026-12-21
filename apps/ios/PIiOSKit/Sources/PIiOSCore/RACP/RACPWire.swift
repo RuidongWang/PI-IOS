@@ -62,6 +62,11 @@ public enum RACPMethod: String, CaseIterable, Sendable {
     case turnStart = "turn/start"
     case turnSteer = "turn/steer"
     case turnGet = "turn/get"
+    case turnList = "turn/list"
+    case turnLookup = "turn/lookup"
+    case turnReport = "turn/report"
+    case taskNotifications = "task/notifications"
+    case taskResolve = "task/resolve"
     case turnInterrupt = "turn/interrupt"
     case turnCancel = "turn/cancel"
     case approvalRespond = "approval/respond"
@@ -385,6 +390,7 @@ public struct RACPPairResult: Codable, Equatable, Sendable {
     public var deviceId: String
     public var deviceToken: String
     public var roles: [String]
+    public var hostId: String? = nil
 }
 
 public struct RACPProjectSummary: Codable, Equatable, Sendable {
@@ -692,6 +698,9 @@ public struct RACPTurnRef: Codable, Equatable, Sendable {
     public var progress: RACPTurnProgress? = nil
     public var budget: RACPTurnBudget? = nil
     public var compact: Bool? = nil
+    public var createdAt: String? = nil
+    public var startedAt: String? = nil
+    public var settledAt: String? = nil
 }
 
 public struct RACPTurnStartResult: Codable, Equatable, Sendable {

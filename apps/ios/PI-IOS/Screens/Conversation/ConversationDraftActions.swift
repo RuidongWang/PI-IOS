@@ -20,25 +20,40 @@ extension ConversationScreen {
             && !session.isBusy && !isSubmitting && enhancementID == nil
     }
 
-    var promptEnhancementButton: some View {
-        Button(action: requestPromptEnhancement) {
-            Group {
-                if enhancementID != nil {
-                    ProgressView().controlSize(.small)
-                } else {
-                    Image(systemName: "sparkles")
-                        .font(.system(size: 17, weight: .medium))
-                }
+    var composerActions: some View {
+        Menu {
+            Button("添加图片", systemImage: "photo") { showingPhotos = true }
+                .disabled(isReadingPhotos || session.pendingAttachments.count >= 10)
+                .accessibilityIdentifier("composer.addPhoto")
+            if supportsProjectFiles {
+                Button("引用项目文件", systemImage: "at") { openFilePicker() }
+                    .accessibilityIdentifier("composer.referenceFile")
             }
-            .foregroundStyle(canRequestEnhancement ? PIColor.accent : PIColor.text3)
-            .frame(width: PIMetrics.minHitTarget, height: PIMetrics.minHitTarget)
-            .contentShape(Rectangle())
+            if supportsPromptEnhancement {
+                Button("优化提示词", systemImage: "sparkles", action: requestPromptEnhancement)
+                    .disabled(!canRequestEnhancement)
+                    .accessibilityHint("预览改写结果，不会直接发送")
+                    .accessibilityIdentifier("conversation.enhancePrompt")
+            }
+            if supports("turnBudget") {
+                Button("设置任务预算", systemImage: "gauge.with.dots.needle.50percent") {
+                    dismissKeyboard()
+                    showingBudget = true
+                }
+                .disabled(session.isBusy || isSubmitting)
+                .accessibilityIdentifier("conversation.setBudget")
+            }
+            steeringAction
+        } label: {
+            Image(systemName: "plus")
+                .font(.system(size: 17, weight: .semibold))
+                .foregroundStyle(PIColor.text)
+                .frame(width: PIMetrics.minHitTarget, height: PIMetrics.minHitTarget)
+                .contentShape(Rectangle())
         }
-        .buttonStyle(.plain)
-        .disabled(!canRequestEnhancement)
-        .accessibilityLabel(enhancementID == nil ? "提示词增强" : "正在增强提示词")
-        .accessibilityHint(supportsPromptEnhancement ? "用当前模型改写草稿；预览后可替换，不会发送" : "需要支持提示词增强的 PI-adaptor")
-        .accessibilityIdentifier("conversation.enhancePrompt")
+        .disabled(!session.sendAdmission.isAllowed || session.attachedSessionId == nil)
+        .accessibilityLabel("添加与更多操作")
+        .accessibilityIdentifier("composer.actions")
     }
 
     @ViewBuilder
@@ -47,25 +62,14 @@ extension ConversationScreen {
            session.openingSessionID == nil, session.isOnline, session.runningTurnId != nil, session.view.activeTurn?.compact != true,
            !session.trimmedDraft.isEmpty {
             let canSteer = session.canSteerDraft && !isSubmitting && !isReadingPhotos && !photoReadNeedsConfirmation
-            HStack(spacing: PISpacing.s8) {
-                Button {
-                    guard canSteer, let intent = session.makeSendIntent(), let turnID = session.runningTurnId else { return }
-                    cancelPromptEnhancement()
-                    Task { await session.steerDraft(expected: intent, turnID: turnID) }
-                } label: {
-                    Label("引导当前任务", systemImage: "arrow.turn.down.right")
-                        .font(PIFont.captionStrong)
-                        .foregroundStyle(canSteer ? PIColor.accent : PIColor.text3)
-                        .frame(minHeight: PIMetrics.minHitTarget)
-                }
-                .buttonStyle(.plain)
-                .disabled(!canSteer)
-                .accessibilityIdentifier("conversation.steerTurn")
-                Text(!session.pendingAttachments.isEmpty ? "引导仅支持文字" : "发送会排入下一轮")
-                    .font(PIFont.metaSmall)
-                    .foregroundStyle(PIColor.text2)
-                    .fixedSize(horizontal: false, vertical: true)
+            Divider()
+            Button(session.pendingAttachments.isEmpty ? "补充当前任务" : "补充当前任务（仅文字）", systemImage: "arrow.turn.down.right") {
+                guard canSteer, let intent = session.makeSendIntent(), let turnID = session.runningTurnId else { return }
+                cancelPromptEnhancement()
+                Task { await session.steerDraft(expected: intent, turnID: turnID) }
             }
+            .disabled(!canSteer)
+            .accessibilityIdentifier("conversation.steerTurn")
         }
     }
 

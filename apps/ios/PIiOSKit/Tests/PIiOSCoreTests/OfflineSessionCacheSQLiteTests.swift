@@ -29,6 +29,24 @@ final class OfflineSessionCacheSQLiteTests: XCTestCase {
         try? FileManager.default.removeItem(at: directory)
     }
 
+    func testEncryptedTasksSurviveSessionReplacementAndRejectCorruptPayloads() throws {
+        let database = try OfflineSessionCacheSQLite(url: databaseURL)
+        let payload = Data("private-task-receipt".utf8)
+        try database.saveTaskIndex(payload, hostID: hostA)
+        try database.saveTaskIndex(payload, hostID: hostB)
+        try database.save(.init())
+        try database.removeHost(hostA)
+        XCTAssertNil(try database.loadTaskIndex(hostID: hostA))
+        XCTAssertEqual(try database.loadTaskIndex(hostID: hostB), payload)
+        var handle: OpaquePointer?
+        XCTAssertEqual(sqlite3_open(databaseURL.path, &handle), SQLITE_OK)
+        defer { sqlite3_close(handle) }
+        let connection = try XCTUnwrap(handle)
+        try execute("UPDATE task_index SET payload='cleartext' WHERE payload LIKE 'enc:v1:%'", on: connection)
+        XCTAssertEqual(sqlite3_changes(connection), 1)
+        XCTAssertThrowsError(try database.loadTaskIndex(hostID: hostB))
+    }
+
     func testTableRoundTripAndHostScopedDeletion() throws {
         XCTAssertNoThrow(try checkRoundTripsAllFiveTablesAndMetadata())
         try resetFixture()
@@ -113,7 +131,7 @@ final class OfflineSessionCacheSQLiteTests: XCTestCase {
             try database.loadSnapshot().cachedSessionMetadata(hostID: hostA, sessionID: "ses_1")?.modelID,
             "deepseek-flash"
         )
-        XCTAssertEqual(try tableNames(), ["approvals", "cursors", "drafts", "items", "sessions"])
+        XCTAssertEqual(try tableNames(), ["approvals", "cursors", "drafts", "items", "sessions", "task_index"])
         XCTAssertEqual(try userVersion(), 2)
         XCTAssertEqual(try itemColumns().filter { $0 == "turn_id" }.count, 1)
         XCTAssertEqual(

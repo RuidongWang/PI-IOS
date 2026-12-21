@@ -2,6 +2,15 @@
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0">
 <dict>
+	<key>CFBundleURLTypes</key>
+	<array>
+		<dict>
+			<key>CFBundleURLName</key>
+			<string>$(PRODUCT_BUNDLE_IDENTIFIER).task</string>
+			<key>CFBundleURLSchemes</key>
+			<array><string>pi-ios</string></array>
+		</dict>
+	</array>
 	<!-- 局域网访问说明：SSH 隧道与 RACP 都要连用户添加的局域网服务器，
 	     缺这条系统会在首次连接时直接拒绝（不弹授权）。 -->
 	<key>NSLocalNetworkUsageDescription</key>

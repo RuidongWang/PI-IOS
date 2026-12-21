@@ -363,6 +363,14 @@ extension ConversationScreen {
         newMessagesDuringRestore = false
         hasNewBelow = false
         guard !isDraggingThread else { return }
+        if let focus = connection.tasks.focusedQueueTurn, focus.sessionId == contextKey.sessionID {
+            connection.tasks.focusedQueueTurn = nil
+            if session.queuedTurns.contains(where: { $0.id == focus.id }) {
+                isNearBottom = false
+                proxy.scrollTo("queued-\(focus.id)", anchor: .top)
+                return
+            }
+        }
         isRestoringReadingPosition = true
         restoreBaselineCount = session.view.items.count
         restoreBaselineLastItemID = session.view.items.last?.id
@@ -547,10 +555,6 @@ extension ConversationScreen {
         return model.cachedSessionSelectionID(for: hostID)
     }
 
-    var canOpenSessionConfig: Bool {
-        session.attachedSessionId != nil || (!connection.state.isOnline && cachedSessionId != nil)
-    }
-
     func openingThread(sessionID: String, proxy: ScrollViewProxy) -> some View {
         let entries = connection.cachedSession(sessionId: sessionID)?.entries ?? []
         let anchorID = model.currentHost.flatMap {
@@ -623,12 +627,8 @@ private struct ConversationRowContentView: View {
                             }
                         }
                     }
-                    Text(item.text ?? item.kind ?? "条目")
-                        .font(PIFont.body)
-                        .foregroundStyle(PIColor.text)
+                    SelectableUserMessage(item: item)
                         .fixedSize(horizontal: false, vertical: true)
-                        .textSelection(.enabled)
-                        .accessibilityIdentifier("conversation.userMessage.\(item.id)")
                     if let status = item.status {
                         Text(status)
                             .font(PIFont.meta)
@@ -642,7 +642,6 @@ private struct ConversationRowContentView: View {
                     PIColor.accentSoft,
                     in: RoundedRectangle(cornerRadius: PIRadius.card, style: .continuous)
                 )
-                copyMessageButton(item)
             }
         } else {
             // Agent / 系统消息：直接排在页面上，无气泡、无头像、无角色标签。
@@ -666,8 +665,8 @@ private struct ConversationRowContentView: View {
                     }
                 }
                 Spacer(minLength: 0)
-                copyMessageButton(item)
             }
+            .modifier(MessageActions(item: item))
         }
     }
 }
@@ -760,7 +759,6 @@ struct ConversationOfflineThreadView: View, Equatable {
     let cached: OfflineCachedSession?
     let offlineCacheReady: Bool
     let offlineCacheLoadError: String?
-    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
 
     static func == (lhs: Self, rhs: Self) -> Bool {
         lhs.sessionId == rhs.sessionId
@@ -773,11 +771,6 @@ struct ConversationOfflineThreadView: View, Equatable {
         // 缓存按新→旧读取；会话阅读与在线线程一致，按旧→新展示。
         let entries = (cached?.entries ?? []).reversed().filter { !$0.conversationItem.isBlankNonToolItem }
         LazyVStack(alignment: .leading, spacing: PISpacing.s8) {
-            PISectionHeader(text: "缓存的历史（只读）")
-            PIInlineMessage(
-                kind: .warning,
-                text: "离线只读 · 缓存可能已过期"
-            )
             if let approvals = cached?.approvals, !approvals.isEmpty {
                 PISectionHeader(text: "缓存的待审批（\(approvals.count)）")
                 ForEach(approvals, id: \.id) { approval in
@@ -788,7 +781,7 @@ struct ConversationOfflineThreadView: View, Equatable {
                !draft.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
                 PICard {
                     VStack(alignment: .leading, spacing: PISpacing.s4) {
-                        Text("未发送草稿（离线只读）")
+                        Text("未发送草稿")
                             .font(PIFont.captionStrong)
                             .foregroundStyle(PIColor.text2)
                         Text(draft.text)
@@ -842,9 +835,13 @@ struct ConversationOfflineThreadView: View, Equatable {
                                     .foregroundStyle(PIColor.text2)
                             }
                             Spacer(minLength: 0)
-                            copyMessageButton(entry)
                         }
                     }
+                    .contextMenu {
+                        Button("复制消息", systemImage: "doc.on.doc") { UIPasteboard.general.string = entry.text }
+                            .accessibilityIdentifier("conversation.offlineCopyMessage.\(entry.id)")
+                    }
+                    .accessibilityAction(named: "复制消息") { UIPasteboard.general.string = entry.text }
                 }
             }
         }
@@ -874,33 +871,6 @@ struct ConversationOfflineThreadView: View, Equatable {
                     .font(PIFont.body)
                     .foregroundStyle(PIColor.text)
                     .fixedSize(horizontal: false, vertical: true)
-                if contract {
-                    if dynamicTypeSize.isAccessibilitySize {
-                        VStack(spacing: PISpacing.s8) {
-                            PIApprovalPrimaryButton(title: "批准", isEnabled: false) {}
-                            PIDangerOutlineButton(title: "驳回", isEnabled: false) {}
-                        }
-                    } else {
-                        HStack(spacing: PISpacing.s8) {
-                            PIApprovalPrimaryButton(title: "批准", isEnabled: false) {}
-                            PIDangerOutlineButton(title: "驳回", isEnabled: false) {}
-                        }
-                    }
-                } else {
-                    if dynamicTypeSize.isAccessibilitySize {
-                        VStack(spacing: PISpacing.s8) {
-                            PIApprovalSecondaryButton(title: "允许一次", isEnabled: false) {}
-                            PIApprovalSecondaryButton(title: "本会话允许", isEnabled: false) {}
-                            PIDangerOutlineButton(title: "拒绝", isEnabled: false) {}
-                        }
-                    } else {
-                        HStack(spacing: PISpacing.s8) {
-                            PIApprovalSecondaryButton(title: "允许一次", isEnabled: false) {}
-                            PIApprovalSecondaryButton(title: "本会话允许", isEnabled: false) {}
-                            PIDangerOutlineButton(title: "拒绝", isEnabled: false) {}
-                        }
-                    }
-                }
             }
         }
     }
@@ -962,76 +932,100 @@ extension EnvironmentValues {
     }
 }
 
-/// A separate action leaves the system text-selection gesture available.
-private func copyMessageButton(_ item: RACPItem) -> some View {
-    MessageActions(item: item)
-}
-
-private struct MessageActions: View {
+private struct SelectableUserMessage: UIViewRepresentable {
     let item: RACPItem
     @Environment(\.branchConversation) private var branch
+    @Environment(\.conversationHistoryTextLoader) private var loadHistoryText
 
-    var body: some View {
-        VStack(spacing: 0) {
-            ConversationItemCopyButton(item: item)
-            if let branch, let entryID = item.branchEntryID {
-                Button { branch(entryID) } label: {
-                    Image(systemName: "arrow.triangle.branch")
-                        .font(PIFont.caption)
-                        .foregroundStyle(PIColor.text2)
-                        .frame(width: PIMetrics.minHitTarget, height: PIMetrics.minHitTarget)
-                }
-                .buttonStyle(.plain)
-                .accessibilityLabel("从这里创建新会话")
-                .accessibilityIdentifier("conversation.branch.\(item.id)")
+    func makeUIView(context: Context) -> UITextView {
+        let view = UITextView()
+        view.backgroundColor = .clear
+        view.isEditable = false
+        view.isSelectable = true
+        view.isScrollEnabled = false
+        view.textContainerInset = .zero
+        view.textContainer.lineFragmentPadding = 0
+        view.adjustsFontForContentSizeCategory = true
+        view.font = .preferredFont(forTextStyle: .callout)
+        view.delegate = context.coordinator
+        return view
+    }
+
+    func updateUIView(_ view: UITextView, context: Context) {
+        context.coordinator.message = self
+        view.accessibilityIdentifier = "conversation.userMessage.\(item.id)"
+        view.textColor = UIColor(PIColor.text)
+        let text = item.text ?? item.kind ?? "条目"
+        if view.text != text { view.text = text }
+    }
+
+    func sizeThatFits(_ proposal: ProposedViewSize, uiView: UITextView, context: Context) -> CGSize? {
+        guard let width = proposal.width, width > 0 else { return nil }
+        return uiView.sizeThatFits(CGSize(width: width, height: .greatestFiniteMagnitude))
+    }
+
+    func makeCoordinator() -> Coordinator { Coordinator(message: self) }
+
+    final class Coordinator: NSObject, UITextViewDelegate {
+        var message: SelectableUserMessage
+
+        init(message: SelectableUserMessage) { self.message = message }
+
+        func textView(_ textView: UITextView, editMenuForTextIn range: NSRange, suggestedActions: [UIMenuElement]) -> UIMenu? {
+            let target = message
+            var actions: [UIMenuElement] = [UIAction(title: "复制消息") { _ in
+                Task { await copyOriginal(target.item, loader: target.loadHistoryText) }
+            }]
+            if let branch = target.branch, let entryID = target.item.branchEntryID {
+                actions.append(UIAction(title: "从这里创建分支") { _ in branch(entryID) })
             }
+            return UIMenu(children: actions + suggestedActions)
         }
     }
 }
 
-private struct ConversationItemCopyButton: View {
+@MainActor private func copyOriginal(_ item: RACPItem, loader: (@MainActor (RACPItem) async -> String?)?) async {
+    if item.historyTextByteLength != nil {
+        if let text = await loader?(item) { UIPasteboard.general.string = text }
+    } else {
+        UIPasteboard.general.string = item.text ?? ""
+    }
+}
+
+private struct MessageActions: ViewModifier {
     let item: RACPItem
+    @Environment(\.branchConversation) private var branch
     @Environment(\.conversationHistoryTextLoader) private var loadHistoryText
     @State private var isLoading = false
 
-    var body: some View {
-        copyMessageButton(identifier: "conversation.copyMessage.\(item.id)") {
-            guard item.historyTextByteLength != nil, let loadHistoryText else {
-                UIPasteboard.general.string = item.text ?? ""
-                return
-            }
-            isLoading = true
-            Task { @MainActor in
-                defer { isLoading = false }
-                if let text = await loadHistoryText(item) {
-                    UIPasteboard.general.string = text
+    func body(content: Content) -> some View {
+        content
+            .contentShape(Rectangle())
+            .contextMenu {
+                Button("复制消息", systemImage: "doc.on.doc", action: copy)
+                    .disabled(isLoading)
+                    .accessibilityIdentifier("conversation.copyMessage.\(item.id)")
+                if let branch, let entryID = item.branchEntryID {
+                    Button("从这里创建分支", systemImage: "arrow.triangle.branch") { branch(entryID) }
+                        .accessibilityIdentifier("conversation.branch.\(item.id)")
                 }
             }
+            .accessibilityActions {
+                Button("复制消息", action: copy)
+                if let branch, let entryID = item.branchEntryID {
+                    Button("从这里创建分支") { branch(entryID) }
+                }
+            }
+    }
+
+    private func copy() {
+        guard !isLoading else { return }
+        isLoading = true
+        Task { @MainActor in
+            defer { isLoading = false }
+            await copyOriginal(item, loader: loadHistoryText)
         }
-        .disabled(isLoading)
     }
-}
-
-private func copyMessageButton(_ entry: OfflineSessionCacheEntry) -> some View {
-    copyMessageButton(
-        identifier: "conversation.offlineCopyMessage.\(entry.id)"
-    ) {
-        UIPasteboard.general.string = entry.text
-    }
-}
-
-private func copyMessageButton(identifier: String, action: @escaping () -> Void) -> some View {
-    Button(action: action) {
-        Label("复制消息", systemImage: "doc.on.doc")
-            .labelStyle(.iconOnly)
-    }
-    .buttonStyle(.borderless)
-    .font(PIFont.caption)
-    .foregroundStyle(PIColor.text2)
-    .frame(width: 32, height: 32)
-    .contentShape(Rectangle())
-    .accessibilityLabel("复制消息")
-    .accessibilityIdentifier(identifier)
 }
 
 /// Pi compaction is a transcript event, not a regular assistant reply. Keep the
@@ -1081,11 +1075,8 @@ private struct CompactionCard: View {
                             .foregroundStyle(PIColor.text2)
                             .accessibilityIdentifier("compaction.\(item.id).emptySummary")
                     }
-                    HStack {
-                        Spacer(minLength: 0)
-                        copyMessageButton(item)
-                    }
                 }
+                .modifier(MessageActions(item: item))
                 .padding(.top, PISpacing.s4)
                 .padding(.bottom, PISpacing.s8)
                 .transition(.opacity)
@@ -1200,11 +1191,8 @@ private struct ToolItemCard: View {
                             .foregroundStyle(PIColor.text2)
                             .accessibilityIdentifier("toolCard.\(item.id).emptyBody")
                     }
-                    HStack {
-                        Spacer()
-                        copyMessageButton(item)
-                    }
                 }
+                .modifier(MessageActions(item: item))
                 .padding(.top, PISpacing.s4)
                 .padding(.bottom, PISpacing.s8)
                 // 结果区用 `surface2`（分段槽）跟操作标题分开：展开后正文不再和
@@ -1406,14 +1394,12 @@ private struct ToolRunMessage: View {
     let item: RACPItem
 
     var body: some View {
-        HStack(alignment: .top, spacing: PISpacing.s8) {
-            PIMarkdownView(text: item.text ?? item.kind ?? "条目")
-                .padding(.horizontal, PISpacing.s8)
-                .padding(.vertical, PISpacing.s4)
-                .frame(maxWidth: .infinity, alignment: .leading)
-                .accessibilityIdentifier("toolGroup.message.\(item.id)")
-            copyMessageButton(item)
-        }
+        PIMarkdownView(text: item.text ?? item.kind ?? "条目")
+            .padding(.horizontal, PISpacing.s8)
+            .padding(.vertical, PISpacing.s4)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .accessibilityIdentifier("toolGroup.message.\(item.id)")
+            .modifier(MessageActions(item: item))
     }
 }
 

@@ -51,10 +51,10 @@ final class UIRegressionSuiteTests: XCTestCase {
         let conversationRoot = app.buttons["sidebar.root.conversation"]
         let projectsRoot = app.buttons["sidebar.root.projects"]
         let settingsRoot = app.buttons["sidebar.root.settings"]
-        expect("G-02", conversationRoot.exists && projectsRoot.exists && settingsRoot.exists, "三个根入口使用稳定标识")
-        expect("G-02", conversationRoot.isSelected && !projectsRoot.isSelected && !settingsRoot.isSelected, "根入口单选会话")
+        expect("G-02", !conversationRoot.exists && projectsRoot.exists && settingsRoot.exists, "会话从列表打开，不重复设置根入口")
+        expect("G-02", app.buttons["sidebar.tasks"].exists && !projectsRoot.isSelected && !settingsRoot.isSelected, "会话中保留任务中心")
         let newSession = app.buttons["sidebar.newSession"]
-        expect("G-02", newSession.exists && newSession.label == "新建会话", "底部只有新建会话一个主操作")
+        expect("G-02", newSession.exists && newSession.label == "新建任务", "底部只有新建任务一个主操作")
         expect("G-02", !app.staticTexts["先选择项目（作为工作区）"].exists, "新建会话不带重复说明")
 
         app.buttons["sidebar.close"].tap()
@@ -65,11 +65,11 @@ final class UIRegressionSuiteTests: XCTestCase {
         expect("G-02", app.buttons["projects.add"].exists, "项目页右上加号")
         app.buttons["打开侧边栏"].tap()
         expect("G-02", projectsRoot.waitForExistence(timeout: 5) && projectsRoot.isSelected, "项目根入口单选")
-        expect("G-02", !app.buttons["sidebar.root.conversation"].isSelected, "切换后不再选中会话")
+        expect("G-02", !settingsRoot.isSelected, "切换后只选中项目")
         app.buttons["sidebar.close"].tap()
         openRoot("设置")
         expect("G-02", app.navigationBars["设置"].exists, "设置根页")
-        openRoot("会话")
+        openSession("S1", title: "Fixture S1 Alpha")
         expect("G-02", app.navigationBars["会话"].exists || app.navigationBars["Fixture S1 Alpha"].exists, "会话根页")
         snapshot("G-02", step: 1)
     }
@@ -170,18 +170,18 @@ final class UIRegressionSuiteTests: XCTestCase {
         app.buttons["preferences.appearance.dark"].firstMatch.tap()
         snapshot("SET-02", step: 1)
         goBack()
-        expect("SET-02", app.staticTexts["深色"].waitForExistence(timeout: 3), "外观行显示深色")
+        expect("SET-02", appearance.waitForExistence(timeout: 3) && appearance.label.contains("深色"), "外观行显示深色")
         app.terminate()
         launch("online-two-hosts")
         openSettings()
         openListRow("本机偏好", requireExact: false)
         let appearanceAfterRestart = app.buttons.matching(NSPredicate(format: "label CONTAINS %@", "外观")).firstMatch
         scrollUntilHittable(appearanceAfterRestart)
-        expect("SET-02", app.staticTexts["深色"].exists, "重启后保留深色")
+        expect("SET-02", appearanceAfterRestart.label.contains("深色"), "重启后保留深色")
         appearanceAfterRestart.tap()
         app.buttons["preferences.appearance.system"].firstMatch.tap()
         goBack()
-        expect("SET-02", app.staticTexts["跟随系统"].waitForExistence(timeout: 3), "可切回跟随系统")
+        expect("SET-02", appearanceAfterRestart.waitForExistence(timeout: 3) && appearanceAfterRestart.label.contains("跟随系统"), "可切回跟随系统")
 
         launch("offline-cache-205")
         openSettings()
@@ -206,14 +206,18 @@ final class UIRegressionSuiteTests: XCTestCase {
         openSettings()
 
         // 「模型元数据」在「设置 › 服务器 › 模型服务」之下（契约 §5.1）。
-        openListRow("服务器", requireExact: false)
+        openServersPage()
         expect("MDL-META", app.navigationBars["服务器"].waitForExistence(timeout: 5), "进入服务器")
         let modelsEntry = app.buttons["servers.models"].firstMatch
         expect("MDL-META", modelsEntry.waitForExistence(timeout: 8), "模型服务入口")
         modelsEntry.tap()
         expect("MDL-META", app.navigationBars["模型服务"].waitForExistence(timeout: 5), "进入模型服务")
 
+        let advanced = app.descendants(matching: .any)["models.advanced"].firstMatch
+        scrollUntilHittable(advanced)
+        advanced.tap()
         let row = app.descendants(matching: .any)["models.catalog"].firstMatch
+        scrollUntilHittable(row)
         expect("MDL-META", row.waitForExistence(timeout: 8), "模型元数据入口")
         expect("MDL-META", textContaining("内置快照"), "入口显示内置快照来源")
         row.tap()
@@ -238,7 +242,7 @@ final class UIRegressionSuiteTests: XCTestCase {
         launch("online-host-unit-active")
         openSettings()
         openListRow("本机偏好", requireExact: false)
-        openListRow("更新提醒", requireExact: false)
+        openListRow("任务提醒", requireExact: false)
         let toggle = app.switches["preferences.updateReminders.toggle"]
         scrollUntilHittable(toggle)
         XCTAssertTrue(toggle.waitForExistence(timeout: 5))
@@ -250,7 +254,7 @@ final class UIRegressionSuiteTests: XCTestCase {
         launch("online-host-unit-active")
         openSettings()
         openListRow("本机偏好", requireExact: false)
-        openListRow("更新提醒", requireExact: false)
+        openListRow("任务提醒", requireExact: false)
         let restored = app.switches["preferences.updateReminders.toggle"]
         scrollUntilHittable(restored)
         XCTAssertTrue(restored.waitForExistence(timeout: 5))
@@ -573,16 +577,17 @@ final class UIRegressionSuiteTests: XCTestCase {
         openServersPage()
         openListRow("模型服务", requireExact: false)
         expect("MDL-01", app.navigationBars["模型服务"].waitForExistence(timeout: 5), "模型服务页")
-        expect("MDL-01", text("本机模型清单"), "本机模型清单分组")
+        expect("MDL-01", text("已配置"), "已配置服务分组")
         expect("MDL-01", !text("还没有模型服务"), "有服务时隐藏空态")
         let alphaRow = app.buttons.matching(NSPredicate(format: "label CONTAINS %@", "Alpha Models")).firstMatch
         expect("MDL-01", alphaRow.waitForExistence(timeout: 5), "Alpha Models 行")
-        expect("MDL-01", alphaRow.label.contains("1 个模型 · https://alpha.invalid"), "服务副标题含模型数和地址")
+        expect("MDL-01", alphaRow.label.contains("1 个模型") && !alphaRow.label.contains("https://alpha.invalid"), "服务地址收进详情")
         for removedCopy in ["点一条服务可查看详情并删除", "Base URL 填模型请求根地址", "四种线路协议", "用于模型选择器分组"] {
             expect("MDL-01", !textContaining(removedCopy), "省略重复说明 \(removedCopy)")
         }
         snapshot("MDL-01", step: 1)
 
+        app.buttons["models.addService"].tap()
         let nameField = app.textFields["models.serviceName"]
         let baseField = app.textFields["models.baseURL"]
         let keyField = app.secureTextFields["models.apiKey"]
@@ -674,6 +679,7 @@ final class UIRegressionSuiteTests: XCTestCase {
         openServersPage()
         openListRow("模型服务", requireExact: false)
         expect("HPR-01", app.navigationBars["模型服务"].waitForExistence(timeout: 8), "离线模型服务页")
+        if app.buttons["models.addService"].exists { app.buttons["models.addService"].tap() }
         expect("HPR-01", !app.descendants(matching: .any)["models.serverRecords"].exists, "离线不提供服务器记录入口")
         expect(
             "MDL-07",
@@ -718,42 +724,41 @@ final class UIRegressionSuiteTests: XCTestCase {
         expect(
             "PRJ-01",
             text("Fixture Lifecycle PI-adaptor")
-                && text("在线")
-                && textContaining("fixture@fixture-lifecycle.invalid:22 · 已配对"),
-            "当前服务器卡显示主机、状态、地址与配对状态"
+                && !textContaining("fixture@fixture-lifecycle.invalid:22 · 已配对"),
+            "只显示当前服务器名称"
         )
         expect("PRJ-01", app.buttons["projects.row.P1"].label.contains("Alpha Workspace，当前项目，2 个会话"), "P1 当前和计数")
         expect("PRJ-01", app.buttons["projects.row.P2"].label.contains("Beta Workspace，1 个会话"), "P2 计数")
         expect("PRJ-01", !app.buttons["projects.details.P1"].exists && app.buttons["projects.row.P2"].exists, "项目行收敛为单一点击目标")
         expect("PRJ-01", app.buttons["projects.add"].exists && app.buttons["projects.add"].isEnabled, "目录注册入口")
-        expect("PRJ-01", text("空闲 · 2 条"), "会话状态统一中文")
-        expect(
-            "PRJ-01",
-            text("Alpha One") && text("Alpha Two")
-                && !app.buttons.matching(NSPredicate(format: "label CONTAINS %@", "Beta One")).firstMatch.isHittable,
-            "仅列当前项目会话"
-        )
+        expect("PRJ-01", !text("Alpha One") && !text("Alpha Two"), "项目列表不重复展示会话")
         snapshot("PRJ-01", step: 1)
 
         app.buttons["projects.row.P1"].tap()
-        expect("PRJ-05", app.navigationBars["项目详情"].waitForExistence(timeout: 5), "项目详情")
-        expect("PRJ-05", text("/fixture/alpha") && text("2 个会话 · 2 个活跃 · 运行中 0"), "详情路径和统计")
-        let name = app.textFields["项目名称"]
+        expect("PRJ-05", app.navigationBars["Alpha Workspace"].waitForExistence(timeout: 5), "进入项目")
+        expect("PRJ-05", text("/fixture/alpha") && app.buttons["projectDetail.session.S1"].exists, "工作区路径和会话")
+        let actions = app.buttons["projectDetail.actions"]
+        actions.tap()
+        app.buttons["重命名项目"].tap()
+        let name = app.alerts.textFields.firstMatch
         expect("PRJ-05", name.waitForExistence(timeout: 5), "项目名称字段")
         replace(name, with: "Beta Workspace")
-        app.buttons["保存名称"].tap()
-        expect("PRJ-05", text("项目名称不能为空，且同一 PI-adaptor 内不能重名"), "重名拦截")
+        app.alerts.buttons["保存"].firstMatch.tap()
+        expect("PRJ-05", app.staticTexts["项目名称不能为空，且同一 PI-adaptor 内不能重名"].waitForExistence(timeout: 3), "重名拦截")
+        actions.tap()
+        app.buttons["重命名项目"].tap()
         replace(name, with: "Alpha Renamed")
-        app.buttons["保存名称"].tap()
-        expect("PRJ-05", text("项目名称已更新"), "改名成功")
+        app.alerts.buttons["保存"].firstMatch.tap()
+        expect("PRJ-05", app.navigationBars["Alpha Renamed"].waitForExistence(timeout: 3), "改名成功")
         app.buttons["完成"].firstMatch.tap()
         expect("PRJ-05", app.buttons["projects.row.P1"].label.contains("Alpha Renamed"), "列表名称更新")
         expect("PRJ-05", app.buttons["projects.row.P1"].label.contains("/fixture/alpha") == false, "路径不显示在行内也不改变")
         snapshot("PRJ-05", step: 1)
 
         app.buttons["projects.row.P2"].tap()
-        app.descendants(matching: .any)["projectDetail.archive"].tap()
-        expect("PRJ-06", app.navigationBars["项目详情"].waitForNonExistence(timeout: 5), "归档后关闭详情")
+        actions.tap()
+        app.buttons["归档项目"].tap()
+        expect("PRJ-06", app.navigationBars["Beta Workspace"].waitForNonExistence(timeout: 5), "归档后关闭详情")
         expect("PRJ-06", text("已归档 · 1"), "已归档分组")
         let archived = app.descendants(matching: .any)["projects.archived.P2"]
         expect("PRJ-06", archived.waitForExistence(timeout: 5), "归档项目行")
@@ -762,29 +767,23 @@ final class UIRegressionSuiteTests: XCTestCase {
         expect("PRJ-06", app.buttons["projects.row.P2"].waitForExistence(timeout: 5), "恢复项目")
 
         app.buttons["projects.row.P1"].tap()
-        expect("PRJ-08", app.navigationBars["项目详情"].waitForExistence(timeout: 5), "项目行打开详情浮层")
-        app.buttons["完成"].firstMatch.tap()
-        expect("PRJ-08", app.navigationBars["项目详情"].waitForNonExistence(timeout: 5), "详情浮层已关闭")
-        openRoot("项目")
-        let alphaTwo = app.buttons.matching(NSPredicate(format: "label CONTAINS %@", "Alpha Two")).firstMatch
+        expect("PRJ-08", app.navigationBars["Alpha Renamed"].waitForExistence(timeout: 5), "项目行直接打开会话列表")
+        let alphaTwo = app.buttons["projectDetail.session.S2"]
         scrollUntilHittable(alphaTwo)
         alphaTwo.tap()
         expect("PRJ-08", app.navigationBars["Alpha Two"].waitForExistence(timeout: 5), "打开 Alpha Two")
         openRoot("项目")
         app.buttons["projects.row.P1"].tap()
-        expect("PRJ-08", app.navigationBars["项目详情"].waitForExistence(timeout: 5), "详情按钮进详情")
-        app.buttons["完成"].firstMatch.tap()
-        expect("PRJ-08", app.navigationBars["项目详情"].waitForNonExistence(timeout: 5), "详情浮层已关闭")
-
-        app.buttons["projects.row.P1"].tap()
-        app.descendants(matching: .any)["projectDetail.delete"].tap()
+        actions.tap()
+        app.buttons["从本机删除项目"].tap()
         let deleteAlert = app.alerts["删除「Alpha Renamed」？"]
         expect("PRJ-07", deleteAlert.waitForExistence(timeout: 5), "项目删除确认")
         expect("PRJ-07", deleteAlert.staticTexts["本机的项目记录、会话记录与缓存都会清除。"].exists, "删除范围说明")
         // 用稳定标识定位取消：按文案匹配会同时命中 alert 与其容器里的同名元素。
         app.buttons["project.delete.cancel"].firstMatch.tap()
-        expect("PRJ-07", app.buttons["projects.row.P1"].exists, "取消保留项目")
-        app.descendants(matching: .any)["projectDetail.delete"].tap()
+        expect("PRJ-07", app.navigationBars["Alpha Renamed"].exists, "取消保留项目")
+        actions.tap()
+        app.buttons["从本机删除项目"].tap()
         app.buttons["project.delete.confirm"].firstMatch.tap()
         expect("PRJ-07", app.buttons["projects.row.P1"].waitForNonExistence(timeout: 5), "确认后行消失")
         expect("PRJ-07", app.buttons["projects.row.P2"].exists, "其他项目保留")
@@ -794,11 +793,9 @@ final class UIRegressionSuiteTests: XCTestCase {
 
         launch("offline-two-hosts")
         openRoot("项目")
-        expect("PRJ-02", text("未连接") || text("尚未连接服务器") || text("连接未就绪"), "离线项目空态")
-        expect("PRJ-02", text("打开设置"), "空态打开设置")
-        expect("PRJ-03", !app.buttons["projects.add"].isEnabled, "离线加号禁用")
-        app.buttons["打开设置"].tap()
-        expect("PRJ-02", app.navigationBars["设置"].waitForExistence(timeout: 5), "打开设置跳转")
+        expect("PRJ-02", textContaining("离线只读"), "离线项目空态")
+        expect("PRJ-02", app.buttons["tasks.reconnect"].exists, "提供恢复连接操作")
+        expect("PRJ-03", !app.buttons["projects.add"].exists, "离线隐藏加号")
         snapshot("PRJ-02", step: 1)
     }
 
@@ -813,7 +810,7 @@ final class UIRegressionSuiteTests: XCTestCase {
         app.buttons["sidebar.session.S1"].tap()
         expect("SID-01", app.buttons["sidebar.close"].waitForNonExistence(timeout: 5), "S1 选择后关闭抽屉")
         expect("SID-01", app.staticTexts["Fixture S1 Alpha"].waitForExistence(timeout: 5), "打开 S1")
-        expect("SID-05", textContaining("在线 · Fixture Online PI-adaptor"), "会话副信息")
+        expect("SID-05", !textContaining("在线 · Fixture Online PI-adaptor"), "单服务器无需显示在线状态")
         app.buttons["打开侧边栏"].tap()
         expect("SID-01", hasCurrentMarker(near: "S1"), "S1 当前标记")
         snapshot("SID-01", step: 1)
@@ -868,9 +865,8 @@ final class UIRegressionSuiteTests: XCTestCase {
     func testConversationBasics() {
         launch("online-two-sessions")
         expect("CNV-01", text("还没有打开会话"), "未打开会话空态")
-        expect("CNV-01", text("去项目页"), "去项目页按钮")
-        app.buttons["去项目页"].tap()
-        expect("CNV-01", app.navigationBars["项目"].waitForExistence(timeout: 5), "跳到项目根页")
+        app.buttons["选择会话"].tap()
+        expect("CNV-01", app.buttons["sidebar.session.S1"].waitForExistence(timeout: 5), "直接选择会话")
         snapshot("CNV-01", step: 1)
 
         openSession("S1", title: "Fixture S1 Alpha")
@@ -890,9 +886,9 @@ final class UIRegressionSuiteTests: XCTestCase {
         expect("CNV-02", app.staticTexts.matching(NSPredicate(format: "label CONTAINS %@", "Reading S1 item 040")).firstMatch.exists, "打开落在最新")
         expect(
             "CNV-02",
-            textContaining("在线 · Fixture Online PI-adaptor")
+            !textContaining("在线 · Fixture Online PI-adaptor")
                 && app.buttons["composer.modelChip"].exists,
-            "状态行显示服务器，模型状态只在 chip 上出现一次"
+            "正常在线不重复提示，模型状态只在配置入口展示"
         )
         app.scrollViews.firstMatch.swipeDown()
         let backToLatest = app.buttons.matching(NSPredicate(format: "label CONTAINS %@", "回到最新")).firstMatch
@@ -922,16 +918,18 @@ final class UIRegressionSuiteTests: XCTestCase {
         let terminal = app.staticTexts["已中止"]
         expect("CNV-04", terminal.waitForExistence(timeout: 2), "两秒内显示中止结果")
         expect("CNV-04", Date().timeIntervalSince(interruptedAt) < 2, "中止反馈延迟小于两秒")
+        expect("CNV-04", app.staticTexts["conversation.notice"].exists, "中止反馈短暂显示")
         expect(
             "CNV-04",
             interrupt.waitForNonExistence(timeout: 1)
                 && streaming.waitForNonExistence(timeout: 1)
-                && app.staticTexts["conversation.notice"].exists,
-            "运行态消失且结论留在常驻状态条"
+                && terminal.waitForNonExistence(timeout: 4),
+            "运行态消失，短提示自动收起"
         )
         snapshot("CNV-04", step: 1)
 
         openSession("S1", title: "Alpha One")
+        expect("CNV-04", !terminal.exists, "中止提示不带入新会话")
         // CNV-11 的绑定与配置覆盖在 ModelConfigChipUITests。
         app.buttons["会话操作"].tap()
         app.buttons["重命名会话"].tap()
@@ -950,9 +948,7 @@ final class UIRegressionSuiteTests: XCTestCase {
         // 合法重命名、归档和恢复共用 ProjectSessionLifecycleUITests 的会话夹具。
         snapshot("CNV-12", step: 1)
 
-        let composer = app.textFields["conversation.composer"].exists
-            ? app.textFields["conversation.composer"]
-            : app.textFields["给 Agent 的指令"]
+        let composer = app.textFields["conversation.composer"]
         expect("CNV-15", !app.buttons["发送"].isEnabled, "空输入禁用发送")
         replace(composer, with: "   ")
         expect("CNV-15", !app.buttons["发送"].isEnabled, "空格禁用发送")
@@ -960,8 +956,7 @@ final class UIRegressionSuiteTests: XCTestCase {
         expect("CNV-15", app.buttons["发送"].isEnabled, "有文本可发送")
         expect(
             "CNV-16",
-            app.buttons["添加图片附件"].exists
-                && app.buttons["添加图片附件"].isEnabled,
+            app.buttons["composer.actions"].exists && app.buttons["composer.actions"].isEnabled,
             "附件入口可点"
         )
         snapshot("CNV-16", step: 1)
@@ -971,30 +966,31 @@ final class UIRegressionSuiteTests: XCTestCase {
         let card = app.descendants(matching: .any)["conversation.approval.approval-bash-1"]
         let kind = app.staticTexts["conversation.approval.approval-bash-1.kind"]
         let allowOnce = app.buttons["conversation.approval.approval-bash-1.allowOnce"]
-        let allowSession = app.buttons["conversation.approval.approval-bash-1.allowSession"]
+        let allowSession = app.buttons["本会话允许"]
         let deny = app.buttons["conversation.approval.approval-bash-1.deny"]
         expect("CNV-05", card.waitForExistence(timeout: 15), "审批卡使用稳定标识")
         expect("CNV-05", allowOnce.waitForExistence(timeout: 5) && allowOnce.isHittable, "审批卡首屏可见")
         expect(
             "CNV-05",
-            kind.label == "权限请求" && textContaining("工具：bash"),
+            kind.label == "请求执行 · bash" && textContaining("$ echo test"),
             "审批类型与工具摘要"
         )
         expect(
             "CNV-05",
-            allowOnce.label == "允许一次" && allowSession.label == "本会话允许" && deny.label == "拒绝",
-            "三个审批动作"
+            allowOnce.label == "允许一次" && !allowSession.exists && deny.label == "拒绝",
+            "首屏只显示一次性决策"
         )
         let window = app.windows.firstMatch.frame
         expect("CNV-05", window.intersects(allowOnce.frame), "审批卡首屏位于视口内")
-        if !deny.isHittable {
-            app.scrollViews.containing(.button, identifier: deny.identifier).firstMatch.swipeUp()
-        }
-        expect("CNV-05", allowOnce.isHittable && deny.isHittable, "审批区滚动后允许和拒绝均可点")
+        expect("CNV-05", allowOnce.isHittable && deny.isHittable, "首屏允许和拒绝均可点")
+        app.buttons["conversation.approval.approval-bash-1.more"].tap()
+        allowSession.tap()
+        expect("CNV-05", app.alerts.firstMatch.waitForExistence(timeout: 3) && textContaining("同名工具"), "授权同名工具前须确认")
+        app.alerts.buttons["取消"].tap()
         timeline.swipeDown()
         timeline.swipeDown()
         expect("CNV-05", window.intersects(allowOnce.frame) && allowOnce.isHittable && deny.isHittable, "翻历史后审批卡仍可点")
-        expect("CNV-05", deny.frame.minY > allowOnce.frame.minY + 1, "危险操作不与安全操作共位")
+        expect("CNV-05", deny.frame.maxX < allowOnce.frame.minX && deny.frame.height >= 44, "拒绝按钮独立且热区充足")
         snapshot("CNV-05", step: 1)
     }
 
@@ -1003,28 +999,30 @@ final class UIRegressionSuiteTests: XCTestCase {
         // 离线行标题现在是「本机保存的标题」（U01），按稳定 identifier 定位而不是标题里的会话 ID。
         app.buttons["sidebar.cachedSession.fixture-session-B"].tap()
         expect("OFF-01", textContaining("离线只读 · 缓存可能已过期"), "会话操作区上方离线提示")
-        expect("OFF-01", text("缓存的历史（只读）") && textContaining("离线只读 · 缓存可能已过期"), "缓存历史标识")
+        expect("OFF-01", app.buttons["tasks.reconnect"].exists, "恢复连接入口")
         expect("OFF-01", text("缓存的待审批（1）"), "缓存审批说明")
-        expect("OFF-01", text("未发送草稿（离线只读）") && text("Fixture B unsent draft"), "缓存草稿")
+        expect("OFF-01", text("未发送草稿") && text("Fixture B unsent draft"), "缓存草稿")
         expect("OFF-01", text("Fixture B private history"), "缓存历史文本")
-        expect("OFF-01", !app.buttons["允许一次"].isEnabled && !app.buttons["本会话允许"].isEnabled && !app.buttons["拒绝"].isEnabled, "审批按钮禁用")
+        expect("OFF-01", !app.buttons["允许一次"].exists && !app.buttons["本会话允许"].exists && !app.buttons["拒绝"].exists, "审批按钮隐藏")
         // OFF-02「离线发送与审批禁用」已包含发送禁用，合并回同一编号。
         expect("OFF-02", app.descendants(matching: .any)["conversation.offlineNotice"].exists, "离线状态常驻可见")
-        expect("OFF-02", !app.textFields["conversation.composer"].isEnabled && !app.buttons["发送"].isEnabled, "输入和发送禁用")
+        expect("OFF-02", !app.textFields["conversation.composer"].exists && !app.buttons["发送"].exists, "离线不展示发送控件")
 
         let offlineMessage = app.descendants(matching: .any)["conversation.offlineMessage.fixture-item"]
         expect("OFF-01", offlineMessage.waitForExistence(timeout: 5), "离线正文稳定 identifier")
         UIPasteboard.general.string = nil
         expect("OFF-01", app.waitForClipboard(matches: { $0 == "<empty>" }) != nil, "离线渲染不自动复制")
-        let offlineCopy = app.buttons["conversation.offlineCopyMessage.fixture-item"]
-        expect("OFF-01", offlineCopy.waitForExistence(timeout: 4), "离线正文出现独立复制按钮")
+        offlineMessage.press(forDuration: 0.8)
+        let offlineCopy = app.buttons["复制消息"].firstMatch
+        expect("OFF-01", offlineCopy.waitForExistence(timeout: 4), "长按可复制离线原文")
         if offlineCopy.exists { offlineCopy.tap() }
         expect("OFF-01", app.waitForClipboard(matches: { $0 == "Fixture B private history" }) != nil, "离线复制完整非空原文")
 
         let emptyTool = app.descendants(matching: .any)["conversation.offlineMessage.fixture-empty-tool"]
         expect("OFF-01", emptyTool.waitForExistence(timeout: 5), "离线无正文工具行")
         UIPasteboard.general.string = nil
-        let emptyCopy = app.buttons["conversation.offlineCopyMessage.fixture-empty-tool"]
+        emptyTool.press(forDuration: 0.8)
+        let emptyCopy = app.buttons["复制消息"].firstMatch
         expect("OFF-01", emptyCopy.waitForExistence(timeout: 4), "无正文工具行仍提供显式复制动作")
         if emptyCopy.exists { emptyCopy.tap() }
         expect(
@@ -1146,6 +1144,7 @@ final class UIRegressionSuiteTests: XCTestCase {
         // MDL-06: the adaptor rejects an unlisted HTTP origin without creating a model draft.
         app.buttons["servers.models"].firstMatch.tap()
         expect("MDL-06", app.navigationBars["模型服务"].waitForExistence(timeout: 8), "模型服务页")
+        if app.buttons["models.addService"].exists { app.buttons["models.addService"].tap() }
         replace(app.textFields["models.serviceName"].firstMatch, with: "UI Regression Invalid")
         replace(app.textFields["models.baseURL"].firstMatch, with: "http://198.51.100.10:9")
         replace(app.secureTextFields["models.apiKey"].firstMatch, with: "fixture-only")
@@ -1368,6 +1367,9 @@ final class UIRegressionSuiteTests: XCTestCase {
     /// 打开「服务器记录」：入口现在在「模型服务」页内部，不再是一级设置行。
     private func openServerRecords() {
         expect("NAV", app.navigationBars["模型服务"].waitForExistence(timeout: 8), "模型服务页")
+        let advanced = app.descendants(matching: .any)["models.advanced"].firstMatch
+        scrollUntilHittable(advanced)
+        advanced.tap()
         let row = app.descendants(matching: .any)["models.serverRecords"].firstMatch
         scrollUntilHittable(row)
         row.tap()

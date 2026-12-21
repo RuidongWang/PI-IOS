@@ -127,7 +127,14 @@ final class SessionController: ObservableObject {
             }
         }
     }
-    @Published var attachedSessionId: String?
+    @Published var attachedSessionId: String? {
+        didSet {
+            if attachedSessionId != oldValue {
+                notice = nil
+                lastError = nil
+            }
+        }
+    }
     @Published var attachedSummary: RACPSessionSummary?
     /// Selected destination is separate from the transport's attached session.
     /// Retained after failure so the selected cache and retry remain visible.
@@ -141,6 +148,7 @@ final class SessionController: ObservableObject {
         let intent: SendIntent
         let attempt: SessionRequestAttempt
         let conflict: RACPSubmissionConflict
+        var binding: TaskBinding? = nil
     }
     @Published var isBusy = false
     @Published var isLoadingEarlierHistory = false
@@ -168,6 +176,10 @@ final class SessionController: ObservableObject {
 
     /// 由 `ConnectionModel` 注入：按 PI-adaptor/连接代次门控后写入离线缓存。
     var onDraftChanged: ((String, String, String?) -> Void)?
+    var prepareSubmission: ((String, String, SessionRequestAttempt) async throws -> TaskBinding?)?
+    var pendingSubmission: ((String, String) -> TaskIndex.Submission?)?
+    var confirmedSubmission: ((String) -> Bool)?
+    var recordReceipt: ((TaskBinding, SessionRequestAttempt, RACPTurnRef?) async throws -> Void)?
     var cachedDraft: ((String) -> OfflineSessionDraft?)?
     /// Flush the outgoing session's coalesced cache before changing `attachedSessionId`.
     var onSessionWillChange: (() async -> Void)?
@@ -276,6 +288,33 @@ final class SessionController: ObservableObject {
         draftText = draft.text
         draftPreview = (trimmedDraft, draft.idempotencyKey)
         isReplacingDraft = false
+    }
+
+    func restoreSubmission(_ submission: TaskIndex.Submission) -> Bool {
+        guard isAttachedCurrent(to: submission.sessionID), !isBusy, attachmentUploads.isEmpty,
+              draftText.isEmpty || draftPreview?.key == submission.id,
+              pendingAttachments.isEmpty || pendingAttachments == submission.attachments,
+              submission.attachments.allSatisfy({ $0.sessionId == submission.sessionID }) else { return false }
+        isReplacingDraft = true
+        draftNeedsRestore = false
+        draftText = submission.draft
+        pendingAttachments = submission.attachments
+        nextTurnBudget = submission.attempt.budget
+        draftPreview = (trimmedDraft, submission.id)
+        isReplacingDraft = false
+        onDraftChanged?(submission.sessionID, draftText, submission.id)
+        notice = "提交待确认。已恢复原指令、附件引用和预算，核对会话后再决定是否重试。"
+        return true
+    }
+
+    func discardConfirmedDraft(keys: [String], submission: TaskIndex.Submission? = nil) {
+        guard let preview = draftPreview, keys.contains(preview.key), preview.text.utf8.elementsEqual(trimmedDraft.utf8),
+              draftSessionID == attachedSessionId, !isBusy, pendingAttachments.isEmpty || pendingAttachments == submission?.attachments else { return }
+        if let submission, nextTurnBudget == submission.attempt.budget { nextTurnBudget = nil }
+        pendingAttachments = []
+        draftPreview = nil
+        draftText = ""
+        notice = "已找回服务器回执，未重复发送。"
     }
 
     private func persistDraftIfNeeded() {
@@ -755,6 +794,15 @@ final class SessionController: ObservableObject {
         if await fixtureSendFailureIfApplicable(generation: bindGeneration, selection: sessionSelectionGeneration) {
             return
         }
+        if let key = draftPreview?.key, confirmedSubmission?(key) == true {
+            lastError = "已找到原提交的回执，未重复发送。请先核对任务中心，修改草稿后再提交。"
+            return
+        }
+        if let key = draftPreview?.key, let pending = pendingSubmission?(sessionId, key),
+           pending.attachments.map(\.id) != pendingAttachments.map(\.id) {
+            lastError = "原提交尚未确认，附件已变化。请在任务中心核对原提交后再发送。"
+            return
+        }
         guard let client else {
             lastError = "隧道未连接"
             return
@@ -787,6 +835,7 @@ final class SessionController: ObservableObject {
             providerBinding = nil
         }
         var submitted: SessionRequestAttempt?
+        var binding: TaskBinding?
         do {
             let attachmentIDs = pendingAttachments.map(\.id)
             let action: SessionRequestAction = attachmentIDs.isEmpty
@@ -798,6 +847,10 @@ final class SessionController: ObservableObject {
             )
             guard !Task.isCancelled, isCurrent(client, generation: generation, selection: selection),
                   makeSendIntent() == frozen, sendAdmission.isAllowed, modelAvailability.allowsSending else { return }
+            if let key = draftPreview?.key, confirmedSubmission?(key) == true || (key != attempt.idempotencyKey && pendingSubmission?(sessionId, key) != nil) {
+                lastError = "原提交状态已变化，请在任务中心核对回执。"
+                return
+            }
             if isRetry, attempt.budget != frozen.budget {
                 nextTurnBudget = attempt.budget
                 lastError = "上次提交还没有确认，已恢复当时的预算。请核对后再点发送以重试。"
@@ -806,6 +859,12 @@ final class SessionController: ObservableObject {
             submitted = attempt
             draftPreview = (text, attempt.idempotencyKey)
             onDraftChanged?(sessionId, draftText, attempt.idempotencyKey)
+            binding = try await prepareSubmission?(hostID, sessionId, attempt)
+            guard !Task.isCancelled, isCurrent(client, generation: generation, selection: selection),
+                  makeSendIntent() == frozen, sendAdmission.isAllowed, modelAvailability.allowsSending else {
+                if !isRetry, let binding { try? await recordReceipt?(binding, attempt, nil) }
+                return
+            }
             // 密钥只从本机 Keychain 取一次并随这次请求透传；不缓存、不写日志。
             // 排查「key 是否同步」时只记录有无（present/absent），绝不记录明文。
             let apiKey = credential?.value
@@ -826,6 +885,9 @@ final class SessionController: ObservableObject {
                 providerBinding: providerBinding,
                 isRetry: isRetry
             )
+            if let binding {
+                try await recordReceipt?(binding, attempt, result.accepted ? result.turn : nil)
+            }
             try await requestKeys.acknowledgeAsync(attempt)
             guard isCurrent(client, generation: generation, selection: selection) else { return }
             guard result.accepted else {
@@ -881,7 +943,7 @@ final class SessionController: ObservableObject {
                 let confirmedQueued = queued && currentView.queuedTurns.contains {
                     $0.id.utf8.elementsEqual(result.turn.id.utf8)
                 }
-                notice = confirmedQueued ? "已排队：当前 turn 结束后自动开始（\(result.turn.id)）" : nil
+                notice = confirmedQueued ? "已加入队列" : nil
             }
             if status != "uncertain", nextTurnBudget == frozen.budget { nextTurnBudget = nil }
             if status == "failed", lastError == nil { lastError = Self.failureMessage(result.turn.settledReason) }
@@ -889,15 +951,24 @@ final class SessionController: ObservableObject {
         } catch let conflict as RACPSubmissionConflict {
             guard let submitted, isCurrent(client, generation: generation, selection: selection),
                   makeSendIntent() == frozen else { return }
-            submissionReview = SubmissionReview(intent: frozen, attempt: submitted, conflict: conflict)
+            submissionReview = SubmissionReview(intent: frozen, attempt: submitted, conflict: conflict, binding: binding)
             lastError = conflict.localizedDescription
         } catch {
             // 保留草稿与幂等键：重试必须复用同一个键，否则服务器会当成第二条指令。
+            if let binding, let submitted, let code = Self.serverCode(from: error),
+               [.invalidArgument, .agentBusy, .sessionReadOnly, .capabilityUnavailable, .forbidden, .unauthorized, .notFound, .agentUnavailable,
+                .unknown("PROVIDER_SECRET_MISSING"), .unknown("PROVIDER_NOT_CONFIGURED"), .unknown("QUEUE_FULL"), .unknown("SESSION_BUSY")].contains(code) {
+                try? await recordReceipt?(binding, submitted, nil)
+            }
             guard isCurrent(client, generation: generation, selection: selection) else { return }
             let message = ConnectionErrorText.describe(error)
             let category = ConnectionFailureClassifier.classify(message: message).rawValue
             PILog.warn("Session", "turn/start error session=\(sessionId.prefix(8)) category=\(category)")
-            lastError = message
+            if let submitted, confirmedSubmission?(submitted.idempotencyKey) == true {
+                notice = "服务器已接收这条指令，请在任务中心查看进度。"
+            } else if let submitted, pendingSubmission?(sessionId, submitted.idempotencyKey) != nil {
+                lastError = "提交待确认，草稿已保留。请在任务中心核对回执。"
+            } else { lastError = message }
             modelAvailabilityCheck = nil
         }
     }
@@ -908,6 +979,7 @@ final class SessionController: ObservableObject {
         let token = beginBusy()
         defer { endBusy(token) }
         do {
+            if let binding = review.binding { try await recordReceipt?(binding, review.attempt, nil) }
             try await requestKeys.acknowledgeAsync(review.attempt)
             guard submissionReview?.attempt == review.attempt, makeSendIntent() == review.intent else { return }
             submissionReview = nil
@@ -993,6 +1065,8 @@ final class SessionController: ObservableObject {
         case "budget_tokens": return "已达到本轮 Token 上限，任务已停止。"
         case "budget_time": return "已达到本轮执行时间上限，任务已停止。"
         case "budget_usage_unavailable": return "模型没有返回用量，无法核对 Token 预算，任务已停止。"
+        case "turn_start_failed": return "任务未能启动，请检查会话和模型配置。"
+        case "queue_start_failed": return "排队任务未能启动，请检查会话和模型配置。"
         case "nothing_to_compact": return "当前上下文较短或刚完成压缩，暂时无需压缩。"
         case "compaction_failed": return "未能压缩上下文，请检查模型服务后重试。"
         default: return turnExecutionFailure
@@ -1220,13 +1294,15 @@ final class SessionController: ObservableObject {
         return (text, digest)
     }
 
-    func decide(approvalId: String, decision: RACPApprovalDecision, reviewedInputDigest: String? = nil) async {
+    func decide(approvalId: String, decision: RACPApprovalDecision, reviewedInputDigest: String? = nil, displayed: RACPApprovalRequest? = nil) async {
+        if let displayed, !pendingApprovals.contains(displayed) { lastError = "审批已变化或失效，请重新核对。"; return }
         await respondApproval(approvalId: approvalId, reviewedInputDigest: reviewedInputDigest) { _ in
             .approval(decision: decision, permissionMode: decision == .allowSession ? self.permissionMode : nil)
         }
     }
 
-    func decideContract(approvalId: String, decision: RACPContractDecision) async {
+    func decideContract(approvalId: String, decision: RACPContractDecision, displayed: RACPApprovalRequest? = nil) async {
+        if let displayed, !pendingApprovals.contains(displayed) { lastError = "审批已变化或失效，请重新核对。"; return }
         await respondApproval(approvalId: approvalId) { card in
             try DecisionPolicy.contractAction(for: card, decision: decision, currentMode: self.permissionMode)
         }
@@ -1241,7 +1317,7 @@ final class SessionController: ObservableObject {
             lastError = "隧道未连接：审批现在提交会失败，已阻止"
             return
         }
-        guard !isBusy else { return }
+        guard !isBusy, let displayed = pendingApprovals.first(where: { $0.id == approvalId }) else { return }
         let busy = beginBusy()
         defer { endBusy(busy) }
         let generation = bindGeneration
@@ -1257,7 +1333,10 @@ final class SessionController: ObservableObject {
             return
         }
         do {
-            guard let card = pendingApprovals.first(where: { $0.id == approvalId }) else { return }
+            guard let card = pendingApprovals.first(where: { $0.id == approvalId }), card == displayed else {
+                lastError = "审批内容已变化，请重新核对。"
+                return
+            }
             let action = try makeAction(card)
             let attempt = try requestKeys.prepare(
                 SessionRequestIdentity(hostID: hostID, sessionID: sessionId, itemID: approvalId, action: action)

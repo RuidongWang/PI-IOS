@@ -60,7 +60,7 @@ struct SettingsScreen: View {
         case "servers": return .servers
         case "preferences": return .preferences
         case "logs": return .logs
-        case "color-theme": return .colorTheme
+        case "color-theme": return .appearance
         default: return nil
         }
     }()
@@ -120,8 +120,6 @@ struct SettingsScreen: View {
                     PreferencesScreen(push: { path.append($0) })
                 case .appearance:
                     AppearancePreferenceScreen()
-                case .colorTheme:
-                    ColorThemePreferenceScreen()
                 case .cacheLimit:
                     CacheLimitPreferenceScreen()
                 case .updateReminders:
@@ -221,10 +219,10 @@ struct SettingsScreen: View {
     /// 契约 §5.1：设置根的目录——服务器 / 本机偏好 / 运行日志。
     private var directorySection: some View {
         PIGroup("管理") {
-            if let host = model.currentHost {
+            if model.currentHost != nil {
                 SettingsLinkRow(
                     title: "服务器", icon: "server.rack",
-                    subtitle: "\(model.hosts.count) 台 · 当前 \(host.name)"
+                    value: "\(model.hosts.count) 台"
                 ) { path.append(.servers) }
                 .accessibilityIdentifier("settings.servers")
             }

@@ -169,7 +169,8 @@ extension ConnectionModel {
             hostPort: hostPort,
             deviceToken: token,
             connectionPreference: preference,
-            direct: directConfiguration
+            direct: directConfiguration,
+            pairedHostID: record.adaptorHostId
         )
         // 日志计时在真正创建客户端前开始，供 apply 里首次 online/offline 计算耗时。
         connectLogStartedAt = logStartedAt
@@ -403,6 +404,7 @@ extension ConnectionModel {
             connectionStatus = candidateStatus
             info = candidateInfo
             state = .online
+            activateTasks()
             // 日志：直连候选切换成功，属于重连尝试结果，只记 debug。
             PILog.debug("Connection", "direct retry promoted host=\(record.id.uuidString.prefix(8))")
 #if DEBUG
@@ -1007,6 +1009,7 @@ extension ConnectionModel {
                 break
             }
             if sanitizedState.isOnline {
+                activateTasks()
                 // 新连接已经完成握手 + 身份验证：上一轮退避期间留下的「离线/通道已关闭」
                 // 不能再挂在「最近一次错误」里，否则界面显示在线却同时报离线，用户会以为
                 // 连接建立后立刻断开。真正的失败会在后续 refresh 或下一次状态变化时重新写入。
@@ -1017,6 +1020,7 @@ extension ConnectionModel {
                 updateLegacySessionActivity()
                 scheduleCacheSessionState()
             } else {
+                tasks.cancelSync()
                 cancelHostCatalogRefresh()
                 if let stage = catalogLoadStage {
                     let phase = stage == .projects ? "服务器项目" : "会话目录"
@@ -1027,6 +1031,7 @@ extension ConnectionModel {
             }
         case .ready(let serverInfo):
             info = serverInfo
+            if state.isOnline { activateTasks() }
         case .hostCatalogLoading(let stage):
             if !state.isOnline {
                 if stage == .projects { catalogActivityDuringLoad.removeAll(keepingCapacity: true) }
@@ -1047,8 +1052,10 @@ extension ConnectionModel {
         case .hostChanged(let change):
             if change.reason == .sessionActivityChanged {
                 applySessionActivity(change)
+                refreshTaskActivity(change)
                 return
             }
+            scheduleTaskSync()
             if state.isOnline {
                 catalogRefreshedAt = nil
                 scheduleHostCatalogRefresh(client: client, generation: generation)
@@ -1065,6 +1072,9 @@ extension ConnectionModel {
             }
             await client.finishSessionChangeConsumption(receipt)
         case .event(let event):
+            if let kind = event.kind, kind.hasPrefix("approval.") || ["turn.started", "turn.completed", "turn.failed", "turn.canceled", "turn.interrupted"].contains(kind) {
+                scheduleTaskSync()
+            }
             if let hostID = cacheHostID { catalog.recordTask(event, hostID: hostID) }
 #if DEBUG
             if SessionController.observesUITestTurnOutcome,
@@ -1260,6 +1270,17 @@ extension ConnectionModel {
     /// or filtered list would purge sessions that still exist.
     func reconcileOfflineCache(with remoteSessions: [RACPSessionSummary]) {
         guard let hostID = cacheHostID else { return }
+        if let index = tasks.index, index.binding.hostID == hostID {
+            let visible = Set(remoteSessions.map { Data($0.id.utf8) })
+            let known = index.turns.compactMap(\.sessionId) + index.submissions.map(\.sessionID)
+            let removed = Set(known.map { Data($0.utf8) }).subtracting(visible)
+            if !removed.isEmpty {
+                tasks.cancelSync()
+                tasks.index?.remove(removed)
+                cacheStore.worker.clearTasks(hostID: hostID, sessionIDs: removed)
+                scheduleTaskSync()
+            }
+        }
         cacheStore.reconcile(hostID: hostID, authoritative: remoteSessions.map(\.id))
     }
 
@@ -1273,10 +1294,15 @@ extension ConnectionModel {
             return
         }
         catalog.removeTasks(hostID: hostID, sessionIDs: Set(sessionIDs.map { Data($0.utf8) }))
+        if tasks.binding?.hostID == hostID {
+            tasks.cancelSync()
+            tasks.index?.remove(Set(sessionIDs.map { Data($0.utf8) }))
+        }
         cacheStore.removeSessions(hostID: hostID, sessionIDs: sessionIDs)
     }
 
     func removeCachedHost(_ hostID: UUID) {
+        if tasks.binding?.hostID == hostID { selectTaskBinding(nil) }
         catalog.removeTasks(hostID: hostID)
         cacheStore.removeHost(hostID)
     }

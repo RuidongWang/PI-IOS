@@ -11,12 +11,8 @@ extension ConversationScreen {
     // MARK: - 输入栏
 
     var composer: some View {
-        // Read the main-actor-isolated admission into a plain value once: the
-        // PhotosPicker label runs in a Sendable closure and must not touch
-        // `session` directly (Swift 6).
-        let allowsAttachments = session.sendAdmission.isAllowed
-        return VStack(alignment: .leading, spacing: PISpacing.s8) {
-            composerModelAvailabilityNotice
+        VStack(alignment: .leading, spacing: PISpacing.s4) {
+            if session.pendingApprovals.isEmpty && !session.isTurnRunning { composerModelAvailabilityNotice }
             if let review = session.submissionReview, review.intent == session.makeSendIntent() {
                 Button("已核对记录，允许下次作为新指令发送") {
                     Task { await session.confirmReviewedSubmission(review) }
@@ -25,7 +21,7 @@ extension ConversationScreen {
                 .disabled(session.isBusy || !session.sendAdmission.isAllowed)
                 .accessibilityIdentifier("composer.reviewSubmission")
             }
-            steeringAction
+            if enhancementID != nil { ProgressView("正在优化提示词…").font(PIFont.caption) }
             referenceAndBudgetBar
             if isReadingPhotos {
                 ProgressView("正在处理图片 \(photoReadCompletedCount)/\(photoReadTotalCount)",
@@ -89,24 +85,11 @@ extension ConversationScreen {
                     }
                 }
             }
-            HStack(alignment: .bottom, spacing: PISpacing.s8) {
-                PhotosPicker(
-                    selection: $selectedPhotos,
-                    maxSelectionCount: 10,
-                    matching: .images
-                ) {
-                    Image(systemName: "plus")
-                        .font(.system(size: 15, weight: .bold))
-                        .foregroundStyle(allowsAttachments ? PIColor.text : PIColor.text3)
-                        .frame(width: 36, height: 36)
-                        .background(PIColor.surface3, in: Circle())
-                        .frame(width: PIMetrics.minHitTarget, height: PIMetrics.minHitTarget)
-                        .contentShape(Circle())
-                }
-                .disabled(!session.sendAdmission.isAllowed || session.attachedSessionId == nil || isReadingPhotos)
-                .accessibilityLabel("添加图片附件")
-                .accessibilityHint("最多选择 10 张 JPEG、PNG 或 WebP 图片")
-                .onChange(of: selectedPhotos) { items in
+            HStack(alignment: .bottom, spacing: PISpacing.s4) {
+                composerActions
+                    .photosPicker(isPresented: $showingPhotos, selection: $selectedPhotos,
+                                  maxSelectionCount: max(1, 10 - session.pendingAttachments.count), matching: .images)
+                .onChange(of: selectedPhotos) { _, items in
                     guard !items.isEmpty, let destination = session.imageDestination else { return }
                     photoReadTask?.cancel()
                     let photoSelection = UUID()
@@ -167,27 +150,16 @@ extension ConversationScreen {
                         selectedPhotos = []
                     }
                 }
-                // 占位文字自己画、自己对齐：原生 placeholder 跟着输入框内部基线走，
-                // 单行时看起来比左右按钮低一点。输入框固定 44pt 高后，占位和实际
-                // 文字都在这条中线上，空态、输入态、换行态不会各偏各的。
-                TextField("", text: $session.draftText, axis: .vertical)
-                    .lineLimit(1...5)
+                TextField("输入任务…", text: $session.draftText, axis: .vertical)
+                    .lineLimit(1...(session.draftText.isEmpty ? 1 : 5))
                     .textFieldStyle(.plain)
                     .font(PIFont.body)
                     .foregroundStyle(PIColor.text)
                     .frame(minHeight: PIMetrics.minHitTarget)
-                    .overlay(alignment: .leading) {
-                        if session.draftText.isEmpty {
-                            Text(supportsProjectFiles ? "给 Agent 的指令，@ 引用文件" : "给 Agent 的指令")
-                                .font(PIFont.body)
-                                .foregroundStyle(PIColor.text3)
-                                .allowsHitTesting(false)
-                        }
-                    }
                     .disabled(!session.sendAdmission.isAllowed || session.attachedSessionId == nil)
-                    .accessibilityLabel("给 Agent 的指令")
+                    .accessibilityLabel("输入任务")
+                    .accessibilityHint(supportsProjectFiles ? "输入 @ 引用项目文件" : "")
                     .accessibilityIdentifier("conversation.composer")
-                promptEnhancementButton
                 Button {
                     if showsAbortButton {
                         Task { await session.interrupt() }
@@ -230,26 +202,29 @@ extension ConversationScreen {
                     Group {
                         if isSubmitting {
                             ProgressView().tint(PIColor.onAccent)
+                        } else if showsQueueButton {
+                            Text("排队").font(PIFont.captionStrong).lineLimit(1)
                         } else {
                             Image(systemName: showsAbortButton ? "stop.fill" : "arrow.up")
                                 .font(.system(size: 15, weight: .bold))
                         }
                     }
                         .foregroundStyle(sendButtonEnabled ? PIColor.onAccent : PIColor.text3)
-                        .frame(width: 36, height: 36)
+                        .frame(minWidth: 36, minHeight: 36)
+                        .padding(.horizontal, showsQueueButton ? PISpacing.s8 : 0)
                         .background(
                             (sendButtonEnabled || isSubmitting)
                                 ? (showsAbortButton ? PIColor.danger : PIColor.accent)
                                 : PIColor.surface3,
-                            in: Circle()
+                            in: Capsule()
                         )
-                        .frame(width: PIMetrics.minHitTarget, height: PIMetrics.minHitTarget)
-                        .contentShape(Circle())
+                        .frame(minWidth: PIMetrics.minHitTarget, minHeight: PIMetrics.minHitTarget)
+                        .contentShape(Rectangle())
                 }
                 .disabled(!sendButtonEnabled)
                 .keyboardShortcut(.return, modifiers: .command)
                 .accessibilityIdentifier(showsAbortButton ? "conversation.interrupt" : "conversation.send")
-                .accessibilityLabel(isSubmitting ? "正在提交" : (showsAbortButton ? "中止" : "发送"))
+                .accessibilityLabel(isSubmitting ? "正在提交" : showsAbortButton ? "中止" : showsQueueButton ? "排入下一轮" : "发送")
                 .accessibilityHint(!showsAbortButton && session.isTurnRunning ? "排入下一轮，不会修改当前任务" : "")
             }
             .padding(.leading, 6)
@@ -266,7 +241,7 @@ extension ConversationScreen {
             .shadow(color: PIColor.floatingShadow, radius: 14, y: 5)
             // 模型入口压在输入框下面：输入区是这一屏的操作焦点，
             // 会话模型只是补充信息，排在最后一行，不抢输入框上方的位置。
-            composerConfigurationChips
+            if session.pendingApprovals.isEmpty { composerConfiguration }
         }
         .padding(.horizontal, PIMetrics.pageMargin)
         .padding(.top, PISpacing.s8)
@@ -349,6 +324,8 @@ extension ConversationScreen {
             : canTapSend)
     }
 
+    var showsQueueButton: Bool { session.isTurnRunning && !showsAbortButton }
+
     /// 最近一次选图的读取失败提示；`nil` 表示没有失败。
     var photoReadFailureNotice: String? {
         guard photoReadFailureCount > 0 else { return nil }
@@ -376,80 +353,26 @@ extension ConversationScreen {
         return selectedModelLabel
     }
 
-    var composerConfigurationChips: some View {
-        HStack(spacing: PISpacing.s8) {
-            // 会话模式 / 权限模式不再压在输入框上方：它们仍可在「会话操作 →
-            // 会话配置」里查看与切换，输入区只保留与本次发送直接相关的模型信息。
-            Spacer(minLength: PISpacing.s4)
-            configurationChip(
-                title: composerModelLabel,
-                tint: PIColor.text2,
-                identifier: "composer.modelChip",
-                systemImage: "cpu",
-                maxWidth: 190,
-                alignment: .trailing
-            )
-            if session.thinkingLevel != nil, selectedModelDeclaresThinking {
-                configurationChip(
-                    title: session.thinkingLevel?.rawValue ?? "",
-                    tint: PIColor.text2,
-                    identifier: "composer.thinkingChip",
-                    systemImage: "brain.head.profile"
-                )
-            }
-        }
-        .frame(maxWidth: .infinity, alignment: .leading)
-    }
-
-    func configurationChip(
-        title: String,
-        tint: Color,
-        identifier: String,
-        systemImage: String? = nil,
-        maxWidth: CGFloat? = nil,
-        alignment: Alignment = .leading
-    ) -> some View {
-        Button {
-            showingConfig = true
-        } label: {
+    var composerConfiguration: some View {
+        let level = selectedModelDeclaresThinking ? session.thinkingLevel?.rawValue : nil
+        let label = [composerModelLabel, level, session.permissionMode == .auto ? "全自动" : nil].compactMap { $0 }.joined(separator: " · ")
+        return Button { showingConfig = true } label: {
             HStack(spacing: PISpacing.s4) {
-                if let systemImage {
-                    Image(systemName: systemImage)
-                        .font(.system(size: 10, weight: .semibold))
-                        .foregroundStyle(PIColor.text3)
-                        .accessibilityHidden(true)
-                }
-                Text(title)
-                    .lineLimit(dynamicTypeSize.isAccessibilitySize ? 0 : 1)
-                    .truncationMode(.middle)
-                    .fixedSize(horizontal: false, vertical: dynamicTypeSize.isAccessibilitySize)
-                Image(systemName: "chevron.down")
-                    .font(.system(size: 9, weight: .semibold))
-                    .foregroundStyle(PIColor.text3)
+                Text(label).lineLimit(1).truncationMode(.middle)
+                Image(systemName: "chevron.down").imageScale(.small)
             }
-            .font(PIFont.metaSmall.weight(.semibold))
-            .foregroundStyle(tint)
+            .font(PIFont.captionStrong)
+            .foregroundStyle(PIColor.text2)
             .padding(.horizontal, PISpacing.s8)
-            .frame(minHeight: 30)
-            .frame(maxWidth: maxWidth, alignment: alignment)
-            // 输入区已有唯一外框，模型入口作为轻量文本控件，不再叠第二层胶囊描边。
-            // 视觉 30pt 高，热区补足到 44pt（spec AC-7）。
-            .padding(.vertical, (PIMetrics.minHitTarget - 30) / 2)
-            .contentShape(Capsule())
+            .frame(minHeight: PIMetrics.minHitTarget)
+            .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
-        .disabled(
-            session.isTurnRunning
-                || session.isBusy
-                || !connection.state.isOnline
-                || session.attachedSessionId == nil
-        )
-        .accessibilityIdentifier(identifier)
-        .accessibilityHint(
-            session.isTurnRunning
-                ? "等待当前轮次结束后才能切换"
-                : (session.isBusy ? "等待当前操作完成" : "打开会话配置")
-        )
+        .disabled(session.isTurnRunning || session.isBusy || !session.isOnline)
+        .accessibilityIdentifier("composer.modelChip")
+        .accessibilityLabel(label)
+        .accessibilityHint("打开会话配置")
+        .frame(maxWidth: .infinity, alignment: .trailing)
     }
 
     /// 收起键盘：输入框没有 `@FocusState`，直接让当前第一响应者 resign。

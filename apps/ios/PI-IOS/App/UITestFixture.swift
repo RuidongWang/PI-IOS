@@ -28,6 +28,7 @@ struct UITestFixture {
 
     var state: PersistedState
     var cache: OfflineSessionCacheSnapshot
+    var tasks: TaskIndex?
     var initialLogCount: Int? = nil
     /// 夹具日志的级别分布：按顺序循环，用于视觉核对级别标记的着色。
     var initialLogLevels: [PILogLevel]? = nil
@@ -97,6 +98,52 @@ struct UITestFixture {
             return fixture
         case "offline-cache-205": return offlineCache205()
         case "online-two-sessions": return onlineTwoSessions()
+        case "task-center-approval":
+            var fixture = onlineLongHistoryPendingApproval()
+            guard let catalog = fixture.catalog, let serverID = catalog.info.hostId else { return nil }
+            var info = catalog.info
+            info.capabilities = .object(["taskHistory": .bool(true)])
+            fixture.catalog = Catalog(projects: catalog.projects, sessions: catalog.sessions, info: info)
+            var index = TaskIndex(binding: TaskBinding(hostID: fixture.state.hosts[0].id, serverID: serverID, deviceID: "fixture"))
+            let turn = try! RACPTurnRef.decoded(from: .object([
+                "id": .string("turn-pending-approval"), "sessionId": .string("S1"), "status": .string("waiting_approval")
+            ]))
+            index.reconcile([turn], retention: 1000)
+            fixture.tasks = index
+            return fixture
+        case "task-report-long":
+            var fixture = onlineTwoSessions()
+            guard let catalog = fixture.catalog, let serverID = catalog.info.hostId else { return nil }
+            var info = catalog.info
+            info.capabilities = .object(["taskHistory": .bool(true)])
+            fixture.catalog = Catalog(projects: catalog.projects, sessions: catalog.sessions, info: info)
+            var index = TaskIndex(binding: TaskBinding(hostID: fixture.state.hosts[0].id, serverID: serverID, deviceID: "fixture"))
+            let files: [JSONValue] = (1...24).map { number in
+                .object(["path": .string("src/file-\(number).swift"), "kind": .string("modified")])
+            }
+            let report = try! TurnReport.decoded(from: .object([
+                "turn": .object(["id": .string("long-result"), "sessionId": .string("S1"), "status": .string("completed"),
+                                 "startedAt": .string("2026-12-19T11:12:20Z"), "settledAt": .string("2026-12-19T11:13:22Z")]),
+                "state": .string("ready"), "evidence": .object(["coverage": .string("workspace"), "files": .array(files),
+                    "verification": .object(["status": .string("failed"), "failed": .number(1), "passed": .number(7), "skipped": .number(0), "suites": .number(1)])])
+            ]))
+            index.reconcile([report.turn], retention: 1000)
+            index.cache(report)
+            fixture.tasks = index
+            return fixture
+        case "task-report-history":
+            var fixture = onlineTwoSessions()
+            let binding = TaskBinding(hostID: fixture.state.hosts[0].id, serverID: "fixture", deviceID: "local")
+            var index = TaskIndex(binding: binding)
+            for (turnID, file, status) in [("first", "before.ts", "failed"), ("second", "after.ts", "passed")] {
+                let json = #"{"turn":{"id":"\#(turnID)","sessionId":"S1","status":"completed"},"state":"ready","evidence":{"coverage":"workspace","files":[{"path":"\#(file)","kind":"modified"}],"verification":{"status":"\#(status)","passed":1,"failed":\#(status == "failed" ? 1 : 0),"skipped":0,"suites":1}}}"#
+                let report = try! JSONDecoder().decode(TurnReport.self, from: Data(json.utf8))
+                index.merge(report.turn)
+                index.cache(report)
+            }
+            fixture.tasks = index
+            fixture.connectionState = .offline(reason: nil)
+            return fixture
         case "interaction-smoothness":
             var fixture = onlineReadingTwoSessions()
             let hostID = fixture.state.hosts[0].id

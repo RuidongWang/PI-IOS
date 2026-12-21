@@ -72,7 +72,7 @@ final class StabilityHistoryUITests: XCTestCase {
     func testAppendingWhileReadingMiddleKeepsViewportAndLazyWindow() throws {
         relaunchStability(start: "middle")
         app.openSession("S1", fromConversation: false)
-        let restoredMarker = app.staticTexts["conversation.userMessage.stability-0248-user"]
+        let restoredMarker = app.descendants(matching: .any)["conversation.userMessage.stability-0248-user"].firstMatch
         XCTAssertTrue(waitForCondition(timeout: 10) {
             let state = self.debugState()
             return state.topItem == "stability-0248-user" && abs(state.y) <= 8
@@ -183,7 +183,7 @@ final class StabilityHistoryUITests: XCTestCase {
             let number = String(format: "%04d", turn)
             let firstTool = turn <= 490 ? "stability-\(number)-tool" : "stability-\(number)-tool-1"
             let candidates = [
-                app.staticTexts["conversation.userMessage.stability-\(number)-user"],
+                app.descendants(matching: .any)["conversation.userMessage.stability-\(number)-user"].firstMatch,
                 app.staticTexts["Stability final \(number)"],
                 app.descendants(matching: .any)["toolGroup.\(firstTool).toggle"],
             ]

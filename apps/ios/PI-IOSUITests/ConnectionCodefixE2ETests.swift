@@ -30,8 +30,11 @@ final class ConnectionCodefixE2ETests: XCTestCase {
 
     private func openLiveSession() {
         app.showRoot("项目")
+        let project = app.buttons.matching(NSPredicate(format: "identifier BEGINSWITH %@ AND label CONTAINS %@", "projects.row.", "当前项目")).firstMatch
+        XCTAssertTrue(project.waitForExistence(timeout: 15))
+        project.tap()
         let session = app.buttons
-            .matching(NSPredicate(format: "identifier BEGINSWITH %@", "projects.session."))
+            .matching(NSPredicate(format: "identifier BEGINSWITH %@ AND NOT label CONTAINS %@", "projectDetail.session.", "已归档"))
             .firstMatch
         for _ in 0..<4 where !session.exists { app.swipeUp() }
         XCTAssertTrue(session.waitForExistence(timeout: 15), "必须在项目页看到至少一条会话")
@@ -147,8 +150,8 @@ final class ConnectionCodefixE2ETests: XCTestCase {
         XCTAssertTrue(sawRunning, "发送后应出现中止按钮/流式指示")
         XCTAssertFalse(app.staticTexts["conversation.runningTurn"].exists)
 
-        let userMessage = app.staticTexts.matching(NSPredicate(
-            format: "identifier BEGINSWITH %@ AND label == %@", "conversation.userMessage.", prompt
+        let userMessage = app.descendants(matching: .any).matching(NSPredicate(
+            format: "identifier BEGINSWITH %@ AND (label == %@ OR value == %@)", "conversation.userMessage.", prompt, prompt
         )).firstMatch
         let latest = app.buttons["conversation.scrollToLatest"]
         if latest.exists { latest.tap() }

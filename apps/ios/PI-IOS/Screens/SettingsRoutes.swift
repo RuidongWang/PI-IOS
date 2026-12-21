@@ -49,8 +49,6 @@ enum SettingsRoute: Hashable {
 
     /// 外观单选。
     case appearance
-    /// 配色方案（页面色调，可配置）。
-    case colorTheme
     /// 离线缓存上限单选。
     case cacheLimit
     /// 更新提醒开关。
@@ -69,7 +67,7 @@ enum SettingsRoute: Hashable {
             return .servers
         case .modelsCatalog, .adaptorProviders:
             return .models
-        case .appearance, .colorTheme, .cacheLimit, .updateReminders, .sessionDefaults:
+        case .appearance, .cacheLimit, .updateReminders, .sessionDefaults:
             return .preferences
         }
     }
@@ -100,7 +98,6 @@ enum SettingsRoute: Hashable {
         case .adaptorProviders: return "model-server-records"
         case .skills: return "skills"
         case .appearance: return "appearance"
-        case .colorTheme: return "color-theme"
         case .cacheLimit: return "cache-limit"
         case .updateReminders: return "update-reminders"
         case .sessionDefaults: return "session-defaults"

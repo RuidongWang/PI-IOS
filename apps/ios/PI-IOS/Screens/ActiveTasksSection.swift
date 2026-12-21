@@ -1,5 +1,13 @@
 import SwiftUI
 import PIiOSCore
+import PIiOSNet
+
+struct TaskSheet: Identifiable {
+    let id = UUID()
+    let hostID: UUID?
+    var binding: TaskBinding?
+    var turnID: String?
+}
 
 struct ActiveTaskRow: Identifiable {
     let session: RACPSessionSummary
@@ -9,6 +17,19 @@ struct ActiveTaskRow: Identifiable {
 }
 
 extension AppModel {
+    var pendingTaskCount: Int {
+        pendingTaskCount(excluding: nil)
+    }
+
+    func pendingTaskCount(excluding sessionID: String?) -> Int {
+        guard let hostID = currentHost?.id, connection.currentCatalogHostID == hostID else { return 0 }
+        if let index = connection.tasks.index, index.binding.hostID == hostID,
+           !connection.state.isOnline || connection.supportsTaskHistory, index.lastSync != nil || !index.submissions.isEmpty {
+            return index.submissions.count + index.turns.filter { $0.needsDecision && $0.sessionId != sessionID }.count
+        }
+        return activeTasks(hostID: hostID).filter { $0.status == .pending && $0.session.id != sessionID }.count
+    }
+
     func taskIsVisible(_ session: RACPSessionSummary, hostID: UUID) -> Bool {
         guard let binding = sessionBinding(hostID: hostID, sessionID: session.id),
               !binding.isArchived, !binding.isDeleted else { return false }
@@ -38,15 +59,50 @@ extension AppModel {
     }
 }
 
+struct TaskCenterButton: View {
+    @EnvironmentObject private var model: AppModel
+    @EnvironmentObject private var connection: ConnectionModel
+    var onlyPending = false
+    var excludingSessionID: String?
+
+    var body: some View {
+        let count = model.pendingTaskCount(excluding: excludingSessionID)
+        if !onlyPending || (connection.state.isOnline && count > 0) {
+            Button { model.navigation.taskSheet = TaskSheet(hostID: model.currentHost?.id) } label: {
+                Image(systemName: "checklist")
+                    .frame(width: PIMetrics.minHitTarget, height: PIMetrics.minHitTarget)
+                    .overlay(alignment: .topTrailing) {
+                        if count > 0 {
+                            Text(count > 99 ? "99+" : "\(count)")
+                                .font(PIFont.metaSmall.weight(.bold)).foregroundStyle(PIColor.onAccent)
+                                .padding(.horizontal, 5).frame(minHeight: 18).background(PIColor.accent, in: Capsule())
+                        }
+                    }
+            }
+            .accessibilityLabel("任务中心")
+            .accessibilityValue(count == 0 ? "" : "\(count) 项待处理")
+            .accessibilityIdentifier("tasks.center")
+        }
+    }
+}
+
 struct ActiveTasksSection: View {
     @EnvironmentObject private var model: AppModel
     @EnvironmentObject private var connection: ConnectionModel
-    @State private var showingTasks = false
     let hostID: UUID?
+
+    private var history: TaskIndex? {
+        guard let index = connection.tasks.index, index.binding.hostID == hostID,
+              !connection.state.isOnline || connection.supportsTaskHistory,
+              index.lastSync != nil || !index.turns.isEmpty || !index.submissions.isEmpty else { return nil }
+        return index
+    }
 
     private var emptyText: String {
         guard hostID != nil else { return "添加服务器后可查看任务" }
         guard connection.state.isOnline else { return "连接服务器后可查看任务" }
+        if let message = connection.tasks.error { return message }
+        if connection.tasks.syncing && history == nil { return "正在同步任务…" }
         if connection.isRefreshingCatalog { return "正在同步任务…" }
         if connection.catalogError != nil { return "任务状态未同步" }
         guard connection.currentCatalogHostID == hostID, connection.hasLoadedCatalog else { return "正在同步任务…" }
@@ -54,41 +110,29 @@ struct ActiveTasksSection: View {
     }
 
     var body: some View {
-        let tasks = hostID.map { model.activeTasks(hostID: $0) } ?? []
-        PIGroup {
-            PIListRow(
-                title: "任务中心", subtitle: tasks.isEmpty ? emptyText : nil,
-                value: tasks.isEmpty ? nil : "\(tasks.count) 项活跃",
-                icon: "checklist", showsChevron: true, showsDivider: !tasks.isEmpty
-            ) { showingTasks = true }
-            .accessibilityIdentifier("tasks.center")
-            activeRows(tasks.prefix(3), preview: true, dividerAfterLast: tasks.count > 3)
-            if tasks.count > 3 {
-                PIListRow(title: "查看全部任务", showsChevron: true, showsDivider: false) { showingTasks = true }
-            }
-        }
-        .sheet(isPresented: $showingTasks) {
-            NavigationStack {
-                SettingsPage(title: "任务中心") {
+        if let history {
+            TurnHistoryView(index: history)
+        } else {
+            let tasks = hostID.map { model.activeTasks(hostID: $0) } ?? []
+            SettingsPage(title: "任务中心") {
+                if connection.state.isOnline || hostID == nil {
                     PIGroup("当前任务") {
                         if tasks.isEmpty {
                             PIListRow(title: emptyText, isReadOnly: true, showsDivider: false)
                         } else {
-                            activeRows(tasks[...], preview: false, dividerAfterLast: false)
+                            activeRows(tasks)
                         }
                     }
-                    if let hostID { recentTasks(hostID: hostID) }
-                }
-                .toolbar {
-                    ToolbarItem(placement: .confirmationAction) {
-                        Button("完成") { showingTasks = false }
-                    }
+                    if let hostID, !connection.supportsTaskHistory { recentTasks(hostID: hostID) }
+                } else {
+                    TaskRecoveryRow()
                 }
             }
+            .refreshable { await connection.refreshTasks() }
         }
     }
 
-    private func activeRows(_ rows: ArraySlice<ActiveTaskRow>, preview: Bool, dividerAfterLast: Bool) -> some View {
+    private func activeRows(_ rows: [ActiveTaskRow]) -> some View {
         ForEach(rows) { row in
             PIListRow(
                 title: model.sessionDisplayTitle(for: row.session, hostID: hostID),
@@ -96,22 +140,20 @@ struct ActiveTasksSection: View {
                 icon: row.status == .pending ? "hand.raised" : row.status == .running ? "play.circle" : "clock",
                 iconTint: row.status == .pending ? PIColor.warning : PIColor.text2,
                 isEnabled: !connection.sessionActionInFlight, showsChevron: true,
-                showsDivider: dividerAfterLast || row.id != rows.last?.id
+                showsDivider: row.id != rows.last?.id
             ) { open(row.session) }
-            .accessibilityIdentifier(preview ? "tasks.open.\(row.session.id)" : "tasks.center.open.\(row.session.id)")
+            .accessibilityIdentifier("tasks.center.open.\(row.session.id)")
         }
     }
 
-    private func recentTasks(hostID: UUID) -> some View {
+    @ViewBuilder private func recentTasks(hostID: UUID) -> some View {
         let records = connection.catalog.recentTasks.filter { record in
             guard record.hostID == hostID, connection.currentCatalogHostID == hostID,
                   let session = connection.catalog.session(for: record.sessionID) else { return false }
             return model.taskIsVisible(session, hostID: hostID)
         }
-        return PIGroup("本次打开 App 后收到的任务结果") {
-            if records.isEmpty {
-                PIListRow(title: "暂无已完成或失败的任务", isReadOnly: true, showsDivider: false)
-            }
+        if !records.isEmpty {
+            PISectionHeader(text: "本次启动后的结果")
             ForEach(records) { record in
                 if let session = connection.catalog.session(for: record.sessionID) {
                     PIListRow(
@@ -133,7 +175,182 @@ struct ActiveTasksSection: View {
               connection.state.isOnline, !connection.sessionActionInFlight,
               let current = connection.catalog.session(for: session.id),
               model.taskIsVisible(current, hostID: hostID) else { return }
-        showingTasks = false
+        model.navigation.taskSheet = nil
         model.openCatalogSession(current, source: "tasks")
+    }
+}
+
+extension ConnectionModel {
+    func refreshTasks() async {
+        guard state.isOnline else { return }
+        if supportsTaskHistory {
+            if onlineTaskBinding == nil { activateTasks() } else { scheduleTaskSync() }
+            await tasks.syncJob?.value
+        } else { await refreshRemote() }
+    }
+}
+
+struct TaskRecoveryRow: View {
+    @EnvironmentObject private var model: AppModel
+    @EnvironmentObject private var connection: ConnectionModel
+
+    private var canReconnect: Bool {
+        switch connection.state {
+        case .offline, .updateBacklog: true
+        default: false
+        }
+    }
+
+    var body: some View {
+        if let host = model.currentHost, !connection.state.isOnline {
+            let category = connection.connectionStatus.sshFailure?.category ?? connection.connectionStatus.directFailure?.category
+            let untrusted = category == .hostIdentity || category == .hostKey || category == .tlsTrust
+            let repair = host.pairedAt == nil || category == .deviceRevoked || category == .authentication
+            let label = untrusted ? "核对身份" : repair ? "检查配对" : "重新连接"
+            HStack(spacing: PISpacing.s8) {
+                VStack(alignment: .leading, spacing: PISpacing.s4) {
+                    if model.hosts.count > 1 {
+                        Text(host.name).font(PIFont.captionStrong).lineLimit(1).truncationMode(.middle)
+                    }
+                    Text(canReconnect ? "离线只读 · 缓存可能已过期" : connection.state.displayText)
+                        .font(PIFont.caption).foregroundStyle(PIColor.text2)
+                        .accessibilityIdentifier("conversation.offlineNotice")
+                }
+                Spacer(minLength: 0)
+                if canReconnect {
+                    Button(label) {
+                        if untrusted || repair {
+                            model.navigation.taskSheet = nil
+                            model.showSettings(.editServer(host.id))
+                        } else { Task { await model.setCurrentHost(id: host.id) } }
+                    }
+                    .font(PIFont.captionStrong).frame(minHeight: PIMetrics.minHitTarget)
+                    .accessibilityIdentifier("tasks.reconnect")
+                } else { ProgressView().controlSize(.small) }
+            }
+        }
+    }
+}
+
+private struct TurnHistoryView: View {
+    @EnvironmentObject private var model: AppModel
+    @EnvironmentObject private var connection: ConnectionModel
+    let index: TaskIndex
+    @State private var selection: String?
+    @State private var reviewing: TaskIndex.Submission?
+    @State private var reviewError: String?
+    @State private var recentLimit = 10
+
+    private func title(_ sessionID: String) -> String {
+        let fallback = connection.catalog.title(for: sessionID) ?? index.titles[Data(sessionID.utf8)] ?? sessionID
+        return model.sessionDisplayTitle(hostID: index.binding.hostID, sessionID: sessionID, fallback: fallback)
+    }
+
+    var body: some View {
+        let decisions = index.turns.filter(\.needsDecision)
+        let recent = index.turns.filter(\.isFinished)
+        ScrollView {
+            LazyVStack(alignment: .leading, spacing: PISpacing.s12) {
+                if !connection.state.isOnline { TaskRecoveryRow() }
+                else if let error = connection.tasks.error { Text(error).foregroundStyle(PIColor.warning) }
+                if !connection.state.isOnline || connection.tasks.error != nil, let date = index.lastSync {
+                    Text("上次同步 \(date.formatted(date: .abbreviated, time: .shortened))").font(PIFont.caption).foregroundStyle(PIColor.text2)
+                }
+                if !decisions.isEmpty || !index.submissions.isEmpty {
+                    PISectionHeader(text: "需要处理 · \(decisions.count + index.submissions.count)")
+                    taskRows(decisions)
+                }
+                if !index.submissions.isEmpty {
+                    ForEach(index.submissions) { entry in
+                        let summary = connection.catalog.session(for: entry.sessionID)
+                        PIListRow(title: title(entry.sessionID), subtitle: entry.created.formatted(), value: "提交待确认",
+                                  isEnabled: summary != nil && connection.onlineTaskBinding == index.binding && !connection.sessionActionInFlight) {
+                            guard let summary else { return }
+                            open(entry, summary: summary)
+                        }
+                        .accessibilityHint("核对原提交，不会重发")
+                        if connection.onlineTaskBinding == index.binding {
+                            Button("已核对，移除标记") { reviewing = entry }.font(PIFont.caption)
+                        }
+                    }
+                }
+                if index.turns.isEmpty && index.submissions.isEmpty { Text("暂无任务记录") }
+                rows("进行中", turns: index.turns.filter { !$0.isFinished && !$0.needsDecision })
+                rows("最近结果", turns: Array(recent.prefix(recentLimit)))
+                if recent.count > recentLimit {
+                    Button("查看更多记录") { recentLimit += 20 }.frame(minHeight: PIMetrics.minHitTarget)
+                } else if let retention = index.retention, recent.count >= retention {
+                    Text("仅保留最近 \(retention) 项结果").font(PIFont.caption).foregroundStyle(PIColor.text2)
+                }
+            }
+            .padding(PIMetrics.pageMargin)
+        }
+        .piPageBackground()
+        .refreshable { await connection.refreshTasks() }
+        .piDetailNavBar("任务中心")
+        .navigationDestination(item: $selection) { turnID in TaskReportScreen(binding: index.binding, turnID: turnID) }
+        .alert("确定已核对原提交？", isPresented: Binding(get: { reviewing != nil }, set: { if !$0 { reviewing = nil } }), presenting: reviewing) { entry in
+            Button("取消", role: .cancel) {}
+            Button("移除标记", role: .destructive) {
+                Task {
+                    do { try await connection.retireReviewedSubmission(entry, binding: index.binding) }
+                    catch { reviewError = "未能核对回执，请稍后再试。" }
+                }
+            }
+        } message: { _ in
+            Text("会再次查询服务器，不会重发或取消任务。如果仍没有回执，移除后再次发送会成为新任务，可能重复执行。")
+        }
+        .piMessageAlert(title: "核对未完成", message: $reviewError)
+    }
+
+    private func open(_ entry: TaskIndex.Submission, summary: RACPSessionSummary) {
+        let binding = index.binding
+        model.navigation.taskSheet = nil
+        model.openCatalogSession(summary, source: "pendingReceipt")
+        let session = connection.session
+        let selection = session.attachmentSelectionGeneration
+        Task {
+            guard connection.onlineTaskBinding == binding, session.attachmentSelectionGeneration == selection else { return }
+            await session.attach(sessionId: summary.id, source: "pendingReceipt")
+            guard connection.onlineTaskBinding == binding, session.attachmentSelectionGeneration == selection,
+                  connection.tasks.index?.submissions.contains(where: { $0.id == entry.id }) == true else { return }
+            if !session.restoreSubmission(entry) { model.showToast("未覆盖当前草稿。请先核对会话和现有编辑。") }
+        }
+    }
+
+    @ViewBuilder private func rows(_ section: String, turns: [RACPTurnRef]) -> some View {
+        if !turns.isEmpty {
+            PISectionHeader(text: "\(section) · \(turns.count)")
+            taskRows(turns)
+        }
+    }
+
+    private func taskRows(_ turns: [RACPTurnRef]) -> some View {
+        ForEach(turns, id: \.id) { turn in
+            let accepted = index.accepted.contains(Data(turn.id.utf8))
+            let evidence = index.reports.first { $0.turn.id == turn.id }?.evidence
+            let sessionID = turn.sessionId ?? ""
+            let project = model.sessionBinding(hostID: index.binding.hostID, sessionID: sessionID)?.projectID.flatMap {
+                model.projectBinding(hostID: index.binding.hostID, projectID: $0)?.name
+            }
+            let subtitle = [project, turn.taskSubtitle, evidence?.summary].compactMap { $0 }.filter { !$0.isEmpty }.joined(separator: " · ")
+            PIListRow(title: title(sessionID), subtitle: subtitle.isEmpty ? nil : subtitle, value: accepted ? "已确认" : turn.taskStatusText,
+                      icon: accepted ? "checkmark.seal" : turn.taskIcon, iconTint: turn.needsDecision ? PIColor.warning : PIColor.text2,
+                      isEnabled: !connection.sessionActionInFlight, showsChevron: true) { open(turn) }
+                .accessibilityIdentifier("tasks.turn.\(turn.id)")
+        }
+    }
+
+    private func open(_ turn: RACPTurnRef) {
+        guard !turn.isFinished, connection.onlineTaskBinding == index.binding,
+              let sessionID = turn.sessionId, let summary = connection.catalog.session(for: sessionID),
+              model.currentHost?.id == index.binding.hostID else {
+            selection = turn.id
+            return
+        }
+        connection.tasks.focusedQueueTurn = turn.status == "queued" ? turn : nil
+        connection.tasks.focusApprovalID = nil
+        model.navigation.taskSheet = nil
+        model.openCatalogSession(summary, source: "activeTask")
     }
 }

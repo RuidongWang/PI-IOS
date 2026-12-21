@@ -12,19 +12,15 @@ struct PreferencesScreen: View {
     var body: some View {
         SettingsPage(title: "本机偏好") {
             PIGroup {
-                SettingsLinkRow(title: "外观", icon: "circle.lefthalf.filled", subtitle: appearanceStore.mode.title) {
+                SettingsLinkRow(title: "外观", icon: "circle.lefthalf.filled", subtitle: "\(appearanceStore.mode.title) · \(PIColorThemeStore.shared.current.title)") {
                     push(.appearance)
                 }
                 .accessibilityIdentifier("preferences.appearance")
-                SettingsLinkRow(title: "配色方案", icon: "paintpalette", subtitle: PIColorThemeStore.shared.current.title) {
-                    push(.colorTheme)
-                }
-                .accessibilityIdentifier("preferences.colorTheme")
                 SettingsLinkRow(title: "离线缓存上限", icon: "internaldrive", value: "\(model.offlineCacheLimit) 轮") {
                     push(.cacheLimit)
                 }
                 .accessibilityIdentifier("preferences.cacheLimit")
-                SettingsLinkRow(title: "更新提醒", icon: "bell", subtitle: "离开期间有更新时提醒") {
+                SettingsLinkRow(title: "任务提醒", icon: "bell", subtitle: "锁屏通知与返回提醒") {
                     push(.updateReminders)
                 }
                 .accessibilityIdentifier("preferences.updateReminders")
@@ -48,6 +44,7 @@ struct AppearancePreferenceScreen: View {
                 title: \.title, identifier: { "preferences.appearance.\($0.id)" },
                 select: { appearanceStore.mode = $0 }
             )
+            ColorThemeChoices()
         }
     }
 }
@@ -93,23 +90,23 @@ private struct PreferenceChoices<Option: Hashable>: View {
     }
 }
 
-struct ColorThemePreferenceScreen: View {
+private struct ColorThemeChoices: View {
     @Environment(\.colorScheme) private var colorScheme
 
     var body: some View {
-        SettingsPage(title: "配色方案") {
-            PIGroup {
-                ForEach(PIColorTheme.allCases) { theme in
-                    PIListRow(
-                        title: theme.title,
-                        subtitle: theme.subtitle,
-                        showsDivider: theme != PIColorTheme.allCases.last,
-                        action: { PIColorThemeStore.shared.current = theme }
-                    ) {
-                        ColorThemeSwatch(theme: theme, scheme: colorScheme)
-                    }
-                    .accessibilityIdentifier("preferences.colorTheme.\(theme.id)")
+        PIGroup("配色方案") {
+            ForEach(PIColorTheme.allCases) { theme in
+                let selected = PIColorThemeStore.shared.current == theme
+                PIListRow(
+                    title: theme.title, subtitle: theme.subtitle,
+                    showsDivider: theme != PIColorTheme.allCases.last,
+                    action: { PIColorThemeStore.shared.current = theme }
+                ) {
+                    if selected { Image(systemName: "checkmark").foregroundStyle(PIColor.accent) }
+                    ColorThemeSwatch(theme: theme, scheme: colorScheme)
                 }
+                .accessibilityAddTraits(selected ? .isSelected : [])
+                .accessibilityIdentifier("preferences.colorTheme.\(theme.id)")
             }
         }
     }
@@ -148,6 +145,7 @@ private struct ColorThemeSwatch: View {
 
 struct UpdateRemindersScreen: View {
     @EnvironmentObject private var model: AppModel
+    @EnvironmentObject private var connection: ConnectionModel
     @AppStorage(NotificationPromptPolicy.userEnabledDefaultsKey)
     private var notificationsEnabled: Bool?
     @AppStorage(NotificationPromptPolicy.explainedDefaultsKey)
@@ -155,8 +153,24 @@ struct UpdateRemindersScreen: View {
     @State private var notificationStatus: LocalNotificationAuthorizationStatus = .notDetermined
 
     var body: some View {
-        SettingsPage(title: "更新提醒") {
-            PIGroup {
+        SettingsPage(title: "任务提醒") {
+            let inbox = connection.tasks
+            PIGroup(model.currentHost?.name) {
+                PIFormRow(showsDivider: true) {
+                    Toggle(isOn: Binding(
+                        get: { inbox.reminders?.enabled == true },
+                        set: { enabled in Task { await connection.updateTaskReminders(enabled: enabled) } }
+                    )) {
+                        VStack(alignment: .leading, spacing: PISpacing.s4) {
+                            Text("锁屏通知").font(PIFont.listTitle)
+                            Text(connection.state.isOnline ? (inbox.reminders?.available == true ? "审批、完成和失败 · 通过 Bark 发送" : "需先配置通知通道") : "连接服务器后可设置")
+                                .font(PIFont.caption).foregroundStyle(PIColor.text2)
+                        }
+                    }
+                    .tint(PIColor.accent)
+                    .disabled(!connection.state.isOnline || !connection.supportsTaskReminders || inbox.reminders?.available != true || inbox.changingReminders)
+                    .accessibilityIdentifier("preferences.taskReminders.toggle")
+                }
                 PIFormRow(showsDivider: showsSystemSettings) {
                     Toggle(isOn: Binding(
                         get: {
@@ -167,9 +181,9 @@ struct UpdateRemindersScreen: View {
                         set: setUpdateReminders
                     )) {
                         VStack(alignment: .leading, spacing: PISpacing.s4) {
-                            Text("更新提醒")
+                            Text("返回 App 时提醒")
                                 .font(PIFont.listTitle)
-                            Text("回到 App 时提醒离开期间的会话更新")
+                            Text(inbox.reminders?.enabled == true ? "锁屏通知开启时不重复提醒" : "汇总离开期间的会话更新")
                                 .font(PIFont.caption)
                                 .foregroundStyle(PIColor.text2)
                         }
@@ -190,8 +204,28 @@ struct UpdateRemindersScreen: View {
                     )
                 }
             }
+            if let error = inbox.reminderError {
+                PIStatusBanner(kind: .warning, text: error, actionTitle: "重试", action: { Task { await connection.updateTaskReminders() } })
+            }
+            if inbox.reminders?.available == true {
+                Text("锁屏通知会向 api.day.app 发送任务状态和随机链接，不含指令、文件名或授权凭证。")
+                    .font(PIFont.caption).foregroundStyle(PIColor.text2)
+            }
+            DisclosureGroup("通知通道设置") {
+                VStack(alignment: .leading, spacing: PISpacing.s8) {
+                    Text("安装 Bark 并允许通知。请管理员在 PI-adaptor 配置本机设备 ID 和 Bark 密钥文件，再重新连接。")
+                    if let binding = connection.onlineTaskBinding {
+                        Text("本机设备 ID").font(PIFont.captionStrong)
+                        Text(binding.deviceID).font(.caption.monospaced()).textSelection(.enabled)
+                    }
+                }
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .padding(.top, PISpacing.s8)
+                .font(PIFont.caption).foregroundStyle(PIColor.text2)
+            }
+            .accessibilityIdentifier("preferences.notificationChannel")
         }
-        .task { await refreshNotificationStatus() }
+        .task { await refreshNotificationStatus(); await connection.updateTaskReminders() }
     }
 
     private var showsSystemSettings: Bool {

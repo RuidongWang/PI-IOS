@@ -47,6 +47,7 @@ public struct RACPTurnProgress: Codable, Equatable, Sendable {
     public let phase: String
     public let retry: Retry?
     public let requests: Int
+    public var missingUsage: Bool? = nil
     public let tokens: Tokens
     public let sessionTokens: Int?
     public let context: Context?

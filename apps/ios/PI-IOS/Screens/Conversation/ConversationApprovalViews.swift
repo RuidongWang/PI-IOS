@@ -12,21 +12,32 @@ extension ConversationScreen {
 
     @ViewBuilder
     var approvalSection: some View {
-        ForEach(orderedApprovals, id: \.id) { card in
+        let cards = orderedApprovals
+        if let card = cards.first(where: { $0.id == connection.tasks.focusApprovalID }) ?? cards.first {
             let availability = session.availability(for: card.id)
             let isContract = SessionController.isContract(card)
             let canDecide = !(session.isBusy || !connection.state.isOnline)
             let reviewedDigest = reviewedApprovalDigests[card.id].flatMap { $0.revision == card.revision ? $0.digest : nil }
             let canAllow = canDecide && (card.inputByteLength == nil || reviewedDigest != nil)
-            PICard {
-                VStack(alignment: .leading, spacing: PISpacing.s12) {
+            let full = ApprovalInputPreview.fullText(from: card.payload)
+            let reviewRequired = card.inputByteLength != nil
+            let showDetails = reviewRequired || (full != nil && (approvalPreviewHeight > 104 || (card.payload.value(at: ["input"])?.objectValue?.count ?? 0) > 1))
+            PICard(contentPadding: PISpacing.s12) {
+                VStack(alignment: .leading, spacing: PISpacing.s8) {
                     HStack(spacing: PISpacing.s8) {
-                        // 类型是名词标签，状态用语义色；装饰点删除（quiet-v2 §2）。
-                        Text(isContract ? "计划契约" : "权限请求")
+                        Text(isContract ? "审核计划" : "请求执行 · \(card.toolName ?? "工具")")
                             .font(PIFont.captionStrong)
-                            .foregroundStyle(PIColor.text2)
+                            .foregroundStyle(PIColor.text)
+                            .lineLimit(2)
                             .accessibilityIdentifier("conversation.approval.\(card.id).kind")
                         Spacer(minLength: PISpacing.s4)
+                        if cards.count > 1 {
+                            Menu("\((cards.firstIndex(of: card) ?? 0) + 1)/\(cards.count)") {
+                                ForEach(Array(cards.enumerated()), id: \.element.id) { position, option in
+                                    Button("\(position + 1) · \(option.toolName ?? "请求")") { connection.tasks.focusApprovalID = option.id }
+                                }
+                            }.font(PIFont.captionStrong).accessibilityHint("切换审批请求")
+                        }
                         if let status = availability.statusText {
                             // 状态由图标表达，文案走中性色（quiet-v2：状态色不染正文）。
                             HStack(spacing: PISpacing.s4) {
@@ -39,85 +50,76 @@ extension ConversationScreen {
                                     .foregroundStyle(PIColor.text2)
                             }
                         }
+                        if (full != nil && !showDetails) || (availability.isActionable && !isContract) {
+                            Menu {
+                                if let full, !showDetails {
+                                    Button("查看完整参数", systemImage: "doc.text") {
+                                        approvalFullInput = ApprovalFullInput(id: card.id, title: card.toolName ?? "审批参数", text: full)
+                                    }
+                                    .accessibilityIdentifier("conversation.approval.\(card.id).showFullInput")
+                                }
+                                if availability.isActionable, !isContract {
+                                    Button("本会话允许", systemImage: "checkmark.shield") { sessionGrant = card }
+                                        .disabled(!canAllow || card.toolName?.isEmpty != false)
+                                        .accessibilityIdentifier("conversation.approval.\(card.id).allowSession")
+                                }
+                            } label: {
+                                Image(systemName: "ellipsis").frame(width: PIMetrics.minHitTarget, height: PIMetrics.minHitTarget)
+                            }
+                            .accessibilityLabel("更多审批操作")
+                            .accessibilityIdentifier("conversation.approval.\(card.id).more")
+                        }
                     }
-                    Text(summary(of: card))
-                        .font(PIFont.body)
-                        .foregroundStyle(PIColor.text)
-                        .fixedSize(horizontal: false, vertical: true)
-                        .textSelection(.enabled)
-                    if card.inputByteLength != nil {
-                        Button("查看完整参数") {
-                            approvalFullInput = ApprovalFullInput(id: card.id, title: card.toolName ?? "审批参数", revision: card.revision, card: card)
+                    ScrollView {
+                        Text(summary(of: card))
+                            .font(isContract ? PIFont.body : PIFont.body.monospaced())
+                            .foregroundStyle(PIColor.text)
+                            .fixedSize(horizontal: false, vertical: true)
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                            .textSelection(.enabled)
+                            .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { approvalPreviewHeight = $0 }
+                    }
+                    .id("\(card.id):\(card.revision ?? -1)")
+                    .frame(height: min(104, max(24, approvalPreviewHeight)))
+                    .scrollBounceBehavior(.basedOnSize)
+                    if showDetails {
+                        Button(reviewedDigest == nil ? "查看完整参数" : "已审阅 · 再次查看") {
+                            approvalFullInput = ApprovalFullInput(id: card.id, title: card.toolName ?? "审批参数", text: reviewRequired ? nil : full,
+                                                                  revision: card.revision, card: reviewRequired ? card : nil)
                         }
                         .font(PIFont.captionStrong)
-                        .accessibilityIdentifier("conversation.approval.\(card.id).showFullInput")
-                    } else if let full = ApprovalInputPreview.fullText(from: card.payload) {
-                        Button("查看完整参数") {
-                            approvalFullInput = ApprovalFullInput(
-                                id: card.id,
-                                title: card.toolName ?? "审批参数",
-                                text: full
-                            )
-                        }
-                        .font(PIFont.captionStrong)
+                        .frame(minHeight: PIMetrics.minHitTarget)
                         .accessibilityIdentifier("conversation.approval.\(card.id).showFullInput")
                     }
                     if availability.isActionable {
                         if isContract {
                             HStack(spacing: PISpacing.s8) {
                                 PIApprovalPrimaryButton(title: "批准", isEnabled: canDecide) {
-                                    Task { await session.decideContract(approvalId: card.id, decision: .approve) }
+                                    Task { await session.decideContract(approvalId: card.id, decision: .approve, displayed: card) }
                                 }
                                 .accessibilityIdentifier("conversation.approval.\(card.id).approve")
                                 PIDangerOutlineButton(title: "驳回", isEnabled: canDecide) {
-                                    Task { await session.decideContract(approvalId: card.id, decision: .reject) }
+                                    Task { await session.decideContract(approvalId: card.id, decision: .reject, displayed: card) }
                                 }
                                 .accessibilityIdentifier("conversation.approval.\(card.id).reject")
                             }
                         } else {
-                            VStack(alignment: .leading, spacing: PISpacing.s8) {
-                                let layout = dynamicTypeSize.isAccessibilitySize
-                                    ? AnyLayout(VStackLayout(spacing: PISpacing.s8))
-                                    : AnyLayout(HStackLayout(spacing: PISpacing.s8))
-                                layout {
-                                    PIApprovalPrimaryButton(title: "允许一次", isEnabled: canAllow) {
-                                        Task { await session.decide(approvalId: card.id, decision: .allowOnce, reviewedInputDigest: reviewedDigest) }
-                                    }
-                                    .accessibilityIdentifier("conversation.approval.\(card.id).allowOnce")
-                                    PIApprovalSecondaryButton(title: "本会话允许", isEnabled: canAllow) {
-                                        Task { await session.decide(approvalId: card.id, decision: .allowSession, reviewedInputDigest: reviewedDigest) }
-                                    }
-                                    .accessibilityIdentifier("conversation.approval.\(card.id).allowSession")
-                                }
-                                Divider().padding(.top, PISpacing.s4)
+                            HStack(spacing: PISpacing.s12) {
                                 PIDangerOutlineButton(title: "拒绝", isEnabled: canDecide) {
-                                    Task { await session.decide(approvalId: card.id, decision: .deny) }
+                                    Task { await session.decide(approvalId: card.id, decision: .deny, displayed: card) }
                                 }
                                 .accessibilityIdentifier("conversation.approval.\(card.id).deny")
+                                PIApprovalPrimaryButton(title: "允许一次", isEnabled: canAllow) {
+                                    Task { await session.decide(approvalId: card.id, decision: .allowOnce, reviewedInputDigest: reviewedDigest, displayed: card) }
+                                }
+                                .accessibilityIdentifier("conversation.approval.\(card.id).allowOnce")
                             }
                         }
-                    } else {
-                        Text("已失效，同步后重试")
-                            .font(PIFont.caption)
-                            .foregroundStyle(PIColor.text2)
                     }
                 }
             }
             .accessibilityElement(children: .contain)
             .accessibilityIdentifier("conversation.approval.\(card.id)")
-        }
-        ForEach(Array(session.view.expiredApprovalIds).sorted(), id: \.self) { expiredId in
-            if session.availability(for: expiredId) == .expired {
-                PICard {
-                    HStack {
-                        Text("审批已失效")
-                            .font(PIFont.caption)
-                            .foregroundStyle(PIColor.text2)
-                        Spacer()
-                    }
-                    .accessibilityIdentifier("conversation.approval.\(expiredId).expired")
-                }
-            }
         }
     }
 
@@ -135,14 +137,7 @@ extension ConversationScreen {
     }
 
     func summary(of card: RACPApprovalRequest) -> String {
-        // 工具审批必须先让用户看到要执行的命令/参数，再决定是否放行；
-        // 只显示工具名会让审批门禁形同虚设。
-        var lines: [String] = []
-        if let tool = card.toolName { lines.append("工具：\(tool)") }
-        if let preview = ApprovalInputPreview.text(from: card.payload) {
-            lines.append(preview)
-        }
-        if !lines.isEmpty { return lines.joined(separator: "\n\n") }
+        if let preview = ApprovalInputPreview.text(from: card.payload) { return preview }
         if let text = card.payload.value(at: ["summary"])?.stringValue { return text }
         if let text = card.payload.value(at: ["detail"])?.stringValue { return text }
         return "服务器没有给出摘要"
@@ -189,6 +184,7 @@ extension ConversationScreen {
                     }
                     .accessibilityElement(children: .contain)
                     .accessibilityIdentifier("conversation.queuedTurn.\(turn.id)")
+                    .id("queued-\(turn.id)")
                 }
             }
             .accessibilityElement(children: .contain)
@@ -280,10 +276,10 @@ extension ConversationScreen {
         else { return "模型未绑定" }
         for group in model.currentModelGroups where group.providerId == providerID {
             if let record = group.models.first(where: { $0.modelId.utf8.elementsEqual(modelID.utf8) }) {
-                return "\(group.name) · \(record.displayName)"
+                return record.displayName
             }
         }
-        return "\(providerID) · \(modelID)"
+        return modelID
     }
 }
 

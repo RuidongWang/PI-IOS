@@ -51,9 +51,19 @@ extension ConversationScreen {
     }
 
     @ViewBuilder var referenceAndBudgetBar: some View {
+        if let source = connection.tasks.continuation, source.sessionId == session.attachedSessionId, session.openingSessionID == nil {
+            HStack {
+                Text("继续修改 · 接在最新消息后")
+                    .font(PIFont.caption).foregroundStyle(PIColor.text2)
+                if let branchAction, let entryID = session.view.items.last(where: { $0.turnId == source.id && $0.branchEntryID != nil })?.branchEntryID {
+                    Button("创建分支") { branchAction(entryID) }
+                }
+                Button { connection.tasks.continuation = nil } label: { Image(systemName: "xmark.circle") }.accessibilityLabel("取消关联")
+            }
+        }
         if let budget = session.nextTurnBudget {
             Button { showingBudget = true } label: {
-                Label("下次发送 · " + budget.label, systemImage: "gauge.with.dots.needle.50percent")
+                Label("预算 · " + budget.label, systemImage: "gauge.with.dots.needle.50percent")
                     .font(PIFont.meta).foregroundStyle(PIColor.accent)
                     .frame(maxWidth: .infinity, alignment: .leading)
             }
@@ -66,37 +76,25 @@ extension ConversationScreen {
             }
         }
     }
+
+    @ViewBuilder var latestReportLink: some View {
+        if let turn = displayedTurn, turn.isFinished, let index = connection.tasks.index,
+           index.binding.hostID == currentHost?.id, index.turn(turn.id)?.sessionId == session.attachedSessionId {
+            Button {
+                model.navigation.taskSheet = TaskSheet(hostID: index.binding.hostID, binding: index.binding, turnID: turn.id)
+            } label: {
+                Label("查看本轮报告", systemImage: "doc.text").font(PIFont.captionStrong)
+                    .frame(minHeight: PIMetrics.minHitTarget)
+            }
+            .accessibilityIdentifier("conversation.report")
+        }
+    }
 }
 
 private extension RACPTurnBudget {
     var label: String {
         [maxRequests.map { "\($0) 次请求" }, maxTokens.map { "\(PIFormat.compactTokens($0)) Token" },
          maxSeconds.map { "\($0) 秒" }].compactMap { $0 }.joined(separator: " · ")
-    }
-}
-
-struct TurnUsageButton: View {
-    let progress: RACPTurnProgress
-    let action: () -> Void
-
-    var body: some View {
-        Button(action: action) {
-            HStack(spacing: PISpacing.s4) {
-                Text("\(PIFormat.compactTokens(progress.tokens.total)) Token")
-                if let fraction = progress.context?.fraction {
-                    ProgressView(value: min(fraction, 1)).frame(width: 36)
-                        .tint(fraction > 0.85 ? PIColor.warning : PIColor.accent)
-                        .accessibilityHidden(true)
-                    Text(fraction.formatted(.percent.precision(.fractionLength(0))))
-                }
-            }
-            .font(PIFont.metaSmall.monospacedDigit())
-            .lineLimit(1)
-            .foregroundStyle(PIColor.text2)
-        }
-        .accessibilityLabel("任务用量与上下文占用")
-        .accessibilityValue("\(progress.tokens.total) Token，\(progress.context?.fraction?.formatted(.percent) ?? "暂无估算")")
-        .accessibilityIdentifier("conversation.usage")
     }
 }
 
@@ -110,11 +108,17 @@ struct TurnUsageSheet: View {
                 if let turn = session.isTurnRunning ? session.view.activeTurn : session.view.lastTurn, let progress = turn.progress {
                     Section(session.isTurnRunning ? "本轮用量" : "最近一轮用量") {
                         LabeledContent("模型请求", value: progress.requests.formatted())
-                        LabeledContent("输入", value: progress.tokens.input.formatted())
-                        LabeledContent("输出", value: progress.tokens.output.formatted())
-                        LabeledContent("缓存读取", value: progress.tokens.cacheRead.formatted())
-                        LabeledContent("缓存写入", value: progress.tokens.cacheWrite.formatted())
-                        LabeledContent("总计", value: "\(progress.tokens.total.formatted()) Token")
+                        if progress.tokens.total > 0 {
+                            LabeledContent("输入", value: progress.tokens.input.formatted())
+                            LabeledContent("输出", value: progress.tokens.output.formatted())
+                            LabeledContent("缓存读取", value: progress.tokens.cacheRead.formatted())
+                            LabeledContent("缓存写入", value: progress.tokens.cacheWrite.formatted())
+                        }
+                        LabeledContent("总计", value: progress.reportedTokens)
+                            .accessibilityElement(children: .ignore)
+                            .accessibilityLabel("本轮总计")
+                            .accessibilityValue(progress.reportedTokens)
+                            .accessibilityIdentifier("usage.turnTotal")
                         if let budget = turn.budget { LabeledContent("执行预算", value: budget.label) }
                     }
                     Section {

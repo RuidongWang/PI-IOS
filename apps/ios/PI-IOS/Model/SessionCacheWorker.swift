@@ -114,6 +114,7 @@ final class SessionCacheWorker: @unchecked Sendable {
     private var snapshot = OfflineSessionCacheSnapshot()
     private var durableSnapshot = OfflineSessionCacheSnapshot()
     private var database: OfflineSessionCacheSQLite?
+    private var memoryTasks: [UUID: TaskIndex] = [:]
     private var loadFailure: Error?
     private var hydrated = false
     /// Last load/save failure, guarded by `lock` so `flush` can inspect it
@@ -364,9 +365,62 @@ final class SessionCacheWorker: @unchecked Sendable {
         lock.unlock()
     }
 
+    private func readTasks(_ hostID: UUID) throws -> TaskIndex? {
+        retryEncryptedCacheLoad()
+        if let loadFailure { throw loadFailure }
+        guard fileURL != nil else { return memoryTasks[hostID] }
+        guard let database else { throw CocoaError(.fileReadUnknown) }
+        guard let data = try database.loadTaskIndex(hostID: hostID) else { return nil }
+        return try JSONDecoder().decode(TaskIndex.self, from: data)
+    }
+
+    private func writeTasks(_ tasks: TaskIndex?, hostID: UUID) throws {
+        guard fileURL != nil else { memoryTasks[hostID] = tasks; return }
+        guard let database else { throw CocoaError(.fileWriteUnknown) }
+        try database.saveTaskIndex(try tasks.map { try JSONEncoder().encode($0) }, hostID: hostID)
+    }
+
+    @MainActor
+    func taskIndex(_ binding: TaskBinding, change: (@Sendable (inout TaskIndex) throws -> Void)? = nil) async throws -> TaskIndex {
+        try await withCheckedThrowingContinuation { continuation in
+            enqueueOperation(mutating: change != nil) { [self] in
+                defer { endOperation() }
+                continuation.resume(with: Result {
+                    let previous = try readTasks(binding.hostID)
+                    var index = previous.flatMap { $0.binding == binding ? $0 : nil } ?? TaskIndex(binding: binding)
+                    if let change {
+                        try change(&index)
+                        index.revision &+= 1
+                        try writeTasks(index, hostID: binding.hostID)
+                    }
+                    return index
+                })
+            }
+        }
+    }
+
+    func clearTasks(hostID: UUID, sessionIDs: Set<Data>? = nil) {
+        enqueueOperation(mutating: true) { [self] in
+            defer { endOperation() }
+            do {
+                if let sessionIDs {
+                    guard var index = try readTasks(hostID) else { return }
+                    index.remove(sessionIDs)
+                    index.revision &+= 1
+                    try writeTasks(index, hostID: hostID)
+                } else {
+                    try writeTasks(nil, hostID: hostID)
+                }
+            } catch {
+                PILog.warn("Session", "task index removal failed")
+            }
+        }
+    }
+
     func delete(hostID: UUID, sessionIDs: [String]?) {
         let queuedAt = ContinuousClock.now
         let sessionKeys = sessionIDs.map { Set($0.map { Data($0.utf8) }) }
+        clearTasks(hostID: hostID, sessionIDs: sessionKeys)
         // Revoke before queueing the deletion. Old jobs paused at the commit hook
         // fail their second fence; a commit already in progress precedes this barrier.
         lock.lock()

@@ -86,14 +86,12 @@ final class OfflineHostCacheUITests: XCTestCase {
         // 会话域的离线文案不在本域断言范围内，按 identifier 定位状态条。
         XCTAssertTrue(app.staticTexts["conversation.offlineNotice"].waitForExistence(timeout: 5))
         let input = app.textFields["conversation.composer"]
-        XCTAssertTrue(input.exists)
-        XCTAssertFalse(input.isEnabled)
-        XCTAssertTrue(app.buttons["conversation.send"].exists)
-        XCTAssertFalse(app.buttons["conversation.send"].isEnabled)
+        XCTAssertFalse(input.exists)
+        XCTAssertFalse(app.buttons["conversation.send"].exists)
+        XCTAssertTrue(app.buttons["tasks.reconnect"].exists)
 
         for label in ["允许一次", "本会话允许", "拒绝"] {
-            XCTAssertTrue(app.buttons[label].exists)
-            XCTAssertFalse(app.buttons[label].isEnabled)
+            XCTAssertFalse(app.buttons[label].exists)
         }
         for identifier in [
             "composer.modeChip",

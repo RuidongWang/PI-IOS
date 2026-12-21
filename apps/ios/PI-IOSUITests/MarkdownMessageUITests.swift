@@ -71,13 +71,12 @@ final class MarkdownMessageUITests: XCTestCase {
         // 复制应写入完整原文。先核对渲染没有把正文自动写入剪贴板。
         XCTAssertNotNil(app.waitForClipboard { $0 == "<empty>" }, "仅渲染消息不得自动复制")
 
-        copyMessage(identifier: "conversation.copyMessage.markdown-message")
+        copyMessage(from: app.staticTexts["磁盘信息"])
         XCTAssertNotNil(app.waitForClipboard { $0 == self.originalMarkdown }, "必须复制完整 Markdown 原文")
 
         UIPasteboard.general.string = nil
-        let userMessage = app.staticTexts["conversation.userMessage.markdown-user-message"]
-        XCTAssertTrue(userMessage.waitForExistence(timeout: 5))
-        copyMessage(identifier: "conversation.copyMessage.markdown-user-message")
+        let userMessage = visibleUserMessage()
+        copyMessage(from: userMessage)
         XCTAssertNotNil(app.waitForClipboard { $0 == self.originalUserText }, "必须复制 user 的非空原始正文")
     }
 
@@ -173,30 +172,36 @@ final class MarkdownMessageUITests: XCTestCase {
         let tool = app.descendants(matching: .any)["toolCard.markdown-empty-tool.toggle"]
         XCTAssertTrue(tool.waitForExistence(timeout: 5))
         tool.tap()
-        copyMessage(identifier: "conversation.copyMessage.markdown-empty-tool")
+        copyMessage(from: app.descendants(matching: .any)["toolCard.markdown-empty-tool.emptyBody"].firstMatch)
         XCTAssertNotNil(
             app.waitForClipboard { $0 == "<empty>" },
             "无正文工具行不得复制 kind/toolName/占位文案"
         )
     }
 
-    /// 独立复制按钮不得抢占系统长按选择。
     func testUserMessageLongPressPresentsSystemTextSelection() {
         openSession()
-        let userMessage = app.staticTexts["conversation.userMessage.markdown-user-message"]
-        XCTAssertTrue(userMessage.waitForExistence(timeout: 5))
+        let userMessage = visibleUserMessage()
         userMessage.press(forDuration: 1.2)
         XCTAssertTrue(waitForSystemSelectionMenu(), "简单长按必须出现系统选择/拷贝菜单")
     }
 
     func testUserMessageLongPressDragPresentsSystemTextSelection() {
         openSession()
-        let userMessage = app.staticTexts["conversation.userMessage.markdown-user-message"]
-        XCTAssertTrue(userMessage.waitForExistence(timeout: 5))
+        let userMessage = visibleUserMessage()
         let start = userMessage.coordinate(withNormalizedOffset: CGVector(dx: 0.25, dy: 0.5))
         let end = userMessage.coordinate(withNormalizedOffset: CGVector(dx: 0.75, dy: 0.5))
         start.press(forDuration: 1.0, thenDragTo: end)
         XCTAssertTrue(waitForSystemSelectionMenu(), "长按拖动必须出现系统选择/拷贝菜单")
+    }
+
+    private func visibleUserMessage() -> XCUIElement {
+        let userMessage = app.descendants(matching: .any)["conversation.userMessage.markdown-user-message"].firstMatch
+        let timeline = app.scrollViews["conversation.timeline"]
+        XCTAssertTrue(timeline.waitForExistence(timeout: 5))
+        if !userMessage.exists || userMessage.frame.minY < timeline.frame.minY { timeline.swipeDown() }
+        XCTAssertTrue(userMessage.waitForExistence(timeout: 5) && userMessage.isHittable)
+        return userMessage
     }
 
     private func openSession() {
@@ -204,9 +209,12 @@ final class MarkdownMessageUITests: XCTestCase {
         XCTAssertTrue(app.navigationBars["Fixture S1 Alpha"].waitForExistence(timeout: 8))
     }
 
-    private func copyMessage(identifier: String) {
-        let copy = app.buttons[identifier]
-        XCTAssertTrue(copy.waitForExistence(timeout: 4), "消息必须提供独立“复制消息”按钮")
+    private func copyMessage(from message: XCUIElement) {
+        XCTAssertTrue(message.waitForExistence(timeout: 4))
+        if !message.isHittable { app.scrollViews["conversation.timeline"].swipeDown() }
+        message.press(forDuration: 0.8)
+        let copy = app.descendants(matching: .any)["复制消息"].firstMatch
+        XCTAssertTrue(copy.waitForExistence(timeout: 4), "长按消息可复制完整原文")
         copy.tap()
     }
 

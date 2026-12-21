@@ -25,6 +25,7 @@ struct AppRootView: View {
         .overlay(alignment: .topLeading) {
             AppSidebarLayer(model: model)
         }
+        .modifier(TaskNoticeHandler())
         .overlay(alignment: .top) {
             VStack(spacing: PISpacing.s8) {
                 toastLayer
@@ -48,6 +49,23 @@ struct AppRootView: View {
                 connection.respondHostKey(confirmation, operationID: prompt.operationID)
             }
         }
+        .sheet(item: Binding(get: { model.navigation.taskSheet }, set: { model.navigation.taskSheet = $0 })) { target in
+            NavigationStack {
+                Group {
+                    if let binding = target.binding, let turnID = target.turnID {
+                        TaskReportScreen(binding: binding, turnID: turnID)
+                    } else {
+                        ActiveTasksSection(hostID: target.hostID)
+                    }
+                }
+                .toolbar {
+                    ToolbarItem(placement: .confirmationAction) {
+                        Button("完成") { model.navigation.taskSheet = nil }
+                    }
+                }
+            }
+        }
+        .onChange(of: model.currentHost?.id) { _, _ in model.navigation.taskSheet = nil }
         .piMessageAlert(title: "本机设置读取异常", message: Binding(
             get: { model.loadWarning },
             set: { if $0 == nil { model.dismissLoadWarning() } }

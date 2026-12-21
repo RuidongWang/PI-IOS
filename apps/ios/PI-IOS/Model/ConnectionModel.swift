@@ -22,8 +22,17 @@ final class ConnectionModel: ObservableObject {
     }
     private(set) var onlineGeneration = 0
     var onlineWaiters: [UUID: CheckedContinuation<Bool, Never>] = [:]
-    @Published var connectionStatus = ConnectionStatus()
+    @Published var connectionStatus = ConnectionStatus() {
+        didSet {
+            if connectionStatus.phase == .failed, let hostID = cacheHostID,
+               connectionStatus.directFailure?.category == .deviceRevoked || connectionStatus.sshFailure?.category == .deviceRevoked {
+                resetTaskBinding(hostID)
+            }
+        }
+    }
     let catalog = HostCatalog()
+    let tasks = TaskInbox()
+    var taskBindingProvider: ((UUID, String?) -> TaskBinding?)?
     var onCatalogChange: (() -> Void)?
     var projects: [RACPProjectSummary] {
         get { catalog.projects }
@@ -94,6 +103,7 @@ final class ConnectionModel: ObservableObject {
     var connectionGeneration = 0 {
         didSet {
             updateCacheContext()
+            tasks.cancelSync()
             invalidateCatalogLoads()
             cancelHostCatalogRefresh()
             legacySessionListActivity = nil
@@ -206,9 +216,23 @@ final class ConnectionModel: ObservableObject {
                                           hostID: self.cacheHostID, sessionID: sessionID, active: self.client != nil)
         }
         updateCacheContext()
+        session.prepareSubmission = { [weak self] serverID, sessionID, attempt in
+            guard let self else { throw CancellationError() }
+            return try await self.recordSubmission(serverID: serverID, sessionID: sessionID, attempt: attempt)
+        }
+        session.pendingSubmission = { [weak self] sessionID, key in
+            self?.tasks.index?.submissions.first { $0.sessionID == sessionID && $0.id == key }
+        }
+        session.confirmedSubmission = { [weak self] key in self?.tasks.index?.confirmedKeys.contains(key) == true }
+        session.recordReceipt = { [weak self] binding, attempt, turn in
+            guard let self else { throw CancellationError() }
+            try await self.recordReceipt(binding: binding, attempt: attempt, turn: turn)
+        }
         session.cachedDraft = { [weak self] sessionID in
             guard let self, self.cacheStore.status.ready else { return nil }
-            return self.cacheStore.cachedSession(hostID: self.cacheHostID, sessionID: sessionID)?.draft
+            guard let draft = self.cacheStore.cachedSession(hostID: self.cacheHostID, sessionID: sessionID)?.draft,
+                  self.tasks.index?.confirmedKeys.contains(draft.idempotencyKey) != true else { return nil }
+            return draft
         }
         session.onDraftChanged = { [weak self] sessionID, text, idempotencyKey in
             self?.scheduleDraftCache(
@@ -239,6 +263,7 @@ final class ConnectionModel: ObservableObject {
 
     func setCacheHostID(_ hostID: UUID?) {
         cacheHostID = hostID
+        selectTaskBinding(hostID.flatMap { taskBindingProvider?($0, nil) })
         applyFixtureHostSelection(hostID)
     }
 

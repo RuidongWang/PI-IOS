@@ -33,6 +33,7 @@ struct ModelsScreen: View {
     @State private var errorMessage: String?
     @State private var keyWarning: String?
     @State private var selectedProvider: StoredModelProvider?
+    @State private var addingService = false
     @State private var keyStatus: (hostID: UUID, present: [Data: Bool])?
     @State private var deletionNotice: ProviderDeletionNotice?
     @State private var servicePreset: ProviderProtocolPreset = .openAIChatCompletions
@@ -162,13 +163,22 @@ struct ModelsScreen: View {
             } else if isImporting {
                 PIStatusBanner(kind: .info, text: "正在导入模型服务")
             }
-            configuredProviders(providers)
-            catalogEntry
-            addService
-            if !modelDrafts.isEmpty {
-                discoveredModels
+            if !providers.isEmpty { configuredProviders(providers) }
+            if providers.isEmpty || addingService || !modelDrafts.isEmpty || keyWarning != nil || statusMessage != nil || errorMessage != nil {
+                addService
+                if !modelDrafts.isEmpty { discoveredModels }
+            } else {
+                PISecondaryButton(title: "添加模型服务") { addingService = true }
+                    .accessibilityIdentifier("models.addService")
             }
-            serverRecords
+            DisclosureGroup("高级设置") {
+                VStack(spacing: PISpacing.s12) {
+                    catalogEntry
+                    serverRecords
+                }
+                .padding(.top, PISpacing.s12)
+            }
+            .accessibilityIdentifier("models.advanced")
         }
         .task(id: query) {
             guard let query else {
@@ -243,41 +253,21 @@ struct ModelsScreen: View {
     }
 
     private func configuredProviders(_ providers: [StoredModelProvider]) -> some View {
-        PIGroup("本机模型清单") {
-            if providers.isEmpty {
+        PIGroup("已配置") {
+            ForEach(Array(providers.enumerated()), id: \.element.id) { index, provider in
                 PIListRow(
-                    title: "还没有模型服务",
-                    isReadOnly: true,
-                    showsDivider: false
-                )
-            } else {
-                ForEach(Array(providers.enumerated()), id: \.element.id) { index, provider in
-                    PIListRow(
-                        title: provider.name,
-                        subtitle: "\(provider.models.count) 个模型 · \(provider.baseURL)",
-                        icon: "cpu",
-                        // 可点击的入口 → accent 单色（quiet-v2 不用色块，靠颜色本身区分）。
-                        iconTint: PIColor.accent,
-                        isEnabled: true,
-                        showsChevron: true,
-                        showsDivider: index != providers.count - 1,
-                        action: { selectedProvider = provider }
-                    ) {
-                        // 缺密钥需要用户处理：图标表达警告，文字保持可读的文本色。
-                        if hasLocalKey(provider) == false {
-                            HStack(spacing: PISpacing.s4) {
-                                Image(systemName: "key.fill")
-                                    .font(.system(size: 10, weight: .semibold))
-                                    .foregroundStyle(PIColor.warning)
-                                    .accessibilityHidden(true)
-                                Text(ProviderSecretDisplay.localText(hasLocalKey: false))
-                                    .font(PIFont.caption)
-                                    .foregroundStyle(PIColor.text2)
-                            }
-                        }
+                    title: provider.name,
+                    subtitle: "\(provider.models.count) 个模型",
+                    icon: "cpu", iconTint: PIColor.accent,
+                    showsChevron: true, showsDivider: index != providers.count - 1,
+                    action: { selectedProvider = provider }
+                ) {
+                    if hasLocalKey(provider) == false {
+                        Label(ProviderSecretDisplay.localText(hasLocalKey: false), systemImage: "key.fill")
+                            .font(PIFont.caption).foregroundStyle(PIColor.warning)
                     }
-                    .accessibilityIdentifier("models.providerRow.\(provider.providerId)")
                 }
+                .accessibilityIdentifier("models.providerRow.\(provider.providerId)")
             }
         }
     }
@@ -286,7 +276,7 @@ struct ModelsScreen: View {
     ///
     /// 它和「本机模型清单」是同一域的事，所以收在这一页，而不是设置根页再占一行。
     private var catalogEntry: some View {
-        PIGroup("模型目录") {
+        PIGroup {
             NavigationLink(value: SettingsRoute.modelsCatalog) {
                 PIListRow(
                     title: "模型元数据",

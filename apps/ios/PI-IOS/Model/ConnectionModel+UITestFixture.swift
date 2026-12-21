@@ -5,6 +5,7 @@ import PIiOSNet
 #if DEBUG
 struct ConnectionFixtureState {
     var isActive = false
+    var tasks: TaskIndex?
     var providerBindingStatuses: [String: ProviderBindingStatus] = [:]
     var adaptorUnitSnapshot: AdaptorUnitSnapshot?
     var updatableProviders: [RACPV2Provider] = []
@@ -75,6 +76,7 @@ extension ConnectionModel {
 #if DEBUG
         fixtureState = ConnectionFixtureState(
             isActive: true,
+            tasks: fixture.tasks,
             providerBindingStatuses: fixture.providerBindingStatuses,
             adaptorUnitSnapshot: fixture.adaptorUnitSnapshot,
             updatableProviders: fixture.updatableProviders,
@@ -108,6 +110,10 @@ extension ConnectionModel {
 
     func applyFixtureHostSelection(_ hostID: UUID?) {
 #if DEBUG
+        if let saved = fixtureState.tasks, saved.binding.hostID == hostID {
+            tasks.binding = saved.binding
+            tasks.index = saved
+        }
         if let hostID, let catalog = fixtureState.catalogs[hostID] {
             applyFixtureCatalog(catalog)
         }

@@ -7,6 +7,59 @@ import PIiOSNet
 
 @MainActor
 final class SessionExperienceTests: XCTestCase {
+    func testResumeOnlyPairedWorkAndDropFeedbackOnSessionChange() {
+        var current = host("A", current: true)
+        XCTAssertEqual(LandingRule.initialRoot(hosts: [current], resumableSession: true), .settings)
+        current.pairedAt = Date()
+        current.tunnelUpAt = Date()
+        XCTAssertEqual(LandingRule.initialRoot(hosts: [current]), .projects)
+        XCTAssertEqual(LandingRule.initialRoot(hosts: [current], resumableSession: true), .conversation)
+        let session = makeConnection().session
+        session.installViewForTesting(.empty, sessionId: "one")
+        session.notice = "已中止"
+        session.lastError = "原会话失败"
+        session.installViewForTesting(.empty, sessionId: "two")
+        XCTAssertNil(session.notice)
+        XCTAssertNil(session.lastError)
+    }
+
+    func testTaskReceiptSurvivesReopenAndRebindingCannotReadIt() async throws {
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let url = directory.appendingPathComponent("cache.sqlite")
+        let binding = TaskBinding(hostID: UUID(), serverID: "server", deviceID: "paired-device")
+        let keys = SessionRequestKeyStore(fileURL: directory.appendingPathComponent("requests"))
+        let identity = SessionRequestIdentity(hostID: "server", sessionID: "one", action: .turn(text: "test draft"))
+        let attempt = try keys.prepare(identity)
+        let first = SessionCacheStore(offlineCacheLimit: 10, fileURL: url, beforeHydratePublish: {})
+        _ = try await first.worker.taskIndex(binding) { index in
+            index.submissions.append(.init(sessionID: "one", attempt: attempt, created: Date()))
+        }
+        let second = SessionCacheStore(offlineCacheLimit: 10, fileURL: url, beforeHydratePublish: {})
+        let recovered = try await second.worker.taskIndex(binding)
+        XCTAssertEqual(recovered.submissions.first?.attempt, attempt)
+        XCTAssertEqual(try keys.prepare(identity), attempt)
+        let turn = try RACPTurnRef.decoded(from: .object(["id": .string("turn1"), "sessionId": .string("one"), "status": .string("completed")]))
+        let saved = try await second.worker.taskIndex(binding) { index in
+            index.finishSubmission(attempt.idempotencyKey, turn: turn)
+            index.accepted.insert(Data(turn.id.utf8))
+            var stale = turn
+            stale.status = "running"
+            index.reconcile([stale], retention: 1000)
+        }
+        XCTAssertTrue(saved.submissions.isEmpty)
+        XCTAssertEqual(saved.turns.first?.status, "completed")
+        let rebound = TaskBinding(hostID: binding.hostID, serverID: "server", deviceID: "other")
+        let foreign = try await second.worker.taskIndex(rebound)
+        XCTAssertTrue(foreign.turns.isEmpty)
+        let reloaded = try await first.worker.taskIndex(binding)
+        XCTAssertTrue(reloaded.accepted.contains(Data(turn.id.utf8)))
+        first.removeSessions(hostID: binding.hostID, sessionIDs: ["one"])
+        let deleted = try await first.worker.taskIndex(binding)
+        XCTAssertTrue(deleted.turns.isEmpty && deleted.accepted.isEmpty)
+    }
+
     func testTaskResultsRejectStaleEventsAndKeepHostsSeparate() async throws {
         let connection = makeConnection()
         let client = makeDisconnectedClient()

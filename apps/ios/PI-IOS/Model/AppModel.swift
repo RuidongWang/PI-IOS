@@ -47,6 +47,7 @@ final class AppModel: ObservableObject {
         var root: Root = .settings
         var sidebarRootTransition = 0
         var isSidebarOpen = false
+        var taskSheet: TaskSheet?
         var lastSessionId: String?
         var lastProjectId: String?
         var lastSessionByHost: [String: String] = [:]
@@ -89,6 +90,7 @@ final class AppModel: ObservableObject {
     var pendingMetadataHostID: UUID?
     var connectionErrorObservation: AnyCancellable?
     var hostSwitchGeneration = 0
+    var openingTaskNotice = false
     var foregroundNotificationTransitionID: UUID?
     var deferredReadingPositionTask: Task<Void, Never>?
     var readingPositionsDirty = false
@@ -191,8 +193,26 @@ final class AppModel: ObservableObject {
             migrateLegacyDeviceTokens()
             recoverPromotedInstallReceipts()
         }
-        navigation.root = LandingRule.initialRoot(hosts: hosts)
+        let resumable = currentHost.map { host in
+            guard let sessionID = lastSessionID(for: host.id), let binding = sessionBinding(hostID: host.id, sessionID: sessionID),
+                  !binding.isDeleted, !binding.isArchived else { return false }
+            guard let projectID = binding.projectID else { return true }
+            return !isProjectArchived(hostID: host.id, projectID: projectID) && !isProjectDeleted(hostID: host.id, projectID: projectID)
+        } ?? false
+        navigation.root = LandingRule.initialRoot(hosts: hosts, resumableSession: resumable)
         connection.updateOfflineCacheLimit(offlineCacheLimit)
+        connection.taskBindingProvider = { [weak self] hostID, verifiedID in
+            guard let self, !self.usesUITestFixture, let index = self.hosts.firstIndex(where: { $0.id == hostID }),
+                  self.hosts[index].pairedAt != nil, let deviceID = KeychainStore.loadDeviceId(hostID: hostID),
+                  !deviceID.isEmpty else { return nil }
+            if self.hosts[index].adaptorHostId == nil, let verifiedID, !verifiedID.isEmpty {
+                self.hosts[index].adaptorHostId = verifiedID
+                self.scheduleAutomaticPersist()
+            }
+            guard let serverID = self.hosts[index].adaptorHostId, !serverID.isEmpty,
+                  verifiedID == nil || verifiedID == serverID else { return nil }
+            return TaskBinding(hostID: hostID, serverID: serverID, deviceID: deviceID)
+        }
         connection.setCacheHostID(hosts.first(where: { $0.isCurrent })?.id ?? hosts.first?.id)
         connection.onResolvedHostPort = { [weak self] hostID, port in
             self?.applyDiscoveredHostPort(hostID: hostID, port: port)
@@ -390,6 +410,7 @@ final class AppModel: ObservableObject {
               connection.currentCatalogHostID == hostID
         else { return }
         let connectionGeneration = connection.currentConnectionGeneration
+        connection.scheduleTaskSync()
         let catalogBudget = max(0.1, deadline.timeIntervalSinceNow)
         async let catalogReady = connection.refreshRemote(
             timeout: catalogBudget,
@@ -422,9 +443,10 @@ final class AppModel: ObservableObject {
             foregroundNotificationTransitionID = nil
             await LocalNotificationCoordinator.shared.completeForegroundTransition(
                 id: transitionID,
-                current: notificationSnapshot(from: snapshot)
+                current: notificationSnapshot(from: snapshot),
+                suppressAlert: connection.tasks.reminders?.enabled == true
             )
-        } else if !updates.isEmpty {
+        } else if !updates.isEmpty, connection.tasks.reminders?.enabled != true {
             await LocalNotificationCoordinator.shared.notifyUpdates(count: updates.count)
         }
     }

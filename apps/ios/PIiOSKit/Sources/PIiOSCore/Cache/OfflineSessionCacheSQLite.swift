@@ -266,7 +266,7 @@ public final class OfflineSessionCacheSQLite {
         let host = hostID.uuidString
         try execute("BEGIN IMMEDIATE")
         do {
-            for table in ["sessions", "items", "cursors", "approvals", "drafts"] {
+            for table in ["sessions", "items", "cursors", "approvals", "drafts", "task_index"] {
                 try execute("DELETE FROM \(table) WHERE host_id = ?", bindings: [.text(host)])
             }
             try execute("COMMIT")
@@ -276,9 +276,33 @@ public final class OfflineSessionCacheSQLite {
         }
     }
 
+    public func loadTaskIndex(hostID: UUID) throws -> Data? {
+        lock.lock()
+        defer { lock.unlock() }
+        return try query("SELECT payload FROM task_index WHERE host_id = ?", bindings: [.text(hostID.uuidString)]) { statement in
+            guard let raw = text(statement, 0), raw.hasPrefix("enc:v1:"), let decoded = OfflineCacheCipher.openOrNil(raw) else {
+                throw OfflineSessionCacheSQLiteError.decryptionFailed
+            }
+            return Data(decoded.utf8)
+        }.first
+    }
+
+    public func saveTaskIndex(_ data: Data?, hostID: UUID) throws {
+        lock.lock()
+        defer { lock.unlock() }
+        let key = Binding.text(hostID.uuidString)
+        guard let data else {
+            try execute("DELETE FROM task_index WHERE host_id = ?", bindings: [key])
+            return
+        }
+        guard let payload = String(data: data, encoding: .utf8) else { throw CocoaError(.fileWriteInapplicableStringEncoding) }
+        try execute("INSERT OR REPLACE INTO task_index(host_id, payload) VALUES(?, ?)", bindings: [key, .text(try seal(payload))])
+    }
+
     // MARK: - Schema
 
     private func migrate() throws {
+        try execute("CREATE TABLE IF NOT EXISTS task_index (host_id TEXT PRIMARY KEY, payload TEXT NOT NULL)")
         try execute("""
             CREATE TABLE IF NOT EXISTS sessions (
                 host_id TEXT NOT NULL,
@@ -612,6 +636,7 @@ public final class OfflineSessionCacheSQLite {
 
     private func query<T>(
         _ sql: String,
+        bindings: [Binding] = [],
         _ row: (OpaquePointer) throws -> T
     ) throws -> [T] {
         guard let database else { throw DatabaseError(message: "database is closed") }
@@ -622,6 +647,7 @@ public final class OfflineSessionCacheSQLite {
             throw DatabaseError(message: String(cString: sqlite3_errmsg(database)))
         }
         defer { sqlite3_finalize(statement) }
+        try bind(bindings, to: statement, database: database)
         var rows: [T] = []
         while true {
             switch sqlite3_step(statement) {

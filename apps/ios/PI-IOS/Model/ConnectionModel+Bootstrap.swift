@@ -203,7 +203,7 @@ extension ConnectionModel {
     /// 使用服务器 `pi-adaptor --pair` 输出的一次性令牌完成 RACP 配对。
     ///
     /// `pairOnce` 只交换设备凭证并立即断开；调用方随后必须用已保存的设备令牌重新建连。
-    func pair(record: HostRecord, credential: SSHCredential, pairingToken: String) async throws {
+    func pair(record: HostRecord, credential: SSHCredential, pairingToken: String) async throws -> String? {
         guard prepareHostConnection(record) != nil else { throw ConnectionLifecycleError.connectionChanged }
         guard let token = RACPPairingToken.normalize(pairingToken) else {
             throw ConnectionPairingError.invalidToken
@@ -248,6 +248,7 @@ extension ConnectionModel {
         ) else {
             throw ConnectionPairingError.keychainWriteFailed
         }
+        return result.hostId
     }
 
     // MARK: - PI-adaptor 安装
