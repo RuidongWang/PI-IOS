@@ -1184,7 +1184,6 @@ private struct ToolItemCard: View {
                                 .accessibilityIdentifier("toolCard.\(item.id).truncation")
                         }
                     }
-                    // 结束但没有正文：折叠行已经写了「无输出」，展开区不再复述（R9）。
                     if let emptyBodyNotice {
                         Text(emptyBodyNotice)
                             .font(PIFont.caption)
@@ -1233,11 +1232,10 @@ private struct ToolItemCard: View {
             }
     }
 
-    /// 折叠态一行摘要：有正文取正文首行，没正文时只在结束时说明「无输出」，
-    /// 运行中的状态已经由标题旁的状态文案表达，不再重复。
+    /// 无输出时把提示移到展开区，让长按复制有可命中的目标。
     private var collapsedSummary: String? {
         if let summary = presentation.summary() { return summary }
-        if ToolStatusPresentation.isRunning(item.status) { return nil }
+        if expanded || ToolStatusPresentation.isRunning(item.status) { return nil }
         return "无输出"
     }
 
@@ -1306,14 +1304,11 @@ private struct ToolItemCard: View {
         return name.isEmpty ? "工具调用" : name
     }
 
-    /// 运行中的工具只是还没有正文；把「还没输出」说成「没有返回正文」会让用户
-    /// 以为工具已经结束、结果丢了。结束且真的没有正文时，折叠行已经说了「无输出」，
-    /// 这里不再复述。
     private var emptyBodyNotice: String? {
         if item.status == nil || ToolStatusPresentation.isRunning(item.status) {
             return "执行中"
         }
-        return nil
+        return (item.text ?? "").isEmpty ? "无输出" : nil
     }
 }
 

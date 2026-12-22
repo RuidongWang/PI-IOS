@@ -47,7 +47,7 @@ final class StabilityPagingUITests: XCTestCase {
         RunLoop.current.run(until: Date().addingTimeInterval(1.6))
         XCTAssertEqual(itemCount, initialItemCount, "tool-only page must remain staged")
         XCTAssertFalse(element("toolGroup.paging-tool-1.toggle").exists, "半轮工具组不得提前出现")
-        XCTAssertFalse(app.staticTexts["Paging boundary user 01"].exists, "任务起点必须随整批原子出现")
+        XCTAssertFalse(app.textViews["conversation.userMessage.paging-user-1"].exists, "任务起点必须随整批原子出现")
         XCTAssertEqual(groupBefore.frame.minY, groupYBefore, accuracy: 8, "补页前原阅读锚点不得移动")
         XCTAssertEqual(finalBefore.frame.minY, finalYBefore, accuracy: 8, "补页前原回复位置不得移动")
 

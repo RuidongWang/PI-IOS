@@ -68,9 +68,10 @@ final class HistoricalNavigationUITests: XCTestCase {
             XCTAssertTrue(app.buttons["sidebar.close"].waitForNonExistence(timeout: 5), evidence)
             XCTAssertTrue(app.staticTexts["Fixture \(host) \(kind) history"].waitForExistence(timeout: 5), evidence)
             XCTAssertFalse(app.staticTexts["Fixture \(other) \(kind) history"].exists, evidence)
-            let composer = app.textFields["conversation.composer"]
-            XCTAssertTrue(composer.exists, evidence)
-            XCTAssertFalse(composer.isEnabled, evidence)
+            XCTAssertTrue(app.staticTexts["conversation.offlineNotice"].exists, evidence)
+            XCTAssertTrue(app.buttons["tasks.reconnect"].exists, evidence)
+            XCTAssertFalse(app.textFields["conversation.composer"].exists, evidence)
+            XCTAssertFalse(app.buttons["conversation.send"].exists, evidence)
         }
     }
 }

@@ -25,22 +25,18 @@ final class CompactionTimelineUITests: XCTestCase {
         XCTAssertEqual(toggle.value as? String, "collapsed", "摘要卡默认必须折叠")
         XCTAssertEqual(app.staticTexts["compaction.compaction_1.title"].label, "上下文已压缩")
         XCTAssertEqual(app.staticTexts["compaction.compaction_1.tokens"].label, "压缩前 48K tokens")
-        XCTAssertFalse(app.descendants(matching: .any)["compaction.compaction_1.summary"].exists)
+        let body = app.descendants(matching: .any)["compaction.compaction_1.body"]
+        XCTAssertFalse(body.exists)
 
         toggle.tap()
-        XCTAssertTrue(
-            app.descendants(matching: .any)["compaction.compaction_1.summary"]
-                .waitForExistence(timeout: 2),
-            "展开后应显示完整摘要"
-        )
+        XCTAssertTrue(body.waitForExistence(timeout: 2), "展开后应显示完整摘要")
+        XCTAssertTrue(body.staticTexts["保留摘要"].exists)
+        XCTAssertTrue(body.staticTexts["目标：分析日志"].exists)
+        XCTAssertTrue(body.staticTexts["下一步：检查错误"].exists)
         XCTAssertEqual(toggle.value as? String, "expanded")
 
         toggle.tap()
-        XCTAssertTrue(
-            app.descendants(matching: .any)["compaction.compaction_1.summary"]
-                .waitForNonExistence(timeout: 2),
-            "再次点击应收回摘要"
-        )
+        XCTAssertTrue(body.waitForNonExistence(timeout: 2), "再次点击应收回摘要")
         XCTAssertEqual(toggle.value as? String, "collapsed")
     }
 }

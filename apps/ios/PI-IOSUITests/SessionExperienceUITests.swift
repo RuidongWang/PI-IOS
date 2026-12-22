@@ -114,6 +114,8 @@ final class SessionExperienceUITests: XCTestCase {
 
     func testProjectRowNavigatesWhileTheSessionIsStillLoading() {
         app.buttons["sidebar.root.projects"].tap()
+        XCTAssertTrue(app.buttons["sidebar.close"].waitForNonExistence(timeout: 5))
+        XCTAssertTrue(app.navigationBars["项目"].waitForExistence(timeout: 5))
         app.buttons["projects.row.P1"].tap()
         let target = app.buttons["projectDetail.session.S1"]
         XCTAssertTrue(target.waitForExistence(timeout: 5))

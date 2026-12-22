@@ -26,9 +26,10 @@ final class StabilityHistoryUITests: XCTestCase {
         XCTAssertLessThan(debug.activeAnchors, 750, "LazyVStack 不得把 1,500 行全部同时挂载")
         XCTAssertEqual(itemIdentity, expectedIdentity(), "完整有序 ID 摘要须与 1,500 条夹具一致")
 
-        let first = app.staticTexts["Stability user 0001"]
+        let first = app.textViews["conversation.userMessage.stability-0001-user"]
         XCTAssertTrue(scroll(toward: first, targetTurn: 1), "最旧条目必须可到达；\(debugState().raw)")
         XCTAssertTrue(first.isHittable, "最旧条目必须可到达")
+        XCTAssertEqual(first.value as? String, "Stability user 0001")
 
         // Seed just before the middle through the same persisted reading-position
         // entry used by real sessions, then actually scroll to the target. Walking

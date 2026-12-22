@@ -123,7 +123,10 @@ final class VisualReviewUITests: XCTestCase {
         try tap("settings.servers", screen: "08-adaptor-v2-provider", scrollIfNeeded: true)
         try tap("servers.models", screen: "08-adaptor-v2-provider", scrollIfNeeded: true)
         try tap("models.advanced", screen: "08-adaptor-v2-provider", scrollIfNeeded: true)
-        try tap("models.serverRecords", screen: "08-adaptor-v2-provider", scrollIfNeeded: true)
+        // Let XCTest scroll the expanded disclosure row into view before tapping it.
+        let records = try require("models.serverRecords", screen: "08-adaptor-v2-provider", scrollIfNeeded: true)
+        records.tap()
+        XCTAssertTrue(app.navigationBars["PI-adaptor Provider"].waitForExistence(timeout: 8))
         // 夹具下这里可能只有「新增 provider」表单，也可能读到真实 provider 列表；
         // 两者取其一即可成屏，缺两者才算 skip。
         try requireAny(

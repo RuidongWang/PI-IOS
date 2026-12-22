@@ -6,7 +6,7 @@ import XCTest
 /// 一条有正文、一条只有附件数。断言队列区、正文/附件数回退、取消按钮可见；
 /// 输入框为空且 turn 运行时发送按钮应变为中止按钮。
 ///
-/// quiet-v2：排队数量同时常驻在状态条（`conversation.queuedNotice`），
+/// 运行中时，排队数量和任务进度合并显示在状态条里，
 /// 卡片上不再写「当前 turn 结束后自动开始」这类行为解释。
 final class QueuedTurnUITests: XCTestCase {
     private let app = XCUIApplication()
@@ -34,8 +34,9 @@ final class QueuedTurnUITests: XCTestCase {
         XCTAssertEqual(app.staticTexts["conversation.queueHeader"].label, "待发送")
 
         // 排队数量在常驻状态条里也要能一眼看到，不依赖滚动位置。
-        XCTAssertTrue(app.staticTexts["conversation.queuedNotice"].waitForExistence(timeout: 5))
-        XCTAssertTrue(app.staticTexts["conversation.queuedNotice"].label.contains("2"))
+        let status = app.staticTexts["conversation.streamingCount"]
+        XCTAssertTrue(status.waitForExistence(timeout: 5))
+        XCTAssertTrue(status.label.contains("排队 2"))
 
         // 缺正文时显示附件数，而不是裸 turn id。
         let textRow = app.staticTexts["conversation.queuedTurnText.turn-queued-1"]
