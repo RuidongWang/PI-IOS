@@ -143,7 +143,7 @@ flowchart LR
 
 ### Host
 
-PI-adaptor 是 Node 22 + TypeScript 的 Host。`0.1.7` 安装包使用 `@earendil-works/pi-coding-agent@1.10.0` 执行模型调用与工具。
+PI-adaptor 是 Node 22 + TypeScript 的 Host。`0.1.7` 安装包使用 `@earendil-works/pi-coding-agent@1.11.0` 执行模型调用与工具。
 任务阶段、预算、手动压缩和文件接口需要 PI-adaptor `0.1.5` 或更新版本。App 根据握手能力显示入口，不会在旧 Host 上静默去掉预算执行。
 进程内只有一套 `HostService`：RACP 2.0 方法、会话与轮次、审批门禁、事件游标、幂等、媒体附件、Skill 与扩展目录、设备与权限。
 对外有两个监听：
