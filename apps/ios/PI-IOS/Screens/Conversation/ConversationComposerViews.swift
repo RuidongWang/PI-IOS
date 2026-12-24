@@ -243,21 +243,11 @@ extension ConversationScreen {
             if session.pendingApprovals.isEmpty { composerConfiguration }
         }
         .padding(.horizontal, PIMetrics.pageMargin)
-        .padding(.top, PISpacing.s8)
-        // 贴着屏幕底部：整块进入底部安全区，只留一点呼吸。
-        // home indicator 在屏幕正中，chip 靠右，不会与它重叠。
-        .padding(.bottom, PISpacing.s4)
-        .background {
-            LinearGradient(
-                colors: [PIColor.page.opacity(0), PIColor.page.opacity(0.82), PIColor.page],
-                startPoint: .top,
-                endPoint: .bottom
-            )
-            .ignoresSafeArea(.container, edges: .bottom)
-        }
-        // 贴着屏幕底部：整块进入底部安全区（只忽略容器区域，键盘区域仍然避让）。
-        // home indicator 在屏幕正中，chip 靠右，不会与它重叠。
-        .ignoresSafeArea(.container, edges: .bottom)
+        .padding(.top, PISpacing.s4)
+        // 外层 VStack 已忽略底部容器安全区（键盘仍正常避让）：
+        // 显示模型 chip 时，chip 靠右与正中 home indicator 错开，留 4pt 呼吸；
+        // 审批期间隐藏 chip 时多留底边距，避免输入胶囊贴上 home indicator。
+        .padding(.bottom, session.pendingApprovals.isEmpty ? PISpacing.s4 : PISpacing.s16)
     }
 
     func cancelPhotoRead() {

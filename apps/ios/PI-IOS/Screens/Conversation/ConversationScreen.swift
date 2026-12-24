@@ -100,6 +100,10 @@ struct ConversationScreen: View {
 
     var currentHost: HostRecord? { model.currentHost }
 
+    var showsComposer: Bool {
+        session.openingSessionID == nil && connection.state.isOnline && session.attachedSessionId != nil
+    }
+
     /// 已有当前会话的实时视图且仍在同一个上下文时，短暂断连/自动重连期间保持实时列表，
     /// 避免在 `threadSection` 与 `offlineThread` 之间反复切换并重渲染缓存内容。
     var shouldShowLiveThread: Bool {
@@ -143,23 +147,26 @@ struct ConversationScreen: View {
                     let restoreRequest = readingRestoreTaskKey
                     ScrollViewReader { proxy in
                         ScrollView {
-                            VStack(alignment: .leading, spacing: PISpacing.s16) {
-                                if let target = session.openingSessionID {
-                                    openingThread(sessionID: target, proxy: proxy)
-                                } else {
-                                    emptySessionNotice
-                                    if shouldShowLiveThread {
-                                        queueSection
-                                        threadSection(proxy: proxy)
-                                        latestReportLink
-                                    } else if !connection.state.isOnline, let sessionId = cachedSessionId {
-                                        offlineThread(sessionId: sessionId)
+                            VStack(alignment: .leading, spacing: 0) {
+                                VStack(alignment: .leading, spacing: PISpacing.s16) {
+                                    if let target = session.openingSessionID {
+                                        openingThread(sessionID: target, proxy: proxy)
+                                    } else {
+                                        emptySessionNotice
+                                        if shouldShowLiveThread {
+                                            queueSection
+                                            threadSection(proxy: proxy)
+                                            latestReportLink
+                                        } else if !connection.state.isOnline, let sessionId = cachedSessionId {
+                                            offlineThread(sessionId: sessionId)
+                                        }
                                     }
                                 }
                                 Color.clear.frame(height: 1).id("thread-bottom")
                             }
                             .padding(.horizontal, PIMetrics.pageMargin)
-                            .padding(.vertical, PISpacing.s16)
+                            .padding(.top, PISpacing.s16)
+                            .padding(.bottom, showsComposer ? PISpacing.s8 : PISpacing.s32)
                             .onGeometryChange(for: ConversationContentLayout?.self) { content in
                                 guard viewportHeight > 0, content.size.height > 0 else { return nil }
                                 return ConversationContentLayout(
@@ -293,10 +300,12 @@ struct ConversationScreen: View {
                         }
                     }
                 }
-                if session.openingSessionID == nil, connection.state.isOnline, session.attachedSessionId != nil {
+                if showsComposer {
                     composer
                 }
             }
+            // 仅忽略底部容器安全区（键盘安全区仍正常避让），避免外层 VStack 在滚动区与输入栏之间留出安全区空白带。
+            .ignoresSafeArea(.container, edges: .bottom)
             .environment(\.conversationHistoryTextLoader, historyTextLoader)
             .environment(\.branchConversation, branchAction)
             .sheet(isPresented: $showingUsage) {
