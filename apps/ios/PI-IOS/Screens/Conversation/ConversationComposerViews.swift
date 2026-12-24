@@ -227,18 +227,17 @@ extension ConversationScreen {
                 .accessibilityLabel(isSubmitting ? "正在提交" : showsAbortButton ? "中止" : showsQueueButton ? "排入下一轮" : "发送")
                 .accessibilityHint(!showsAbortButton && session.isTurnRunning ? "排入下一轮，不会修改当前任务" : "")
             }
-            .padding(.leading, 6)
-            .padding(.trailing, 6)
-            .padding(.vertical, 6)
-            .background(
-                PIColor.surface2,
-                in: RoundedRectangle(cornerRadius: 22, style: .continuous)
+            .padding(.leading, 5)
+            .padding(.trailing, 5)
+            .padding(.vertical, 5)
+            .accessibilityElement(children: .contain)
+            .piGlassSurface(
+                cornerRadius: 26,
+                style: .regular,
+                fallback: AnyShapeStyle(PIColor.surface),
+                hairline: PIColor.separator
             )
-            .overlay(
-                RoundedRectangle(cornerRadius: 22, style: .continuous)
-                    .strokeBorder(PIColor.separatorStrong, lineWidth: PIMetrics.hairline)
-            )
-            .shadow(color: PIColor.floatingShadow, radius: 14, y: 5)
+            .shadow(color: PIColor.floatingShadow, radius: 14, y: 4)
             // 模型入口压在输入框下面：输入区是这一屏的操作焦点，
             // 会话模型只是补充信息，排在最后一行，不抢输入框上方的位置。
             if session.pendingApprovals.isEmpty { composerConfiguration }
@@ -248,11 +247,13 @@ extension ConversationScreen {
         // 贴着屏幕底部：整块进入底部安全区，只留一点呼吸。
         // home indicator 在屏幕正中，chip 靠右，不会与它重叠。
         .padding(.bottom, PISpacing.s4)
-        .background(PIColor.surface)
-        .overlay(alignment: .top) {
-            Rectangle()
-                .fill(PIColor.separator)
-                .frame(height: PIMetrics.hairline)
+        .background {
+            LinearGradient(
+                colors: [PIColor.page.opacity(0), PIColor.page.opacity(0.82), PIColor.page],
+                startPoint: .top,
+                endPoint: .bottom
+            )
+            .ignoresSafeArea(.container, edges: .bottom)
         }
         // 贴着屏幕底部：整块进入底部安全区（只忽略容器区域，键盘区域仍然避让）。
         // home indicator 在屏幕正中，chip 靠右，不会与它重叠。
@@ -357,17 +358,26 @@ extension ConversationScreen {
         let level = selectedModelDeclaresThinking ? session.thinkingLevel?.rawValue : nil
         let label = [composerModelLabel, level, session.permissionMode == .auto ? "全自动" : nil].compactMap { $0 }.joined(separator: " · ")
         return Button { showingConfig = true } label: {
-            HStack(spacing: PISpacing.s4) {
+            HStack(spacing: 5) {
+                Image(systemName: "slider.horizontal.3")
+                    .font(.system(size: 11, weight: .medium))
+                    .foregroundStyle(PIColor.text3)
+                    .accessibilityHidden(true)
                 Text(label).lineLimit(1).truncationMode(.middle)
-                Image(systemName: "chevron.down").imageScale(.small)
+                Image(systemName: "chevron.up.chevron.down")
+                    .font(.system(size: 9, weight: .semibold))
+                    .foregroundStyle(PIColor.text3)
+                    .accessibilityHidden(true)
             }
             .font(PIFont.captionStrong)
             .foregroundStyle(PIColor.text2)
-            .padding(.horizontal, PISpacing.s8)
+            .padding(.horizontal, 10)
+            .padding(.vertical, 6)
+            .background(PIColor.surface2.opacity(0.75), in: Capsule())
             .frame(minHeight: PIMetrics.minHitTarget)
             .contentShape(Rectangle())
         }
-        .buttonStyle(.plain)
+        .buttonStyle(PIPressableButtonStyle())
         .disabled(session.isTurnRunning || session.isBusy || !session.isOnline)
         .accessibilityIdentifier("composer.modelChip")
         .accessibilityLabel(label)

@@ -141,12 +141,67 @@ extension View {
         return modifier(surface)
     }
 
+    /// 给胶囊浮层（悬浮输入栏、回到最新按钮、状态浮层）加液态玻璃表面。
+    func piGlassCapsule(
+        style: PIGlassStyle = .regular,
+        isInteractive: Bool = false,
+        tint: Color? = nil,
+        fallback: @autoclosure () -> AnyShapeStyle? = nil,
+        hairline: @autoclosure () -> Color? = nil
+    ) -> some View {
+        var surface = PIGlassCapsuleSurface(
+            style: Self.resolvedGlassStyle(style),
+            isInteractive: isInteractive,
+            tint: tint
+        )
+        if #unavailable(iOS 26.0) {
+            surface.fallback = fallback()
+            surface.hairline = hairline()
+        }
+        return modifier(surface)
+    }
+
     /// DEBUG 下允许用环境变量切换玻璃档位，供视觉验收做 A/B 取样。
     private static func resolvedGlassStyle(_ style: PIGlassStyle) -> PIGlassStyle {
         #if DEBUG
         if let override = PIGlassStyle.debugOverride { return override }
         #endif
         return style
+    }
+}
+
+/// 胶囊形态的液态玻璃表面：与 `PIGlassSurface` 共用同一套降级逻辑。
+private struct PIGlassCapsuleSurface: ViewModifier {
+    var style: PIGlassStyle = .regular
+    var isInteractive: Bool = false
+    var tint: Color? = nil
+    var fallback: AnyShapeStyle? = nil
+    var hairline: Color? = nil
+
+    @ViewBuilder
+    func body(content: Content) -> some View {
+        if #available(iOS 26.0, *) {
+            content.glassEffect(nativeGlass, in: Capsule())
+        } else {
+            content
+                .background(fallback ?? AnyShapeStyle(.ultraThinMaterial), in: Capsule())
+                .overlay {
+                    if let hairline {
+                        Capsule().strokeBorder(hairline, lineWidth: PIMetrics.hairline)
+                    }
+                }
+        }
+    }
+
+    @available(iOS 26.0, *)
+    private var nativeGlass: Glass {
+        var glass: Glass = switch style {
+        case .clear: Glass.clear
+        case .regular: Glass.regular
+        }
+        if isInteractive { glass = glass.interactive() }
+        if let tint { glass = glass.tint(tint) }
+        return glass
     }
 }
 

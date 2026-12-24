@@ -50,6 +50,7 @@ struct SettingsScreen: View {
     /// 仅控制视图内诊断折叠；真实查询与错误来源保持不变。
     @State private var showsAdvancedDiagnostics = false
     @State private var lastDiagnosticSignature = ""
+    @State private var copiedRestartCommand = false
 
 #if DEBUG
     /// 视觉验收夹具可直接落到某个子页，省掉手工点导航。
@@ -240,31 +241,39 @@ struct SettingsScreen: View {
     }
 
     private func connectionStatus(_ host: HostRecord) -> some View {
-        VStack(alignment: .leading, spacing: PISpacing.s8) {
-            HStack(alignment: .firstTextBaseline, spacing: PISpacing.s8) {
-                Text(host.name)
-                    .font(PIFont.listTitle.weight(.semibold))
-                    .foregroundStyle(PIColor.text)
-                    .lineLimit(2)
-                    .fixedSize(horizontal: false, vertical: true)
+        VStack(alignment: .leading, spacing: 10) {
+            HStack(alignment: .center, spacing: PISpacing.s8) {
+                HStack(spacing: 6) {
+                    Circle()
+                        .fill(connection.state.bannerKind.tint)
+                        .frame(width: 7, height: 7)
+                        .accessibilityHidden(true)
+                    Text(connection.state.displayText)
+                        .font(PIFont.metaSmall.weight(.semibold))
+                        .foregroundStyle(PIColor.text)
+                }
+                .padding(.horizontal, 10)
+                .padding(.vertical, 4)
+                .background(connection.state.bannerKind.softTint, in: Capsule())
+
                 Spacer(minLength: PISpacing.s8)
+
                 if let info = connection.info {
                     Text("v\(info.serverVersion)")
                         .font(PIFont.metaMono)
                         .foregroundStyle(PIColor.text2)
                         .lineLimit(1)
+                        .padding(.horizontal, PISpacing.s8)
+                        .padding(.vertical, 3)
+                        .background(PIColor.surface2, in: Capsule())
                         .accessibilityIdentifier("settings.hostVersion")
                 }
             }
-            HStack(spacing: PISpacing.s8) {
-                Circle()
-                    .fill(connection.state.bannerKind.tint)
-                    .frame(width: 8, height: 8)
-                    .accessibilityHidden(true)
-                Text(connection.state.displayText)
-                    .font(PIFont.caption)
-                    .foregroundStyle(PIColor.text2)
-            }
+            Text(host.name)
+                .font(PIFont.display)
+                .foregroundStyle(PIColor.text)
+                .lineLimit(2)
+                .fixedSize(horizontal: false, vertical: true)
             if let detail = connection.state.detail {
                 Text(detail)
                     .font(PIFont.caption)
@@ -300,17 +309,19 @@ struct SettingsScreen: View {
                         .foregroundStyle(PIColor.text)
                     Spacer(minLength: PISpacing.s8)
                     if hasActiveDiagnosticIssue {
-                        // quiet-v2：状态色只给图标，正文走文本色。
-                        // 三角图标同时是非颜色线索，色弱用户也能看出这是待处理项。
+                        // quiet-v2：状态色只给图标，正文走文本色；柔和胶囊提供清晰扫视落点。
                         HStack(spacing: PISpacing.s4) {
                             Image(systemName: "exclamationmark.triangle.fill")
-                                .font(.system(size: 11, weight: .semibold))
+                                .font(.system(size: 10, weight: .semibold))
                                 .foregroundStyle(PIColor.warning)
                                 .accessibilityHidden(true)
                             Text("需要处理")
-                                .font(PIFont.caption)
-                                .foregroundStyle(PIColor.text2)
+                                .font(PIFont.metaSmall.weight(.semibold))
+                                .foregroundStyle(PIColor.text)
                         }
+                        .padding(.horizontal, PISpacing.s8)
+                        .padding(.vertical, 3)
+                        .background(PIColor.warningSoft, in: Capsule())
                     }
                     Image(systemName: "chevron.down")
                         .font(.system(size: 11, weight: .semibold))
@@ -356,7 +367,7 @@ struct SettingsScreen: View {
                 .accessibilityIdentifier("settings.hostUnit")
                 if showsRestart {
                     restartCommandRow
-                    if hasLastError || hasMismatch { PIRowDivider(leadingInset: 0) }
+                    if hasLastError || hasMismatch { PIRowDivider() }
                 }
                 if let error = connection.lastError {
                     PIListRow(
@@ -432,22 +443,50 @@ struct SettingsScreen: View {
 
     /// 重启命令：服务没在跑、或当前不在线时才出现（R8：这是用户要照着输入的数据）。
     private var restartCommandRow: some View {
-        VStack(alignment: .leading, spacing: PISpacing.s4) {
-            Text("重启命令")
-                .font(PIFont.caption)
-                .foregroundStyle(PIColor.text2)
-            // 命令是**机器数据**：`surface2` 底（分段槽）让它读起来是代码块，
-            // 而不是一行散落的等宽文字。
-            Text("systemctl --user restart pi-adaptor.service")
+        let command = "systemctl --user restart pi-adaptor.service"
+        return VStack(alignment: .leading, spacing: PISpacing.s8) {
+            HStack {
+                Text("重启命令")
+                    .font(PIFont.captionStrong)
+                    .foregroundStyle(PIColor.text2)
+                Spacer()
+                Button {
+                    UIPasteboard.general.string = command
+                    copiedRestartCommand = true
+                    Task {
+                        try? await Task.sleep(for: .seconds(1.6))
+                        copiedRestartCommand = false
+                    }
+                } label: {
+                    HStack(spacing: PISpacing.s4) {
+                        Image(systemName: copiedRestartCommand ? "checkmark" : "doc.on.doc")
+                            .font(.system(size: 11, weight: .semibold))
+                            .accessibilityHidden(true)
+                        Text(copiedRestartCommand ? "已复制" : "复制")
+                            .font(PIFont.metaSmall.weight(.medium))
+                    }
+                    .foregroundStyle(copiedRestartCommand ? PIColor.success : PIColor.accent)
+                    .contentShape(Rectangle())
+                }
+                .buttonStyle(PIPressableButtonStyle())
+                .accessibilityLabel("复制重启命令")
+            }
+            Text(command)
                 .font(PIFont.metaMono)
                 .foregroundStyle(PIColor.text)
                 .textSelection(.enabled)
                 .frame(maxWidth: .infinity, alignment: .leading)
                 .fixedSize(horizontal: false, vertical: true)
                 .padding(.horizontal, PISpacing.s12)
-                .padding(.vertical, PISpacing.s8)
-                // 代码块用毛玻璃：实底 `surface2` 压在玻璃卡上会变成一块死板的灰。
-                .background(.ultraThinMaterial, in: RoundedRectangle(cornerRadius: PIRadius.control, style: .continuous))
+                .padding(.vertical, 10)
+                .background(
+                    PIColor.surface2,
+                    in: RoundedRectangle(cornerRadius: PIRadius.control, style: .continuous)
+                )
+                .overlay(
+                    RoundedRectangle(cornerRadius: PIRadius.control, style: .continuous)
+                        .strokeBorder(PIColor.separator.opacity(0.65), lineWidth: PIMetrics.hairline)
+                )
                 .accessibilityIdentifier("settings.restartCommand")
         }
         .frame(maxWidth: .infinity, alignment: .leading)

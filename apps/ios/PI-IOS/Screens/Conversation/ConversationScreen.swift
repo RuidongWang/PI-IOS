@@ -121,7 +121,6 @@ struct ConversationScreen: View {
         NavigationStack {
             VStack(spacing: 0) {
                 sessionStatusStrip
-                Divider()
                 readingRestoreRetryStrip
                 // 待审批卡片固定在滚动区之上，不随会话滚动：它是「工具正在等你的决定」的
                 // 唯一入口，放进滚动内容时会被自动滚到底部的逻辑顶出视口（长历史下差上千点），
@@ -132,11 +131,11 @@ struct ConversationScreen: View {
                    !session.pendingApprovals.isEmpty {
                     approvalSection
                         .padding(.horizontal, PIMetrics.pageMargin)
-                        .padding(.vertical, PISpacing.s8)
+                        .padding(.top, PISpacing.s8)
+                        .padding(.bottom, PISpacing.s8)
                         .layoutPriority(1)
                         .accessibilityElement(children: .contain)
                         .piOptionalIdentifier(session.pendingApprovals.count > 1 ? "conversation.pendingApprovalsNotice" : nil)
-                    Divider()
                 }
                 GeometryReader { viewport in
                     let viewportHeight = viewport.size.height
@@ -417,6 +416,7 @@ struct ConversationScreen: View {
                 } label: {
                     Image(systemName: "ellipsis")
                         .font(.system(size: 17, weight: .semibold))
+                        .foregroundStyle(PIColor.text)
                         .frame(width: PIMetrics.minHitTarget, height: PIMetrics.minHitTarget)
                 }
                 .disabled(session.openingSessionID != nil || session.attachedSessionId == nil || !connection.state.isOnline)
@@ -526,14 +526,25 @@ struct ConversationScreen: View {
                 hasNewBelow = false
                 recordReadingPosition()
             } label: {
-                Text(hasNewBelow ? "新消息 · 回到最新" : "回到最新")
-                    .font(PIFont.captionStrong)
-                    .foregroundStyle(PIColor.onAccent)
-                    .padding(.horizontal, PISpacing.s12)
-                    .padding(.vertical, PISpacing.s8)
-                    .background(PIColor.accent, in: Capsule())
+                HStack(spacing: PISpacing.s4) {
+                    Image(systemName: "arrow.down")
+                        .font(.system(size: 11, weight: .bold))
+                        .accessibilityHidden(true)
+                    Text(hasNewBelow ? "新消息 · 回到最新" : "回到最新")
+                        .font(PIFont.captionStrong)
+                }
+                .foregroundStyle(hasNewBelow ? PIColor.accent : PIColor.text)
+                .padding(.horizontal, PISpacing.s12)
+                .padding(.vertical, PISpacing.s8)
+                .piGlassCapsule(
+                    isInteractive: true,
+                    tint: hasNewBelow ? PIColor.accentSoft : nil,
+                    fallback: AnyShapeStyle(hasNewBelow ? PIColor.accentSoft : PIColor.surface),
+                    hairline: hasNewBelow ? PIColor.accent.opacity(0.28) : PIColor.separator
+                )
+                .shadow(color: PIColor.floatingShadow, radius: 12, y: 4)
             }
-            .buttonStyle(.plain)
+            .buttonStyle(PIPressableButtonStyle())
             .padding(PISpacing.s12)
             .accessibilityIdentifier("conversation.scrollToLatest")
             .accessibilityLabel(hasNewBelow ? "有新消息，回到最新" : "回到最新")
@@ -602,20 +613,47 @@ struct ConversationScreen: View {
     @ViewBuilder
     var sessionStatusStrip: some View {
         if !connection.state.isOnline {
-            TaskRecoveryRow().padding(.horizontal, PIMetrics.pageMargin)
+            TaskRecoveryRow()
+                .padding(.horizontal, PIMetrics.pageMargin)
+                .padding(.vertical, PISpacing.s8)
         } else if currentStatus != nil || model.hosts.count > 1 {
             HStack(spacing: PISpacing.s8) {
                 if model.hosts.count > 1, let currentHost {
-                    Text(currentHost.name).foregroundStyle(PIColor.text2).lineLimit(1).truncationMode(.middle)
-                        .accessibilityIdentifier("conversation.host")
+                    HStack(spacing: PISpacing.s4) {
+                        Image(systemName: "server.rack")
+                            .font(.system(size: 10, weight: .semibold))
+                            .foregroundStyle(PIColor.text3)
+                            .accessibilityHidden(true)
+                        Text(currentHost.name)
+                            .foregroundStyle(PIColor.text2)
+                            .lineLimit(1)
+                            .truncationMode(.middle)
+                            .accessibilityIdentifier("conversation.host")
+                    }
+                    .padding(.horizontal, PISpacing.s8)
+                    .padding(.vertical, 3)
+                    .background(PIColor.surface2, in: Capsule())
                 }
                 if let line = currentStatus {
-                    Text(line.text).foregroundStyle(line.tint).fixedSize(horizontal: false, vertical: true)
-                        .accessibilityIdentifier(line.id)
+                    HStack(spacing: 6) {
+                        if session.isTurnRunning && line.id == "conversation.streamingCount" {
+                            Circle()
+                                .fill(PIColor.success)
+                                .frame(width: 6, height: 6)
+                                .accessibilityHidden(true)
+                        }
+                        Text(line.text)
+                            .foregroundStyle(line.tint)
+                            .fixedSize(horizontal: false, vertical: true)
+                            .accessibilityIdentifier(line.id)
+                    }
                     if let dismiss = line.dismiss {
                         Spacer(minLength: 0)
                         Button(action: dismiss) {
-                            Image(systemName: "xmark").frame(width: PIMetrics.minHitTarget, height: PIMetrics.minHitTarget)
+                            Image(systemName: "xmark")
+                                .font(.system(size: 11, weight: .semibold))
+                                .foregroundStyle(PIColor.text3)
+                                .frame(width: PIMetrics.minHitTarget, height: PIMetrics.minHitTarget)
                         }
                         .accessibilityLabel("关闭提示")
                         .accessibilityIdentifier("\(line.id).dismiss")
@@ -624,7 +662,8 @@ struct ConversationScreen: View {
             }
             .font(PIFont.captionStrong)
             .padding(.horizontal, PIMetrics.pageMargin)
-            .frame(maxWidth: .infinity, minHeight: 30, alignment: .leading)
+            .padding(.vertical, PISpacing.s4)
+            .frame(maxWidth: .infinity, minHeight: 32, alignment: .leading)
             .accessibilityElement(children: .contain)
             .accessibilityIdentifier("conversation.statusStrip")
         }
@@ -670,6 +709,7 @@ struct ConversationScreen: View {
                 actionIdentifier: "conversation.openProjects",
                 icon: "bubble.left.and.text.bubble.right"
             )
+            .padding(.top, 56)
         }
     }
 

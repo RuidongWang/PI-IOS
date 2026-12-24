@@ -22,9 +22,15 @@ extension ConversationScreen {
             let full = ApprovalInputPreview.fullText(from: card.payload)
             let reviewRequired = card.inputByteLength != nil
             let showDetails = reviewRequired || (full != nil && (approvalPreviewHeight > 104 || (card.payload.value(at: ["input"])?.objectValue?.count ?? 0) > 1))
-            PICard(contentPadding: PISpacing.s12) {
-                VStack(alignment: .leading, spacing: PISpacing.s8) {
+            PICard(contentPadding: PISpacing.s16) {
+                VStack(alignment: .leading, spacing: PISpacing.s12) {
                     HStack(spacing: PISpacing.s8) {
+                        Image(systemName: isContract ? "doc.text.magnifyingglass" : "terminal")
+                            .font(.system(size: 12, weight: .semibold))
+                            .foregroundStyle(PIColor.warning)
+                            .frame(width: 26, height: 26)
+                            .background(PIColor.warningSoft, in: Circle())
+                            .accessibilityHidden(true)
                         Text(isContract ? "审核计划" : "请求执行 · \(card.toolName ?? "工具")")
                             .font(PIFont.captionStrong)
                             .foregroundStyle(PIColor.text)
@@ -36,7 +42,12 @@ extension ConversationScreen {
                                 ForEach(Array(cards.enumerated()), id: \.element.id) { position, option in
                                     Button("\(position + 1) · \(option.toolName ?? "请求")") { connection.tasks.focusApprovalID = option.id }
                                 }
-                            }.font(PIFont.captionStrong).accessibilityHint("切换审批请求")
+                            }
+                            .font(PIFont.captionStrong)
+                            .padding(.horizontal, PISpacing.s8)
+                            .padding(.vertical, PISpacing.s4)
+                            .background(PIColor.surface2, in: Capsule())
+                            .accessibilityHint("切换审批请求")
                         }
                         if let status = availability.statusText {
                             // 状态由图标表达，文案走中性色（quiet-v2：状态色不染正文）。
@@ -64,7 +75,13 @@ extension ConversationScreen {
                                         .accessibilityIdentifier("conversation.approval.\(card.id).allowSession")
                                 }
                             } label: {
-                                Image(systemName: "ellipsis").frame(width: PIMetrics.minHitTarget, height: PIMetrics.minHitTarget)
+                                Image(systemName: "ellipsis")
+                                    .font(.system(size: 14, weight: .semibold))
+                                    .foregroundStyle(PIColor.text2)
+                                    .frame(width: 32, height: 32)
+                                    .background(PIColor.surface2, in: Circle())
+                                    .frame(width: PIMetrics.minHitTarget, height: PIMetrics.minHitTarget)
+                                    .contentShape(Rectangle())
                             }
                             .accessibilityLabel("更多审批操作")
                             .accessibilityIdentifier("conversation.approval.\(card.id).more")
@@ -72,7 +89,7 @@ extension ConversationScreen {
                     }
                     ScrollView {
                         Text(summary(of: card))
-                            .font(isContract ? PIFont.body : PIFont.body.monospaced())
+                            .font(isContract ? PIFont.body : PIFont.codeMono)
                             .foregroundStyle(PIColor.text)
                             .fixedSize(horizontal: false, vertical: true)
                             .frame(maxWidth: .infinity, alignment: .leading)
@@ -82,6 +99,16 @@ extension ConversationScreen {
                     .id("\(card.id):\(card.revision ?? -1)")
                     .frame(height: min(104, max(24, approvalPreviewHeight)))
                     .scrollBounceBehavior(.basedOnSize)
+                    .padding(.horizontal, PISpacing.s12)
+                    .padding(.vertical, 10)
+                    .background(
+                        PIColor.surface2,
+                        in: RoundedRectangle(cornerRadius: PIRadius.control, style: .continuous)
+                    )
+                    .overlay(
+                        RoundedRectangle(cornerRadius: PIRadius.control, style: .continuous)
+                            .strokeBorder(PIColor.separator.opacity(0.6), lineWidth: PIMetrics.hairline)
+                    )
                     if showDetails {
                         Button(reviewedDigest == nil ? "查看完整参数" : "已审阅 · 再次查看") {
                             approvalFullInput = ApprovalFullInput(id: card.id, title: card.toolName ?? "审批参数", text: reviewRequired ? nil : full,
@@ -118,6 +145,7 @@ extension ConversationScreen {
                     }
                 }
             }
+            .shadow(color: PIColor.floatingShadow, radius: 12, y: 4)
             .accessibilityElement(children: .contain)
             .accessibilityIdentifier("conversation.approval.\(card.id)")
         }
@@ -339,7 +367,9 @@ struct ApprovalInputSheet: View {
                     ProgressView("正在读取完整参数…").padding(PISpacing.s16)
                 }
             }
+            .piPageBackground()
             .navigationTitle(item.title)
+            .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 if let loaded {
                     ToolbarItem(placement: .confirmationAction) {

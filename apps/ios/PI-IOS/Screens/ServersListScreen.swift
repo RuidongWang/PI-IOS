@@ -56,8 +56,10 @@ struct ServersListScreen: View {
                     title: "还没有服务器",
                     actionTitle: "添加服务器",
                     action: { push(.addServer) },
-                    actionIdentifier: "servers.addServer"
+                    actionIdentifier: "servers.addServer",
+                    icon: "server.rack"
                 )
+                .padding(.top, 32)
             } else {
                 PIGroup {
                     ForEach(Array(model.hosts.enumerated()), id: \.element.id) { index, host in
@@ -145,7 +147,7 @@ struct ServersListScreen: View {
                     title: "撤销本机配对",
                     isEnabled: model.isCurrentHostPaired,
                     disabledReason: revokeDisabledReason,
-                    showsDivider: true,
+                    showsDivider: false,
                     action: {
                         pendingRevokeRequest = PIDestructiveRequest(
                             id: "servers.revokePairing",

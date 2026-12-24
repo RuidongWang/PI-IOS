@@ -23,41 +23,45 @@ struct ProjectSummaryRow: View {
                         .foregroundStyle(isCurrent ? PIColor.accent : PIColor.text2)
                         .frame(width: 24)
                         .accessibilityHidden(true)
-                    VStack(alignment: .leading, spacing: PISpacing.s4) {
+                    VStack(alignment: .leading, spacing: 3) {
                         Text(name)
                             .font(PIFont.listTitle)
                             .foregroundStyle(PIColor.text)
                             .multilineTextAlignment(.leading)
-                        HStack(spacing: PISpacing.s8) {
-                            if isCurrent {
-                                Text("当前")
-                                    .font(PIFont.metaSmall.weight(.semibold))
-                                    .foregroundStyle(PIColor.accent)
-                            }
-                            Text("\(sessionCount) 个会话")
-                                .font(PIFont.caption)
-                                .foregroundStyle(PIColor.text2)
-                        }
+                        Text("\(sessionCount) 个会话")
+                            .font(PIFont.caption)
+                            .monospacedDigit()
+                            .foregroundStyle(PIColor.text2)
                     }
                     Spacer(minLength: PISpacing.s8)
+                    if isCurrent {
+                        Text("当前")
+                            .font(PIFont.metaSmall.weight(.semibold))
+                            .foregroundStyle(PIColor.accent)
+                            .padding(.horizontal, PISpacing.s8)
+                            .padding(.vertical, 3)
+                            .background(PIColor.surface.opacity(0.85), in: Capsule())
+                    }
                     Image(systemName: "chevron.right")
-                        .font(.system(size: 11, weight: .semibold))
-                        .foregroundStyle(PIColor.text3)
+                        .font(.system(size: 12, weight: .semibold))
+                        .foregroundStyle(PIColor.text3.opacity(0.85))
                         .accessibilityHidden(true)
                 }
-                .padding(.horizontal, PISpacing.s16)
-                .padding(.vertical, PISpacing.s12)
+                .padding(.horizontal, isCurrent ? 12 : PISpacing.s16)
+                .padding(.vertical, isCurrent ? 10 : PISpacing.s12)
                 .frame(maxWidth: .infinity, minHeight: PIMetrics.listRowMinHeight)
                 .background(
                     isCurrent ? PIColor.accentSoft : Color.clear,
-                    in: RoundedRectangle(cornerRadius: PIRadius.control, style: .continuous)
+                    in: RoundedRectangle(cornerRadius: PIRadius.innerHighlight, style: .continuous)
                 )
+                .padding(.horizontal, isCurrent ? 4 : 0)
+                .padding(.vertical, isCurrent ? 4 : 0)
                 .contentShape(Rectangle())
             }
-            .buttonStyle(.plain)
+            .buttonStyle(PIPressableButtonStyle())
             .accessibilityLabel("\(name)，\(isCurrent ? "当前项目，" : "")\(sessionCount) 个会话")
             .accessibilityIdentifier("projects.row.\(projectID)")
-            if showsDivider { PIRowDivider() }
+            if showsDivider { PIRowDivider(leadingInset: 52) }
         }
     }
 
@@ -126,11 +130,33 @@ struct ProjectDetailSheet: View {
             ScrollView {
                 VStack(alignment: .leading, spacing: PISpacing.s24) {
                     if let path = binding?.path {
-                        Text(path)
-                            .font(PIFont.metaMono)
-                            .foregroundStyle(PIColor.text2)
-                            .textSelection(.enabled)
-                            .lineLimit(2).truncationMode(.middle)
+                        PICard(surface: .inset, contentPadding: PISpacing.s12) {
+                            HStack(spacing: PISpacing.s8) {
+                                Image(systemName: "folder")
+                                    .font(.system(size: 13, weight: .medium))
+                                    .foregroundStyle(PIColor.text3)
+                                    .accessibilityHidden(true)
+                                Text(path)
+                                    .font(PIFont.metaMono)
+                                    .foregroundStyle(PIColor.text2)
+                                    .textSelection(.enabled)
+                                    .lineLimit(2)
+                                    .truncationMode(.middle)
+                                Spacer(minLength: PISpacing.s4)
+                                Button {
+                                    UIPasteboard.general.string = path
+                                    model.showToast("路径已复制")
+                                } label: {
+                                    Image(systemName: "doc.on.doc")
+                                        .font(.system(size: 13, weight: .medium))
+                                        .foregroundStyle(PIColor.text2)
+                                        .frame(width: 32, height: 32)
+                                        .contentShape(Rectangle())
+                                }
+                                .buttonStyle(PIPressableButtonStyle())
+                                .accessibilityLabel("复制路径")
+                            }
+                        }
                     }
 
                     if !connection.state.isOnline {
@@ -159,13 +185,13 @@ struct ProjectDetailSheet: View {
                             PIListRow(
                                 title: "正在读取会话",
                                 isReadOnly: true,
-                                showsDivider: true
+                                showsDivider: false
                             )
                         } else if group.all.isEmpty {
                             PIListRow(
                                 title: "没有会话",
                                 isReadOnly: true,
-                                showsDivider: true
+                                showsDivider: false
                             )
                         } else {
                             ForEach(group.all, id: \.id) { session in
@@ -296,7 +322,7 @@ struct ProjectDetailSheet: View {
             }
             .padding(.horizontal, PISpacing.s16)
             .padding(.vertical, PISpacing.s12)
-            if showsDivider { PIRowDivider() }
+            if showsDivider { PIRowDivider(leadingInset: 52) }
         }
     }
 

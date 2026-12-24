@@ -70,6 +70,8 @@ struct TaskCenterButton: View {
         if !onlyPending || (connection.state.isOnline && count > 0) {
             Button { model.navigation.taskSheet = TaskSheet(hostID: model.currentHost?.id) } label: {
                 Image(systemName: "checklist")
+                    .font(.system(size: 16, weight: .semibold))
+                    .foregroundStyle(PIColor.text)
                     .frame(width: PIMetrics.minHitTarget, height: PIMetrics.minHitTarget)
                     .overlay(alignment: .topTrailing) {
                         if count > 0 {
@@ -154,18 +156,19 @@ struct ActiveTasksSection: View {
             return model.taskIsVisible(session, hostID: hostID)
         }
         if !records.isEmpty {
-            PISectionHeader(text: "本次启动后的结果")
-            ForEach(records) { record in
-                if let session = connection.catalog.session(for: record.sessionID) {
-                    PIListRow(
-                        title: model.sessionDisplayTitle(for: session, hostID: hostID),
-                        subtitle: record.settledAt?.formatted(date: .abbreviated, time: .shortened),
-                        value: record.outcome.rawValue,
-                        icon: record.outcome == .completed ? "checkmark.circle" : "exclamationmark.circle",
-                        iconTint: record.outcome == .completed ? PIColor.success : PIColor.danger,
-                        isEnabled: connection.state.isOnline && !connection.sessionActionInFlight,
-                        showsChevron: connection.state.isOnline, showsDivider: record.id != records.last?.id
-                    ) { open(session) }
+            PIGroup("本次启动后的结果") {
+                ForEach(records) { record in
+                    if let session = connection.catalog.session(for: record.sessionID) {
+                        PIListRow(
+                            title: model.sessionDisplayTitle(for: session, hostID: hostID),
+                            subtitle: record.settledAt?.formatted(date: .abbreviated, time: .shortened),
+                            value: record.outcome.rawValue,
+                            icon: record.outcome == .completed ? "checkmark.circle" : "exclamationmark.circle",
+                            iconTint: record.outcome == .completed ? PIColor.success : PIColor.danger,
+                            isEnabled: connection.state.isOnline && !connection.sessionActionInFlight,
+                            showsChevron: connection.state.isOnline, showsDivider: record.id != records.last?.id
+                        ) { open(session) }
+                    }
                 }
             }
         }
@@ -208,10 +211,14 @@ struct TaskRecoveryRow: View {
             let untrusted = category == .hostIdentity || category == .hostKey || category == .tlsTrust
             let repair = host.pairedAt == nil || category == .deviceRevoked || category == .authentication
             let label = untrusted ? "核对身份" : repair ? "检查配对" : "重新连接"
-            HStack(spacing: PISpacing.s8) {
-                VStack(alignment: .leading, spacing: PISpacing.s4) {
+            HStack(spacing: PISpacing.s12) {
+                Image(systemName: "wifi.slash")
+                    .font(.system(size: 14, weight: .semibold))
+                    .foregroundStyle(PIColor.warning)
+                    .accessibilityHidden(true)
+                VStack(alignment: .leading, spacing: 2) {
                     if model.hosts.count > 1 {
-                        Text(host.name).font(PIFont.captionStrong).lineLimit(1).truncationMode(.middle)
+                        Text(host.name).font(PIFont.captionStrong).foregroundStyle(PIColor.text).lineLimit(1).truncationMode(.middle)
                     }
                     Text(canReconnect ? "离线只读 · 缓存可能已过期" : connection.state.displayText)
                         .font(PIFont.caption).foregroundStyle(PIColor.text2)
@@ -225,10 +232,24 @@ struct TaskRecoveryRow: View {
                             model.showSettings(.editServer(host.id))
                         } else { Task { await model.setCurrentHost(id: host.id) } }
                     }
-                    .font(PIFont.captionStrong).frame(minHeight: PIMetrics.minHitTarget)
+                    .font(PIFont.captionStrong)
+                    .foregroundStyle(PIColor.accent)
+                    .padding(.horizontal, PISpacing.s12)
+                    .padding(.vertical, 6)
+                    .background(PIColor.surface.opacity(0.85), in: Capsule())
+                    .frame(minHeight: PIMetrics.minHitTarget)
                     .accessibilityIdentifier("tasks.reconnect")
                 } else { ProgressView().controlSize(.small) }
             }
+            .padding(.horizontal, PISpacing.s12)
+            .padding(.vertical, 6)
+            .accessibilityElement(children: .contain)
+            .piGlassSurface(
+                cornerRadius: PIRadius.card,
+                tint: PIColor.warningSoft,
+                fallback: AnyShapeStyle(PIColor.warningSoft),
+                hairline: PIColor.warning.opacity(0.24)
+            )
         }
     }
 }
@@ -251,41 +272,61 @@ private struct TurnHistoryView: View {
         let decisions = index.turns.filter(\.needsDecision)
         let recent = index.turns.filter(\.isFinished)
         ScrollView {
-            LazyVStack(alignment: .leading, spacing: PISpacing.s12) {
+            LazyVStack(alignment: .leading, spacing: PISpacing.s24) {
                 TokenActivityLink(hostID: index.binding.hostID)
                 if !connection.state.isOnline { TaskRecoveryRow() }
-                else if let error = connection.tasks.error { Text(error).foregroundStyle(PIColor.warning) }
+                else if let error = connection.tasks.error { PIInlineMessage(kind: .warning, text: error) }
                 if !connection.state.isOnline || connection.tasks.error != nil, let date = index.lastSync {
-                    Text("上次同步 \(date.formatted(date: .abbreviated, time: .shortened))").font(PIFont.caption).foregroundStyle(PIColor.text2)
+                    Text("上次同步 \(date.formatted(date: .abbreviated, time: .shortened))")
+                        .font(PIFont.caption)
+                        .foregroundStyle(PIColor.text2)
+                        .padding(.horizontal, PISpacing.s8)
                 }
                 if !decisions.isEmpty || !index.submissions.isEmpty {
-                    PISectionHeader(text: "需要处理 · \(decisions.count + index.submissions.count)")
-                    taskRows(decisions)
-                }
-                if !index.submissions.isEmpty {
-                    ForEach(index.submissions) { entry in
-                        let summary = connection.catalog.session(for: entry.sessionID)
-                        PIListRow(title: title(entry.sessionID), subtitle: entry.created.formatted(), value: "提交待确认",
-                                  isEnabled: summary != nil && connection.onlineTaskBinding == index.binding && !connection.sessionActionInFlight) {
-                            guard let summary else { return }
-                            open(entry, summary: summary)
-                        }
-                        .accessibilityHint("核对原提交，不会重发")
-                        if connection.onlineTaskBinding == index.binding {
-                            Button("已核对，移除标记") { reviewing = entry }.font(PIFont.caption)
+                    PIGroup("需要处理 · \(decisions.count + index.submissions.count)") {
+                        taskRows(decisions, hasMoreBelow: !index.submissions.isEmpty)
+                        ForEach(Array(index.submissions.enumerated()), id: \.element.id) { position, entry in
+                            let summary = connection.catalog.session(for: entry.sessionID)
+                            let hasMore = position < index.submissions.count - 1
+                            VStack(alignment: .leading, spacing: 0) {
+                                PIListRow(title: title(entry.sessionID), subtitle: entry.created.formatted(), value: "提交待确认",
+                                          icon: "exclamationmark.circle", iconTint: PIColor.warning,
+                                          isEnabled: summary != nil && connection.onlineTaskBinding == index.binding && !connection.sessionActionInFlight,
+                                          showsDivider: connection.onlineTaskBinding != index.binding && hasMore) {
+                                    guard let summary else { return }
+                                    open(entry, summary: summary)
+                                }
+                                .accessibilityHint("核对原提交，不会重发")
+                                if connection.onlineTaskBinding == index.binding {
+                                    Button("已核对，移除标记") { reviewing = entry }
+                                        .font(PIFont.captionStrong)
+                                        .foregroundStyle(PIColor.accent)
+                                        .padding(.horizontal, PISpacing.s16)
+                                        .padding(.bottom, PISpacing.s12)
+                                    if hasMore { PIRowDivider() }
+                                }
+                            }
                         }
                     }
                 }
-                if index.turns.isEmpty && index.submissions.isEmpty { Text("暂无任务记录") }
+                if index.turns.isEmpty && index.submissions.isEmpty {
+                    PIEmptyState(title: "暂无任务记录", icon: "checklist")
+                        .padding(.top, 24)
+                }
                 rows("进行中", turns: index.turns.filter { !$0.isFinished && !$0.needsDecision })
                 rows("最近结果", turns: Array(recent.prefix(recentLimit)))
                 if recent.count > recentLimit {
-                    Button("查看更多记录") { recentLimit += 20 }.frame(minHeight: PIMetrics.minHitTarget)
+                    PISecondaryButton(title: "查看更多记录") { recentLimit += 20 }
                 } else if let retention = index.retention, recent.count >= retention {
-                    Text("仅保留最近 \(retention) 项结果").font(PIFont.caption).foregroundStyle(PIColor.text2)
+                    Text("仅保留最近 \(retention) 项结果")
+                        .font(PIFont.caption)
+                        .foregroundStyle(PIColor.text2)
+                        .padding(.horizontal, PISpacing.s8)
                 }
             }
-            .padding(PIMetrics.pageMargin)
+            .padding(.horizontal, PIMetrics.pageMargin)
+            .padding(.top, PISpacing.s16)
+            .padding(.bottom, PISpacing.s32)
         }
         .piPageBackground()
         .refreshable { await connection.refreshTasks() }
@@ -322,13 +363,14 @@ private struct TurnHistoryView: View {
 
     @ViewBuilder private func rows(_ section: String, turns: [RACPTurnRef]) -> some View {
         if !turns.isEmpty {
-            PISectionHeader(text: "\(section) · \(turns.count)")
-            taskRows(turns)
+            PIGroup("\(section) · \(turns.count)") {
+                taskRows(turns)
+            }
         }
     }
 
-    private func taskRows(_ turns: [RACPTurnRef]) -> some View {
-        ForEach(turns, id: \.id) { turn in
+    private func taskRows(_ turns: [RACPTurnRef], hasMoreBelow: Bool = false) -> some View {
+        ForEach(Array(turns.enumerated()), id: \.element.id) { position, turn in
             let accepted = index.accepted.contains(Data(turn.id.utf8))
             let evidence = index.reports.first { $0.turn.id == turn.id }?.evidence
             let sessionID = turn.sessionId ?? ""
@@ -337,8 +379,10 @@ private struct TurnHistoryView: View {
             }
             let subtitle = [project, turn.taskSubtitle, evidence?.summary].compactMap { $0 }.filter { !$0.isEmpty }.joined(separator: " · ")
             PIListRow(title: title(sessionID), subtitle: subtitle.isEmpty ? nil : subtitle, value: accepted ? "已确认" : turn.taskStatusText,
-                      icon: accepted ? "checkmark.seal" : turn.taskIcon, iconTint: turn.needsDecision ? PIColor.warning : PIColor.text2,
-                      isEnabled: !connection.sessionActionInFlight, showsChevron: true) { open(turn) }
+                      icon: accepted ? "checkmark.seal" : turn.taskIcon,
+                      iconTint: turn.needsDecision ? PIColor.warning : (accepted || turn.status == "completed" ? PIColor.success : (turn.status == "failed" ? PIColor.danger : PIColor.text2)),
+                      isEnabled: !connection.sessionActionInFlight, showsChevron: true,
+                      showsDivider: hasMoreBelow || position < turns.count - 1) { open(turn) }
                 .accessibilityIdentifier("tasks.turn.\(turn.id)")
         }
     }

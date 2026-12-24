@@ -13,7 +13,7 @@ struct PIFormField<Field: View>: View {
     var body: some View {
         VStack(alignment: .leading, spacing: PISpacing.s8) {
             Text(label)
-                .font(PIFont.caption)
+                .font(PIFont.captionStrong)
                 .foregroundStyle(PIColor.text2)
             if isPill {
                 field()
@@ -72,13 +72,13 @@ struct PIFieldChrome: ViewModifier {
                 PIColor.surface2,
                 in: RoundedRectangle(cornerRadius: PIRadius.control, style: .continuous)
             )
-            // 启用时只靠输入表面分层，避免分组卡片里再出现一张描边卡片；
-            // 禁用时保留可辨边界，且不对整个控件统一降透明度。
+            // 柔和内描边让输入框在液态玻璃表面上清晰立住，不引入硬框感。
             .overlay {
-                if !isEnabled {
-                    RoundedRectangle(cornerRadius: PIRadius.control, style: .continuous)
-                        .strokeBorder(PIColor.separator, lineWidth: PIMetrics.hairline)
-                }
+                RoundedRectangle(cornerRadius: PIRadius.control, style: .continuous)
+                    .strokeBorder(
+                        isEnabled ? PIColor.separator.opacity(0.55) : PIColor.separator,
+                        lineWidth: PIMetrics.hairline
+                    )
             }
     }
 }

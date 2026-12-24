@@ -30,20 +30,31 @@ struct SidebarView: View {
         }
         .frame(maxWidth: .infinity)
         .frame(maxHeight: .infinity, alignment: .top)
-        // quiet-v2 §2：抽屉是「页面之上的一层表面」，纯 surface，不画顶光、不画渐变。
-        //
-        // 这里**不**用玻璃：抽屉是覆盖在页面上的模态层，玻璃会折射它下面的
-        // 页面内容，文字叠着文字会糊成一片——模态层需要的是**不透明**底。
-        // 玻璃留给页内的卡片与浮层，那些地方背后是纯底色，折射得干净。
+        // 抽屉是不透明分层表面，右侧带柔和圆角与浮层阴影，避免遮挡下方文字导致糊成一片。
         .background {
-            PIColor.surface.ignoresSafeArea()
+            UnevenRoundedRectangle(
+                topLeadingRadius: 0,
+                bottomLeadingRadius: 0,
+                bottomTrailingRadius: PIRadius.sheet,
+                topTrailingRadius: PIRadius.sheet,
+                style: .continuous
+            )
+            .fill(PIColor.surface)
+            .ignoresSafeArea()
+            .shadow(color: PIColor.floatingShadow, radius: 22, x: 6, y: 0)
         }
         .onDisappear(perform: resetSessionDrag)
         .overlay(alignment: .trailing) {
-            Rectangle()
-                .fill(PIColor.separator)
-                .frame(width: PIMetrics.hairline)
-                .ignoresSafeArea()
+            UnevenRoundedRectangle(
+                topLeadingRadius: 0,
+                bottomLeadingRadius: 0,
+                bottomTrailingRadius: PIRadius.sheet,
+                topTrailingRadius: PIRadius.sheet,
+                style: .continuous
+            )
+            .strokeBorder(PIColor.separator.opacity(0.65), lineWidth: PIMetrics.hairline)
+            .ignoresSafeArea()
+            .allowsHitTesting(false)
         }
         .accessibilityAddTraits(.isModal)
         // 契约 §4：八类破坏性确认统一为同一种系统 alert。
@@ -93,6 +104,7 @@ struct SidebarView: View {
                     }
                     .padding(PISpacing.s16)
                 }
+                .piPageBackground()
                 .navigationTitle("会话操作")
                 .navigationBarTitleDisplayMode(.inline)
                 .presentationDetents(dynamicTypeSize.isAccessibilitySize ? [.large] : [.height(340)])
@@ -108,7 +120,7 @@ struct SidebarView: View {
 
     private var divider: some View {
         Rectangle()
-            .fill(PIColor.separator)
+            .fill(PIColor.separator.opacity(0.65))
             .frame(height: PIMetrics.hairline)
     }
 
@@ -116,34 +128,30 @@ struct SidebarView: View {
 
     @ViewBuilder
     private var hostSelector: some View {
-        VStack(alignment: .leading, spacing: PISpacing.s4) {
-            HStack {
-                Text("服务器")
-                    .font(PIFont.caption)
-                    .foregroundStyle(PIColor.text2)
-                Spacer()
-                Button {
-                    model.closeSidebar()
-                } label: {
-                    Image(systemName: "xmark")
-                        .font(.system(size: 14, weight: .semibold))
-                        .foregroundStyle(PIColor.text2)
-                        .frame(width: PIMetrics.minHitTarget, height: PIMetrics.minHitTarget)
-                        .contentShape(Rectangle())
-                }
-                .accessibilityLabel("关闭侧边栏")
-                .accessibilityIdentifier("sidebar.close")
-                .padding(.trailing, -PISpacing.s12)
-            }
-
+        HStack(alignment: .center, spacing: PISpacing.s8) {
             if model.hosts.isEmpty {
                 settingsLinkRow
             } else {
                 hostMenu
             }
+            Button {
+                model.closeSidebar()
+            } label: {
+                Image(systemName: "xmark")
+                    .font(.system(size: 13, weight: .semibold))
+                    .foregroundStyle(PIColor.text2)
+                    .frame(width: 34, height: 34)
+                    .background(PIColor.surface2, in: Circle())
+                    .frame(width: PIMetrics.minHitTarget, height: PIMetrics.minHitTarget)
+                    .contentShape(Rectangle())
+            }
+            .buttonStyle(PIPressableButtonStyle())
+            .accessibilityLabel("关闭侧边栏")
+            .accessibilityIdentifier("sidebar.close")
+            .padding(.trailing, -6)
         }
         .padding(.horizontal, PISpacing.s16)
-        .padding(.top, PISpacing.s8)
+        .padding(.top, PISpacing.s12)
         .padding(.bottom, PISpacing.s12)
     }
 
@@ -154,28 +162,32 @@ struct SidebarView: View {
         } label: {
             HStack(spacing: PISpacing.s12) {
                 Image(systemName: "server.rack")
-                    .font(.system(size: 17, weight: .regular))
+                    .font(.system(size: 15, weight: .medium))
                     .foregroundStyle(PIColor.accent)
-                    .frame(width: 24)
+                    .frame(width: 32, height: 32)
+                    .background(PIColor.accentSoft, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
                     .accessibilityHidden(true)
                 Text("未配置服务器")
-                    .font(PIFont.listTitle)
+                    .font(PIFont.compactTitle.weight(.semibold))
                     .foregroundStyle(PIColor.text)
-                Spacer(minLength: PISpacing.s8)
+                Spacer(minLength: PISpacing.s4)
                 Image(systemName: "chevron.right")
-                    .font(.system(size: 13, weight: .semibold))
+                    .font(.system(size: 12, weight: .semibold))
                     .foregroundStyle(PIColor.text3)
                     .accessibilityHidden(true)
             }
+            .padding(.horizontal, 10)
+            .padding(.vertical, 8)
             .frame(minHeight: PIMetrics.listRowMinHeight)
+            .background(PIColor.surface2, in: RoundedRectangle(cornerRadius: PIRadius.innerHighlight, style: .continuous))
             .contentShape(Rectangle())
         }
-        .buttonStyle(.plain)
+        .buttonStyle(PIPressableButtonStyle())
         .accessibilityLabel("未配置服务器，打开设置")
         .accessibilityIdentifier("sidebar.addHost")
     }
 
-    /// 当前服务器：名称 + 实时连接状态 + ▾。图标单色，不做色块 chip。
+    /// 当前服务器：紧凑胶囊卡承载名称、连接状态与切换指示。
     private var hostMenu: some View {
         Menu {
             ForEach(model.hosts) { host in
@@ -188,15 +200,16 @@ struct SidebarView: View {
             Divider()
             Button("服务器管理") { model.showSettings(.servers) }
         } label: {
-            HStack(spacing: PISpacing.s12) {
+            HStack(spacing: 10) {
                 Image(systemName: "server.rack")
-                    .font(.system(size: 17, weight: .regular))
-                    .foregroundStyle(PIColor.text2)
-                    .frame(width: 24)
+                    .font(.system(size: 14, weight: .medium))
+                    .foregroundStyle(PIColor.accent)
+                    .frame(width: 32, height: 32)
+                    .background(PIColor.accentSoft, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
                     .accessibilityHidden(true)
                 VStack(alignment: .leading, spacing: 2) {
                     Text(model.currentHost?.name ?? "选择服务器")
-                        .font(PIFont.listTitle)
+                        .font(PIFont.compactTitle.weight(.semibold))
                         .foregroundStyle(PIColor.text)
                         .lineLimit(dynamicTypeSize.isAccessibilitySize ? 0 : 1)
                         .fixedSize(horizontal: false, vertical: dynamicTypeSize.isAccessibilitySize)
@@ -206,7 +219,7 @@ struct SidebarView: View {
                             .frame(width: 6, height: 6)
                             .accessibilityHidden(true)
                         Text(connection.state.displayText)
-                            .font(PIFont.caption)
+                            .font(PIFont.metaSmall)
                             .foregroundStyle(PIColor.text2)
                             .lineLimit(dynamicTypeSize.isAccessibilitySize ? 0 : 1)
                             .fixedSize(horizontal: false, vertical: dynamicTypeSize.isAccessibilitySize)
@@ -214,13 +227,19 @@ struct SidebarView: View {
                     .frame(maxWidth: .infinity, alignment: .leading)
                 }
                 .frame(maxWidth: .infinity, alignment: .leading)
-                Spacer(minLength: PISpacing.s8)
                 Image(systemName: "chevron.up.chevron.down")
                     .font(.system(size: 11, weight: .semibold))
                     .foregroundStyle(PIColor.text3)
                     .accessibilityHidden(true)
             }
+            .padding(.horizontal, 10)
+            .padding(.vertical, 8)
             .frame(minHeight: PIMetrics.listRowMinHeight)
+            .background(PIColor.surface2, in: RoundedRectangle(cornerRadius: PIRadius.innerHighlight, style: .continuous))
+            .overlay(
+                RoundedRectangle(cornerRadius: PIRadius.innerHighlight, style: .continuous)
+                    .strokeBorder(PIColor.separator.opacity(0.55), lineWidth: PIMetrics.hairline)
+            )
             .contentShape(Rectangle())
         }
         .accessibilityLabel("切换服务器")
@@ -234,8 +253,8 @@ struct SidebarView: View {
             LazyVStack(alignment: .leading, spacing: PISpacing.s8) {
                 HStack(spacing: PISpacing.s8) {
                     Image(systemName: "magnifyingglass")
-                        .font(.system(size: 13, weight: .semibold))
-                        .foregroundStyle(PIColor.text2)
+                        .font(.system(size: 14, weight: .medium))
+                        .foregroundStyle(PIColor.text3)
                         .accessibilityHidden(true)
                     TextField("搜索会话", text: $searchText)
                         .textInputAutocapitalization(.never)
@@ -243,16 +262,26 @@ struct SidebarView: View {
                         .textFieldStyle(.plain)
                         .font(PIFont.body)
                         .accessibilityIdentifier("sidebar.search")
+                    if !searchText.isEmpty {
+                        Button {
+                            searchText = ""
+                        } label: {
+                            Image(systemName: "xmark.circle.fill")
+                                .font(.system(size: 15))
+                                .foregroundStyle(PIColor.text3)
+                        }
+                        .buttonStyle(.plain)
+                        .accessibilityLabel("清除搜索")
+                    }
                 }
                 .padding(.horizontal, PISpacing.s12)
-                .frame(minHeight: PIMetrics.minHitTarget)
+                .frame(minHeight: 42)
                 .background(PIColor.surface2, in: RoundedRectangle(cornerRadius: PIRadius.control, style: .continuous))
                 .overlay(
                     RoundedRectangle(cornerRadius: PIRadius.control, style: .continuous)
-                        // 搜索框是输入框：quiet-v2 明确 separatorStrong 用于「必要输入边界」。
-                        .strokeBorder(PIColor.separatorStrong, lineWidth: PIMetrics.hairline)
+                        .strokeBorder(PIColor.separator.opacity(0.6), lineWidth: PIMetrics.hairline)
                 )
-                .padding(.bottom, PISpacing.s8)
+                .padding(.bottom, PISpacing.s4)
                 if connection.state.isOnline {
                     let groups = sidebarGroups
                     if groups.isEmpty {
@@ -483,31 +512,34 @@ struct SidebarView: View {
                 }
             }
         } else {
-            HStack(spacing: PISpacing.s8) {
+            HStack(spacing: 6) {
                 Image(systemName: isCollapsed ? "chevron.right" : "chevron.down")
                     .font(.system(size: 10, weight: .bold))
-                    .foregroundStyle(PIColor.text2)
+                    .foregroundStyle(PIColor.text3)
                     .frame(width: 12)
                 Text(name)
                     .font(PIFont.captionStrong)
-                    .foregroundStyle(PIColor.text)
+                    .foregroundStyle(PIColor.text2)
                     .lineLimit(1)
                 Text("\(count)")
-                    .font(PIFont.metaSmall)
+                    .font(PIFont.metaSmall.weight(.medium))
                     .monospacedDigit()
-                    .foregroundStyle(PIColor.text2)
+                    .foregroundStyle(PIColor.text3)
+                    .padding(.horizontal, 6)
+                    .padding(.vertical, 1)
+                    .background(PIColor.surface2, in: Capsule())
+                Spacer(minLength: PISpacing.s4)
                 if isCurrent {
-                    HStack(spacing: PISpacing.s4) {
+                    HStack(spacing: 4) {
                         Circle()
                             .fill(PIColor.accent)
                             .frame(width: 5, height: 5)
                             .accessibilityHidden(true)
                         Text("当前")
-                            .font(PIFont.metaSmall)
+                            .font(PIFont.metaSmall.weight(.semibold))
                             .foregroundStyle(PIColor.accent)
                     }
                 }
-                Spacer()
             }
         }
     }
@@ -666,18 +698,21 @@ struct SidebarView: View {
                     .accessibilityLabel("长按拖动以调整置顶顺序")
                     .accessibilityIdentifier("sidebar.reorder.\(session.id)")
             }
-            VStack(alignment: .leading, spacing: PISpacing.s4) {
+            VStack(alignment: .leading, spacing: 3) {
                     HStack(spacing: PISpacing.s4) {
                         Text(title)
-                            .font(PIFont.listTitle)
-                            .foregroundStyle(PIColor.text)
+                            .font(isCurrent ? PIFont.compactTitle.weight(.semibold) : PIFont.compactTitle)
+                            .foregroundStyle(isCurrent ? PIColor.accent : PIColor.text)
                             .lineLimit(dynamicTypeSize.isAccessibilitySize ? 0 : 1)
                             .fixedSize(horizontal: false, vertical: dynamicTypeSize.isAccessibilitySize)
                             .frame(maxWidth: .infinity, alignment: .leading)
                         if hostID.map({ model.hasSessionUpdate(hostID: $0, sessionID: session.id) }) == true {
                             Text("新")
                                 .font(PIFont.metaSmall.weight(.semibold))
-                                .foregroundStyle(PIColor.text2)
+                                .foregroundStyle(PIColor.accent)
+                                .padding(.horizontal, 6)
+                                .padding(.vertical, 1)
+                                .background(PIColor.accentSoft, in: Capsule())
                                 .accessibilityLabel("离开期间有更新")
                         }
                     }
@@ -685,7 +720,7 @@ struct SidebarView: View {
                         if let tint = sessionStatusTint(session) {
                             Circle()
                                 .fill(tint)
-                                .frame(width: 5, height: 5)
+                                .frame(width: 6, height: 6)
                                 .accessibilityHidden(true)
                         }
                         Text(sessionStatus(session, binding: binding))
@@ -721,7 +756,7 @@ struct SidebarView: View {
                 }
             }
         }
-        .padding(.horizontal, PISpacing.s8)
+        .padding(.horizontal, 10)
         .padding(.vertical, 6)
         .background {
             if isPinned && reorderableIDs.count > 1 {
@@ -738,6 +773,12 @@ struct SidebarView: View {
             (isCurrent ? PIColor.accentSoft : Color.clear),
             in: RoundedRectangle(cornerRadius: PIRadius.control, style: .continuous)
         )
+        .overlay {
+            if isCurrent {
+                RoundedRectangle(cornerRadius: PIRadius.control, style: .continuous)
+                    .strokeBorder(PIColor.accent.opacity(0.16), lineWidth: PIMetrics.hairline)
+            }
+        }
         .overlay(alignment: .top) {
             if dropResolution?.targetID == session.id, dropResolution?.edge == .before {
                 dropIndicator
@@ -999,13 +1040,46 @@ struct SidebarView: View {
     // MARK: - 底部
 
     private var bottomBar: some View {
-        VStack(alignment: .leading, spacing: PISpacing.s8) {
+        VStack(alignment: .leading, spacing: 10) {
             let waiting = model.pendingTaskCount
-            PIListRow(title: "任务中心", value: waiting > 0 ? "\(waiting) 项待处理" : nil, icon: "checklist", showsChevron: true, showsDivider: false) {
+            // 与下方按钮齐平（修复原先套用 PIListRow 导致的双重水平内边距错位）。
+            Button {
                 model.closeSidebar()
                 model.navigation.taskSheet = TaskSheet(hostID: model.currentHost?.id)
+            } label: {
+                HStack(spacing: 10) {
+                    Image(systemName: "checklist")
+                        .font(.system(size: 16, weight: .medium))
+                        .foregroundStyle(waiting > 0 ? PIColor.warning : PIColor.accent)
+                        .frame(width: 24)
+                        .accessibilityHidden(true)
+                    Text("任务中心")
+                        .font(PIFont.compactTitle.weight(.semibold))
+                        .foregroundStyle(PIColor.text)
+                    Spacer(minLength: PISpacing.s8)
+                    if waiting > 0 {
+                        Text("\(waiting) 项待处理")
+                            .font(PIFont.metaSmall.weight(.semibold))
+                            .monospacedDigit()
+                            .foregroundStyle(PIColor.warning)
+                            .padding(.horizontal, 8)
+                            .padding(.vertical, 3)
+                            .background(PIColor.warningSoft, in: Capsule())
+                    }
+                    Image(systemName: "chevron.right")
+                        .font(.system(size: 12, weight: .semibold))
+                        .foregroundStyle(PIColor.text3.opacity(0.85))
+                        .accessibilityHidden(true)
+                }
+                .padding(.horizontal, PISpacing.s12)
+                .frame(minHeight: 46)
+                .background(PIColor.surface2, in: RoundedRectangle(cornerRadius: PIRadius.control, style: .continuous))
+                .contentShape(Rectangle())
             }
+            .buttonStyle(PIPressableButtonStyle())
+            .accessibilityElement(children: .combine)
             .accessibilityIdentifier("sidebar.tasks")
+
             PIPrimaryButton(
                 title: "新建任务",
                 isEnabled: connection.state.isOnline && !connection.sessionActionInFlight,
@@ -1024,14 +1098,17 @@ struct SidebarView: View {
                     }
                 }
             }
+
             HStack(spacing: PISpacing.s4) {
                 ForEach(Self.rootOrder, id: \.self) { root in
                     rootRow(root)
                 }
             }
+            .padding(4)
+            .background(PIColor.surface2, in: RoundedRectangle(cornerRadius: PIRadius.innerHighlight, style: .continuous))
         }
         .padding(.horizontal, PISpacing.s16)
-        .padding(.top, PISpacing.s16)
+        .padding(.top, PISpacing.s12)
         .padding(.bottom, PISpacing.s16)
     }
 
@@ -1046,11 +1123,12 @@ struct SidebarView: View {
                 .font(PIFont.captionStrong)
                 .foregroundStyle(isCurrent ? PIColor.accent : PIColor.text2)
                 .frame(maxWidth: .infinity)
-                .frame(minHeight: PIMetrics.minHitTarget)
+                .frame(minHeight: 40)
                 .background(
-                    isCurrent ? PIColor.accentSoft : Color.clear,
-                    in: RoundedRectangle(cornerRadius: PIRadius.control, style: .continuous)
+                    isCurrent ? PIColor.surface : Color.clear,
+                    in: RoundedRectangle(cornerRadius: 10, style: .continuous)
                 )
+                .shadow(color: isCurrent ? PIColor.floatingShadow : .clear, radius: 6, y: 2)
                 .contentShape(Rectangle())
         }
         .buttonStyle(PIPressableButtonStyle())

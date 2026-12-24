@@ -73,7 +73,7 @@ struct ThinkingLevelFields: View {
             .padding(.horizontal, PISpacing.s12)
             .frame(minHeight: PIMetrics.minHitTarget)
             .background(PIColor.surface2, in: border)
-            .overlay(border.strokeBorder(PIColor.separatorStrong, lineWidth: PIMetrics.hairline))
+            .overlay(border.strokeBorder(PIColor.separator.opacity(0.65), lineWidth: PIMetrics.hairline))
         }
         .buttonStyle(.plain)
         .accessibilityLabel("\(title)：\(text)")

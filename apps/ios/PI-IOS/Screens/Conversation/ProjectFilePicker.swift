@@ -151,6 +151,8 @@ struct ProjectFilePicker: View {
                     Text("点开可预览。引用只会把相对路径插入草稿；Agent 读取文件时仍遵循会话权限。")
                 }
             }
+            .scrollContentBackground(.hidden)
+            .piPageBackground()
             .searchable(text: $query, prompt: "搜索文件名或相对路径")
             .navigationTitle("项目文件")
             .navigationBarTitleDisplayMode(.inline)
@@ -193,6 +195,7 @@ private struct FilePreview: View {
             }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+        .piPageBackground()
         .navigationTitle("文件预览")
         .toolbar {
             Button("引用", action: insert).disabled(!target.valid(for: session) || session.isBusy)

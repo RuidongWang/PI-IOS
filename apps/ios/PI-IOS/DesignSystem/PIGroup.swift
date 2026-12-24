@@ -51,7 +51,7 @@ struct PIGroup<Content: View>: View {
     }
 }
 
-/// 分组标题：13pt 半粗、次要文本色，不加刻度、不加字距。
+/// 分组标题：13pt 半粗、次要文本色，与 18pt 卡片曲线自然齐平。
 struct PISectionHeader: View {
     let text: String
 
@@ -60,19 +60,26 @@ struct PISectionHeader: View {
             .font(PIFont.section)
             .foregroundStyle(PIColor.text2)
             .accessibilityAddTraits(.isHeader)
-            .padding(.horizontal, PISpacing.s4)
+            .padding(.horizontal, PISpacing.s8)
     }
 }
 
-/// 组内分隔线，颜色取 `separator`，左侧留出内容缩进。
+/// 组内分隔线，颜色取 `separator`，左右留出安全缩进，避免顶撞玻璃高光边。
 struct PIRowDivider: View {
-    var leadingInset: CGFloat = PISpacing.s16
+    let leadingInset: CGFloat
+    let trailingInset: CGFloat
+
+    init(leadingInset: CGFloat = PISpacing.s16, trailingInset: CGFloat? = nil) {
+        self.leadingInset = leadingInset
+        self.trailingInset = trailingInset ?? (leadingInset == 0 ? 0 : PISpacing.s16)
+    }
 
     var body: some View {
         Rectangle()
-            .fill(PIColor.separator)
+            .fill(PIColor.separator.opacity(0.7))
             .frame(height: PIMetrics.hairline)
             .padding(.leading, leadingInset)
+            .padding(.trailing, trailingInset)
     }
 }
 

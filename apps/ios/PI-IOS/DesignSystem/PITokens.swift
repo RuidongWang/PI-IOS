@@ -114,6 +114,8 @@ enum PIFont {
     // 等于把需要看清关键状态的人挡在门外。
     /// 浮层标题 20
     static let display = Font.title3.weight(.semibold)
+    /// 英雄指标大字 28
+    static let hero = Font.title.weight(.bold)
     /// 子页标题 17
     static let navTitle = Font.headline
     /// 列表行主文本 17。
@@ -121,6 +123,8 @@ enum PIFont {
     /// 中文在 17pt 的 regular 下笔画发虚、比英文淡一档；`.medium` 让行标题
     /// 在长列表里立得住，又不像 semibold 那样和真正的小标题抢层级。
     static let listTitle = Font.body.weight(.medium)
+    /// 紧凑列表项标题 15（侧边栏会话行等密集列表）。
+    static let compactTitle = Font.subheadline.weight(.medium)
     /// 正文 16
     static let body = Font.callout
     /// 按钮 16
@@ -157,18 +161,20 @@ enum PISpacing {
     static let s32: CGFloat = 32
 }
 
-/// 圆角 token：控件 8、分组 12、浮层 16。
+/// 圆角 token：同心圆角阶梯（iOS 26/27 液态玻璃曲率）——控件 12、分组/卡片 18、浮层 24。
 enum PIRadius {
-    static let control: CGFloat = 8
-    static let group: CGFloat = 12
-    static let card: CGFloat = 12
-    static let sheet: CGFloat = 16
+    static let control: CGFloat = 12
+    static let innerHighlight: CGFloat = 14
+    static let group: CGFloat = 18
+    static let card: CGFloat = 18
+    static let sheet: CGFloat = 24
 }
 
 /// 动效 token：只为表达状态变化，180–240ms。
 enum PIMotion {
     static let quick = Animation.easeOut(duration: 0.18)
     static let standard = Animation.easeInOut(duration: 0.22)
+    static let gentleSpring = Animation.spring(response: 0.30, dampingFraction: 0.86)
 }
 
 /// 尺寸与安全区 token。
@@ -181,10 +187,10 @@ enum PIMetrics {
     static let cardPadding: CGFloat = 16
     /// 触达目标不小于 44×44。
     static let minHitTarget: CGFloat = 44
-    /// 列表行最小高度 48pt。
-    static let listRowMinHeight: CGFloat = 48
+    /// 列表行最小高度 50pt。
+    static let listRowMinHeight: CGFloat = 50
     /// 侧边栏宽度。
-    static let sidebarWidth: CGFloat = 320
+    static let sidebarWidth: CGFloat = 316
     static let hairline: CGFloat = 1
 }
 
@@ -219,31 +225,29 @@ struct PIPageBackground: ViewModifier {
 
     func body(content: Content) -> some View {
         content
-            .background(
-                // 底色是**一条真正的对角渐变**，不是一块纯色。
-                //
-                // 两件事必须同时成立：
-                // 1. 页面有纵深——上亮下沉，像光从左上落下来。
-                // 2. **玻璃有东西可折射**。卡片现在是 100% 透（实测白纱 0），
-                //    底色若是平色，卡片在视觉上等于不存在；只有渐变能让
-                //    卡片的边缘折射与内部色偏读得出来。
-                //
-                // 端点只用方案自己的 token，所以四套配色各有各的渐变：
-                //   浅色：`surface`（白，左上）→ `surface2`（方案浅灰，右下）
-                //   深色：`surface2`（方案深灰，左上）→ `page`（近黑，右下）
-                //
-                // 最暗端仍要守住 `text3` 的 4.5:1。实测（四方案 × 明暗）：
-                //   浅色最低 slate 4.61:1，深色最低 cool 4.86:1——全部达标。
-                // 所以端点不能再往 `surface3` 走，那一档 slate 会跌到 4.19:1。
-                LinearGradient(
-                    colors: colorScheme == .dark
-                        ? [PIColor.surface2, PIColor.page]
-                        : [PIColor.surface, PIColor.surface2],
-                    startPoint: UnitPoint(x: 0.08, y: 0),
-                    endPoint: UnitPoint(x: 0.92, y: 1)
-                )
+            .background {
+                ZStack {
+                    // 底色是一条柔和的对角渐变，再叠加右上角极克制的方案色微光，
+                    // 给 iOS 26/27 液态玻璃提供可折射的细腻层次，同时所有对比度保持 ≥ 4.5:1。
+                    LinearGradient(
+                        colors: colorScheme == .dark
+                            ? [PIColor.surface2, PIColor.page]
+                            : [PIColor.surface, PIColor.surface2],
+                        startPoint: UnitPoint(x: 0.08, y: 0),
+                        endPoint: UnitPoint(x: 0.92, y: 1)
+                    )
+                    RadialGradient(
+                        colors: [
+                            PIColor.accentSoft.opacity(colorScheme == .dark ? 0.28 : 0.45),
+                            PIColor.accentSoft.opacity(0),
+                        ],
+                        center: UnitPoint(x: 0.92, y: 0.06),
+                        startRadius: 24,
+                        endRadius: 360
+                    )
+                }
                 .ignoresSafeArea()
-            )
+            }
     }
 }
 

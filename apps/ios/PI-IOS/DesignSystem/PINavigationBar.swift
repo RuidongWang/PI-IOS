@@ -87,7 +87,7 @@ struct PIPressableButtonStyle: ButtonStyle {
 /// 时视图本体读不到。放在 style 里读，`isEnabled:` 参数与 `.disabled()` 两条路径
 /// 就只有一个真相，不会出现「看着能按其实按不了」。
 struct PIFilledButtonStyle: ButtonStyle {
-    var minHeight: CGFloat = 46
+    var minHeight: CGFloat = 48
     var fill: Color = PIColor.accent
 
     @Environment(\.isEnabled) private var isEnabled
@@ -109,7 +109,7 @@ struct PIFilledButtonStyle: ButtonStyle {
 
 /// 次级按钮外观：表面色底 + 发丝描边；禁用态同样读环境。
 struct PISecondaryButtonStyle: ButtonStyle {
-    var minHeight: CGFloat = 46
+    var minHeight: CGFloat = 48
 
     @Environment(\.isEnabled) private var isEnabled
 
@@ -204,7 +204,7 @@ struct PIApprovalPrimaryButton: View {
     }
 }
 
-/// 审批卡次级决策按钮：surface2 底、主文本色。
+/// 审批卡次级决策按钮：交互液态玻璃（旧系统退回 surface2 + 发丝线）。
 struct PIApprovalSecondaryButton: View {
     let title: String
     var isEnabled: Bool = true
@@ -217,11 +217,11 @@ struct PIApprovalSecondaryButton: View {
                 .foregroundStyle(isEnabled ? PIColor.text : PIColor.text2)
                 .frame(maxWidth: .infinity)
                 .frame(minHeight: PIMetrics.minHitTarget)
-                .background(PIColor.surface2, in: RoundedRectangle(cornerRadius: PIRadius.control, style: .continuous))
-                .overlay(
-                    RoundedRectangle(cornerRadius: PIRadius.control, style: .continuous)
-                        // 同上：次级按钮用发丝线。
-                        .strokeBorder(PIColor.separator, lineWidth: PIMetrics.hairline)
+                .piGlassSurface(
+                    cornerRadius: PIRadius.control,
+                    isInteractive: isEnabled,
+                    fallback: AnyShapeStyle(PIColor.surface2),
+                    hairline: PIColor.separator
                 )
         }
         .buttonStyle(PIPressableButtonStyle())
@@ -229,7 +229,7 @@ struct PIApprovalSecondaryButton: View {
     }
 }
 
-/// 审批卡危险决策按钮：danger 描边 + danger 文字，与安全动作视觉不共位。
+/// 审批卡危险决策按钮：dangerSoft 柔底 + 柔和 danger 描边，与安全动作视觉不共位。
 struct PIDangerOutlineButton: View {
     let title: String
     var isEnabled: Bool = true
@@ -243,12 +243,12 @@ struct PIDangerOutlineButton: View {
                 .frame(maxWidth: .infinity)
                 .frame(minHeight: PIMetrics.minHitTarget)
                 .background(
-                    PIColor.surface2,
+                    isEnabled ? PIColor.dangerSoft : PIColor.surface2,
                     in: RoundedRectangle(cornerRadius: PIRadius.control, style: .continuous)
                 )
                 .overlay(
                     RoundedRectangle(cornerRadius: PIRadius.control, style: .continuous)
-                        .strokeBorder(isEnabled ? PIColor.danger.opacity(0.45) : PIColor.separator, lineWidth: PIMetrics.hairline)
+                        .strokeBorder(isEnabled ? PIColor.danger.opacity(0.28) : PIColor.separator, lineWidth: PIMetrics.hairline)
                 )
         }
         .buttonStyle(PIPressableButtonStyle())

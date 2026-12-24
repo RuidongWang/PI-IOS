@@ -83,9 +83,20 @@ extension ConversationScreen {
             Button {
                 model.navigation.taskSheet = TaskSheet(hostID: index.binding.hostID, binding: index.binding, turnID: turn.id)
             } label: {
-                Label("查看本轮报告", systemImage: "doc.text").font(PIFont.captionStrong)
-                    .frame(minHeight: PIMetrics.minHitTarget)
+                Label("查看本轮报告", systemImage: "doc.text")
+                    .font(PIFont.captionStrong)
+                    .foregroundStyle(PIColor.accent)
+                    .padding(.horizontal, PISpacing.s12)
+                    .padding(.vertical, 8)
+                    .piGlassCapsule(
+                        isInteractive: true,
+                        tint: PIColor.accentSoft,
+                        fallback: AnyShapeStyle(PIColor.accentSoft),
+                        hairline: PIColor.accent.opacity(0.24)
+                    )
+                    .frame(minHeight: PIMetrics.minHitTarget, alignment: .leading)
             }
+            .buttonStyle(PIPressableButtonStyle())
             .accessibilityIdentifier("conversation.report")
         }
     }
@@ -149,6 +160,8 @@ struct TurnUsageSheet: View {
                     .accessibilityIdentifier("usage.activity")
                 }
             }
+            .scrollContentBackground(.hidden)
+            .piPageBackground()
             .navigationTitle("任务用量")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar { Button("完成") { dismiss() } }
@@ -196,6 +209,8 @@ struct TurnBudgetSheet: View {
                     Button("移除预算", role: .destructive) { save(nil) }
                 }
             }
+            .scrollContentBackground(.hidden)
+            .piPageBackground()
             .navigationTitle("下次发送预算")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {

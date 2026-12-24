@@ -52,59 +52,62 @@ struct PIStatusBanner: View {
     var body: some View {
         HStack(alignment: .top, spacing: PISpacing.s12) {
             Image(systemName: kind.icon)
-                .font(.system(size: 16, weight: .regular))
+                .font(.system(size: 16, weight: .semibold))
                 .foregroundStyle(kind.tint)
+                .padding(.top, 1)
                 .accessibilityHidden(true)
             VStack(alignment: .leading, spacing: PISpacing.s4) {
-                // 正文用文本色：状态色只留给图标和圆点。
-                // 13pt 的 green/orange 落在浅色底上对比度不足，读不清等于没写。
-                Text(text)
-                    .font(PIFont.captionStrong)
-                    .foregroundStyle(PIColor.text)
-                    .fixedSize(horizontal: false, vertical: true)
-                if let detail {
-                    Text(detail)
-                        .font(PIFont.caption)
-                        .foregroundStyle(PIColor.text2)
+                VStack(alignment: .leading, spacing: PISpacing.s4) {
+                    Text(text)
+                        .font(PIFont.captionStrong)
+                        .foregroundStyle(PIColor.text)
                         .fixedSize(horizontal: false, vertical: true)
+                    if let detail {
+                        Text(detail)
+                            .font(PIFont.caption)
+                            .foregroundStyle(PIColor.text2)
+                            .fixedSize(horizontal: false, vertical: true)
+                    }
                 }
+                // 只合并文本列，保持操作按钮独立可聚焦。
+                .accessibilityElement(children: .combine)
                 if let actionTitle, let action {
                     Button(action: action) {
-                        Text(actionTitle)
-                            .font(PIFont.captionStrong)
-                            .foregroundStyle(PIColor.accent)
-                            .frame(minHeight: PIMetrics.minHitTarget, alignment: .leading)
-                            .contentShape(Rectangle())
+                        HStack(spacing: PISpacing.s4) {
+                            Text(actionTitle)
+                            Image(systemName: "chevron.right")
+                                .font(.system(size: 10, weight: .bold))
+                                .accessibilityHidden(true)
+                        }
+                        .font(PIFont.captionStrong)
+                        .foregroundStyle(PIColor.accent)
+                        .padding(.horizontal, PISpacing.s12)
+                        .padding(.vertical, 7)
+                        .background(PIColor.surface.opacity(0.75), in: Capsule())
+                        .contentShape(Rectangle())
                     }
-                    .buttonStyle(.plain)
+                    .buttonStyle(PIPressableButtonStyle())
+                    .padding(.top, PISpacing.s4)
                 }
             }
-            // 只合并文本列。整条横幅 `.combine` 会把里面的按钮并进同一条无障碍元素，
-            // 读屏就无法按「按钮」聚焦到它——自动化点得到，不代表用户找得到。
-            .accessibilityElement(children: .combine)
             Spacer(minLength: 0)
         }
-        .padding(PISpacing.s12)
+        .padding(.horizontal, PISpacing.s16)
+        .padding(.vertical, PISpacing.s12)
         .frame(maxWidth: .infinity, alignment: .leading)
-        // 状态横幅的底跟着**状态**走：这张横幅整体就是一个状态提示，
-        // 用弱底色（`warningSoft` / `dangerSoft` / `successSoft`）比中性 surface
-        // 更能让「这里有问题」一眼被认出来——弱底不是装饰，是状态的一部分。
-        // iOS 26+ 走**染色玻璃**：染的是状态自己的 soft token，
-        // 状态仍然只由这一处颜色 + 图标表达，不新增语义。
+        // 无障碍容器放在玻璃内侧，避免 iOS 26/27 玻璃容器帧污染。
+        .accessibilityElement(children: .contain)
         .piGlassSurface(
-            cornerRadius: PIRadius.group,
-            // 状态面用 `.regular`：横幅底要压得住字。
-            // `.clear` 不铺乳白，弱底色透过来后正文对比度会掉到门槛以下。
+            cornerRadius: PIRadius.card,
             style: .regular,
             tint: kind.softTint,
             fallback: AnyShapeStyle(kind.softTint),
-            hairline: kind.tint.opacity(0.30)
+            hairline: kind.tint.opacity(0.24)
         )
-        .accessibilityElement(children: .contain)
     }
 }
 
-/// 空态：一句话 + 一个动作。不再有解释段。
+/// 空态：居中的克制玻璃卡片——图标徽章 + 一句话 + 一个主动作。
 struct PIEmptyState: View {
     let title: String
     var actionTitle: String? = nil
@@ -113,38 +116,34 @@ struct PIEmptyState: View {
     var icon: String = "tray"
 
     var body: some View {
-        VStack(alignment: .leading, spacing: PISpacing.s16) {
-            HStack(spacing: PISpacing.s12) {
-                Image(systemName: icon)
-                    .font(.system(size: 18, weight: .regular))
-                    .foregroundStyle(PIColor.text3)
-                    .accessibilityHidden(true)
-                Text(title)
-                    .font(PIFont.listTitle)
-                    .foregroundStyle(PIColor.text)
-            }
+        VStack(spacing: PISpacing.s16) {
+            Image(systemName: icon)
+                .font(.system(size: 20, weight: .medium))
+                .foregroundStyle(PIColor.text2)
+                .frame(width: 48, height: 48)
+                .background(PIColor.surface2, in: Circle())
+                .accessibilityHidden(true)
+            Text(title)
+                .font(PIFont.listTitle)
+                .foregroundStyle(PIColor.text)
+                .multilineTextAlignment(.center)
             if let actionTitle, let action {
-                Button(action: action) {
-                    Text(actionTitle)
-                        .font(PIFont.button)
-                        .foregroundStyle(PIColor.onAccent)
-                        .frame(maxWidth: .infinity)
-                        .frame(minHeight: PIMetrics.minHitTarget)
-                        .background(PIColor.accent, in: RoundedRectangle(cornerRadius: PIRadius.control, style: .continuous))
-                }
-                .buttonStyle(PIPressableButtonStyle())
-                .modifier(OptionalAccessibilityIdentifier(identifier: actionIdentifier))
+                PIPrimaryButton(
+                    title: actionTitle,
+                    identifier: actionIdentifier,
+                    action: action
+                )
+                .padding(.top, PISpacing.s4)
             }
         }
-        .padding(PIMetrics.cardPadding)
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .background(
-            PIColor.surface,
-            in: RoundedRectangle(cornerRadius: PIRadius.card, style: .continuous)
-        )
-        .overlay(
-            RoundedRectangle(cornerRadius: PIRadius.card, style: .continuous)
-                .strokeBorder(PIColor.separator, lineWidth: PIMetrics.hairline)
+        .padding(.horizontal, PISpacing.s24)
+        .padding(.vertical, PISpacing.s24)
+        .frame(maxWidth: .infinity)
+        .accessibilityElement(children: .contain)
+        .piGlassSurface(
+            cornerRadius: PIRadius.card,
+            fallback: AnyShapeStyle(PIColor.surface),
+            hairline: PIColor.separator
         )
     }
 }

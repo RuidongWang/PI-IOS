@@ -33,7 +33,7 @@ struct PIListRow<Trailing: View>: View {
                     .accessibilityAddTraits(.isStaticText)
             }
             if showsDivider {
-                PIRowDivider()
+                PIRowDivider(leadingInset: icon != nil ? 52 : PISpacing.s16)
             }
         }
     }
@@ -70,8 +70,8 @@ struct PIListRow<Trailing: View>: View {
             trailing()
             if showsChevron {
                 Image(systemName: "chevron.right")
-                    .font(.system(size: 13, weight: .semibold))
-                    .foregroundStyle(isEnabled || isReadOnly ? PIColor.text3 : PIColor.text2)
+                    .font(.system(size: 12, weight: .semibold))
+                    .foregroundStyle(isEnabled || isReadOnly ? PIColor.text3.opacity(0.85) : PIColor.text2)
                     .accessibilityHidden(true)
             }
         }
@@ -271,16 +271,15 @@ struct PIToastView: View {
                 .fixedSize(horizontal: false, vertical: true)
         }
         .padding(.horizontal, PISpacing.s16)
-        .padding(.vertical, PISpacing.s12)
-        // Toast 是浮层：浮层可以有投影，表面走液态玻璃（iOS 26+）。
-        .piGlassSurface(
-            cornerRadius: PIRadius.group,
+        .padding(.vertical, 10)
+        // Toast 是浮层胶囊：iOS 26+ 走液态玻璃胶囊 + 轻浮层投影。
+        .accessibilityElement(children: .combine)
+        .accessibilityAddTraits(.isStaticText)
+        .piGlassCapsule(
             fallback: AnyShapeStyle(PIColor.surface),
             hairline: PIColor.separator
         )
         .shadow(color: PIColor.floatingShadow, radius: 16, y: 6)
         .padding(.horizontal, PIMetrics.pageMargin)
-        .accessibilityElement(children: .combine)
-        .accessibilityAddTraits(.isStaticText)
     }
 }

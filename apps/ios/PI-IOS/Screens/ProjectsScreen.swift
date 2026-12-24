@@ -20,10 +20,30 @@ struct ProjectsScreen: View {
             ScrollView {
                 VStack(alignment: .leading, spacing: PISpacing.s24) {
                     if let host = model.currentHost, connection.state.isOnline {
-                        Label(host.name, systemImage: "server.rack")
-                            .font(PIFont.captionStrong).foregroundStyle(PIColor.text2).lineLimit(1)
-                            .accessibilityValue(host.address)
-                            .accessibilityIdentifier("projects.host")
+                        HStack(spacing: 6) {
+                            Circle()
+                                .fill(PIColor.success)
+                                .frame(width: 7, height: 7)
+                                .accessibilityHidden(true)
+                            Image(systemName: "server.rack")
+                                .font(.system(size: 11, weight: .semibold))
+                                .foregroundStyle(PIColor.text3)
+                                .accessibilityHidden(true)
+                            Text(host.name)
+                                .font(PIFont.captionStrong)
+                                .foregroundStyle(PIColor.text2)
+                                .lineLimit(1)
+                        }
+                        .padding(.horizontal, PISpacing.s12)
+                        .padding(.vertical, 6)
+                        .background(PIColor.surface2, in: Capsule())
+                        .overlay(
+                            Capsule()
+                                .strokeBorder(PIColor.separator.opacity(0.6), lineWidth: PIMetrics.hairline)
+                        )
+                        .accessibilityElement(children: .combine)
+                        .accessibilityValue(host.address)
+                        .accessibilityIdentifier("projects.host")
                     }
                     content
                 }
@@ -186,7 +206,8 @@ struct ProjectsScreen: View {
             let sessions = model.projectSessions()
             projectsSection(activeProjects: active, archivedProjects: archivedProjects, selected: selected, sessions: sessions)
         } else if model.currentHost == nil {
-            PIEmptyState(title: "还没有服务器", actionTitle: "添加服务器", action: { model.showSettings(.addServer) }, actionIdentifier: "projects.openSettings")
+            PIEmptyState(title: "还没有服务器", actionTitle: "添加服务器", action: { model.showSettings(.addServer) }, actionIdentifier: "projects.openSettings", icon: "server.rack")
+                .padding(.top, 32)
         }
     }
 
@@ -205,8 +226,10 @@ struct ProjectsScreen: View {
                     title: "没有项目",
                     actionTitle: "添加项目",
                     action: openProjectBrowser,
-                    actionIdentifier: "projects.add"
+                    actionIdentifier: "projects.add",
+                    icon: "folder.badge.plus"
                 )
+                .padding(.top, 32)
             } else {
                 PIGroup {
                     ForEach(Array(activeProjects.enumerated()), id: \.element.id) { index, project in
@@ -655,10 +678,10 @@ private struct ProjectBrowserSheet: View {
         .padding(.horizontal, PIMetrics.pageMargin)
         .padding(.top, PISpacing.s12)
         .padding(.bottom, PISpacing.s8)
-        .background(PIColor.surface)
+        .background(.ultraThinMaterial)
         .overlay(alignment: .top) {
             Rectangle()
-                .fill(PIColor.separator)
+                .fill(PIColor.separator.opacity(0.65))
                 .frame(height: PIMetrics.hairline)
         }
     }

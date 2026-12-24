@@ -39,12 +39,67 @@ struct AppearancePreferenceScreen: View {
 
     var body: some View {
         SettingsPage(title: "外观") {
-            PreferenceChoices(
-                options: AppearanceMode.allCases, selection: appearanceStore.mode,
-                title: \.title, identifier: { "preferences.appearance.\($0.id)" },
-                select: { appearanceStore.mode = $0 }
-            )
+            AppearanceModeChoices(selection: appearanceStore.mode) {
+                appearanceStore.mode = $0
+            }
             ColorThemeChoices()
+        }
+    }
+}
+
+/// 明暗模式三列视觉卡片：图标 + 标题，直观且与下方配色图鉴呼应。
+private struct AppearanceModeChoices: View {
+    let selection: AppearanceMode
+    let select: (AppearanceMode) -> Void
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: PISpacing.s8) {
+            PISectionHeader(text: "明暗模式")
+            HStack(spacing: PISpacing.s12) {
+                ForEach(AppearanceMode.allCases) { mode in
+                    let isSelected = selection == mode
+                    Button { select(mode) } label: {
+                        VStack(spacing: PISpacing.s8) {
+                            Image(systemName: icon(for: mode))
+                                .font(.system(size: 20, weight: .medium))
+                                .foregroundStyle(isSelected ? PIColor.accent : PIColor.text2)
+                                .accessibilityHidden(true)
+                            Text(mode.title)
+                                .font(PIFont.captionStrong)
+                                .foregroundStyle(isSelected ? PIColor.accent : PIColor.text)
+                                .lineLimit(1)
+                                .minimumScaleFactor(0.85)
+                        }
+                        .frame(maxWidth: .infinity)
+                        .padding(.vertical, PISpacing.s16)
+                        .accessibilityElement(children: .combine)
+                        .piGlassSurface(
+                            cornerRadius: PIRadius.card,
+                            isInteractive: true,
+                            tint: isSelected ? PIColor.accentSoft : nil,
+                            fallback: AnyShapeStyle(isSelected ? PIColor.accentSoft : PIColor.surface),
+                            hairline: isSelected ? PIColor.accent : PIColor.separator
+                        )
+                        .overlay {
+                            if isSelected {
+                                RoundedRectangle(cornerRadius: PIRadius.card, style: .continuous)
+                                    .strokeBorder(PIColor.accent.opacity(0.65), lineWidth: 1.5)
+                            }
+                        }
+                    }
+                    .buttonStyle(PIPressableButtonStyle())
+                    .accessibilityAddTraits(isSelected ? .isSelected : [])
+                    .accessibilityIdentifier("preferences.appearance.\(mode.id)")
+                }
+            }
+        }
+    }
+
+    private func icon(for mode: AppearanceMode) -> String {
+        switch mode {
+        case .system: return "circle.lefthalf.filled"
+        case .light: return "sun.max.fill"
+        case .dark: return "moon.stars.fill"
         }
     }
 }
@@ -93,49 +148,126 @@ private struct PreferenceChoices<Option: Hashable>: View {
 private struct ColorThemeChoices: View {
     @Environment(\.colorScheme) private var colorScheme
 
+    private let columns = [
+        GridItem(.flexible(), spacing: PISpacing.s12),
+        GridItem(.flexible(), spacing: PISpacing.s12),
+    ]
+
     var body: some View {
-        PIGroup("配色方案") {
-            ForEach(PIColorTheme.allCases) { theme in
-                let selected = PIColorThemeStore.shared.current == theme
-                PIListRow(
-                    title: theme.title, subtitle: theme.subtitle,
-                    showsDivider: theme != PIColorTheme.allCases.last,
-                    action: { PIColorThemeStore.shared.current = theme }
-                ) {
-                    if selected { Image(systemName: "checkmark").foregroundStyle(PIColor.accent) }
-                    ColorThemeSwatch(theme: theme, scheme: colorScheme)
+        VStack(alignment: .leading, spacing: PISpacing.s8) {
+            PISectionHeader(text: "配色方案")
+            LazyVGrid(columns: columns, spacing: PISpacing.s12) {
+                ForEach(PIColorTheme.allCases) { theme in
+                    let selected = PIColorThemeStore.shared.current == theme
+                    Button {
+                        PIColorThemeStore.shared.current = theme
+                    } label: {
+                        VStack(alignment: .leading, spacing: 10) {
+                            ColorThemePreviewCard(theme: theme, scheme: colorScheme)
+                            HStack(alignment: .center, spacing: PISpacing.s4) {
+                                VStack(alignment: .leading, spacing: 2) {
+                                    Text(theme.title)
+                                        .font(PIFont.compactTitle.weight(.semibold))
+                                        .foregroundStyle(PIColor.text)
+                                    Text(theme.subtitle)
+                                        .font(PIFont.metaSmall)
+                                        .foregroundStyle(PIColor.text2)
+                                }
+                                Spacer(minLength: 0)
+                                if selected {
+                                    Image(systemName: "checkmark.circle.fill")
+                                        .font(.system(size: 18, weight: .semibold))
+                                        .foregroundStyle(PIColor.accent)
+                                        .accessibilityHidden(true)
+                                }
+                            }
+                            .padding(.horizontal, PISpacing.s4)
+                        }
+                        .padding(10)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .accessibilityElement(children: .combine)
+                        .piGlassSurface(
+                            cornerRadius: PIRadius.card,
+                            isInteractive: true,
+                            fallback: AnyShapeStyle(PIColor.surface),
+                            hairline: selected ? PIColor.accent : PIColor.separator
+                        )
+                        .overlay {
+                            if selected {
+                                RoundedRectangle(cornerRadius: PIRadius.card, style: .continuous)
+                                    .strokeBorder(PIColor.accent.opacity(0.65), lineWidth: 1.5)
+                            }
+                        }
+                    }
+                    .buttonStyle(PIPressableButtonStyle())
+                    .accessibilityLabel("\(theme.title)，\(theme.subtitle)")
+                    .accessibilityAddTraits(selected ? .isSelected : [])
+                    .accessibilityIdentifier("preferences.colorTheme.\(theme.id)")
                 }
-                .accessibilityAddTraits(selected ? .isSelected : [])
-                .accessibilityIdentifier("preferences.colorTheme.\(theme.id)")
             }
         }
     }
 }
 
-/// 配色预览直接使用主题的实际颜色。
-private struct ColorThemeSwatch: View {
+/// 迷你页面预览色板：真实呈现该配色的底色渐变、玻璃卡片层次与主强调色。
+private struct ColorThemePreviewCard: View {
     let theme: PIColorTheme
     let scheme: ColorScheme
 
     var body: some View {
-        HStack(spacing: PISpacing.s4) {
-            swatch(color(\.page))
-            swatch(color(\.surface))
-            swatch(color(\.accent))
-        }
-        .frame(width: 52, height: 20)
-        .background(color(\.page), in: RoundedRectangle(cornerRadius: PIRadius.control, style: .continuous))
-        .accessibilityHidden(true)
-    }
-
-    private func swatch(_ color: Color) -> some View {
-        RoundedRectangle(cornerRadius: 3, style: .continuous)
-            .fill(color)
-            .frame(width: 14, height: 14)
-            .overlay(
-                RoundedRectangle(cornerRadius: 3, style: .continuous)
-                    .strokeBorder(PIColor.separator, lineWidth: 1)
+        ZStack(alignment: .bottomLeading) {
+            LinearGradient(
+                colors: scheme == .dark
+                    ? [color(\.surface2), color(\.page)]
+                    : [color(\.surface), color(\.surface2)],
+                startPoint: .topLeading,
+                endPoint: .bottomTrailing
             )
+            RadialGradient(
+                colors: [color(\.accentSoft).opacity(0.55), color(\.accentSoft).opacity(0)],
+                center: UnitPoint(x: 0.9, y: 0.1),
+                startRadius: 4,
+                endRadius: 90
+            )
+
+            VStack(alignment: .leading, spacing: 6) {
+                HStack(spacing: 5) {
+                    RoundedRectangle(cornerRadius: 4, style: .continuous)
+                        .fill(color(\.accent))
+                        .frame(width: 24, height: 8)
+                    RoundedRectangle(cornerRadius: 4, style: .continuous)
+                        .fill(color(\.accentSoft))
+                        .frame(width: 36, height: 8)
+                }
+                RoundedRectangle(cornerRadius: 7, style: .continuous)
+                    .fill(color(\.surface).opacity(scheme == .dark ? 0.9 : 0.92))
+                    .overlay(alignment: .leading) {
+                        HStack(spacing: 6) {
+                            Circle()
+                                .fill(color(\.accent))
+                                .frame(width: 8, height: 8)
+                            RoundedRectangle(cornerRadius: 2, style: .continuous)
+                                .fill(color(\.text).opacity(0.65))
+                                .frame(width: 44, height: 4)
+                            Spacer()
+                        }
+                        .padding(.horizontal, 8)
+                    }
+                    .overlay(
+                        RoundedRectangle(cornerRadius: 7, style: .continuous)
+                            .strokeBorder(color(\.separator).opacity(0.8), lineWidth: 0.75)
+                    )
+                    .frame(height: 24)
+            }
+            .padding(10)
+        }
+        .frame(height: 68)
+        .clipShape(RoundedRectangle(cornerRadius: PIRadius.control, style: .continuous))
+        .overlay(
+            RoundedRectangle(cornerRadius: PIRadius.control, style: .continuous)
+                .strokeBorder(color(\.separator).opacity(0.8), lineWidth: PIMetrics.hairline)
+        )
+        .accessibilityHidden(true)
     }
 
     private func color(_ keyPath: KeyPath<PIColorTokenSet, UInt32>) -> Color {
@@ -211,19 +343,23 @@ struct UpdateRemindersScreen: View {
                 Text("锁屏通知会向 api.day.app 发送任务状态和随机链接，不含指令、文件名或授权凭证。")
                     .font(PIFont.caption).foregroundStyle(PIColor.text2)
             }
-            DisclosureGroup("通知通道设置") {
-                VStack(alignment: .leading, spacing: PISpacing.s8) {
-                    Text("安装 Bark 并允许通知。请管理员在 PI-adaptor 配置本机设备 ID 和 Bark 密钥文件，再重新连接。")
-                    if let binding = connection.onlineTaskBinding {
-                        Text("本机设备 ID").font(PIFont.captionStrong)
-                        Text(binding.deviceID).font(.caption.monospaced()).textSelection(.enabled)
+            PICard {
+                DisclosureGroup("通知通道设置") {
+                    VStack(alignment: .leading, spacing: PISpacing.s8) {
+                        Text("安装 Bark 并允许通知。请管理员在 PI-adaptor 配置本机设备 ID 和 Bark 密钥文件，再重新连接。")
+                        if let binding = connection.onlineTaskBinding {
+                            Text("本机设备 ID").font(PIFont.captionStrong)
+                            Text(binding.deviceID).font(PIFont.metaMono).textSelection(.enabled)
+                        }
                     }
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .padding(.top, PISpacing.s8)
+                    .font(PIFont.caption).foregroundStyle(PIColor.text2)
                 }
-                .frame(maxWidth: .infinity, alignment: .leading)
-                .padding(.top, PISpacing.s8)
-                .font(PIFont.caption).foregroundStyle(PIColor.text2)
+                .font(PIFont.listTitle)
+                .foregroundStyle(PIColor.text)
+                .accessibilityIdentifier("preferences.notificationChannel")
             }
-            .accessibilityIdentifier("preferences.notificationChannel")
         }
         .task { await refreshNotificationStatus(); await connection.updateTaskReminders() }
     }

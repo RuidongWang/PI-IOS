@@ -25,10 +25,17 @@ extension ConversationScreen {
                             )
                         }
                         .font(PIFont.captionStrong)
+                        .foregroundStyle(PIColor.text2)
+                        .padding(.horizontal, PISpacing.s16)
+                        .padding(.vertical, 10)
                         .frame(maxWidth: .infinity)
-                        .padding(.vertical, PISpacing.s8)
+                        .piGlassCapsule(
+                            isInteractive: true,
+                            fallback: AnyShapeStyle(PIColor.surface2),
+                            hairline: PIColor.separator
+                        )
                     }
-                    .buttonStyle(.bordered)
+                    .buttonStyle(PIPressableButtonStyle())
                     .disabled(!session.isOnline || session.isBusy || session.isLoadingEarlierHistory || historyPagingID != nil || isRestoringReadingPosition)
                     .accessibilityIdentifier("conversation.loadEarlierHistory")
                     if let error = session.historyError {
@@ -43,6 +50,7 @@ extension ConversationScreen {
                     title: "这个会话还没有消息",
                     icon: "bubble.left.and.text.bubble.right"
                 )
+                .padding(.top, 56)
             } else {
                 let snapshot = rowIndex
                 let rows = snapshot.rows
@@ -615,10 +623,9 @@ private struct ConversationRowContentView: View {
         } else if item.isToolItem {
             ToolItemCard(item: item)
         } else if item.role == "user" {
-            // 用户消息：右对齐、accentSoft 底、无头像无角色标签；不画描边、不画阴影。
-            // quiet-v2 §2：accent 只表达「可交互」，所以气泡只用选中底，不用 accent 描边。
+            // 用户消息：右对齐、短文本自然贴合宽度、accentSoft 柔底 + 细润边。
             HStack(alignment: .top, spacing: 0) {
-                Spacer(minLength: 0)
+                Spacer(minLength: 48)
                 VStack(alignment: .leading, spacing: PISpacing.s8) {
                     if !item.attachments.isEmpty {
                         VStack(alignment: .leading, spacing: PISpacing.s8) {
@@ -635,12 +642,15 @@ private struct ConversationRowContentView: View {
                             .foregroundStyle(PIColor.text3)
                     }
                 }
-                .padding(.horizontal, PISpacing.s16)
-                .padding(.vertical, PISpacing.s12)
-                .frame(maxWidth: 320, alignment: .leading)
+                .padding(.horizontal, 15)
+                .padding(.vertical, 10)
                 .background(
                     PIColor.accentSoft,
-                    in: RoundedRectangle(cornerRadius: PIRadius.card, style: .continuous)
+                    in: RoundedRectangle(cornerRadius: 18, style: .continuous)
+                )
+                .overlay(
+                    RoundedRectangle(cornerRadius: 18, style: .continuous)
+                        .strokeBorder(PIColor.accent.opacity(0.14), lineWidth: PIMetrics.hairline)
                 )
             }
         } else {
@@ -960,8 +970,13 @@ private struct SelectableUserMessage: UIViewRepresentable {
     }
 
     func sizeThatFits(_ proposal: ProposedViewSize, uiView: UITextView, context: Context) -> CGSize? {
-        guard let width = proposal.width, width > 0 else { return nil }
-        return uiView.sizeThatFits(CGSize(width: width, height: .greatestFiniteMagnitude))
+        guard let maxWidth = proposal.width, maxWidth > 0 else { return nil }
+        let unconstrained = uiView.sizeThatFits(
+            CGSize(width: CGFloat.greatestFiniteMagnitude, height: .greatestFiniteMagnitude)
+        )
+        let targetWidth = min(ceil(unconstrained.width) + 1, maxWidth)
+        let fitted = uiView.sizeThatFits(CGSize(width: targetWidth, height: .greatestFiniteMagnitude))
+        return CGSize(width: min(ceil(fitted.width), targetWidth), height: ceil(fitted.height))
     }
 
     func makeCoordinator() -> Coordinator { Coordinator(message: self) }
@@ -1085,13 +1100,11 @@ private struct CompactionCard: View {
             }
         }
         .padding(.horizontal, PISpacing.s12)
-        .background(
-            RoundedRectangle(cornerRadius: PIRadius.control, style: .continuous)
-                .fill(PIColor.surface)
-        )
-        .overlay(
-            RoundedRectangle(cornerRadius: PIRadius.control, style: .continuous)
-                .strokeBorder(PIColor.separator, lineWidth: PIMetrics.hairline)
+        .accessibilityElement(children: .contain)
+        .piGlassSurface(
+            cornerRadius: PIRadius.innerHighlight,
+            fallback: AnyShapeStyle(PIColor.surface),
+            hairline: PIColor.separator
         )
         .animation(.easeInOut(duration: 0.22), value: expanded)
     }
@@ -1192,28 +1205,27 @@ private struct ToolItemCard: View {
                     }
                 }
                 .modifier(MessageActions(item: item))
-                .padding(.top, PISpacing.s4)
-                .padding(.bottom, PISpacing.s8)
-                // 结果区用 `surface2`（分段槽）跟操作标题分开：展开后正文不再和
-                // 标题挤在同一张白卡里，读者一眼知道哪段是输出。
+                .padding(PISpacing.s12)
+                // 结果区用 `surface2`（数据槽）跟操作标题分开，留足四周内边距让输出清晰易读。
                 .background(
                     PIColor.surface2,
-                    in: RoundedRectangle(cornerRadius: PIRadius.control, style: .continuous)
+                    in: RoundedRectangle(cornerRadius: 10, style: .continuous)
                 )
+                .padding(.top, PISpacing.s4)
+                .padding(.bottom, PISpacing.s12)
                 .transition(.opacity)
                 .accessibilityElement(children: .contain)
                 .accessibilityIdentifier("toolCard.\(item.id).body")
             }
         }
         .padding(.horizontal, style == .nested ? 0 : PISpacing.s12)
-        .background(cardBackground)
-        .overlay(cardBorder)
+        .modifier(ToolCardSurfaceModifier(isStandalone: style == .standalone))
         .animation(.easeInOut(duration: 0.22), value: expanded)
     }
 
     private var resultText: some View {
         Text(presentation.preview)
-            .font(PIFont.caption)
+            .font(PIFont.codeMono)
             .foregroundStyle(PIColor.text)
             .textSelection(.enabled)
             .fixedSize(horizontal: false, vertical: true)
@@ -1237,30 +1249,6 @@ private struct ToolItemCard: View {
         if let summary = presentation.summary() { return summary }
         if expanded || ToolStatusPresentation.isRunning(item.status) { return nil }
         return "无输出"
-    }
-
-    @ViewBuilder
-    private var cardBackground: some View {
-        switch style {
-        case .standalone:
-            RoundedRectangle(cornerRadius: PIRadius.control, style: .continuous)
-                .fill(PIColor.surface)
-        case .nested:
-            // 外层 ToolRunCard 已提供唯一表面与边界，内部行只保留内容。
-            Color.clear
-        }
-    }
-
-    @ViewBuilder
-    private var cardBorder: some View {
-        switch style {
-        case .standalone:
-            // 同 PICard：发丝线，不加粗（`separatorStrong` 会变成硬框）。
-            RoundedRectangle(cornerRadius: PIRadius.control, style: .continuous)
-                .strokeBorder(PIColor.separator, lineWidth: PIMetrics.hairline)
-        case .nested:
-            EmptyView()
-        }
     }
 
     private func toggleExpansion() {
@@ -1366,13 +1354,11 @@ private struct ToolRunCard: View {
             }
         }
         .padding(.horizontal, PISpacing.s12)
-        .background(
-            RoundedRectangle(cornerRadius: PIRadius.control, style: .continuous)
-                .fill(PIColor.surface)
-        )
-        .overlay(
-            RoundedRectangle(cornerRadius: PIRadius.control, style: .continuous)
-                .strokeBorder(PIColor.separator, lineWidth: PIMetrics.hairline)
+        .accessibilityElement(children: .contain)
+        .piGlassSurface(
+            cornerRadius: PIRadius.innerHighlight,
+            fallback: AnyShapeStyle(PIColor.surface),
+            hairline: PIColor.separator
         )
         .animation(.easeInOut(duration: 0.22), value: expanded)
     }
@@ -1398,7 +1384,26 @@ private struct ToolRunMessage: View {
     }
 }
 
-/// 工具行标题：工具名/数量、状态、结果摘要各占清晰层级，整体保持两行以内的紧凑高度。
+private struct ToolCardSurfaceModifier: ViewModifier {
+    let isStandalone: Bool
+
+    @ViewBuilder
+    func body(content: Content) -> some View {
+        if isStandalone {
+            content
+                .accessibilityElement(children: .contain)
+                .piGlassSurface(
+                    cornerRadius: PIRadius.innerHighlight,
+                    fallback: AnyShapeStyle(PIColor.surface),
+                    hairline: PIColor.separator
+                )
+        } else {
+            content
+        }
+    }
+}
+
+/// 工具行标题：圆形微底图标 + 工具名/数量 + 状态与结果摘要，紧凑有序。
 private struct ToolRowHeader: View {
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
 
@@ -1421,13 +1426,22 @@ private struct ToolRowHeader: View {
                     chevron
                 }
                 summaryContent
-                    .padding(.leading, 28)
+                    .padding(.leading, 32)
             }
+            .padding(.vertical, PISpacing.s4)
             .frame(minHeight: PIMetrics.minHitTarget, alignment: .leading)
         } else {
             HStack(spacing: PISpacing.s8) {
                 leadingContent
                 summaryContent
+                if let statusText, !statusText.isEmpty {
+                    Text(statusText)
+                        .font(PIFont.metaSmall.weight(.medium))
+                        .foregroundStyle(statusTint)
+                        .lineLimit(1)
+                        .layoutPriority(1)
+                        .piOptionalIdentifier(statusIdentifier)
+                }
                 chevron
             }
             .frame(minHeight: PIMetrics.minHitTarget)
@@ -1437,9 +1451,13 @@ private struct ToolRowHeader: View {
     private var leadingContent: some View {
         HStack(spacing: PISpacing.s8) {
             Image(systemName: icon)
-                .font(.system(size: 13, weight: .semibold))
+                .font(.system(size: 11, weight: .semibold))
                 .foregroundStyle(iconTint)
-                .frame(width: 20)
+                .frame(width: 24, height: 24)
+                .background(
+                    iconTint == PIColor.danger ? PIColor.dangerSoft : PIColor.surface2,
+                    in: Circle()
+                )
                 .accessibilityHidden(true)
             Text(title)
                 .font(PIFont.captionStrong)
@@ -1448,7 +1466,7 @@ private struct ToolRowHeader: View {
                 .fixedSize(horizontal: false, vertical: dynamicTypeSize.isAccessibilitySize)
                 .layoutPriority(2)
                 .piOptionalIdentifier(titleIdentifier)
-            if let statusText, !statusText.isEmpty {
+            if dynamicTypeSize.isAccessibilitySize, let statusText, !statusText.isEmpty {
                 Text(statusText)
                     .font(PIFont.metaSmall.weight(.semibold))
                     .foregroundStyle(statusTint)
@@ -1463,7 +1481,7 @@ private struct ToolRowHeader: View {
     private var summaryContent: some View {
         if let summary, !summary.isEmpty {
             Text(summary)
-                .font(PIFont.metaSmall)
+                .font(PIFont.metaMono)
                 .foregroundStyle(PIColor.text2)
                 .lineLimit(dynamicTypeSize.isAccessibilitySize ? 2 : 1)
                 .truncationMode(.tail)

@@ -46,8 +46,10 @@ extension ConversationScreen {
             steeringAction
         } label: {
             Image(systemName: "plus")
-                .font(.system(size: 17, weight: .semibold))
+                .font(.system(size: 16, weight: .semibold))
                 .foregroundStyle(PIColor.text)
+                .frame(width: 34, height: 34)
+                .background(PIColor.surface2, in: Circle())
                 .frame(width: PIMetrics.minHitTarget, height: PIMetrics.minHitTarget)
                 .contentShape(Rectangle())
         }

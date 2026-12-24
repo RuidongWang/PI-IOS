@@ -5,14 +5,16 @@ struct TokenActivityLink: View {
     let hostID: UUID
 
     var body: some View {
-        NavigationLink {
-            TokenActivityScreen(hostID: hostID)
-        } label: {
-            PIListRow(title: "Token 活动", icon: "chart.bar.xaxis", iconTint: PIColor.accent,
-                      showsChevron: true, showsDivider: false)
+        PIGroup {
+            NavigationLink {
+                TokenActivityScreen(hostID: hostID)
+            } label: {
+                PIListRow(title: "Token 活动", subtitle: "用量趋势与每日热力图", icon: "chart.bar.xaxis", iconTint: PIColor.accent,
+                          showsChevron: true, showsDivider: false)
+            }
+            .buttonStyle(PIPressableButtonStyle())
+            .accessibilityIdentifier("tasks.tokenActivity")
         }
-        .buttonStyle(.plain)
-        .accessibilityIdentifier("tasks.tokenActivity")
     }
 }
 
@@ -109,14 +111,22 @@ private struct TokenActivityContent: View {
     }
 
     private func summary(_ activity: TokenActivity, year: Int) -> some View {
-        VStack(alignment: .leading, spacing: PISpacing.s4) {
+        PICard {
+            Text("累计 Token")
+                .font(PIFont.captionStrong)
+                .foregroundStyle(PIColor.text2)
             Text(activity.total.total.formatted())
-                .font(.largeTitle.bold().monospacedDigit()).foregroundStyle(PIColor.text)
-                .lineLimit(1).minimumScaleFactor(0.5)
-                .accessibilityLabel("累计 Token").accessibilityValue(activity.total.total.formatted())
+                .font(.largeTitle.bold().monospacedDigit())
+                .foregroundStyle(PIColor.text)
+                .lineLimit(1)
+                .minimumScaleFactor(0.5)
+                .accessibilityLabel("累计 Token")
+                .accessibilityValue(activity.total.total.formatted())
                 .accessibilityIdentifier("tokens.total")
-            Text("累计 Token · 活跃 \(activity.activeDays) 天 · \(activity.total.turns) 轮任务")
-                .font(PIFont.caption).foregroundStyle(PIColor.text2)
+            HStack(spacing: PISpacing.s8) {
+                statChip(icon: "calendar", text: "活跃 \(activity.activeDays) 天")
+                statChip(icon: "arrow.triangle.2.circlepath", text: "\(activity.total.turns) 轮任务")
+            }
         }
         .toolbar {
             ToolbarItem(placement: .topBarTrailing) {
@@ -137,6 +147,22 @@ private struct TokenActivityContent: View {
                 }
             }
         }
+    }
+
+    private func statChip(icon: String, text: String) -> some View {
+        HStack(spacing: 5) {
+            Image(systemName: icon)
+                .font(.system(size: 11, weight: .semibold))
+                .foregroundStyle(PIColor.text3)
+                .accessibilityHidden(true)
+            Text(text)
+                .font(PIFont.metaSmall.weight(.medium))
+                .monospacedDigit()
+                .foregroundStyle(PIColor.text2)
+        }
+        .padding(.horizontal, 10)
+        .padding(.vertical, 5)
+        .background(PIColor.surface2, in: Capsule())
     }
 }
 

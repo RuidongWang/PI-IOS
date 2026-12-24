@@ -16,7 +16,7 @@ struct PIInlineMessage: View {
     var body: some View {
         HStack(alignment: .firstTextBaseline, spacing: PISpacing.s8) {
             Image(systemName: kind.icon)
-                .font(.system(size: 12, weight: .regular))
+                .font(.system(size: 13, weight: .semibold))
                 .foregroundStyle(kind.tint)
                 .accessibilityHidden(true)
             Text(text)
@@ -25,9 +25,13 @@ struct PIInlineMessage: View {
                 .fixedSize(horizontal: false, vertical: true)
         }
         .padding(.horizontal, PISpacing.s12)
-        .padding(.vertical, PISpacing.s8)
+        .padding(.vertical, 10)
         .frame(maxWidth: .infinity, alignment: .leading)
         .background(kind.softTint, in: RoundedRectangle(cornerRadius: PIRadius.control, style: .continuous))
+        .overlay(
+            RoundedRectangle(cornerRadius: PIRadius.control, style: .continuous)
+                .strokeBorder(kind.tint.opacity(0.18), lineWidth: PIMetrics.hairline)
+        )
         .accessibilityElement(children: .combine)
     }
 }

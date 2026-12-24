@@ -107,10 +107,12 @@ struct SessionConfigSheet: View {
                             ForEach(groups.indices, id: \.self) { groupIndex in
                                 let group = groups[groupIndex]
                                 Text(group.name)
-                                    .font(PIFont.meta)
+                                    .font(PIFont.captionStrong)
                                     .foregroundStyle(PIColor.text3)
+                                    .frame(maxWidth: .infinity, alignment: .leading)
                                     .padding(.horizontal, PISpacing.s16)
-                                    .padding(.top, groupIndex == 0 ? 0 : PISpacing.s8)
+                                    .padding(.top, PISpacing.s12)
+                                    .padding(.bottom, PISpacing.s4)
                                 ForEach(group.models.indices, id: \.self) { modelIndex in
                                     let record = group.models[modelIndex]
                                     PIListRow(

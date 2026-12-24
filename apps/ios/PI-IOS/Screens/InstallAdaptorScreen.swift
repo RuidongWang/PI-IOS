@@ -494,10 +494,15 @@ struct InstallAdaptorScreen: View {
     /// 一个主操作：主按钮永远是「继续安装 / 重试」；其余都是次要按钮。
     private var actions: some View {
         VStack(spacing: PISpacing.s12) {
-            Toggle("强制重装", isOn: $forceReinstall)
-                .font(PIFont.body)
-                .disabled(!canStart)
-                .accessibilityIdentifier("installHost.forceReinstall")
+            PIGroup {
+                PIFormRow(showsDivider: false) {
+                    Toggle("强制重装", isOn: $forceReinstall)
+                        .font(PIFont.body)
+                        .tint(PIColor.accent)
+                        .disabled(!canStart)
+                        .accessibilityIdentifier("installHost.forceReinstall")
+                }
+            }
             PIPrimaryButton(
                 title: primaryButtonTitle,
                 isEnabled: canStart && coordinator.failureCode != .unitFailed,
@@ -635,7 +640,7 @@ private struct InstallAdaptorLogSheet: View {
                         .padding(PIMetrics.pageMargin)
                 }
             }
-            .background(PIColor.page)
+            .piPageBackground()
             .piMessageAlert(title: "日志读取失败", message: Binding(
                 get: { coordinator.logError },
                 set: { if $0 == nil { coordinator.dismissLogError() } }

@@ -171,14 +171,18 @@ struct ModelsScreen: View {
                 PISecondaryButton(title: "添加模型服务") { addingService = true }
                     .accessibilityIdentifier("models.addService")
             }
-            DisclosureGroup("高级设置") {
-                VStack(spacing: PISpacing.s12) {
-                    catalogEntry
-                    serverRecords
+            PICard {
+                DisclosureGroup("高级设置") {
+                    VStack(spacing: PISpacing.s12) {
+                        catalogEntry
+                        serverRecords
+                    }
+                    .padding(.top, PISpacing.s12)
                 }
-                .padding(.top, PISpacing.s12)
+                .font(PIFont.listTitle)
+                .foregroundStyle(PIColor.text)
+                .accessibilityIdentifier("models.advanced")
             }
-            .accessibilityIdentifier("models.advanced")
         }
         .task(id: query) {
             guard let query else {

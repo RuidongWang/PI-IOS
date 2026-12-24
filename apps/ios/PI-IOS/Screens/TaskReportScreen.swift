@@ -97,17 +97,23 @@ struct TaskReportScreen: View {
                     fallback: summary?.title ?? index?.titles[Data(sessionID.utf8)] ?? sessionID)
                 let evidence = report?.turn.status == turn.status ? report?.evidence : nil
                 if !online { TaskRecoveryRow() }
-                VStack(alignment: .leading, spacing: PISpacing.s4) {
+                PICard {
+                    let badgeTint: Color = turn.status == "failed" ? PIColor.danger : (accepted || turn.status == "completed" ? PIColor.success : PIColor.text2)
+                    let badgeSoft: Color = turn.status == "failed" ? PIColor.dangerSoft : (accepted || turn.status == "completed" ? PIColor.successSoft : PIColor.surface2)
                     Label(accepted ? "已确认完成" : turn.taskStatusText, systemImage: accepted ? "checkmark.seal" : turn.taskIcon)
-                        .font(PIFont.captionStrong).foregroundStyle(turn.status == "failed" ? PIColor.danger : PIColor.text2)
+                        .font(PIFont.metaSmall.weight(.semibold))
+                        .foregroundStyle(badgeTint)
+                        .padding(.horizontal, 10)
+                        .padding(.vertical, 4)
+                        .background(badgeSoft, in: Capsule())
                     Text(title).font(PIFont.display).foregroundStyle(PIColor.text).lineLimit(2)
                     if !turn.taskSubtitle.isEmpty { Text(turn.taskSubtitle).font(PIFont.caption).foregroundStyle(PIColor.text2) }
                 }
-                if turn.status == "failed" { Text(SessionController.failureMessage(turn.settledReason)).foregroundStyle(PIColor.danger) }
-                if turn.status == "canceled" { Text("本轮在队列中被取消，未进入执行。") }
-                if turn.status == "interrupted" { Text("执行已中止，之前的文件操作未自动撤回。") }
-                if turn.status == "uncertain" { Text("服务器无法确认执行结果。请先核对会话，避免重复提交。") }
-                if let error { Text(error).foregroundStyle(PIColor.warning) }
+                if turn.status == "failed" { PIInlineMessage(kind: .danger, text: SessionController.failureMessage(turn.settledReason)) }
+                if turn.status == "canceled" { PIInlineMessage(kind: .info, text: "本轮在队列中被取消，未进入执行。") }
+                if turn.status == "interrupted" { PIInlineMessage(kind: .warning, text: "执行已中止，之前的文件操作未自动撤回。") }
+                if turn.status == "uncertain" { PIInlineMessage(kind: .warning, text: "服务器无法确认执行结果。请先核对会话，避免重复提交。") }
+                if let error { PIInlineMessage(kind: .warning, text: error) }
                 PICard {
                     let result = evidence?.testResult ?? "测试未确认"
                     metric("工作区变化", value: evidence?.changeCount ?? "未确认")
@@ -157,39 +163,60 @@ struct TaskReportScreen: View {
     }
 
     private func details(_ turn: RACPTurnRef, evidence: TurnReport.Evidence?) -> some View {
-        DisclosureGroup("报告详情") {
-            VStack(alignment: .leading, spacing: PISpacing.s8) {
-                if let evidence {
-                    let tests = evidence.verification
-                    if tests.status == .unconfirmed { Text("未取得可核对的测试结果，不代表没有执行。") }
-                    else { Text("Vitest JSON · \(tests.suites) 个套件\n通过 \(tests.passed) · 失败 \(tests.failed) · 跳过 \(tests.skipped)") }
-                    Text(evidence.coverage == .unavailable ? "无法取得工作区快照。" : "比较执行前后的文件元数据，含可见的未跟踪文件。并发变化不一定来自 Agent。")
+        PICard {
+            DisclosureGroup("报告详情") {
+                VStack(alignment: .leading, spacing: PISpacing.s8) {
+                    if let evidence {
+                        let tests = evidence.verification
+                        if tests.status == .unconfirmed { Text("未取得可核对的测试结果，不代表没有执行。") }
+                        else { Text("Vitest JSON · \(tests.suites) 个套件\n通过 \(tests.passed) · 失败 \(tests.failed) · 跳过 \(tests.skipped)") }
+                        Text(evidence.coverage == .unavailable ? "无法取得工作区快照。" : "比较执行前后的文件元数据，含可见的未跟踪文件。并发变化不一定来自 Agent。")
+                    }
+                    if let source = index?.sources[Data(turn.id.utf8)] { Text("来源轮次：\(source)") }
+                    Text("任务 ID：\(turn.id)").font(PIFont.metaMono).textSelection(.enabled)
+                    if turn.canAccept { Text("确认仅在本机标记，可撤销，不会提交代码或归档会话。") }
                 }
-                if let source = index?.sources[Data(turn.id.utf8)] { Text("来源轮次：\(source)") }
-                Text("任务 ID：\(turn.id)").textSelection(.enabled)
-                if turn.canAccept { Text("确认仅在本机标记，可撤销，不会提交代码或归档会话。") }
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .padding(.top, PISpacing.s8)
+                .font(PIFont.caption).foregroundStyle(PIColor.text2)
             }
-            .frame(maxWidth: .infinity, alignment: .leading)
-            .padding(.top, PISpacing.s8)
-            .font(PIFont.caption).foregroundStyle(PIColor.text2)
+            .font(PIFont.captionStrong)
+            .accessibilityIdentifier("tasks.reportDetails")
         }
-        .font(PIFont.captionStrong)
-        .accessibilityIdentifier("tasks.reportDetails")
     }
 
     private func changes(_ evidence: TurnReport.Evidence) -> some View {
-        VStack(alignment: .leading, spacing: PISpacing.s8) {
-            PISectionHeader(text: "文件变化 · 归属未确认")
-            ForEach(evidence.files.prefix(expandedFiles ? evidence.files.count : 3), id: \.path) { file in
-                HStack(alignment: .firstTextBaseline) {
-                    Text(file.kind == .added ? "新增" : file.kind == .modified ? "修改" : "删除")
-                        .font(PIFont.captionStrong).foregroundStyle(PIColor.text2)
-                    Text(file.path).font(PIFont.caption.monospaced()).textSelection(.enabled)
+        let visibleFiles = Array(evidence.files.prefix(expandedFiles ? evidence.files.count : 3))
+        return PIGroup("文件变化 · 归属未确认") {
+            ForEach(Array(visibleFiles.enumerated()), id: \.element.path) { position, file in
+                let badgeText = file.kind == .added ? "新增" : file.kind == .modified ? "修改" : "删除"
+                let badgeTint: Color = file.kind == .added ? PIColor.success : file.kind == .modified ? PIColor.text2 : PIColor.danger
+                let badgeBg: Color = file.kind == .added ? PIColor.successSoft : file.kind == .modified ? PIColor.surface2 : PIColor.dangerSoft
+                HStack(alignment: .firstTextBaseline, spacing: PISpacing.s8) {
+                    Text(badgeText)
+                        .font(PIFont.metaSmall.weight(.semibold))
+                        .foregroundStyle(badgeTint)
+                        .padding(.horizontal, 6)
+                        .padding(.vertical, 2)
+                        .background(badgeBg, in: RoundedRectangle(cornerRadius: 6, style: .continuous))
+                    Text(file.path)
+                        .font(PIFont.metaMono)
+                        .foregroundStyle(PIColor.text)
+                        .textSelection(.enabled)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                }
+                .padding(.horizontal, PISpacing.s16)
+                .padding(.vertical, 10)
+                if position < visibleFiles.count - 1 || evidence.files.count > 3 {
+                    PIRowDivider()
                 }
             }
             if evidence.files.count > 3 {
                 Button(expandedFiles ? "收起" : "查看其余 \(evidence.files.count - 3) 个文件") { expandedFiles.toggle() }
-                    .font(PIFont.captionStrong).frame(minHeight: PIMetrics.minHitTarget)
+                    .font(PIFont.captionStrong)
+                    .foregroundStyle(PIColor.accent)
+                    .frame(maxWidth: .infinity, minHeight: PIMetrics.minHitTarget)
+                    .contentShape(Rectangle())
                     .accessibilityIdentifier("tasks.expandFiles")
             }
         }
@@ -229,8 +256,12 @@ struct TaskReportScreen: View {
         }
         .padding(.horizontal, PIMetrics.pageMargin)
         .padding(.vertical, PISpacing.s12)
-        .background(PIColor.surface)
-        .overlay(alignment: .top) { Divider() }
+        .background(.ultraThinMaterial)
+        .overlay(alignment: .top) {
+            Rectangle()
+                .fill(PIColor.separator.opacity(0.65))
+                .frame(height: PIMetrics.hairline)
+        }
     }
 
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize

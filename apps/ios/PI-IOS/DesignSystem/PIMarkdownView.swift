@@ -29,7 +29,7 @@ struct PIMarkdownView: View {
     private func topPadding(for blocks: [MarkdownBlock], at index: Int) -> CGFloat {
         guard index > 0 else { return 0 }
         if case .heading(let level, _) = blocks[index] {
-            return level <= 2 ? PISpacing.s16 : PISpacing.s12
+            return level <= 2 ? 20 : PISpacing.s16
         }
         if case .heading(_, _) = blocks[index - 1] {
             return PISpacing.s8
@@ -66,14 +66,21 @@ struct PIMarkdownView: View {
             )
 
         case .quote(let text):
-            // quiet-v2 §2：accent 只用于可交互，引用条改为发丝线分层。
-            HStack(alignment: .top, spacing: PISpacing.s8) {
-                Rectangle()
-                    .fill(PIColor.separator)
-                    .frame(width: 2)
+            HStack(alignment: .top, spacing: 10) {
+                Capsule()
+                    .fill(PIColor.separatorStrong.opacity(0.65))
+                    .frame(width: 3)
                 PIMarkdownInline(text, role: .quote, dynamicTypeSize: dynamicTypeSize)
+                    .lineSpacing(4)
                     .fixedSize(horizontal: false, vertical: true)
             }
+            .padding(.horizontal, PISpacing.s12)
+            .padding(.vertical, 10)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .background(
+                PIColor.surface2.opacity(0.55),
+                in: RoundedRectangle(cornerRadius: 10, style: .continuous)
+            )
             .fixedSize(horizontal: false, vertical: true)
 
         case .table(let header, let rows):
@@ -121,30 +128,10 @@ struct PIMarkdownView: View {
     }
 
     private func codeBlock(language: String?, code: String) -> some View {
-        VStack(alignment: .leading, spacing: 0) {
-            if let language, !language.isEmpty {
-                // quiet-v2 §3：不写 tracking、不做全大写；语言名只是机器数据的标签。
-                Text(language)
-                    .font(PIMarkdownTypography.font(role: .language, dynamicTypeSize: dynamicTypeSize, monospaced: true))
-                    .foregroundStyle(PIColor.text2)
-                    .padding(.horizontal, PISpacing.s12)
-                    .padding(.top, PISpacing.s8)
-            }
-            ScrollView(.horizontal, showsIndicators: false) {
-                Text(code.trimmingCharacters(in: .newlines))
-                    .font(PIMarkdownTypography.font(role: .code, dynamicTypeSize: dynamicTypeSize, monospaced: true))
-                    .foregroundStyle(PIColor.text)
-                    .textSelection(.enabled)
-                    .padding(PISpacing.s12)
-                    .fixedSize(horizontal: true, vertical: true)
-            }
-            .fixedSize(horizontal: false, vertical: true)
-        }
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .background(PIColor.surface2, in: RoundedRectangle(cornerRadius: PIRadius.control, style: .continuous))
-        .overlay(
-            RoundedRectangle(cornerRadius: PIRadius.control, style: .continuous)
-                .strokeBorder(PIColor.separator, lineWidth: PIMetrics.hairline)
+        PIMarkdownCodeBlock(
+            language: language,
+            code: code.trimmingCharacters(in: .newlines),
+            dynamicTypeSize: dynamicTypeSize
         )
     }
 
@@ -217,10 +204,11 @@ private struct PIMarkdownTableView: View {
             .scrollBounceBehavior(.basedOnSize, axes: .horizontal)
             .fixedSize(horizontal: false, vertical: true)
             .frame(maxWidth: .infinity, alignment: .leading)
+            .background(PIColor.surface.opacity(0.85))
             .clipShape(RoundedRectangle(cornerRadius: PIRadius.control, style: .continuous))
             .overlay(
                 RoundedRectangle(cornerRadius: PIRadius.control, style: .continuous)
-                    .strokeBorder(PIColor.separator, lineWidth: PIMetrics.hairline)
+                    .strokeBorder(PIColor.separator.opacity(0.8), lineWidth: PIMetrics.hairline)
                     .allowsHitTesting(false)
             )
             .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { width in
@@ -306,17 +294,17 @@ enum PIMarkdownTextRole {
     case code
     case language
 
-    /// Large 基准：H1 20 / H2 17 / H3 16 / 正文 16 / 表格与代码 13。
+    /// Large 基准：H1 22 / H2 19 / H3 17 / 正文 16 / 表格与代码 13，标题与加粗正文清晰分层。
     var size: CGFloat {
         switch self {
         case .body, .list, .quote:
             return 16
         case .heading(let level):
             switch level {
-            case 1: return 20
-            case 2: return 17
-            case 3: return 16
-            default: return 15
+            case 1: return 22
+            case 2: return 19
+            case 3: return 17
+            default: return 16
             }
         case .tableHeader, .tableCell, .code:
             return 13
@@ -327,7 +315,9 @@ enum PIMarkdownTextRole {
 
     var weight: UIFont.Weight {
         switch self {
-        case .heading, .tableHeader:
+        case .heading(let level):
+            return level == 1 ? .bold : .semibold
+        case .tableHeader:
             return .semibold
         default:
             return .regular
@@ -338,9 +328,9 @@ enum PIMarkdownTextRole {
         switch self {
         case .heading(let level):
             switch level {
-            case 1: return .title3
-            case 2: return .headline
-            default: return .callout
+            case 1: return .title2
+            case 2: return .title3
+            default: return .headline
             }
         case .body, .list, .quote:
             return .callout
@@ -530,12 +520,15 @@ struct PIMarkdownInline: View {
                     dynamicTypeSize: dynamicTypeSize,
                     weight: weight,
                     monospaced: isCode,
-                    sizeAdjustment: isCode ? -0.5 : 0
+                    sizeAdjustment: isCode ? -1.0 : 0
                 )
                 if isEmphasized {
                     font = font.italic()
                 }
                 value[run.range].font = font
+                if isCode {
+                    value[run.range].backgroundColor = PIColor.surface2
+                }
             }
             if run.link != nil {
                 value[run.range].foregroundColor = PIColor.accent
@@ -544,6 +537,75 @@ struct PIMarkdownInline: View {
 
         PIMarkdownInlineCache.shared.setValue(value, forKey: key, cost: text.utf8.count)
         return value
+    }
+}
+
+/// 围栏代码块：独立语言顶栏 + 一键复制按钮 + 等宽滚动区。
+private struct PIMarkdownCodeBlock: View {
+    let language: String?
+    let code: String
+    let dynamicTypeSize: DynamicTypeSize
+
+    @State private var copied = false
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 0) {
+            HStack(spacing: PISpacing.s8) {
+                if let language, !language.isEmpty {
+                    Text(language)
+                        .font(PIMarkdownTypography.font(role: .language, dynamicTypeSize: dynamicTypeSize, monospaced: true))
+                        .foregroundStyle(PIColor.text2)
+                }
+                Spacer(minLength: PISpacing.s8)
+                Button {
+                    UIPasteboard.general.string = code
+                    copied = true
+                    Task {
+                        try? await Task.sleep(for: .seconds(1.6))
+                        copied = false
+                    }
+                } label: {
+                    HStack(spacing: PISpacing.s4) {
+                        Image(systemName: copied ? "checkmark" : "doc.on.doc")
+                            .font(.system(size: 11, weight: .semibold))
+                            .accessibilityHidden(true)
+                        Text(copied ? "已复制" : "复制")
+                            .font(PIFont.metaSmall.weight(.medium))
+                    }
+                    .foregroundStyle(copied ? PIColor.success : PIColor.text2)
+                    .padding(.horizontal, PISpacing.s8)
+                    .padding(.vertical, 4)
+                    .contentShape(Rectangle())
+                }
+                .buttonStyle(PIPressableButtonStyle())
+                .accessibilityLabel("复制代码")
+            }
+            .padding(.horizontal, PISpacing.s12)
+            .padding(.vertical, 6)
+            .background(PIColor.surface.opacity(0.45))
+
+            Rectangle()
+                .fill(PIColor.separator.opacity(0.65))
+                .frame(height: PIMetrics.hairline)
+
+            ScrollView(.horizontal, showsIndicators: false) {
+                Text(code)
+                    .font(PIMarkdownTypography.font(role: .code, dynamicTypeSize: dynamicTypeSize, monospaced: true))
+                    .foregroundStyle(PIColor.text)
+                    .lineSpacing(3)
+                    .textSelection(.enabled)
+                    .padding(PISpacing.s12)
+                    .fixedSize(horizontal: true, vertical: true)
+            }
+            .fixedSize(horizontal: false, vertical: true)
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(PIColor.surface2)
+        .clipShape(RoundedRectangle(cornerRadius: PIRadius.control, style: .continuous))
+        .overlay(
+            RoundedRectangle(cornerRadius: PIRadius.control, style: .continuous)
+                .strokeBorder(PIColor.separator.opacity(0.75), lineWidth: PIMetrics.hairline)
+        )
     }
 }
 
