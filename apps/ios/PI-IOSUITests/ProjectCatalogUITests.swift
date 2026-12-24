@@ -8,8 +8,7 @@ final class ProjectCatalogUITests: XCTestCase {
             let app = XCUIApplication.launchProjectsFixture(scenario)
             defer { app.terminate() }
             if scenario == "empty-state" {
-                app.buttons["打开侧边栏"].tap()
-                app.buttons["sidebar.root.projects"].tap()
+                app.showRoot("项目")
             }
             let entry = app.buttons["tasks.center"]
             XCTAssertTrue(entry.waitForExistence(timeout: 8), scenario)
@@ -47,9 +46,7 @@ final class ProjectCatalogUITests: XCTestCase {
         let app = XCUIApplication()
         app.launchFixture("online-project-catalog-retry")
         defer { app.terminate() }
-        let projectsRoot = app.buttons["sidebar.root.projects"]
-        XCTAssertTrue(projectsRoot.waitForExistence(timeout: 5))
-        projectsRoot.tap()
+        app.showRoot("项目")
 
         let projectsStage = app.descendants(matching: .any)["projects.catalog.projects"].firstMatch
         let sessionsStage = app.descendants(matching: .any)["projects.catalog.sessions"].firstMatch

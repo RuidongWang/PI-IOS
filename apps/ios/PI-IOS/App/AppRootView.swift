@@ -4,12 +4,15 @@ import Combine
 import PIiOSCore
 import PIiOSNet
 
-/// 三个根页 + 左上 ≡ 抽屉侧边栏（information-architecture.md §2/§3，不做底部标签栏）。
-/// 根页切换只换根，不压栈；抽屉是浮层，关闭后回到原屏。
+/// 单手底部原生导航（工作台 / 项目 / 设置）+ 根级全局浮层。
+///
+/// iOS 26+ 自动呈液态玻璃浮岛 TabView，iOS 17–25 呈现系统原生半透明标签栏；
+/// 进入会话页时自动隐藏底部标签栏，支持原生左边缘右滑返回工作台。
 struct AppRootView: View {
     @EnvironmentObject private var model: AppModel
     @EnvironmentObject private var connection: ConnectionModel
     @EnvironmentObject private var catalogStore: ModelsDevCatalogStore
+    @ObservedObject private var notificationCoordinator = LocalNotificationCoordinator.shared
     @Environment(\.scenePhase) private var scenePhase
 
     @AppStorage(NotificationPromptPolicy.userEnabledDefaultsKey)
@@ -20,11 +23,45 @@ struct AppRootView: View {
     @State private var showingNotificationPrompt = false
     @State private var backgroundFlush: BackgroundFlushLease?
 
+    private var selectedRoot: Binding<AppModel.Root> {
+        Binding(
+            get: { model.navigation.root },
+            set: { newRoot in
+                if model.navigation.root == newRoot {
+                    // 再次点击「工作台」标签回到列表顶层。
+                    if newRoot == .conversation && model.navigation.isShowingConversation {
+                        PIHaptics.selection()
+                        model.closeConversation()
+                    }
+                } else {
+                    model.switchRoot(newRoot)
+                }
+            }
+        )
+    }
+
     var body: some View {
-        AppRootPages(navigation: model.navigation, session: connection.session)
-        .overlay(alignment: .topLeading) {
-            AppSidebarLayer(model: model)
+        TabView(selection: selectedRoot) {
+            WorkstationScreen()
+                .tabItem {
+                    Label(AppModel.Root.conversation.title, systemImage: AppModel.Root.conversation.icon)
+                }
+                .badge(model.pendingTaskCount)
+                .tag(AppModel.Root.conversation)
+
+            ProjectsScreen()
+                .tabItem {
+                    Label(AppModel.Root.projects.title, systemImage: AppModel.Root.projects.icon)
+                }
+                .tag(AppModel.Root.projects)
+
+            SettingsScreen()
+                .tabItem {
+                    Label(AppModel.Root.settings.title, systemImage: AppModel.Root.settings.icon)
+                }
+                .tag(AppModel.Root.settings)
         }
+        .tint(PIColor.accent)
         .modifier(TaskNoticeHandler())
         .overlay(alignment: .top) {
             VStack(spacing: PISpacing.s8) {
@@ -34,20 +71,21 @@ struct AppRootView: View {
         }
 #if DEBUG
         .overlay(alignment: .bottomLeading) {
-            // UI-test runners are background processes on recent iOS releases and
-            // may be denied pasteboard reads. Read the real pasteboard in the app
-            // process only for the explicit test probe; never included in release.
             if ProcessInfo.processInfo.environment["PI_IOS_UI_CLIPBOARD_PROBE"] == "1" {
                 UIClipboardProbe()
             }
         }
 #endif
-        // 指纹核对 / 指纹变化浮层放在根视图（DEF-R4-004）：它可能在任意页面由
-        // 后台重连触发，不能只在服务器页或安装页可见时才呈现。
         .sheet(item: $connection.hostKeyPrompt) { prompt in
             HostKeyConfirmSheet(prompt: prompt) { confirmation in
                 connection.respondHostKey(confirmation, operationID: prompt.operationID)
             }
+        }
+        .sheet(isPresented: Binding(
+            get: { model.navigation.showingOnboarding },
+            set: { model.navigation.showingOnboarding = $0 }
+        )) {
+            ServerOnboardingWizard()
         }
         .sheet(item: Binding(get: { model.navigation.taskSheet }, set: { model.navigation.taskSheet = $0 })) { target in
             NavigationStack {
@@ -65,7 +103,17 @@ struct AppRootView: View {
                 }
             }
         }
-        .onChange(of: model.currentHost?.id) { _, _ in model.navigation.taskSheet = nil }
+        .onChange(of: model.currentHost?.id) { _, _ in
+            model.navigation.taskSheet = nil
+            LiveActivityManager.shared.endAll(immediate: true)
+        }
+        .onChange(of: notificationCoordinator.pendingRoute) { _, route in
+            guard let route else { return }
+            handleLocalNotificationRoute(route)
+        }
+        .onChange(of: liveActivitySyncKey) { _, _ in
+            syncLiveActivity()
+        }
         .piMessageAlert(title: "本机设置读取异常", message: Binding(
             get: { model.loadWarning },
             set: { if $0 == nil { model.dismissLoadWarning() } }
@@ -79,7 +127,6 @@ struct AppRootView: View {
             do {
                 try await Task.sleep(nanoseconds: 2_600_000_000)
             } catch {
-                // 被取消说明有新的 toast 替换了旧的：直接返回，不能关掉新的那个。
                 return
             }
             model.dismissToast()
@@ -93,13 +140,11 @@ struct AppRootView: View {
             await catalogStore.loadIfNeeded()
         }
         .onChange(of: model.lastSessionId) { _, _ in
-            // 首次有可继续的会话时，才是解释「离开期间更新提醒」的合适时机。
             evaluateNotificationPrompt()
         }
         .onChange(of: notificationsEnabled) { _, _ in evaluateNotificationPrompt() }
         .onChange(of: notificationsExplained) { _, _ in evaluateNotificationPrompt() }
         .onChange(of: scenePhase) { _, phase in
-            // 卡顿监测只在真正可见时运行；前后台切换各记一条，便于对齐日志时间轴。
             model.updateLogSceneActive(phase == .active)
             switch phase {
             case .active:
@@ -122,9 +167,6 @@ struct AppRootView: View {
                         await model.flushLogsForBackground()
                     },
                     completion: {
-                        // Only the newest, still-active lease may publish its
-                        // completion to the view; a cancelled/expired lease's
-                        // already queued IO is not rolled back.
                         guard self.backgroundFlush?.version == lease.version else { return }
                         self.backgroundFlush = nil
                     }
@@ -145,6 +187,77 @@ struct AppRootView: View {
         }
     }
 
+    // MARK: - Live Activity 同步
+
+    private var liveActivitySyncKey: String {
+        let session = connection.session
+        let approvalTool = session.pendingApprovals.first(where: { session.availability(for: $0.id).isActionable })?.toolName ?? ""
+        let toolCount = session.activeItems.filter(\.isToolItem).count
+        return "\(session.attachedSessionId ?? "")|\(session.isTurnRunning)|\(approvalTool)|\(toolCount)|\(session.view.lastTurn?.status ?? "")"
+    }
+
+    private func syncLiveActivity() {
+        let session = connection.session
+        let sessionID = session.attachedSessionId
+        let hostName = model.currentHost?.name ?? "PI-adaptor"
+        let hostID = model.currentHost?.id
+        let sessionTitle: String = {
+            guard let sessionID, let hostID else { return "会话" }
+            let fallback = connection.catalog.title(for: sessionID)
+                ?? session.attachedSummary?.title
+                ?? "会话"
+            return model.sessionDisplayTitle(hostID: hostID, sessionID: sessionID, fallback: fallback)
+        }()
+        let projectName: String? = {
+            guard let sessionID, let hostID,
+                  let pid = session.attachedSummary?.projectId ?? model.sessionBinding(hostID: hostID, sessionID: sessionID)?.projectID
+            else { return nil }
+            return model.projectDisplayName(hostID: hostID, projectID: pid, fallback: pid)
+        }()
+        let pendingTool = session.pendingApprovals.first(where: { session.availability(for: $0.id).isActionable })?.toolName
+        let toolCount = session.activeItems.filter(\.isToolItem).count
+
+        LiveActivityManager.shared.sync(
+            isRunning: session.isTurnRunning,
+            pendingApprovalTool: pendingTool,
+            toolCount: toolCount,
+            lastTurnStatus: session.view.lastTurn?.status,
+            sessionID: sessionID,
+            sessionTitle: sessionTitle,
+            hostName: hostName,
+            projectName: projectName,
+            isUITestFixture: model.usesUITestFixture
+        )
+    }
+
+    // MARK: - 本地通知动作路由
+
+    private func handleLocalNotificationRoute(_ route: LocalNotificationRoute) {
+        notificationCoordinator.consumePendingRoute(id: route.id)
+        switch route.kind {
+        case .openWorkstation:
+            model.closeConversation()
+            model.switchRoot(.conversation)
+        case .openApproval(let sessionID):
+            if let sessionID,
+               connection.state.isOnline,
+               let summary = connection.catalog.session(for: sessionID) {
+                model.openCatalogSession(summary, source: "localNotification")
+            } else {
+                model.closeConversation()
+                model.switchRoot(.conversation)
+            }
+        case .openSession(let sessionID):
+            if connection.state.isOnline,
+               let summary = connection.catalog.session(for: sessionID) {
+                model.openCatalogSession(summary, source: "localNotification")
+            } else {
+                model.closeConversation()
+                model.switchRoot(.conversation)
+            }
+        }
+    }
+
     @ViewBuilder
     private var toastLayer: some View {
         if let toast = model.toast {
@@ -155,12 +268,8 @@ struct AppRootView: View {
         }
     }
 
-    // MARK: - 通知授权说明（U10）
+    // MARK: - 通知授权说明
 
-    /// 解释卡只在「有可继续的会话 + 系统还没决定 + 用户没启用也没选稍后」时出现。
-    ///
-    /// quiet-v2：一行话 + 两个动作。原来三行（标题/正文/细节）是把产品文档搬进 UI，
-    /// 用户只需要知道「要不要开」，不需要知道通知的实现方式。
     @ViewBuilder
     private var notificationPromptBanner: some View {
         if showingNotificationPrompt {
@@ -181,7 +290,6 @@ struct AppRootView: View {
                 }
             }
             .padding(PISpacing.s16)
-            // 浮层通知条：iOS 26+ 走液态玻璃，旧系统用 surface 实底 + 发丝线。
             .piGlassSurface(
                 cornerRadius: PIRadius.card,
                 fallback: AnyShapeStyle(PIColor.surface),
@@ -233,50 +341,6 @@ struct AppRootView: View {
     }
 }
 
-private let sidebarMotion = Animation.easeOut(duration: 0.2)
-
-private struct AppRootPages: View {
-    let navigation: AppModel.NavigationState
-    let session: SessionController
-
-    var body: some View {
-        ZStack(alignment: .topLeading) {
-            switch navigation.root {
-            case .projects:
-                ProjectsScreen()
-            case .conversation:
-                ConversationScreen(session: session)
-            case .settings:
-                SettingsScreen()
-            }
-        }
-        .animation(sidebarMotion, value: navigation.sidebarRootTransition)
-    }
-}
-
-private struct AppSidebarLayer: View {
-    let model: AppModel
-    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
-
-    var body: some View {
-        ZStack(alignment: .topLeading) {
-            if model.isSidebarOpen {
-                PIColor.scrim
-                    .ignoresSafeArea()
-                    .transition(.opacity)
-                    .onTapGesture { model.closeSidebar() }
-                    .accessibilityAddTraits(.isButton)
-                    .accessibilityLabel("关闭侧边栏")
-                SidebarView()
-                    .frame(width: dynamicTypeSize.isAccessibilitySize ? UIScreen.main.bounds.width : PIMetrics.sidebarWidth)
-                    .transition(.move(edge: .leading))
-            }
-        }
-        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
-        .animation(sidebarMotion, value: model.isSidebarOpen)
-    }
-}
-
 #if DEBUG
 /// Read-only, in-process clipboard evidence for UI tests. The one-pixel view is
 /// non-interactive and exists only when the explicit launch environment opts in.
@@ -305,7 +369,6 @@ private struct UIClipboardProbe: View {
 /// The assertion is acquired in `init`, before the persistence `Task` starts.
 @MainActor
 final class BackgroundFlushLease {
-    /// Monotonic lease version used to gate completion-visible work.
     private static var nextVersion: UInt64 = 0
     let version: UInt64
     private var identifier: UIBackgroundTaskIdentifier = .invalid
@@ -326,7 +389,6 @@ final class BackgroundFlushLease {
             ?? UIApplication.shared.beginBackgroundTask(withName: name, expirationHandler: expiration)
     }
 
-    /// Current means not ended by `cancelAndFinish`/`expire` and not cancelled.
     var isActive: Bool { !ended && !Task.isCancelled }
 
     func start(
@@ -338,8 +400,6 @@ final class BackgroundFlushLease {
             defer { finish() }
             guard isActive else { return }
             await work()
-            // Physical IO may already be committed; cancellation only suppresses
-            // completion-visible state, never pretends the write was undone.
             guard isActive else { return }
             completion()
         }

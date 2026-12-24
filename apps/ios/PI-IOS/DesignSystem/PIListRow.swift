@@ -66,6 +66,8 @@ struct PIListRow<Trailing: View>: View {
                     .font(PIFont.caption)
                     .monospacedDigit()
                     .foregroundStyle(PIColor.text2)
+                    .lineLimit(1)
+                    .truncationMode(.tail)
             }
             trailing()
             if showsChevron {

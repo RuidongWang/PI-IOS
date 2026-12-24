@@ -34,19 +34,19 @@ final class VisualReviewUITests: XCTestCase {
         app = nil
     }
 
-    // MARK: - 01 侧边栏
+    // MARK: - 01 工作台（多主机聚合与会话列表）
 
     func test01SidebarOnlineHosts() throws {
         launch("online-two-hosts")
-        try require("sidebar.close", screen: "01-sidebar-online-hosts")
-        capture("01-sidebar-online-hosts")
+        try require("workstation.host", screen: "01-workstation-online-hosts")
+        capture("01-workstation-online-hosts")
     }
 
     // MARK: - 02 项目根页
 
     func test02ProjectsRoot() throws {
         launch("online-project-lifecycle")
-        try tap("sidebar.root.projects", screen: "02-projects-root")
+        app.showRoot("项目")
         try require("projects.add", screen: "02-projects-root")
         capture("02-projects-root")
     }
@@ -55,7 +55,7 @@ final class VisualReviewUITests: XCTestCase {
 
     func test03ProjectDetailSheet() throws {
         launch("online-project-lifecycle")
-        try tap("sidebar.root.projects", screen: "03-project-detail")
+        app.showRoot("项目")
         try require("projects.add", screen: "03-project-detail")
         try tap("projects.row.P1", screen: "03-project-detail")
         try require("projectDetail.actions", screen: "03-project-detail")
@@ -67,7 +67,7 @@ final class VisualReviewUITests: XCTestCase {
 
     func test04SettingsRoot() throws {
         launch("online-two-hosts")
-        try tap("sidebar.root.settings", screen: "04-settings-root")
+        app.showRoot("设置")
         try require("settings.servers", screen: "04-settings-root", scrollIfNeeded: true)
         capture("04-settings-root")
     }
@@ -76,7 +76,7 @@ final class VisualReviewUITests: XCTestCase {
 
     func test05ServerForm() throws {
         launch("online-two-hosts")
-        try tap("sidebar.root.settings", screen: "05-servers-form")
+        app.showRoot("设置")
         try tap("settings.servers", screen: "05-servers-form", scrollIfNeeded: true)
         try tap("servers.addServer", screen: "05-servers-form", scrollIfNeeded: true)
         try require("servers.name", screen: "05-servers-form")
@@ -87,9 +87,8 @@ final class VisualReviewUITests: XCTestCase {
 
     func test06ModelsServices() throws {
         launch("online-model-config")
-        try tap("sidebar.root.settings", screen: "06-models-services")
-        try tap("settings.servers", screen: "06-models-services", scrollIfNeeded: true)
-        try tap("servers.models", screen: "06-models-services", scrollIfNeeded: true)
+        app.showRoot("设置")
+        try tap("settings.models", screen: "06-models-services", scrollIfNeeded: true)
         try require("models.providerRow.prv_alpha", screen: "06-models-services")
         capture("06-models-services")
     }
@@ -98,11 +97,9 @@ final class VisualReviewUITests: XCTestCase {
 
     func test07ModelProviderDetail() throws {
         launch("online-model-config")
-        try tap("sidebar.root.settings", screen: "07-model-provider-detail")
-        try tap("settings.servers", screen: "07-model-provider-detail", scrollIfNeeded: true)
-        try tap("servers.models", screen: "07-model-provider-detail", scrollIfNeeded: true)
+        app.showRoot("设置")
+        try tap("settings.models", screen: "07-model-provider-detail", scrollIfNeeded: true)
         try tap("models.providerRow.prv_alpha", screen: "07-model-provider-detail")
-        // 详情浮层里「状态/密钥/删除」按数据条件出现，取任一即可成屏。
         try requireAny(
             [
                 "models.provider.delete",
@@ -119,16 +116,12 @@ final class VisualReviewUITests: XCTestCase {
 
     func test08AdaptorV2Provider() throws {
         launch("online-model-update")
-        try tap("sidebar.root.settings", screen: "08-adaptor-v2-provider")
-        try tap("settings.servers", screen: "08-adaptor-v2-provider", scrollIfNeeded: true)
-        try tap("servers.models", screen: "08-adaptor-v2-provider", scrollIfNeeded: true)
+        app.showRoot("设置")
+        try tap("settings.models", screen: "08-adaptor-v2-provider", scrollIfNeeded: true)
         try tap("models.advanced", screen: "08-adaptor-v2-provider", scrollIfNeeded: true)
-        // Let XCTest scroll the expanded disclosure row into view before tapping it.
         let records = try require("models.serverRecords", screen: "08-adaptor-v2-provider", scrollIfNeeded: true)
         records.tap()
         XCTAssertTrue(app.navigationBars["PI-adaptor Provider"].waitForExistence(timeout: 8))
-        // 夹具下这里可能只有「新增 provider」表单，也可能读到真实 provider 列表；
-        // 两者取其一即可成屏，缺两者才算 skip。
         try requireAny(
             ["providers.createName", "providers.warning", "providers.edit.Alpha Models"],
             screen: "08-adaptor-v2-provider"
@@ -140,9 +133,8 @@ final class VisualReviewUITests: XCTestCase {
 
     func test09SkillsGlobal() throws {
         launch("online-two-hosts")
-        try tap("sidebar.root.settings", screen: "09-skills-global")
-        try tap("settings.servers", screen: "09-skills-global", scrollIfNeeded: true)
-        try tap("servers.skills", screen: "09-skills-global", scrollIfNeeded: true)
+        app.showRoot("设置")
+        try tap("settings.skills", screen: "09-skills-global", scrollIfNeeded: true)
         try require("skills.ref", screen: "09-skills-global")
         capture("09-skills-global")
     }
@@ -151,7 +143,7 @@ final class VisualReviewUITests: XCTestCase {
 
     func test10InstallAdaptor() throws {
         launch("online-two-hosts")
-        try tap("sidebar.root.settings", screen: "10-install-adaptor")
+        app.showRoot("设置")
         try tap("settings.servers", screen: "10-install-adaptor", scrollIfNeeded: true)
         try tap("servers.host.0", screen: "10-install-adaptor")
         try tap("servers.install", screen: "10-install-adaptor", scrollIfNeeded: true)
@@ -163,19 +155,17 @@ final class VisualReviewUITests: XCTestCase {
 
     func test11ConversationApproval() throws {
         launch("online-long-history-pending-approval")
-        try tap("sidebar.session.S1", screen: "11-conversation-approval")
+        try tap("workstation.session.S1", screen: "11-conversation-approval", scrollIfNeeded: true)
         try require("conversation.approval.approval-bash-1", screen: "11-conversation-approval")
         try require("conversation.approval.approval-bash-1.deny", screen: "11-conversation-approval")
         capture("11-conversation-approval")
     }
 
-    // 工具卡折叠和展开的截图随 ToolBatchGroupUITests 一起生成。
-
     // MARK: - 14 会话页 · Markdown
 
     func test14ConversationMarkdown() throws {
         launch("online-markdown-message")
-        try tap("sidebar.session.S1", screen: "14-conversation-markdown")
+        try tap("workstation.session.S1", screen: "14-conversation-markdown", scrollIfNeeded: true)
         try require("conversation.agentMessage.markdown-message", screen: "14-conversation-markdown")
         capture("14-conversation-markdown")
     }
@@ -192,7 +182,7 @@ final class VisualReviewUITests: XCTestCase {
 
     private func captureSettingsVariant(appearance: String) throws {
         launch("online-two-hosts", appearance: appearance)
-        try tap("sidebar.root.settings", screen: "15-settings-colors", allowsSkip: false)
+        app.showRoot("设置")
         try require("settings.preferences", screen: "15-settings-colors", scrollIfNeeded: true, allowsSkip: false)
         try tap("settings.preferences", screen: "15-settings-colors", scrollIfNeeded: true, allowsSkip: false)
         try require("preferences.appearance", screen: "15-settings-colors", scrollIfNeeded: true, allowsSkip: false)
@@ -220,7 +210,7 @@ final class VisualReviewUITests: XCTestCase {
     /// 如果依赖追踪没建立，切换后界面不会立刻变色（要重启才生效）。
     func test16ColorThemeSwitch() throws {
         launch("online-two-hosts")
-        try tap("sidebar.root.settings", screen: "16-color-theme", allowsSkip: false)
+        app.showRoot("设置")
         try require("settings.preferences", screen: "16-color-theme", scrollIfNeeded: true, allowsSkip: false)
         try tap("settings.preferences", screen: "16-color-theme", scrollIfNeeded: true, allowsSkip: false)
         try tap("preferences.appearance", screen: "16-color-theme", scrollIfNeeded: true, allowsSkip: false)

@@ -6,7 +6,7 @@
 
 > **手机是遥控器，服务器是工作台。**
 
-PI-IOS 是一个 iOS 原生客户端（iOS 17+，当前版本 `0.1.9`），用来遥控运行在自己 Linux 服务器上的 **PI-adaptor** Agent Host。要在手机离线期间继续记录 Token 用量并在重连后补齐，请将服务器升级到 PI-adaptor `0.1.7`。
+PI-IOS 是一个 iOS 原生客户端（iOS 17+，当前版本 `0.2.0`），用来遥控运行在自己 Linux 服务器上的 **PI-adaptor** Agent Host。要在手机离线期间继续记录 Token 用量并在重连后补齐，请将服务器升级到 PI-adaptor `0.1.7`。
 
 模型请求、工具执行与文件读写都发生在服务器侧；手机只负责「看」「批」「发消息」「配置」。
 SSH 凭证、主机指纹、设备令牌、直连证书指纹、模型 API Key 与离线缓存密钥只存本机 Keychain（`ThisDeviceOnly`，不参与 iCloud 同步）。

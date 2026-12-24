@@ -1311,6 +1311,20 @@ extension ConnectionModel {
         cacheStore.removeHost(hostID)
     }
 
+    /// 跨主机只读缓存摘要：供工作台多主机切换条展示所有主机的离线会话与待审批计数。
+    func cachedSessionIDs(for hostID: UUID) -> [String] {
+        cacheStore.sessionIDs(hostID: hostID)
+    }
+
+    func cachedPendingApprovalCount(for hostID: UUID) -> Int {
+        let ids = cacheStore.sessionIDs(hostID: hostID)
+        return ids.reduce(into: 0) { count, sessionID in
+            if let cached = cacheStore.cachedSession(hostID: hostID, sessionID: sessionID) {
+                count += cached.approvals.count
+            }
+        }
+    }
+
     /// 把权威会话快照写进离线缓存：items、cursor、pending approvals 一起替换；
     /// 草稿由输入框的 change sink 独立维护。异步读取前后都校验租约，旧连接结果不能落盘。
     func cacheSessionState() async {

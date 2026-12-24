@@ -67,6 +67,19 @@ struct ServersListScreen: View {
                             .accessibilityIdentifier("servers.host.\(index)")
                     }
                     PIListRow(
+                        title: "快速接入向导",
+                        subtitle: "3 步完成 SSH、服务与模型",
+                        icon: "sparkles",
+                        iconTint: PIColor.accent,
+                        showsChevron: true,
+                        showsDivider: true,
+                        action: {
+                            PIHaptics.light()
+                            model.openOnboarding()
+                        }
+                    )
+                    .accessibilityIdentifier("servers.onboarding")
+                    PIListRow(
                         title: "添加服务器",
                         icon: "plus",
                         iconTint: PIColor.accent,

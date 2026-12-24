@@ -10,8 +10,7 @@ final class HistoricalNavigationUITests: XCTestCase {
         continueAfterFailure = false
         app.launch()
         defer { app.terminate() }
-        if app.buttons["sidebar.close"].exists { app.buttons["sidebar.close"].tap() }
-        // 契约 §5.1：设置根空态的「添加服务器」先进服务器列表，列表里再进新增表单。
+        // 设置根空态的「手动添加服务器」先进服务器列表，列表里再进新增表单。
         let rootAdd = app.buttons["settings.addServer"].firstMatch
         XCTAssertTrue(rootAdd.waitForExistence(timeout: 8), "设置根空态的添加入口")
         rootAdd.tap()
@@ -50,8 +49,8 @@ final class HistoricalNavigationUITests: XCTestCase {
             let id = shared ? "fixture-shared-session" : "fixture-session-\(host)"
             let kind = shared ? "shared" : "private"
             let evidence = "\(trial.label) host=\(host) session=\(id)"
-            if !app.buttons["sidebar.close"].exists { app.buttons["打开侧边栏"].tap() }
-            let selector = app.buttons["切换服务器"]
+            if !app.navigationBars["工作台"].exists { app.goBack() }
+            let selector = app.buttons["workstation.host"]
             XCTAssertTrue(selector.waitForExistence(timeout: 5), evidence)
             if host != selected {
                 selector.tap()
@@ -60,12 +59,10 @@ final class HistoricalNavigationUITests: XCTestCase {
                 option.tap()
                 selected = host
             }
-            XCTAssertTrue(app.staticTexts["Fixture PI-adaptor \(host)"].waitForExistence(timeout: 5), evidence)
-            XCTAssertFalse(app.buttons["sidebar.cachedSession.fixture-session-\(other)"].exists, evidence)
-            let row = app.buttons["sidebar.cachedSession.\(id)"]
+            XCTAssertFalse(app.buttons["workstation.cachedSession.fixture-session-\(other)"].exists, evidence)
+            let row = app.buttons["workstation.cachedSession.\(id)"]
             XCTAssertTrue(row.waitForExistence(timeout: 5), evidence)
             row.tap()
-            XCTAssertTrue(app.buttons["sidebar.close"].waitForNonExistence(timeout: 5), evidence)
             XCTAssertTrue(app.staticTexts["Fixture \(host) \(kind) history"].waitForExistence(timeout: 5), evidence)
             XCTAssertFalse(app.staticTexts["Fixture \(other) \(kind) history"].exists, evidence)
             XCTAssertTrue(app.staticTexts["conversation.offlineNotice"].exists, evidence)

@@ -22,32 +22,87 @@ extension ConversationScreen {
             let full = ApprovalInputPreview.fullText(from: card.payload)
             let reviewRequired = card.inputByteLength != nil
             let showDetails = reviewRequired || (full != nil && (approvalPreviewHeight > 104 || (card.payload.value(at: ["input"])?.objectValue?.count ?? 0) > 1))
+            let previewText = summary(of: card)
+            let assessment = ApprovalRiskClassifier.assess(
+                toolName: card.toolName,
+                commandOrPreview: previewText,
+                isContract: isContract
+            )
+            let currentIdx = cards.firstIndex(of: card) ?? 0
             PICard(contentPadding: PISpacing.s16) {
                 VStack(alignment: .leading, spacing: PISpacing.s12) {
                     HStack(spacing: PISpacing.s8) {
-                        Image(systemName: isContract ? "doc.text.magnifyingglass" : "terminal")
+                        Image(systemName: isContract ? "doc.text.magnifyingglass" : assessment.level.icon)
                             .font(.system(size: 12, weight: .semibold))
-                            .foregroundStyle(PIColor.warning)
+                            .foregroundStyle(assessment.level.tint)
                             .frame(width: 26, height: 26)
-                            .background(PIColor.warningSoft, in: Circle())
+                            .background(assessment.level.softTint, in: Circle())
                             .accessibilityHidden(true)
-                        Text(isContract ? "审核计划" : "请求执行 · \(card.toolName ?? "工具")")
-                            .font(PIFont.captionStrong)
-                            .foregroundStyle(PIColor.text)
-                            .lineLimit(2)
-                            .accessibilityIdentifier("conversation.approval.\(card.id).kind")
-                        Spacer(minLength: PISpacing.s4)
-                        if cards.count > 1 {
-                            Menu("\((cards.firstIndex(of: card) ?? 0) + 1)/\(cards.count)") {
-                                ForEach(Array(cards.enumerated()), id: \.element.id) { position, option in
-                                    Button("\(position + 1) · \(option.toolName ?? "请求")") { connection.tasks.focusApprovalID = option.id }
+                        VStack(alignment: .leading, spacing: 2) {
+                            HStack(spacing: 6) {
+                                Text(isContract ? "审核计划" : "请求执行 · \(card.toolName ?? "工具")")
+                                    .font(PIFont.captionStrong)
+                                    .foregroundStyle(PIColor.text)
+                                    .lineLimit(1)
+                                    .accessibilityIdentifier("conversation.approval.\(card.id).kind")
+                                if !isContract {
+                                    Text(assessment.level.label)
+                                        .font(PIFont.metaSmall.weight(.semibold))
+                                        .foregroundStyle(assessment.level.tint)
+                                        .padding(.horizontal, 6)
+                                        .padding(.vertical, 2)
+                                        .background(assessment.level.softTint, in: Capsule())
+                                        .accessibilityIdentifier("conversation.approval.\(card.id).risk")
                                 }
                             }
-                            .font(PIFont.captionStrong)
-                            .padding(.horizontal, PISpacing.s8)
-                            .padding(.vertical, PISpacing.s4)
+                            Text(assessment.summaryLine)
+                                .font(PIFont.metaSmall)
+                                .foregroundStyle(PIColor.text2)
+                                .lineLimit(1)
+                        }
+                        Spacer(minLength: PISpacing.s4)
+                        if cards.count > 1 {
+                            HStack(spacing: 2) {
+                                Button {
+                                    PIHaptics.selection()
+                                    let prev = (currentIdx - 1 + cards.count) % cards.count
+                                    connection.tasks.focusApprovalID = cards[prev].id
+                                } label: {
+                                    Image(systemName: "chevron.left")
+                                        .font(.system(size: 10, weight: .bold))
+                                        .foregroundStyle(PIColor.text2)
+                                        .frame(width: 22, height: 26)
+                                }
+                                .buttonStyle(.plain)
+                                .accessibilityLabel("上一项审批")
+
+                                Menu("\(currentIdx + 1)/\(cards.count)") {
+                                    ForEach(Array(cards.enumerated()), id: \.element.id) { position, option in
+                                        Button("\(position + 1) · \(option.toolName ?? "请求")") {
+                                            PIHaptics.selection()
+                                            connection.tasks.focusApprovalID = option.id
+                                        }
+                                    }
+                                }
+                                .font(PIFont.metaSmall.weight(.semibold))
+                                .monospacedDigit()
+                                .accessibilityHint("切换审批请求")
+
+                                Button {
+                                    PIHaptics.selection()
+                                    let next = (currentIdx + 1) % cards.count
+                                    connection.tasks.focusApprovalID = cards[next].id
+                                } label: {
+                                    Image(systemName: "chevron.right")
+                                        .font(.system(size: 10, weight: .bold))
+                                        .foregroundStyle(PIColor.text2)
+                                        .frame(width: 22, height: 26)
+                                }
+                                .buttonStyle(.plain)
+                                .accessibilityLabel("下一项审批")
+                            }
+                            .padding(.horizontal, 4)
                             .background(PIColor.surface2, in: Capsule())
-                            .accessibilityHint("切换审批请求")
                         }
                         if let status = availability.statusText {
                             // 状态由图标表达，文案走中性色（quiet-v2：状态色不染正文）。
@@ -122,10 +177,12 @@ extension ConversationScreen {
                         if isContract {
                             HStack(spacing: PISpacing.s8) {
                                 PIApprovalPrimaryButton(title: "批准", isEnabled: canDecide) {
+                                    PIHaptics.medium()
                                     Task { await session.decideContract(approvalId: card.id, decision: .approve, displayed: card) }
                                 }
                                 .accessibilityIdentifier("conversation.approval.\(card.id).approve")
                                 PIDangerOutlineButton(title: "驳回", isEnabled: canDecide) {
+                                    PIHaptics.medium()
                                     Task { await session.decideContract(approvalId: card.id, decision: .reject, displayed: card) }
                                 }
                                 .accessibilityIdentifier("conversation.approval.\(card.id).reject")
@@ -133,16 +190,23 @@ extension ConversationScreen {
                         } else {
                             HStack(spacing: PISpacing.s12) {
                                 PIDangerOutlineButton(title: "拒绝", isEnabled: canDecide) {
+                                    PIHaptics.medium()
                                     Task { await session.decide(approvalId: card.id, decision: .deny, displayed: card) }
                                 }
                                 .accessibilityIdentifier("conversation.approval.\(card.id).deny")
                                 PIApprovalPrimaryButton(title: "允许一次", isEnabled: canAllow) {
+                                    PIHaptics.medium()
                                     Task { await session.decide(approvalId: card.id, decision: .allowOnce, reviewedInputDigest: reviewedDigest, displayed: card) }
                                 }
                                 .accessibilityIdentifier("conversation.approval.\(card.id).allowOnce")
                             }
                         }
                     }
+                }
+            }
+            .onAppear {
+                if assessment.level == .highRisk {
+                    PIHaptics.warning()
                 }
             }
             .shadow(color: PIColor.floatingShadow, radius: 12, y: 4)

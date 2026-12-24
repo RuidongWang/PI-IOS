@@ -35,8 +35,16 @@ final class AppModel: ObservableObject {
         var title: String {
             switch self {
             case .projects: return "项目"
-            case .conversation: return "会话"
+            case .conversation: return "工作台"
             case .settings: return "设置"
+            }
+        }
+
+        var icon: String {
+            switch self {
+            case .conversation: return "rectangle.stack"
+            case .projects: return "folder"
+            case .settings: return "gearshape"
             }
         }
     }
@@ -45,8 +53,8 @@ final class AppModel: ObservableObject {
     @Observable
     final class NavigationState {
         var root: Root = .settings
-        var sidebarRootTransition = 0
-        var isSidebarOpen = false
+        var isShowingConversation = false
+        var showingOnboarding = false
         var taskSheet: TaskSheet?
         var lastSessionId: String?
         var lastProjectId: String?
@@ -118,8 +126,9 @@ final class AppModel: ObservableObject {
 #endif
     var foregroundResumeTracker = ForegroundResumeTracker()
     var root: Root { navigation.root }
-    var isSidebarOpen: Bool { navigation.isSidebarOpen }
     @Published var toast: PIToast?
+    /// 离线草稿暂存（key = "<hostID>:<sessionID>"），联网附着后自动带入输入栏。
+    @Published var offlineDrafts: [String: String] = [:]
     /// 上次打开的会话与项目（AC-18.6：切回 host / 重启后恢复上下文）。
     var lastSessionId: String? { navigation.lastSessionId }
     var lastProjectId: String? { navigation.lastProjectId }
@@ -246,16 +255,12 @@ final class AppModel: ObservableObject {
         }
 #if DEBUG
         if usesUITestFixture {
-            // 夹具默认从会话页开始，便于会话类用例直接进入内容；
-            // 空夹具（G-01）没有主机，仍按 LandingRule 落在设置页空态。
+            // 夹具默认落在工作台（.conversation 根页），空夹具无主机时保持 .settings 或工作台空态。
             if !hosts.isEmpty {
-                // 视觉验收可用 PI_IOS_UI_FIXTURE_ROOT 指定落屏根（settings / projects）。
                 let requestedRoot = ProcessInfo.processInfo.environment["PI_IOS_UI_FIXTURE_ROOT"]
                     .flatMap(Root.init(rawValue:))
                 navigation.root = requestedRoot ?? .conversation
-                // 抽屉默认打开（会话类 UI 用例依赖这一点）；
-                // 视觉验收要截内容本身时设 PI_IOS_UI_FIXTURE_SIDEBAR=0 收起。
-                navigation.isSidebarOpen = ProcessInfo.processInfo.environment["PI_IOS_UI_FIXTURE_SIDEBAR"] != "0"
+                navigation.isShowingConversation = false
             }
             return
         }
@@ -357,6 +362,50 @@ final class AppModel: ObservableObject {
 
     func cachedSessionSelectionID(for hostID: UUID) -> String? {
         navigation.lastSessionByHost[hostID.uuidString]
+    }
+
+    private static let offlineDraftsDefaultsKey = "piios.offlineDrafts.v1"
+
+    private func offlineDraftKey(hostID: UUID, sessionID: String) -> String {
+        "\(hostID.uuidString):\(sessionID)"
+    }
+
+    func offlineDraft(hostID: UUID, sessionID: String) -> String {
+        let key = offlineDraftKey(hostID: hostID, sessionID: sessionID)
+        if let cached = offlineDrafts[key] { return cached }
+        if !usesUITestFixture,
+           let stored = UserDefaults.standard.dictionary(forKey: Self.offlineDraftsDefaultsKey) as? [String: String],
+           let value = stored[key] {
+            offlineDrafts[key] = value
+            return value
+        }
+        return ""
+    }
+
+    func setOfflineDraft(_ text: String, hostID: UUID, sessionID: String) {
+        let key = offlineDraftKey(hostID: hostID, sessionID: sessionID)
+        let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        if trimmed.isEmpty {
+            offlineDrafts.removeValue(forKey: key)
+        } else {
+            offlineDrafts[key] = text
+        }
+        guard !usesUITestFixture else { return }
+        var stored = (UserDefaults.standard.dictionary(forKey: Self.offlineDraftsDefaultsKey) as? [String: String]) ?? [:]
+        if trimmed.isEmpty {
+            stored.removeValue(forKey: key)
+        } else {
+            stored[key] = text
+        }
+        UserDefaults.standard.set(stored, forKey: Self.offlineDraftsDefaultsKey)
+    }
+
+    @discardableResult
+    func takeOfflineDraftIfNeeded(hostID: UUID, sessionID: String) -> String? {
+        let existing = offlineDraft(hostID: hostID, sessionID: sessionID)
+        guard !existing.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return nil }
+        setOfflineDraft("", hostID: hostID, sessionID: sessionID)
+        return existing
     }
 
     func captureBackgroundBaseline() {

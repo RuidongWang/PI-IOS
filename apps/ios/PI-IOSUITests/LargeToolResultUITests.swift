@@ -9,7 +9,7 @@ final class LargeToolResultUITests: XCTestCase {
     override func setUpWithError() throws {
         continueAfterFailure = false
         app.launchFixture("online-large-tool-result")
-        XCTAssertTrue(app.buttons["sidebar.session.S1"].waitForExistence(timeout: 8))
+        XCTAssertTrue(app.buttons["workstation.session.S1"].waitForExistence(timeout: 8))
     }
 
     override func tearDownWithError() throws {
@@ -17,8 +17,7 @@ final class LargeToolResultUITests: XCTestCase {
     }
 
     func testLargeToolResultStartsCollapsedAndUsesBoundedPreview() {
-        app.buttons["sidebar.session.S1"].tap()
-        XCTAssertTrue(app.buttons["sidebar.close"].waitForNonExistence(timeout: 5))
+        app.buttons["workstation.session.S1"].tap()
 
         let toggle = app.descendants(matching: .any)["toolCard.large-tool.toggle"]
         XCTAssertTrue(toggle.waitForExistence(timeout: 8))

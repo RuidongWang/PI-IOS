@@ -187,8 +187,7 @@ final class MarkdownMessageUITests: XCTestCase {
 
     private func openSession(_ scenario: String = "online-markdown-message") {
         app.launchFixture(scenario)
-        XCTAssertTrue(app.buttons["sidebar.session.S1"].waitForExistence(timeout: 8))
-        app.buttons["sidebar.session.S1"].tap()
+        app.openSession("S1", fromConversation: false)
         XCTAssertTrue(app.navigationBars["Fixture S1 Alpha"].waitForExistence(timeout: 8))
     }
 

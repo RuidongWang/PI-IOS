@@ -13,8 +13,7 @@ final class ModelConfigChipUITests: XCTestCase {
 
     func testModelAndThinkingChipsFollowPersistedBinding() {
         app.launchFixture("online-model-config")
-        XCTAssertTrue(app.buttons["sidebar.session.S1"].waitForExistence(timeout: 8))
-        app.buttons["sidebar.session.S1"].tap()
+        app.openSession("S1", fromConversation: false)
         for id in ["conversation.send", "composer.actions"] {
             let button = app.buttons[id]
             XCTAssertTrue(button.waitForExistence(timeout: 5), id)
@@ -27,6 +26,7 @@ final class ModelConfigChipUITests: XCTestCase {
         let thinkingChip = app.buttons["composer.thinkingChip"]
         XCTAssertFalse(thinkingChip.exists)
         XCTAssertTrue(modelChip.label.contains("low"))
+        XCTAssertTrue(app.buttons["composer.thinkingQuickMenu"].exists, "支持思考档位的模型提供单点快捷切换菜单")
 
         modelChip.tap()
         XCTAssertTrue(app.navigationBars["会话配置"].waitForExistence(timeout: 5))
@@ -47,8 +47,7 @@ final class ModelConfigChipUITests: XCTestCase {
         )
         app.buttons["完成"].tap()
 
-        app.buttons["打开侧边栏"].tap()
-        app.buttons["sidebar.session.S2"].tap()
+        app.openSession("S2", fromConversation: true)
         XCTAssertTrue(app.navigationBars["Alpha Two"].waitForExistence(timeout: 5))
         // 顶部运行文案已移除；S2 运行中且输入为空时，发送按钮显示为中止按钮。
         XCTAssertTrue(app.buttons["conversation.interrupt"].waitForExistence(timeout: 5))

@@ -170,7 +170,7 @@ final class StabilityHistoryUITests: XCTestCase {
         app.launchEnvironment["PI_IOS_UI_STABILITY_START"] = start
         app.launchEnvironment["PI_IOS_UI_STABILITY_CONTROLS"] = controls ? "1" : "0"
         app.launch()
-        XCTAssertTrue(app.buttons["sidebar.session.S1"].waitForExistence(timeout: 8))
+        XCTAssertTrue(app.buttons["workstation.session.S1"].waitForExistence(timeout: 8))
     }
 
     /// A drag includes deceleration, so its final row cannot be predicted from

@@ -8,7 +8,7 @@ final class StabilityAttachmentUITests: XCTestCase {
     override func setUpWithError() throws {
         continueAfterFailure = false
         app.launchFixture("stability-images")
-        XCTAssertTrue(app.buttons["sidebar.session.S1"].waitForExistence(timeout: 8))
+        XCTAssertTrue(app.buttons["workstation.session.S1"].waitForExistence(timeout: 8))
     }
 
     override func tearDownWithError() throws { app.terminate() }

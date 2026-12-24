@@ -69,6 +69,7 @@ struct SessionConfigSheet: View {
                                 showsDivider: index != modes.count - 1,
                                 identifier: "conversation.config.permission.\(mode.rawValue)"
                             ) {
+                                PIHaptics.selection()
                                 Task { await session.configure(permissionMode: mode) }
                             }
                         }
@@ -82,6 +83,7 @@ struct SessionConfigSheet: View {
                                 showsDivider: index != modes.count - 1,
                                 identifier: "conversation.config.mode.\(mode.rawValue)"
                             ) {
+                                PIHaptics.selection()
                                 Task { await session.configure(mode: mode) }
                             }
                         }
@@ -138,7 +140,8 @@ struct SessionConfigSheet: View {
                                     showsDivider: index != levels.count - 1,
                                     identifier: "conversation.config.thinking.\(raw)"
                                 ) {
-                                    Task { await select(selectedBinding, thinking: RACPThinkingLevel(rawValue: raw)) }
+                                    PIHaptics.selection()
+                                    select(selectedBinding, thinking: RACPThinkingLevel(rawValue: raw))
                                 }
                             }
                         }

@@ -96,7 +96,7 @@ struct SettingsScreen: View {
                 }
             }
 #endif
-            .piRootNavBar("设置", onMenu: model.openSidebar)
+            .piRootNavBar("设置")
             .navigationDestination(for: SettingsRoute.self) { route in
                 switch route {
                 case .servers:
@@ -202,13 +202,18 @@ struct SettingsScreen: View {
                 // 「服务器」目录行此时不出现，避免同一件事两个入口（契约 §5.5）。
                 PIGroup {
                     PIListRow(
-                        title: "还没有服务器",
-                        subtitle: "添加一台服务器并安装 pi-adaptor 后，才能创建项目和会话。",
+                        title: "未连接服务器",
+                        subtitle: "3 步完成主机接入与模型配置",
                         icon: "server.rack",
                         isReadOnly: true,
                         showsDivider: true
                     )
-                    SettingsLinkRow(title: "添加服务器", icon: "plus", showsDivider: false) {
+                    SettingsLinkRow(title: "快速接入向导", icon: "sparkles", showsDivider: true) {
+                        PIHaptics.light()
+                        model.openOnboarding()
+                    }
+                    .accessibilityIdentifier("settings.onboarding")
+                    SettingsLinkRow(title: "手动添加服务器", icon: "plus", showsDivider: false) {
                         path.append(.servers)
                     }
                     .accessibilityIdentifier("settings.addServer")
@@ -217,17 +222,50 @@ struct SettingsScreen: View {
         }
     }
 
-    /// 契约 §5.1：设置根的目录——服务器 / 本机偏好 / 运行日志。
+    /// 收敛后的设置目录：按「当前服务器」与「本机与诊断」两层呈现，减少深层跳转。
+    @ViewBuilder
     private var directorySection: some View {
-        PIGroup("管理") {
-            if model.currentHost != nil {
+        if let host = model.currentHost {
+            PIGroup("当前服务器") {
                 SettingsLinkRow(
                     title: "服务器", icon: "server.rack",
                     value: "\(model.hosts.count) 台"
                 ) { path.append(.servers) }
                 .accessibilityIdentifier("settings.servers")
+
+                SettingsLinkRow(
+                    title: "模型服务", icon: "cpu",
+                    value: model.defaultModelSelectionForNewSession?.displayName
+                ) { path.append(.models) }
+                .accessibilityIdentifier("settings.models")
+
+                SettingsLinkRow(
+                    title: "会话默认设置", icon: "slider.horizontal.3"
+                ) { path.append(.sessionDefaults) }
+                .accessibilityIdentifier("settings.sessionDefaults")
+
+                SettingsLinkRow(
+                    title: "全局 Skill", icon: "sparkles"
+                ) { path.append(.skills) }
+                .accessibilityIdentifier("settings.skills")
+
+                NavigationLink {
+                    TokenActivityScreen(hostID: host.id)
+                } label: {
+                    PIListRow(
+                        title: "Token 活动",
+                        icon: "chart.bar.xaxis",
+                        iconTint: PIColor.accent,
+                        showsChevron: true,
+                        showsDivider: false
+                    )
+                }
+                .buttonStyle(.plain)
+                .accessibilityIdentifier("settings.tokenActivity")
             }
-            SettingsLinkRow(title: "本机偏好", icon: "gearshape", subtitle: "外观 · 缓存 · 通知") {
+        }
+        PIGroup("本机与诊断") {
+            SettingsLinkRow(title: "本机偏好", icon: "gearshape", subtitle: "外观 · 缓存 · 提醒") {
                 path.append(.preferences)
             }
             .accessibilityIdentifier("settings.preferences")

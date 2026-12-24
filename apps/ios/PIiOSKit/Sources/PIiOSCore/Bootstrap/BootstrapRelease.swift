@@ -4,7 +4,7 @@ import Foundation
 ///
 /// Production callers use `patched`, which always pins a checksum.
 public struct PIAdaptorRelease: Equatable, Sendable {
-    public static let clientReleaseVersion = "0.1.9"
+    public static let clientReleaseVersion = "0.2.0"
     public static let defaultRepository = "RuidongWang/PI-adaptor"
     public static let releaseRepository = "RuidongWang/PI-adaptor"
     public static let releaseVersion = "0.1.7"

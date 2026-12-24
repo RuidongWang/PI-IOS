@@ -1,11 +1,37 @@
 import Foundation
+import Combine
 import PIiOSCore
 import UserNotifications
 
-/// Foreground-only local notifications for changes accumulated while suspended.
+/// 可交互本地通知动作路由（点击通知或通知按钮后由 AppRootView 消费）。
+struct LocalNotificationRoute: Identifiable, Equatable {
+    enum Kind: Equatable {
+        case openWorkstation
+        case openApproval(sessionID: String?)
+        case openSession(sessionID: String)
+    }
+
+    let id = UUID()
+    let kind: Kind
+}
+
+/// 本地通知协调器：管理权限状态、可交互通知分类与前台路由。
 @MainActor
-final class LocalNotificationCoordinator: NSObject, UNUserNotificationCenterDelegate {
+final class LocalNotificationCoordinator: NSObject, ObservableObject, UNUserNotificationCenterDelegate {
     static let shared = LocalNotificationCoordinator()
+
+    enum CategoryID {
+        static let approval = "PI_TASK_APPROVAL"
+        static let update = "PI_TASK_UPDATE"
+    }
+
+    enum ActionID {
+        static let openApproval = "PI_ACTION_OPEN_APPROVAL"
+        static let openWorkstation = "PI_ACTION_OPEN_WORKSTATION"
+        static let dismiss = "PI_ACTION_DISMISS"
+    }
+
+    @Published var pendingRoute: LocalNotificationRoute?
 
     private var didBootstrap = false
     private var didAttemptAuthorization = false
@@ -18,7 +44,39 @@ final class LocalNotificationCoordinator: NSObject, UNUserNotificationCenterDele
     func bootstrap() {
         guard !didBootstrap else { return }
         didBootstrap = true
-        UNUserNotificationCenter.current().delegate = self
+        let center = UNUserNotificationCenter.current()
+        center.delegate = self
+
+        let openApproval = UNNotificationAction(
+            identifier: ActionID.openApproval,
+            title: "立即处理审批",
+            options: [.foreground]
+        )
+        let later = UNNotificationAction(
+            identifier: ActionID.dismiss,
+            title: "稍后",
+            options: []
+        )
+        let approvalCategory = UNNotificationCategory(
+            identifier: CategoryID.approval,
+            actions: [openApproval, later],
+            intentIdentifiers: [],
+            options: []
+        )
+
+        let openWorkstation = UNNotificationAction(
+            identifier: ActionID.openWorkstation,
+            title: "查看进度",
+            options: [.foreground]
+        )
+        let updateCategory = UNNotificationCategory(
+            identifier: CategoryID.update,
+            actions: [openWorkstation],
+            intentIdentifiers: [],
+            options: []
+        )
+
+        center.setNotificationCategories([approvalCategory, updateCategory])
     }
 
     /// 当前系统通知权限（只读）：不触发任何系统弹层。
@@ -27,24 +85,19 @@ final class LocalNotificationCoordinator: NSObject, UNUserNotificationCenterDele
         return Self.authorizationStatus(settings.authorizationStatus)
     }
 
-    /// 真正请求系统授权。
-    ///
-    /// 只在 `NotificationPromptPolicy` 判定「用户已明确启用」之后调用：启动时不再
-    /// 无上下文直接弹权限（U10）。既有 `LocalNotificationAuthorizationPolicy` 的语义
-    /// 保持不变——系统还没决定、且本进程没请求过，才真正请求。
     @discardableResult
     func requestAuthorization() async -> Bool {
         let status = await authorizationStatus()
         guard Self.updatesPreference == true,
               LocalNotificationAuthorizationPolicy.shouldRequest(
-            status: status,
-            alreadyAttempted: didAttemptAuthorization
-        ) else {
+                status: status,
+                alreadyAttempted: didAttemptAuthorization
+              ) else {
             return false
         }
         didAttemptAuthorization = true
         return (try? await UNUserNotificationCenter.current().requestAuthorization(
-            options: [.alert, .sound]
+            options: [.alert, .sound, .badge]
         )) ?? false
     }
 
@@ -52,11 +105,20 @@ final class LocalNotificationCoordinator: NSObject, UNUserNotificationCenterDele
         UNUserNotificationCenter.current().removeAllPendingNotificationRequests()
     }
 
-    /// AppModel 的旧通知路径在自己刷新完基线时会调用这里；只要 AppRootView 已建立
-    /// 纯策略 transition，就由完整的 baseline/current 比较接管，避免同一前台发两次。
+    func consumePendingRoute(id: UUID) {
+        if pendingRoute?.id == id {
+            pendingRoute = nil
+        }
+    }
+
     func notifyUpdates(count: Int) async {
         guard !foregroundTracker.hasActiveTransition else { return }
-        await deliver(count: count, identifier: "foreground-update-\(UUID().uuidString)")
+        await deliver(
+            updatedCount: count,
+            approvalCount: 0,
+            sessionID: nil,
+            identifier: "foreground-update-\(UUID().uuidString)"
+        )
     }
 
     func beginForegroundTransition(
@@ -75,15 +137,21 @@ final class LocalNotificationCoordinator: NSObject, UNUserNotificationCenterDele
         guard !suppressAlert, case let .notify(updatedSessionCount, newApprovalCount) = decision else {
             return
         }
-        // 同一 transition 使用稳定标识；即使系统层被重复提交，也只保留一条。
         await deliver(
-            count: max(updatedSessionCount, newApprovalCount > 0 ? 1 : 0),
+            updatedCount: updatedSessionCount,
+            approvalCount: newApprovalCount,
+            sessionID: nil,
             identifier: "foreground-update-\(id.uuidString)"
         )
     }
 
-    private func deliver(count: Int, identifier: String) async {
-        guard count > 0 else { return }
+    /// 在收到新的工具审批请求且 App 不在活跃前台时推送可交互本地通知。
+    func notifyApprovalIfNeeded(
+        approvalID: String,
+        sessionID: String,
+        sessionTitle: String,
+        toolName: String?
+    ) async {
         bootstrap()
         let status = await authorizationStatus()
         guard LocalNotificationAuthorizationPolicy.canDeliver(
@@ -92,8 +160,54 @@ final class LocalNotificationCoordinator: NSObject, UNUserNotificationCenterDele
         ) else { return }
 
         let content = UNMutableNotificationContent()
-        content.title = "PI-IOS 有新的进度"
-        content.body = count == 1 ? "有 1 个会话在你离开期间更新" : "有 \(count) 个会话在你离开期间更新"
+        content.title = "需要工具审批"
+        let toolLabel = toolName.map { "请求执行 \($0)" } ?? "等待确认操作"
+        content.body = "\(sessionTitle) · \(toolLabel)"
+        content.sound = .default
+        content.categoryIdentifier = CategoryID.approval
+        content.userInfo = [
+            "kind": "approval",
+            "sessionID": sessionID,
+            "approvalID": approvalID,
+        ]
+        let identifier = "approval-\(approvalID)"
+        let request = UNNotificationRequest(
+            identifier: identifier,
+            content: content,
+            trigger: UNTimeIntervalNotificationTrigger(timeInterval: 0.5, repeats: false)
+        )
+        try? await UNUserNotificationCenter.current().add(request)
+    }
+
+    private func deliver(
+        updatedCount: Int,
+        approvalCount: Int,
+        sessionID: String?,
+        identifier: String
+    ) async {
+        let total = max(updatedCount, approvalCount > 0 ? 1 : 0)
+        guard total > 0 else { return }
+        bootstrap()
+        let status = await authorizationStatus()
+        guard LocalNotificationAuthorizationPolicy.canDeliver(
+            status: status,
+            userEnabled: Self.updatesPreference
+        ) else { return }
+
+        let content = UNMutableNotificationContent()
+        if approvalCount > 0 {
+            content.title = "有 \(approvalCount) 项待审批"
+            content.body = updatedCount > 0
+                ? "另有 \(updatedCount) 个会话有新进展"
+                : "点击立即处理工具审批"
+            content.categoryIdentifier = CategoryID.approval
+            content.userInfo = ["kind": "approval", "sessionID": sessionID ?? ""]
+        } else {
+            content.title = "PI-IOS 任务更新"
+            content.body = total == 1 ? "1 个会话有新进展" : "\(total) 个会话有新进展"
+            content.categoryIdentifier = CategoryID.update
+            content.userInfo = ["kind": "update", "sessionID": sessionID ?? ""]
+        }
         content.sound = .default
         let request = UNNotificationRequest(
             identifier: identifier,
@@ -111,18 +225,12 @@ final class LocalNotificationCoordinator: NSObject, UNUserNotificationCenterDele
         _ status: UNAuthorizationStatus
     ) -> LocalNotificationAuthorizationStatus {
         switch status {
-        case .notDetermined:
-            return .notDetermined
-        case .denied:
-            return .denied
-        case .authorized:
-            return .authorized
-        case .provisional:
-            return .provisional
-        case .ephemeral:
-            return .ephemeral
-        @unknown default:
-            return .denied
+        case .notDetermined: return .notDetermined
+        case .denied: return .denied
+        case .authorized: return .authorized
+        case .provisional: return .provisional
+        case .ephemeral: return .ephemeral
+        @unknown default: return .denied
         }
     }
 
@@ -132,5 +240,28 @@ final class LocalNotificationCoordinator: NSObject, UNUserNotificationCenterDele
         withCompletionHandler completionHandler: @escaping (UNNotificationPresentationOptions) -> Void
     ) {
         completionHandler(Self.updatesPreference == false ? [] : [.banner, .sound, .list])
+    }
+
+    nonisolated func userNotificationCenter(
+        _ center: UNUserNotificationCenter,
+        didReceive response: UNNotificationResponse,
+        withCompletionHandler completionHandler: @escaping () -> Void
+    ) {
+        let actionID = response.actionIdentifier
+        let userInfo = response.notification.request.content.userInfo
+        let kind = userInfo["kind"] as? String
+        let sessionID = (userInfo["sessionID"] as? String).flatMap { $0.isEmpty ? nil : $0 }
+
+        Task { @MainActor in
+            defer { completionHandler() }
+            if actionID == ActionID.dismiss { return }
+            if actionID == ActionID.openApproval || kind == "approval" {
+                self.pendingRoute = LocalNotificationRoute(kind: .openApproval(sessionID: sessionID))
+            } else if let sessionID {
+                self.pendingRoute = LocalNotificationRoute(kind: .openSession(sessionID: sessionID))
+            } else {
+                self.pendingRoute = LocalNotificationRoute(kind: .openWorkstation)
+            }
+        }
     }
 }

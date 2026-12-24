@@ -18,65 +18,57 @@ final class OfflineHostCacheUITests: XCTestCase {
         checkHostSwitch(kind: "private", sessionB: "fixture-session-B", sessionA: "fixture-session-A")
         XCTAssertFalse(app.staticTexts["Fixture B shared history"].exists)
 
-        openSidebar()
+        app.goBack()
         checkHostSwitch(kind: "shared", sessionB: "fixture-shared-session", sessionA: "fixture-shared-session")
     }
 
     private func checkHostSwitch(kind: String, sessionB: String, sessionA: String) {
-        assertSidebar(host: "B", absent: "A")
+        assertWorkstation(host: "B", absent: "A")
         cachedRow(sessionB).tap()
         assertReadOnlyConversation(host: "B", kind: kind, absent: "A")
 
-        openSidebar()
+        app.goBack()
         switchHost(to: "A")
-        assertSidebar(host: "A", absent: "B")
+        assertWorkstation(host: "A", absent: "B")
         cachedRow(sessionA).tap()
         assertReadOnlyConversation(host: "A", kind: kind, absent: "B")
 
-        // Closing the drawer must restore B's remembered selection, even for colliding IDs.
-        openSidebar()
+        app.goBack()
         switchHost(to: "B")
-        assertSidebar(host: "B", absent: "A")
-        closeSidebar()
+        assertWorkstation(host: "B", absent: "A")
+        cachedRow(sessionB).tap()
         assertReadOnlyConversation(host: "B", kind: kind, absent: "A")
     }
 
     private func cachedRow(_ id: String) -> XCUIElement {
-        // 离线行标题现在是「本机保存的标题」（U01），不再以会话 ID 开头，
-        // 所以按稳定 identifier 定位，而不是 label BEGINSWITH。
-        app.buttons["sidebar.cachedSession.\(id)"]
+        app.buttons["workstation.cachedSession.\(id)"]
     }
 
-    private func assertSidebar(host: String, absent: String) {
-        XCTAssertTrue(app.buttons["切换服务器"].waitForExistence(timeout: 5))
-        XCTAssertTrue(app.staticTexts["Fixture PI-adaptor \(host)"].exists)
-        let projectGroup = app.buttons["sidebar.project.fixture-project-\(host)"]
+    private func assertWorkstation(host: String, absent: String) {
+        XCTAssertTrue(app.buttons["workstation.host"].waitForExistence(timeout: 5))
+        let projectGroup = app.buttons["workstation.project.fixture-project-\(host)"]
         XCTAssertTrue(projectGroup.waitForExistence(timeout: 5))
         XCTAssertTrue(projectGroup.label.contains("当前项目"))
         XCTAssertTrue(cachedRow("fixture-session-\(host)").exists)
         XCTAssertTrue(cachedRow("fixture-shared-session").exists)
         XCTAssertFalse(cachedRow("fixture-session-\(absent)").exists)
-        assertNoContext(from: absent)
-        // quiet-v2 R9：离线状态只解释一次——选择器直接显示连接状态，行内副标题写只读。
-        // Menu 只有一个无障碍元素，状态读在 value 上。
         XCTAssertTrue(
-            (app.buttons["sidebar.host"].value as? String ?? "").contains("未连接"),
+            (app.buttons["workstation.host"].value as? String ?? "").contains("未连接"),
             "服务器选择器显示实时连接状态"
         )
         XCTAssertTrue(
-            cachedRow("fixture-session-\(host)").label.contains("本机缓存（只读）"),
-            "只读状态写在缓存行内，不再另起一段说明"
+            cachedRow("fixture-session-\(host)").label.contains("本机缓存"),
+            "缓存状态写在缓存行内"
         )
     }
 
     private func assertReadOnlyConversation(host: String, kind: String, absent: String) {
-        XCTAssertFalse(app.buttons["切换服务器"].exists, "Conversation assertions require a closed drawer.")
-        // 会话域的离线文案不在本域断言范围内，按 identifier 定位状态条。
         XCTAssertTrue(app.staticTexts["conversation.offlineNotice"].waitForExistence(timeout: 5))
         let input = app.textFields["conversation.composer"]
         XCTAssertFalse(input.exists)
         XCTAssertFalse(app.buttons["conversation.send"].exists)
         XCTAssertTrue(app.buttons["tasks.reconnect"].exists)
+        XCTAssertTrue(app.textFields["conversation.offlineDraftComposer"].exists, "离线会话提供离线草稿暂存栏")
 
         for label in ["允许一次", "本会话允许", "拒绝"] {
             XCTAssertFalse(app.buttons[label].exists)
@@ -118,21 +110,11 @@ final class OfflineHostCacheUITests: XCTestCase {
         XCTAssertEqual(leaked.count, 0, "The other PI-adaptor's titles, IDs and cache payloads must be absent.")
     }
 
-    private func openSidebar() {
-        app.buttons["打开侧边栏"].tap()
-        XCTAssertTrue(app.buttons["切换服务器"].waitForExistence(timeout: 5))
-    }
-
-    private func closeSidebar() {
-        app.buttons["sidebar.close"].tap()
-        XCTAssertTrue(app.buttons["sidebar.close"].waitForNonExistence(timeout: 5))
-    }
-
     private func switchHost(to host: String) {
-        app.buttons["切换服务器"].tap()
+        app.buttons["workstation.host"].tap()
         let choice = app.buttons["Fixture PI-adaptor \(host)"]
         XCTAssertTrue(choice.waitForExistence(timeout: 5))
         choice.tap()
-        XCTAssertTrue(app.staticTexts["Fixture PI-adaptor \(host)"].waitForExistence(timeout: 5))
+        XCTAssertTrue(app.buttons["workstation.project.fixture-project-\(host)"].waitForExistence(timeout: 5))
     }
 }

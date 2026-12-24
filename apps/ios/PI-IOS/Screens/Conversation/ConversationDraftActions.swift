@@ -9,15 +9,35 @@ struct EnhancedComposerDraft: Identifiable {
 }
 
 extension ConversationScreen {
-    private var supportsPromptEnhancement: Bool {
+    var supportsPromptEnhancement: Bool {
         connection.info?.capabilities?.value(at: ["promptEnhancement"])?.boolValue == true
     }
 
-    private var canRequestEnhancement: Bool {
+    var canRequestEnhancement: Bool {
         supportsPromptEnhancement && session.isOnline && session.openingSessionID == nil
             && session.attachedSessionId != nil && session.selectedProviderId != nil && session.selectedModelId != nil
             && !session.trimmedDraft.isEmpty && session.trimmedDraft.utf8.count <= SessionController.composerActionMaxBytes
             && !session.isBusy && !isSubmitting && enhancementID == nil
+    }
+
+    var canSteerCurrentDraft: Bool {
+        connection.info?.capabilities?.value(at: ["turnSteering"])?.boolValue == true
+            && session.openingSessionID == nil
+            && session.isOnline
+            && session.runningTurnId != nil
+            && session.view.activeTurn?.compact != true
+            && !session.trimmedDraft.isEmpty
+            && session.canSteerDraft
+            && !isSubmitting
+            && !isReadingPhotos
+            && !photoReadNeedsConfirmation
+    }
+
+    func triggerSteerCurrentDraft() {
+        guard canSteerCurrentDraft, let intent = session.makeSendIntent(), let turnID = session.runningTurnId else { return }
+        cancelPromptEnhancement()
+        voiceInput.cancel()
+        Task { await session.steerDraft(expected: intent, turnID: turnID) }
     }
 
     var composerActions: some View {
@@ -25,15 +45,18 @@ extension ConversationScreen {
             Button("添加图片", systemImage: "photo") { showingPhotos = true }
                 .disabled(isReadingPhotos || session.pendingAttachments.count >= 10)
                 .accessibilityIdentifier("composer.addPhoto")
+            if !session.trimmedDraft.isEmpty {
+                Button("语音追加", systemImage: "mic") {
+                    voiceInput.toggle { spoken in
+                        let existing = session.draftText.trimmingCharacters(in: .whitespacesAndNewlines)
+                        session.draftText = existing.isEmpty ? spoken : "\(session.draftText) \(spoken)"
+                    }
+                }
+                .accessibilityIdentifier("composer.voiceAppend")
+            }
             if supportsProjectFiles {
                 Button("引用项目文件", systemImage: "at") { openFilePicker() }
                     .accessibilityIdentifier("composer.referenceFile")
-            }
-            if supportsPromptEnhancement {
-                Button("优化提示词", systemImage: "sparkles", action: requestPromptEnhancement)
-                    .disabled(!canRequestEnhancement)
-                    .accessibilityHint("预览改写结果，不会直接发送")
-                    .accessibilityIdentifier("conversation.enhancePrompt")
             }
             if supports("turnBudget") {
                 Button("设置任务预算", systemImage: "gauge.with.dots.needle.50percent") {
@@ -43,7 +66,6 @@ extension ConversationScreen {
                 .disabled(session.isBusy || isSubmitting)
                 .accessibilityIdentifier("conversation.setBudget")
             }
-            steeringAction
         } label: {
             Image(systemName: "plus")
                 .font(.system(size: 16, weight: .semibold))
@@ -75,7 +97,7 @@ extension ConversationScreen {
         }
     }
 
-    private func requestPromptEnhancement() {
+    func requestPromptEnhancement() {
         guard canRequestEnhancement, let intent = session.makeSendIntent() else { return }
         let original = session.draftText
         let operation = UUID()

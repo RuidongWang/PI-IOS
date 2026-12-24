@@ -42,13 +42,7 @@ extension XCUIApplication {
 
     func openFixtureHost(_ name: String, scenario: String) {
         launchFixture(scenario)
-        if !buttons["sidebar.close"].waitForExistence(timeout: 5) {
-            buttons["打开侧边栏"].tap()
-        }
-        let settings = buttons["设置"].firstMatch
-        XCTAssertTrue(settings.waitForExistence(timeout: 5))
-        settings.tap()
-        XCTAssertTrue(navigationBars["设置"].waitForExistence(timeout: 5))
+        showRoot("设置")
         let servers = buttons["settings.servers"].firstMatch
         XCTAssertTrue(servers.waitForExistence(timeout: 5))
         servers.tap()
@@ -78,18 +72,18 @@ extension XCUIApplication {
     }
 
     func showRoot(_ title: String, file: StaticString = #filePath, line: UInt = #line) {
-        if navigationBars[title].waitForExistence(timeout: 8) { return }
-        // 恢复上次会话时，通知提示会遮住侧栏按钮。
+        let tabTitle = title == "会话" ? "工作台" : title
+        if navigationBars[tabTitle].waitForExistence(timeout: 2) { return }
         let later = buttons.matching(NSPredicate(format: "identifier == %@ OR label == %@", "notifications.later", "稍后")).firstMatch
         if later.exists && later.isHittable { later.tap() }
-        let menu = buttons["打开侧边栏"]
-        XCTAssertTrue(menu.waitForExistence(timeout: 8), file: file, line: line)
-        menu.tap()
-        let identifier = ["项目": "sidebar.root.projects", "设置": "sidebar.root.settings"][title]
-        let root = buttons[identifier ?? title].firstMatch
-        XCTAssertTrue(root.waitForExistence(timeout: 5), file: file, line: line)
-        root.tap()
-        XCTAssertTrue(navigationBars[title].waitForExistence(timeout: 10), file: file, line: line)
+        // 若当前在隐藏底部标签栏的会话详情页，先返回工作台露出 TabBar。
+        if !tabBars.buttons[tabTitle].exists {
+            goBack()
+        }
+        let tab = tabBars.buttons[tabTitle].firstMatch
+        XCTAssertTrue(tab.waitForExistence(timeout: 8), "找不到底部标签「\(tabTitle)」", file: file, line: line)
+        tab.tap()
+        XCTAssertTrue(navigationBars[tabTitle].waitForExistence(timeout: 10), file: file, line: line)
     }
 
     func userMessage(matching prompt: String) -> XCUIElement {
@@ -169,13 +163,24 @@ extension XCUIApplication {
     }
 
     func openSession(_ id: String, fromConversation: Bool = true, file: StaticString = #filePath, line: UInt = #line) {
-        if fromConversation { buttons["打开侧边栏"].tap() }
-        let row = buttons["sidebar.session.\(id)"]
-        if !row.waitForExistence(timeout: 2), buttons["打开侧边栏"].exists {
-            buttons["打开侧边栏"].tap()
+        if fromConversation && !navigationBars["工作台"].exists {
+            goBack()
         }
-        XCTAssertTrue(row.waitForExistence(timeout: 5), file: file, line: line)
+        if !navigationBars["工作台"].exists, tabBars.buttons["工作台"].exists {
+            tabBars.buttons["工作台"].firstMatch.tap()
+        }
+        let row = buttons["workstation.session.\(id)"].firstMatch
+        if !row.waitForExistence(timeout: 3) {
+            for _ in 0..<4 where !row.exists {
+                scrollViews.firstMatch.swipeUp()
+            }
+        }
+        XCTAssertTrue(row.waitForExistence(timeout: 6), "工作台找不到会话 \(id)", file: file, line: line)
+        if !row.isHittable {
+            for _ in 0..<4 where !row.isHittable {
+                scrollViews.firstMatch.swipeUp()
+            }
+        }
         row.tap()
-        XCTAssertTrue(buttons["sidebar.close"].waitForNonExistence(timeout: 5), file: file, line: line)
     }
 }

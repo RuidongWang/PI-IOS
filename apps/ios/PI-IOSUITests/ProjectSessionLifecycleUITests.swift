@@ -6,7 +6,7 @@ final class ProjectSessionLifecycleUITests: XCTestCase {
     override func setUpWithError() throws {
         continueAfterFailure = false
         app.launchFixture("online-project-lifecycle")
-        XCTAssertTrue(app.buttons["sidebar.session.S1"].waitForExistence(timeout: 8))
+        XCTAssertTrue(app.buttons["workstation.session.S1"].waitForExistence(timeout: 8))
     }
 
     override func tearDownWithError() throws {
@@ -14,16 +14,16 @@ final class ProjectSessionLifecycleUITests: XCTestCase {
     }
 
     func testSidebarGroupsByProjectAndCrossProjectSelectionMovesContext() {
-        let p1 = app.buttons["sidebar.project.P1"]
-        let p2 = app.buttons["sidebar.project.P2"]
+        let p1 = app.buttons["workstation.project.P1"]
+        let p2 = app.buttons["workstation.project.P2"]
         XCTAssertTrue(p1.waitForExistence(timeout: 5))
         XCTAssertTrue(p2.exists)
         XCTAssertTrue(p1.label.contains("当前项目"))
         XCTAssertFalse(p2.label.contains("当前项目"))
 
-        let s1 = app.buttons["sidebar.session.S1"]
-        let s2 = app.buttons["sidebar.session.S2"]
-        let s3 = app.buttons["sidebar.session.S3"]
+        let s1 = app.buttons["workstation.session.S1"]
+        let s2 = app.buttons["workstation.session.S2"]
+        let s3 = app.buttons["workstation.session.S3"]
         XCTAssertTrue(s1.exists && s2.exists && s3.exists)
         XCTAssertLessThan(s2.frame.minY, s1.frame.minY, "组内按最近活动排序")
         XCTAssertLessThan(s1.frame.minY, s3.frame.minY, "会话必须位于各自项目组内")
@@ -32,58 +32,57 @@ final class ProjectSessionLifecycleUITests: XCTestCase {
 
         s3.tap()
         XCTAssertTrue(app.navigationBars["Beta One"].waitForExistence(timeout: 5))
-        app.buttons["打开侧边栏"].tap()
+        app.goBack()
         XCTAssertTrue(p2.waitForExistence(timeout: 5))
         XCTAssertTrue(p2.label.contains("当前项目"))
         XCTAssertFalse(p1.label.contains("当前项目"))
 
-        // Browsing P1 changes the visible project, but S3 still owns the next session.
-        app.buttons["sidebar.root.projects"].tap()
+        app.showRoot("项目")
         let otherProject = app.buttons["projects.row.P1"]
         XCTAssertTrue(otherProject.waitForExistence(timeout: 5))
         otherProject.tap()
         app.buttons["完成"].firstMatch.tap()
-        app.buttons["打开侧边栏"].tap()
+        app.showRoot("工作台")
         XCTAssertTrue(p1.label.contains("当前项目"))
 
-        app.buttons["sidebar.newSession"].tap()
+        app.buttons["workstation.newSession"].tap()
         XCTAssertTrue(app.navigationBars["新会话"].waitForExistence(timeout: 5))
-        app.buttons["打开侧边栏"].tap()
+        app.goBack()
         XCTAssertTrue(p2.waitForExistence(timeout: 5))
         XCTAssertTrue(p2.label.contains("当前项目"))
         XCTAssertTrue(p2.label.contains("2 个会话"))
     }
 
     func testNewTaskUsesRememberedProjectWithoutAFocusedSession() {
-        app.buttons["sidebar.newSession"].tap()
+        app.buttons["workstation.newSession"].tap()
         XCTAssertTrue(app.navigationBars["新会话"].waitForExistence(timeout: 5))
-        app.buttons["打开侧边栏"].tap()
-        XCTAssertTrue(app.buttons["sidebar.project.P1"].label.contains("3 个会话"))
+        app.goBack()
+        XCTAssertTrue(app.buttons["workstation.project.P1"].label.contains("3 个会话"))
     }
 
     func testSessionRenameAndArchiveFallsThroughToNextSession() {
-        app.buttons["sidebar.session.S1"].tap()
+        app.buttons["workstation.session.S1"].tap()
         XCTAssertTrue(app.navigationBars["Alpha One"].waitForExistence(timeout: 5))
 
         renameCurrentSession(to: "Renamed Alpha")
         XCTAssertTrue(app.navigationBars["Renamed Alpha"].waitForExistence(timeout: 5))
 
-        app.buttons["打开侧边栏"].tap()
-        let renamedRow = app.buttons["sidebar.session.S1"]
+        app.goBack()
+        let renamedRow = app.buttons["workstation.session.S1"]
         XCTAssertTrue(renamedRow.waitForExistence(timeout: 5))
         XCTAssertTrue(renamedRow.label.contains("Renamed Alpha"))
-        app.buttons["sidebar.session.S2"].tap()
+        app.buttons["workstation.session.S2"].tap()
         XCTAssertTrue(app.navigationBars["Alpha Two"].waitForExistence(timeout: 5))
 
         app.buttons["会话操作"].tap()
         app.buttons["归档会话"].tap()
         XCTAssertTrue(app.navigationBars["Renamed Alpha"].waitForExistence(timeout: 8), "CNV-13 归档后切到下一条会话")
 
-        app.buttons["打开侧边栏"].tap()
-        XCTAssertTrue(app.buttons["sidebar.session.S1"].waitForExistence(timeout: 5))
-        XCTAssertFalse(app.buttons["sidebar.session.S2"].exists, "CNV-13 已归档会话从侧栏移除")
+        app.goBack()
+        XCTAssertTrue(app.buttons["workstation.session.S1"].waitForExistence(timeout: 5))
+        XCTAssertFalse(app.buttons["workstation.session.S2"].exists, "CNV-13 已归档会话从工作台移除")
         attachScreenshot("CNV-13-session-archived", of: app)
-        app.buttons["sidebar.root.projects"].tap()
+        app.showRoot("项目")
         XCTAssertTrue(app.navigationBars["项目"].waitForExistence(timeout: 5))
         app.buttons["projects.row.P1"].tap()
         XCTAssertTrue(app.buttons["projectDetail.session.S2"].waitForExistence(timeout: 5))

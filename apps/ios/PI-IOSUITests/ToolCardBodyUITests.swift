@@ -15,7 +15,7 @@ final class ToolCardBodyUITests: XCTestCase {
     override func setUpWithError() throws {
         continueAfterFailure = false
         app.launchFixture("online-tool-result-body")
-        XCTAssertTrue(app.buttons["sidebar.session.S1"].waitForExistence(timeout: 8))
+        XCTAssertTrue(app.buttons["workstation.session.S1"].waitForExistence(timeout: 8))
     }
 
     override func tearDownWithError() throws {
@@ -23,8 +23,7 @@ final class ToolCardBodyUITests: XCTestCase {
     }
 
     func testCompletedAndRunningToolCardsShowResultOrProgress() {
-        app.buttons["sidebar.session.S1"].tap()
-        XCTAssertTrue(app.buttons["sidebar.close"].waitForNonExistence(timeout: 5))
+        app.buttons["workstation.session.S1"].tap()
 
         let title = app.staticTexts["toolCard.call_done.title"]
         XCTAssertTrue(title.waitForExistence(timeout: 8))

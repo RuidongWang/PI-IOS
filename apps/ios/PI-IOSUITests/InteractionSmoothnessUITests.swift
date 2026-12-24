@@ -10,7 +10,6 @@ final class InteractionSmoothnessUITests: XCTestCase {
         launch(openDelayMilliseconds: 12_000)
         open("S2", fromSidebar: true)
         XCTAssertTrue(app.navigationBars["Fixture S2 Beta"].waitForExistence(timeout: 2))
-        XCTAssertTrue(app.buttons["sidebar.close"].waitForNonExistence(timeout: 1))
         XCTAssertTrue(element("conversation.sessionOpening").exists)
         XCTAssertFalse(element("conversation.composer").exists)
         XCTAssertTrue(element("conversation.previewMessage.preview-S2").exists)
@@ -37,7 +36,6 @@ final class InteractionSmoothnessUITests: XCTestCase {
         launch(openDelayMilliseconds: 8_000)
         open("S2", fromSidebar: true)
         XCTAssertTrue(app.navigationBars["Fixture S2 Beta"].waitForExistence(timeout: 3))
-        XCTAssertTrue(app.buttons["sidebar.close"].waitForNonExistence(timeout: 2))
         XCTAssertTrue(element("conversation.sessionOpening").exists)
         open("S1")
         XCTAssertTrue(app.navigationBars["Fixture S1 Alpha"].waitForExistence(timeout: 3))
@@ -47,10 +45,7 @@ final class InteractionSmoothnessUITests: XCTestCase {
 
     func testSubmittingShowsProgressAndFailurePreservesDraftForRetry() {
         app.launchFixture("interaction-submit")
-        if !app.buttons["sidebar.session.S1"].waitForExistence(timeout: 3) {
-            app.buttons["打开侧边栏"].tap()
-        }
-        app.buttons["sidebar.session.S1"].tap()
+        app.openSession("S1", fromConversation: false)
         let composer = app.textFields["conversation.composer"]
         XCTAssertTrue(composer.waitForExistence(timeout: 5))
         composer.tap()
@@ -119,8 +114,8 @@ final class InteractionSmoothnessUITests: XCTestCase {
     }
 
     private func open(_ id: String, fromSidebar: Bool = false) {
-        if !fromSidebar { app.buttons["打开侧边栏"].tap() }
-        let row = app.buttons["sidebar.session.\(id)"]
+        if !fromSidebar { app.goBack() }
+        let row = app.buttons["workstation.session.\(id)"]
         XCTAssertTrue(row.waitForExistence(timeout: fromSidebar ? 8 : 5))
         row.tap()
     }

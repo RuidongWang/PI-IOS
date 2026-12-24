@@ -9,19 +9,33 @@ import PIiOSNet
 extension AppModel {
     // MARK: - 导航
 
-    func openSidebar() { navigation.isSidebarOpen = true }
-
-    func closeSidebar() { navigation.isSidebarOpen = false }
-
     func switchRoot(_ target: Root) {
         if navigation.root != target {
-            if navigation.isSidebarOpen { navigation.sidebarRootTransition &+= 1 }
             navigation.root = target
+            PIHaptics.selection()
         }
-        closeSidebar()
     }
 
-    /// 抽屉里点「设置」并希望落在服务器列表时使用：切根并保持抽屉关闭。
+    func openConversation() {
+        if navigation.root != .conversation {
+            navigation.root = .conversation
+        }
+        if !navigation.isShowingConversation {
+            navigation.isShowingConversation = true
+        }
+    }
+
+    func closeConversation() {
+        if navigation.isShowingConversation {
+            navigation.isShowingConversation = false
+        }
+    }
+
+    func openOnboarding() {
+        navigation.showingOnboarding = true
+    }
+
+    /// 切换到设置根页。
     func showSettings() { switchRoot(.settings) }
 
     /// 跨页面深链：切到设置根，并请求设置页把自己压栈到指定子页。
@@ -680,6 +694,9 @@ extension AppModel {
         PILog.info("Connection", "切换服务器 host=\(id.uuidString.prefix(8))")
         // 先清空旧连接的目录与隧道，避免旧 PI-adaptor 的列表在新 PI-adaptor 标记生效后到达本机元数据合并。
         if let previousHostID {
+            if !preserveSameHostSession {
+                navigation.isShowingConversation = false
+            }
             await connection.disconnect(ifHostID: previousHostID, preserveSessionView: preserveSameHostSession)
         }
         guard hostSwitchGeneration == generation,

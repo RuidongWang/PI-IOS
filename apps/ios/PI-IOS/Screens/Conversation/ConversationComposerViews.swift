@@ -21,7 +21,40 @@ extension ConversationScreen {
                 .disabled(session.isBusy || !session.sendAdmission.isAllowed)
                 .accessibilityIdentifier("composer.reviewSubmission")
             }
-            if enhancementID != nil { ProgressView("正在优化提示词…").font(PIFont.caption) }
+            if enhancementID != nil {
+                HStack(spacing: PISpacing.s8) {
+                    ProgressView().controlSize(.small)
+                    Text("正在优化提示词…")
+                        .font(PIFont.caption)
+                        .foregroundStyle(PIColor.text2)
+                }
+                .padding(.horizontal, PISpacing.s4)
+            }
+            if let quoted = quotedSnippet {
+                quotedReplyStrip(quoted)
+            }
+            if voiceInput.state.isListening {
+                voiceListeningStrip
+            } else if case .error(let message) = voiceInput.state {
+                HStack(spacing: PISpacing.s8) {
+                    Image(systemName: "mic.slash")
+                        .font(.system(size: 12, weight: .semibold))
+                        .foregroundStyle(PIColor.warning)
+                    Text(message)
+                        .font(PIFont.meta)
+                        .foregroundStyle(PIColor.text2)
+                    Spacer(minLength: 0)
+                    Button("知道了") { voiceInput.dismissError() }
+                        .font(PIFont.metaSmall.weight(.semibold))
+                        .foregroundStyle(PIColor.accent)
+                }
+                .padding(.horizontal, PISpacing.s12)
+                .padding(.vertical, 6)
+                .background(PIColor.warningSoft, in: RoundedRectangle(cornerRadius: PIRadius.control, style: .continuous))
+            }
+            if canSteerCurrentDraft {
+                runningSteerStrip
+            }
             referenceAndBudgetBar
             if isReadingPhotos {
                 ProgressView("正在处理图片 \(photoReadCompletedCount)/\(photoReadTotalCount)",
@@ -160,12 +193,29 @@ extension ConversationScreen {
                     .accessibilityLabel("输入任务")
                     .accessibilityHint(supportsProjectFiles ? "输入 @ 引用项目文件" : "")
                     .accessibilityIdentifier("conversation.composer")
+                if showsSmartEnhancementSlot {
+                    promptEnhancementButton
+                        .transition(.opacity.combined(with: .scale(scale: 0.88)))
+                } else {
+                    voiceButton
+                        .transition(.opacity.combined(with: .scale(scale: 0.88)))
+                }
                 Button {
                     if showsAbortButton {
+                        PIHaptics.medium()
                         Task { await session.interrupt() }
                     } else {
+                        if let quoted = quotedSnippet {
+                            let prefix = "> \(quoted)\n\n"
+                            if !session.draftText.hasPrefix("> ") {
+                                session.draftText = prefix + session.draftText
+                            }
+                            quotedSnippet = nil
+                        }
                         guard !isSubmitting, let intent = session.makeSendIntent() else { return }
+                        PIHaptics.light()
                         cancelPromptEnhancement()
+                        voiceInput.cancel()
                         let submission = UUID()
                         submissionID = submission
                         scrollToBottomRequest &+= 1
@@ -347,32 +397,307 @@ extension ConversationScreen {
     var composerConfiguration: some View {
         let level = selectedModelDeclaresThinking ? session.thinkingLevel?.rawValue : nil
         let label = [composerModelLabel, level, session.permissionMode == .auto ? "全自动" : nil].compactMap { $0 }.joined(separator: " · ")
-        return Button { showingConfig = true } label: {
-            HStack(spacing: 5) {
-                Image(systemName: "slider.horizontal.3")
-                    .font(.system(size: 11, weight: .medium))
-                    .foregroundStyle(PIColor.text3)
-                    .accessibilityHidden(true)
-                Text(label).lineLimit(1).truncationMode(.middle)
-                Image(systemName: "chevron.up.chevron.down")
-                    .font(.system(size: 9, weight: .semibold))
-                    .foregroundStyle(PIColor.text3)
-                    .accessibilityHidden(true)
+        let levels = selectedModelThinkingLevels
+        return HStack(spacing: PISpacing.s8) {
+            Spacer(minLength: 0)
+            if !levels.isEmpty {
+                Menu {
+                    ForEach(levels, id: \.self) { raw in
+                        Button {
+                            guard let parsed = RACPThinkingLevel(rawValue: raw) else { return }
+                            PIHaptics.selection()
+                            Task { await session.configure(thinkingLevel: parsed) }
+                        } label: {
+                            if session.thinkingLevel?.rawValue == raw {
+                                Label(raw, systemImage: "checkmark")
+                            } else {
+                                Text(raw)
+                            }
+                        }
+                    }
+                } label: {
+                    HStack(spacing: 4) {
+                        Image(systemName: "brain")
+                            .font(.system(size: 10, weight: .semibold))
+                            .foregroundStyle(PIColor.accent)
+                            .accessibilityHidden(true)
+                        Text(session.thinkingLevel?.rawValue ?? "思考")
+                            .font(PIFont.metaSmall.weight(.semibold))
+                            .foregroundStyle(PIColor.text2)
+                    }
+                    .padding(.horizontal, 9)
+                    .padding(.vertical, 6)
+                    .background(PIColor.surface2.opacity(0.75), in: Capsule())
+                    .frame(minHeight: PIMetrics.minHitTarget)
+                    .contentShape(Rectangle())
+                }
+                .disabled(session.isTurnRunning || session.isBusy || !session.isOnline)
+                .accessibilityIdentifier("composer.thinkingQuickMenu")
+                .accessibilityLabel("切换思考档位")
             }
-            .font(PIFont.captionStrong)
-            .foregroundStyle(PIColor.text2)
-            .padding(.horizontal, 10)
-            .padding(.vertical, 6)
-            .background(PIColor.surface2.opacity(0.75), in: Capsule())
-            .frame(minHeight: PIMetrics.minHitTarget)
+
+            Button {
+                PIHaptics.selection()
+                showingConfig = true
+            } label: {
+                HStack(spacing: 5) {
+                    Image(systemName: "slider.horizontal.3")
+                        .font(.system(size: 11, weight: .medium))
+                        .foregroundStyle(PIColor.text3)
+                        .accessibilityHidden(true)
+                    Text(label).lineLimit(1).truncationMode(.middle)
+                    Image(systemName: "chevron.up.chevron.down")
+                        .font(.system(size: 9, weight: .semibold))
+                        .foregroundStyle(PIColor.text3)
+                        .accessibilityHidden(true)
+                }
+                .font(PIFont.captionStrong)
+                .foregroundStyle(PIColor.text2)
+                .padding(.horizontal, 10)
+                .padding(.vertical, 6)
+                .background(PIColor.surface2.opacity(0.75), in: Capsule())
+                .frame(minHeight: PIMetrics.minHitTarget)
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(PIPressableButtonStyle())
+            .disabled(session.isTurnRunning || session.isBusy || !session.isOnline)
+            .accessibilityIdentifier("composer.modelChip")
+            .accessibilityLabel(label)
+            .accessibilityHint("打开会话配置")
+        }
+    }
+
+    var selectedModelThinkingLevels: [String] {
+        guard let providerID = session.selectedProviderId,
+              let modelID = session.selectedModelId
+        else { return [] }
+        for group in model.currentModelGroups where group.providerId == providerID {
+            if let record = group.models.first(where: { $0.modelId.utf8.elementsEqual(modelID.utf8) }) {
+                return record.thinkingLevels
+            }
+        }
+        return []
+    }
+
+    /// 方案 A：发送键左侧单槽智能切换——空草稿（或录音中）显示语音键，输入文字后切换为 ✦ 提示词强化。
+    var showsSmartEnhancementSlot: Bool {
+        supportsPromptEnhancement
+            && !voiceInput.state.isListening
+            && (!session.trimmedDraft.isEmpty || enhancementID != nil)
+    }
+
+    /// 提示词增强快捷按钮：有草稿时自动占据发送键左侧黄金位，零常驻拥挤感。
+    var promptEnhancementButton: some View {
+        Button {
+            PIHaptics.light()
+            requestPromptEnhancement()
+        } label: {
+            Group {
+                if enhancementID != nil {
+                    ProgressView().controlSize(.small)
+                } else {
+                    Image(systemName: "sparkles")
+                        .font(.system(size: 15, weight: .semibold))
+                }
+            }
+            .foregroundStyle(canRequestEnhancement ? PIColor.accent : PIColor.text3)
+            .frame(width: 34, height: 34)
+            .background(
+                canRequestEnhancement ? PIColor.accentSoft : Color.clear,
+                in: Circle()
+            )
+            .frame(minWidth: 36, minHeight: PIMetrics.minHitTarget)
             .contentShape(Rectangle())
         }
         .buttonStyle(PIPressableButtonStyle())
-        .disabled(session.isTurnRunning || session.isBusy || !session.isOnline)
-        .accessibilityIdentifier("composer.modelChip")
-        .accessibilityLabel(label)
-        .accessibilityHint("打开会话配置")
-        .frame(maxWidth: .infinity, alignment: .trailing)
+        .disabled(!canRequestEnhancement)
+        .accessibilityLabel("优化提示词")
+        .accessibilityHint("预览改写结果，不会直接发送")
+        .accessibilityIdentifier("conversation.enhancePrompt")
+    }
+
+    /// 原生端侧语音输入按钮（零第三方接口）。
+    var voiceButton: some View {
+        let listening = voiceInput.state.isListening
+        return Button {
+            voiceInput.toggle { spoken in
+                let existing = session.draftText.trimmingCharacters(in: .whitespacesAndNewlines)
+                session.draftText = existing.isEmpty ? spoken : "\(session.draftText) \(spoken)"
+            }
+        } label: {
+            Image(systemName: listening ? "waveform.circle.fill" : "mic")
+                .font(.system(size: listening ? 18 : 15, weight: .semibold))
+                .foregroundStyle(listening ? PIColor.danger : PIColor.text2)
+                .frame(width: 32, height: 34)
+                .frame(minHeight: PIMetrics.minHitTarget)
+                .contentShape(Rectangle())
+        }
+        .buttonStyle(PIPressableButtonStyle())
+        .disabled(!session.sendAdmission.isAllowed || session.attachedSessionId == nil)
+        .accessibilityLabel(listening ? "完成语音输入" : "语音输入")
+        .accessibilityIdentifier("conversation.voiceInput")
+    }
+
+    var voiceListeningStrip: some View {
+        HStack(spacing: PISpacing.s8) {
+            HStack(spacing: 3) {
+                ForEach(Array(voiceInput.levels.enumerated()), id: \.offset) { _, level in
+                    Capsule()
+                        .fill(PIColor.danger)
+                        .frame(width: 3, height: max(6, level * 18))
+                }
+            }
+            .frame(height: 18)
+            .accessibilityHidden(true)
+
+            Text(voiceInput.transcript.isEmpty ? "请说出指令…" : voiceInput.transcript)
+                .font(PIFont.caption)
+                .foregroundStyle(PIColor.text)
+                .lineLimit(2)
+                .frame(maxWidth: .infinity, alignment: .leading)
+
+            Button("取消") {
+                PIHaptics.selection()
+                voiceInput.cancel()
+            }
+            .font(PIFont.metaSmall.weight(.semibold))
+            .foregroundStyle(PIColor.text2)
+
+            Button("填入") {
+                voiceInput.finish { spoken in
+                    let existing = session.draftText.trimmingCharacters(in: .whitespacesAndNewlines)
+                    session.draftText = existing.isEmpty ? spoken : "\(session.draftText) \(spoken)"
+                }
+            }
+            .font(PIFont.metaSmall.weight(.semibold))
+            .foregroundStyle(PIColor.accent)
+        }
+        .padding(.horizontal, PISpacing.s12)
+        .padding(.vertical, 8)
+        .piGlassSurface(
+            cornerRadius: PIRadius.control,
+            tint: PIColor.dangerSoft.opacity(0.6),
+            fallback: AnyShapeStyle(PIColor.surface),
+            hairline: PIColor.danger.opacity(0.25)
+        )
+        .accessibilityIdentifier("composer.voiceStrip")
+    }
+
+    func quotedReplyStrip(_ excerpt: String) -> some View {
+        HStack(spacing: PISpacing.s8) {
+            Rectangle()
+                .fill(PIColor.accent)
+                .frame(width: 2.5, height: 18)
+                .clipShape(Capsule())
+                .accessibilityHidden(true)
+            Text(excerpt)
+                .font(PIFont.meta)
+                .foregroundStyle(PIColor.text2)
+                .lineLimit(1)
+                .frame(maxWidth: .infinity, alignment: .leading)
+            Button {
+                PIHaptics.selection()
+                quotedSnippet = nil
+            } label: {
+                Image(systemName: "xmark")
+                    .font(.system(size: 11, weight: .semibold))
+                    .foregroundStyle(PIColor.text3)
+                    .frame(width: 28, height: 28)
+            }
+            .buttonStyle(.plain)
+            .accessibilityLabel("取消引用")
+        }
+        .padding(.horizontal, PISpacing.s12)
+        .padding(.vertical, 6)
+        .background(PIColor.surface2, in: RoundedRectangle(cornerRadius: PIRadius.control, style: .continuous))
+        .accessibilityIdentifier("composer.quotedReply")
+    }
+
+    var runningSteerStrip: some View {
+        HStack(spacing: PISpacing.s8) {
+            Button {
+                PIHaptics.medium()
+                triggerSteerCurrentDraft()
+            } label: {
+                Label(
+                    session.pendingAttachments.isEmpty ? "引导当前任务" : "引导当前任务（仅文字）",
+                    systemImage: "arrow.turn.down.right"
+                )
+                .font(PIFont.captionStrong)
+                .foregroundStyle(PIColor.accent)
+                .padding(.horizontal, PISpacing.s12)
+                .padding(.vertical, 7)
+                .piGlassCapsule(
+                    isInteractive: true,
+                    tint: PIColor.accentSoft,
+                    fallback: AnyShapeStyle(PIColor.accentSoft),
+                    hairline: PIColor.accent.opacity(0.28)
+                )
+            }
+            .buttonStyle(PIPressableButtonStyle())
+            .accessibilityIdentifier("conversation.steerTurn")
+
+            Text("或点右侧「排队」进入下一轮")
+                .font(PIFont.metaSmall)
+                .foregroundStyle(PIColor.text3)
+                .lineLimit(1)
+            Spacer(minLength: 0)
+        }
+    }
+
+    /// 离线草稿暂存栏：离线查看缓存会话时允许随时记下思路，联网附着后自动带入输入栏。
+    func offlineDraftComposer(hostID: UUID, sessionID: String) -> some View {
+        let key = "\(hostID.uuidString):\(sessionID)"
+        return VStack(alignment: .leading, spacing: PISpacing.s4) {
+            HStack(spacing: PISpacing.s8) {
+                Image(systemName: "square.and.pencil")
+                    .font(.system(size: 13, weight: .semibold))
+                    .foregroundStyle(PIColor.text3)
+                    .frame(width: 30, height: 30)
+                    .accessibilityHidden(true)
+                TextField("离线暂存草稿，联网后自动带入…", text: $offlineDraftText, axis: .vertical)
+                    .lineLimit(1...4)
+                    .textFieldStyle(.plain)
+                    .font(PIFont.body)
+                    .foregroundStyle(PIColor.text)
+                    .frame(minHeight: PIMetrics.minHitTarget)
+                    .accessibilityLabel("离线暂存草稿")
+                    .accessibilityIdentifier("conversation.offlineDraftComposer")
+                if !offlineDraftText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                    Text("已暂存")
+                        .font(PIFont.metaSmall.weight(.semibold))
+                        .foregroundStyle(PIColor.accent)
+                        .padding(.horizontal, PISpacing.s8)
+                        .padding(.vertical, 4)
+                        .background(PIColor.accentSoft, in: Capsule())
+                }
+            }
+            .padding(.horizontal, 10)
+            .padding(.vertical, 4)
+            .piGlassSurface(
+                cornerRadius: 24,
+                style: .regular,
+                fallback: AnyShapeStyle(PIColor.surface),
+                hairline: PIColor.separator
+            )
+        }
+        .padding(.horizontal, PIMetrics.pageMargin)
+        .padding(.top, PISpacing.s4)
+        .padding(.bottom, PISpacing.s16)
+        .onAppear {
+            if offlineDraftSessionKey != key {
+                offlineDraftSessionKey = key
+                offlineDraftText = model.offlineDraft(hostID: hostID, sessionID: sessionID)
+            }
+        }
+        .onChange(of: key) { _, newKey in
+            offlineDraftSessionKey = newKey
+            offlineDraftText = model.offlineDraft(hostID: hostID, sessionID: sessionID)
+        }
+        .onChange(of: offlineDraftText) { _, newValue in
+            guard offlineDraftSessionKey == key else { return }
+            model.setOfflineDraft(newValue, hostID: hostID, sessionID: sessionID)
+        }
     }
 
     /// 收起键盘：输入框没有 `@FocusState`，直接让当前第一响应者 resign。

@@ -68,6 +68,16 @@ ditto "$BUILT_APP" "$STAGED_APP"
 # and object paths. Strip those from the staged executable, not from the build.
 STAGED_EXECUTABLE="$(plutil -extract CFBundleExecutable raw -o - "$STAGED_APP/Info.plist")"
 xcrun -sdk iphoneos strip -S "$STAGED_APP/$STAGED_EXECUTABLE"
+if [[ -d "$STAGED_APP/PlugIns" ]]; then
+  for appex in "$STAGED_APP"/PlugIns/*.appex(N); do
+    if [[ -f "$appex/Info.plist" ]]; then
+      APPEX_EXEC="$(plutil -extract CFBundleExecutable raw -o - "$appex/Info.plist")"
+      if [[ -n "$APPEX_EXEC" && -f "$appex/$APPEX_EXEC" ]]; then
+        xcrun -sdk iphoneos strip -S "$appex/$APPEX_EXEC"
+      fi
+    fi
+  done
+fi
 ditto -c -k --norsrc --noextattr --noqtn --keepParent "$STAGING_DIR/Payload" "$TEMP_IPA"
 
 print "==> 校验 ZIP 完整性"
@@ -146,6 +156,30 @@ esac
 if otool -l "$APP_EXECUTABLE" | grep -q 'LC_CODE_SIGNATURE'; then
   print -u2 "错误：Mach-O 包含 LC_CODE_SIGNATURE"
   exit 1
+fi
+if [[ -d "$IPA_BUNDLE/PlugIns" ]]; then
+  for appex in "$IPA_BUNDLE"/PlugIns/*.appex(N); do
+    APPEX_INFO="$appex/Info.plist"
+    plutil -lint "$APPEX_INFO" >/dev/null
+    APPEX_EXEC="$(plutil -extract CFBundleExecutable raw -o - "$APPEX_INFO")"
+    APPEX_BIN="$appex/$APPEX_EXEC"
+    if [[ ! -f "$APPEX_BIN" ]]; then
+      print -u2 "错误：扩展可执行文件不存在：$APPEX_BIN"
+      exit 1
+    fi
+    APPEX_ARCHS="$(lipo -archs "$APPEX_BIN")"
+    case " $APPEX_ARCHS " in
+      *" arm64 "*) ;;
+      *)
+        print -u2 "错误：扩展不包含 arm64：$APPEX_ARCHS ($appex)"
+        exit 1
+        ;;
+    esac
+    if otool -l "$APPEX_BIN" | grep -q 'LC_CODE_SIGNATURE'; then
+      print -u2 "错误：扩展 Mach-O 包含 LC_CODE_SIGNATURE ($appex)"
+      exit 1
+    fi
+  done
 fi
 
 print "==> 校验 Release 不含 UI fixture 标记"

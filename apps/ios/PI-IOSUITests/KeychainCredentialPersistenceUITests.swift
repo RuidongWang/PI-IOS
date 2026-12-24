@@ -74,14 +74,7 @@ final class KeychainCredentialPersistenceUITests: XCTestCase {
     // MARK: - 导航与操作
 
     private func openServersScreen() {
-        if !app.navigationBars["设置"].waitForExistence(timeout: 3) {
-            let menu = app.buttons["打开侧边栏"].firstMatch.exists
-                ? app.buttons["打开侧边栏"].firstMatch
-                : app.buttons["line.3.horizontal"].firstMatch
-            if menu.waitForExistence(timeout: 5) { menu.tap() }
-            let settings = app.buttons["设置"].firstMatch
-            if settings.waitForExistence(timeout: 5) { settings.tap() }
-        }
+        app.showRoot("设置")
         XCTAssertTrue(app.navigationBars["设置"].waitForExistence(timeout: 8), "设置页")
 
         // 契约 §5.1：设置根空态的「添加服务器」先进服务器列表，列表里再进新增表单。

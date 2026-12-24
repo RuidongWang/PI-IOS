@@ -1,11 +1,10 @@
 import SwiftUI
 
-/// 导航栏（design-system.md §3 `NavBar` / §6 `.nav` → `.navigationTitle` + `.toolbar`）。
-/// 根页：标题 + 左上千斤顶（≡）+ 右侧最多 1 个操作；子页：标题 + 系统 `‹` 返回。
+/// 导航栏：根页采用原生标题 + 右侧精选动作（底部 Tab 负责单手切根，不再占用左上角热区）；
+/// 子页采用原生大/行内标题 + 系统返回与右滑返回手势。
 struct PIRootNavBarModifier<Trailing: View>: ViewModifier {
     let title: String
     var displayMode: NavigationBarItem.TitleDisplayMode = .large
-    let onMenu: () -> Void
     @ViewBuilder let trailing: () -> Trailing
 
     func body(content: Content) -> some View {
@@ -13,16 +12,6 @@ struct PIRootNavBarModifier<Trailing: View>: ViewModifier {
             .navigationTitle(title)
             .navigationBarTitleDisplayMode(displayMode)
             .toolbar {
-                ToolbarItem(placement: .topBarLeading) {
-                    Button(action: onMenu) {
-                        Image(systemName: "line.3.horizontal")
-                            .font(.system(size: 16, weight: .semibold))
-                            .foregroundStyle(PIColor.text)
-                            .frame(width: PIMetrics.minHitTarget, height: PIMetrics.minHitTarget)
-                            .contentShape(Rectangle())
-                    }
-                    .accessibilityLabel("打开侧边栏")
-                }
                 ToolbarItem(placement: .topBarTrailing) {
                     trailing()
                 }
@@ -41,28 +30,27 @@ struct PIDetailNavBarModifier: ViewModifier {
 }
 
 extension View {
-    /// 根页导航栏：左上 ≡ 打开侧边栏，右侧最多一个操作。
-    /// 默认大标题；页面自己已有常驻状态区时用 `.inline`，避免大标题随内嵌滚动视图
-    /// 下拉进出、压在状态区上。
+    /// 根页导航栏：原生标题 + 右侧操作。
     func piRootNavBar<Trailing: View>(
         _ title: String,
         displayMode: NavigationBarItem.TitleDisplayMode = .large,
-        onMenu: @escaping () -> Void,
         @ViewBuilder trailing: @escaping () -> Trailing
     ) -> some View {
         modifier(
             PIRootNavBarModifier(
                 title: title,
                 displayMode: displayMode,
-                onMenu: onMenu,
                 trailing: trailing
             )
         )
     }
 
     /// 根页导航栏（无右侧操作）。
-    func piRootNavBar(_ title: String, onMenu: @escaping () -> Void) -> some View {
-        piRootNavBar(title, onMenu: onMenu) { EmptyView() }
+    func piRootNavBar(
+        _ title: String,
+        displayMode: NavigationBarItem.TitleDisplayMode = .large
+    ) -> some View {
+        piRootNavBar(title, displayMode: displayMode) { EmptyView() }
     }
 
     /// 子页 / 流程页导航栏：系统返回按钮回到来源。

@@ -10,7 +10,7 @@ final class ToolBatchGroupUITests: XCTestCase {
     override func setUpWithError() throws {
         continueAfterFailure = false
         app.launchFixture("online-tool-batch")
-        XCTAssertTrue(app.buttons["sidebar.session.S1"].waitForExistence(timeout: 8))
+        XCTAssertTrue(app.buttons["workstation.session.S1"].waitForExistence(timeout: 8))
     }
 
     override func tearDownWithError() throws {
@@ -18,8 +18,7 @@ final class ToolBatchGroupUITests: XCTestCase {
     }
 
     func testBatchToolsStartCollapsedAndExpandOnDemand() {
-        app.buttons["sidebar.session.S1"].tap()
-        XCTAssertTrue(app.buttons["sidebar.close"].waitForNonExistence(timeout: 5))
+        app.buttons["workstation.session.S1"].tap()
 
         let group = app.descendants(matching: .any)["toolGroup.batch_tool_1.toggle"]
         XCTAssertTrue(group.waitForExistence(timeout: 8))

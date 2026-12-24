@@ -935,10 +935,19 @@ struct ConversationHistoryTextLoaderKey: EnvironmentKey {
     static let defaultValue: (@MainActor (RACPItem) async -> String?)? = nil
 }
 
+struct QuoteMessageKey: EnvironmentKey {
+    static let defaultValue: (@MainActor (String) -> Void)? = nil
+}
+
 extension EnvironmentValues {
     var conversationHistoryTextLoader: (@MainActor (RACPItem) async -> String?)? {
         get { self[ConversationHistoryTextLoaderKey.self] }
         set { self[ConversationHistoryTextLoaderKey.self] = newValue }
+    }
+
+    var quoteMessage: (@MainActor (String) -> Void)? {
+        get { self[QuoteMessageKey.self] }
+        set { self[QuoteMessageKey.self] = newValue }
     }
 }
 
@@ -946,6 +955,7 @@ private struct SelectableUserMessage: UIViewRepresentable {
     let item: RACPItem
     @Environment(\.branchConversation) private var branch
     @Environment(\.conversationHistoryTextLoader) private var loadHistoryText
+    @Environment(\.quoteMessage) private var quoteMessage
 
     func makeUIView(context: Context) -> UITextView {
         let view = UITextView()
@@ -989,10 +999,25 @@ private struct SelectableUserMessage: UIViewRepresentable {
         func textView(_ textView: UITextView, editMenuForTextIn range: NSRange, suggestedActions: [UIMenuElement]) -> UIMenu? {
             let target = message
             var actions: [UIMenuElement] = [UIAction(title: "复制消息") { _ in
+                PIHaptics.light()
                 Task { await copyOriginal(target.item, loader: target.loadHistoryText) }
             }]
+            if let quote = target.quoteMessage {
+                let selectedText: String? = {
+                    guard range.length > 0, let swiftRange = Range(range, in: textView.text ?? "") else {
+                        return target.item.text
+                    }
+                    return String((textView.text ?? "")[swiftRange])
+                }()
+                if let selectedText, !selectedText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                    actions.append(UIAction(title: "引用追问") { _ in quote(selectedText) })
+                }
+            }
             if let branch = target.branch, let entryID = target.item.branchEntryID {
-                actions.append(UIAction(title: "从这里创建分支") { _ in branch(entryID) })
+                actions.append(UIAction(title: "从这里创建分支") { _ in
+                    PIHaptics.light()
+                    branch(entryID)
+                })
             }
             return UIMenu(children: actions + suggestedActions)
         }
@@ -1011,6 +1036,7 @@ private struct MessageActions: ViewModifier {
     let item: RACPItem
     @Environment(\.branchConversation) private var branch
     @Environment(\.conversationHistoryTextLoader) private var loadHistoryText
+    @Environment(\.quoteMessage) private var quoteMessage
     @State private var isLoading = false
 
     func body(content: Content) -> some View {
@@ -1020,13 +1046,23 @@ private struct MessageActions: ViewModifier {
                 Button("复制消息", systemImage: "doc.on.doc", action: copy)
                     .disabled(isLoading)
                     .accessibilityIdentifier("conversation.copyMessage.\(item.id)")
+                if let quoteMessage, let text = item.text, !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                    Button("引用追问", systemImage: "quote.bubble") { quoteMessage(text) }
+                        .accessibilityIdentifier("conversation.quote.\(item.id)")
+                }
                 if let branch, let entryID = item.branchEntryID {
-                    Button("从这里创建分支", systemImage: "arrow.triangle.branch") { branch(entryID) }
-                        .accessibilityIdentifier("conversation.branch.\(item.id)")
+                    Button("从这里创建分支", systemImage: "arrow.triangle.branch") {
+                        PIHaptics.light()
+                        branch(entryID)
+                    }
+                    .accessibilityIdentifier("conversation.branch.\(item.id)")
                 }
             }
             .accessibilityActions {
                 Button("复制消息", action: copy)
+                if let quoteMessage, let text = item.text, !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                    Button("引用追问") { quoteMessage(text) }
+                }
                 if let branch, let entryID = item.branchEntryID {
                     Button("从这里创建分支") { branch(entryID) }
                 }
@@ -1035,6 +1071,7 @@ private struct MessageActions: ViewModifier {
 
     private func copy() {
         guard !isLoading else { return }
+        PIHaptics.light()
         isLoading = true
         Task { @MainActor in
             defer { isLoading = false }
@@ -1224,24 +1261,30 @@ private struct ToolItemCard: View {
     }
 
     private var resultText: some View {
-        Text(presentation.preview)
-            .font(PIFont.codeMono)
-            .foregroundStyle(PIColor.text)
-            .textSelection(.enabled)
-            .fixedSize(horizontal: false, vertical: true)
-            .frame(maxWidth: .infinity, alignment: .leading)
-            .accessibilityIdentifier("toolCard.\(item.id).preview")
-            .onAppear { finishRenderMeasurement() }
-            .background {
-#if DEBUG
-                if measuresRender, let renderStartedAt {
-                    ToolFirstFrameProbe(startedAt: renderStartedAt) { milliseconds in
-                        guard firstFrameMilliseconds == nil else { return }
-                        firstFrameMilliseconds = milliseconds
-                    }
-                }
-#endif
+        Group {
+            if ToolOutputDiffLineKind.looksLikeDiff(presentation.preview) {
+                DiffColoredOutputView(text: presentation.preview)
+            } else {
+                Text(presentation.preview)
+                    .font(PIFont.codeMono)
+                    .foregroundStyle(PIColor.text)
+                    .textSelection(.enabled)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .frame(maxWidth: .infinity, alignment: .leading)
             }
+        }
+        .accessibilityIdentifier("toolCard.\(item.id).preview")
+        .onAppear { finishRenderMeasurement() }
+        .background {
+#if DEBUG
+            if measuresRender, let renderStartedAt {
+                ToolFirstFrameProbe(startedAt: renderStartedAt) { milliseconds in
+                    guard firstFrameMilliseconds == nil else { return }
+                    firstFrameMilliseconds = milliseconds
+                }
+            }
+#endif
+        }
     }
 
     /// 无输出时把提示移到展开区，让长按复制有可命中的目标。
@@ -1306,23 +1349,27 @@ private struct ToolRunCard: View {
     let group: ToolCallGroup
     @State private var expanded = false
 
+    private var artifactSummary: TurnArtifactSummary {
+        TurnArtifactSummary.summarize(group.items)
+    }
+
     var body: some View {
+        let summary = artifactSummary
         VStack(alignment: .leading, spacing: 0) {
             ToolRowHeader(
                 icon: "wrench.and.screwdriver",
                 iconTint: group.hasFailure ? PIColor.danger : PIColor.text2,
                 title: group.title,
                 statusText: group.statusSummary,
-                // 运行中不是强调色场景：accent 只用于可交互（quiet-v2 §2）。
-                // 状态文案已说明含义，颜色留给左侧图标。
                 statusTint: PIColor.text3,
-                summary: group.toolSummary,
+                summary: summary.hasStructuredMetrics ? summary.compactLine : group.toolSummary,
                 isExpanded: expanded,
                 titleIdentifier: "toolGroup.\(group.items.first?.id ?? group.id).title",
                 statusIdentifier: "toolGroup.\(group.items.first?.id ?? group.id).status"
             )
             .contentShape(Rectangle())
             .onTapGesture {
+                PIHaptics.selection()
                 withAnimation(.easeInOut(duration: 0.22)) {
                     expanded.toggle()
                 }
@@ -1334,6 +1381,26 @@ private struct ToolRunCard: View {
 
             if expanded {
                 VStack(alignment: .leading, spacing: 0) {
+                    if !summary.editedFiles.isEmpty {
+                        ScrollView(.horizontal, showsIndicators: false) {
+                            HStack(spacing: 6) {
+                                ForEach(summary.editedFiles, id: \.self) { fileName in
+                                    HStack(spacing: 4) {
+                                        Image(systemName: "doc.badge.gearshape")
+                                            .font(.system(size: 10, weight: .semibold))
+                                            .foregroundStyle(PIColor.accent)
+                                        Text(fileName)
+                                            .font(PIFont.metaMono)
+                                            .foregroundStyle(PIColor.text)
+                                    }
+                                    .padding(.horizontal, 8)
+                                    .padding(.vertical, 4)
+                                    .background(PIColor.surface2, in: Capsule())
+                                }
+                            }
+                            .padding(.vertical, 6)
+                        }
+                    }
                     PIRowDivider(leadingInset: 0)
                         .padding(.top, PISpacing.s4)
                     ForEach(Array(group.items.enumerated()), id: \.element.id) { index, item in
@@ -1363,10 +1430,50 @@ private struct ToolRunCard: View {
         .animation(.easeInOut(duration: 0.22), value: expanded)
     }
 
-    /// 只有整组完成时才省略子行重复状态；混合组继续显示每一项的真实状态。
     private var allItemsCompleted: Bool {
         !group.toolItems.isEmpty
             && group.toolItems.allSatisfy { ToolStatusPresentation.isCompleted($0.status) }
+    }
+}
+
+/// 轻量原生 Diff 着色视图：按行区分增/删/hunk，无第三方依赖与卡顿开销。
+private struct DiffColoredOutputView: View {
+    let text: String
+
+    var body: some View {
+        let lines = text.split(separator: "\n", omittingEmptySubsequences: false).map(String.init)
+        LazyVStack(alignment: .leading, spacing: 1) {
+            ForEach(Array(lines.enumerated()), id: \.offset) { _, line in
+                let kind = ToolOutputDiffLineKind.classify(line)
+                Text(line.isEmpty ? " " : line)
+                    .font(PIFont.codeMono)
+                    .foregroundStyle(foreground(for: kind))
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .padding(.horizontal, 4)
+                    .padding(.vertical, 1)
+                    .background(background(for: kind), in: RoundedRectangle(cornerRadius: 3, style: .continuous))
+            }
+        }
+        .textSelection(.enabled)
+    }
+
+    private func foreground(for kind: ToolOutputDiffLineKind) -> Color {
+        switch kind {
+        case .addition: PIColor.success
+        case .deletion: PIColor.danger
+        case .hunk: PIColor.accent
+        case .header: PIColor.text2
+        case .context: PIColor.text
+        }
+    }
+
+    private func background(for kind: ToolOutputDiffLineKind) -> Color {
+        switch kind {
+        case .addition: PIColor.successSoft.opacity(0.65)
+        case .deletion: PIColor.dangerSoft.opacity(0.65)
+        case .hunk: PIColor.accentSoft.opacity(0.55)
+        case .header, .context: .clear
+        }
     }
 }
 

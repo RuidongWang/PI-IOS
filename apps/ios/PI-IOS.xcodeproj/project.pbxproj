@@ -12,6 +12,9 @@
 		AA0000000000000000000027 /* SwiftMath in Frameworks */ = {isa = PBXBuildFile; productRef = AA0000000000000000000026 /* SwiftMath */; };
 		BB0000000000000000000024 /* PIHistoryTestSupport in Frameworks */ = {isa = PBXBuildFile; productRef = BB0000000000000000000023 /* PIHistoryTestSupport */; };
 		CC0000000000000000000024 /* PIHistoryTestSupport in Frameworks */ = {isa = PBXBuildFile; productRef = CC0000000000000000000023 /* PIHistoryTestSupport */; };
+		DD0000000000000000000009 /* PI-IOSLiveActivity.appex in Embed Foundation Extensions */ = {isa = PBXBuildFile; fileRef = DD0000000000000000000002 /* PI-IOSLiveActivity.appex */; settings = {ATTRIBUTES = (RemoveHeadersOnCopy, ); }; };
+		DD0000000000000000000021 /* PITaskActivityAttributes.swift in Sources */ = {isa = PBXBuildFile; fileRef = DD0000000000000000000020 /* PITaskActivityAttributes.swift */; };
+		DD0000000000000000000022 /* PITaskActivityAttributes.swift in Sources */ = {isa = PBXBuildFile; fileRef = DD0000000000000000000020 /* PITaskActivityAttributes.swift */; };
 /* End PBXBuildFile section */
 
 /* Begin PBXContainerItemProxy section */
@@ -29,12 +32,35 @@
 			remoteGlobalIDString = AA0000000000000000000005;
 			remoteInfo = "PI-IOS";
 		};
+		DD0000000000000000000008 /* PBXContainerItemProxy */ = {
+			isa = PBXContainerItemProxy;
+			containerPortal = AA0000000000000000000001 /* Project object */;
+			proxyType = 1;
+			remoteGlobalIDString = DD0000000000000000000003;
+			remoteInfo = "PI-IOSLiveActivity";
+		};
 /* End PBXContainerItemProxy section */
+
+/* Begin PBXCopyFilesBuildPhase section */
+		DD0000000000000000000010 /* Embed Foundation Extensions */ = {
+			isa = PBXCopyFilesBuildPhase;
+			buildActionMask = 2147483647;
+			dstPath = "";
+			dstSubfolderSpec = 13;
+			files = (
+				DD0000000000000000000009 /* PI-IOSLiveActivity.appex in Embed Foundation Extensions */,
+			);
+			name = "Embed Foundation Extensions";
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+/* End PBXCopyFilesBuildPhase section */
 
 /* Begin PBXFileReference section */
 		AA0000000000000000000006 /* PI-IOS.app */ = {isa = PBXFileReference; explicitFileType = wrapper.application; includeInIndex = 0; path = "PI-IOS.app"; sourceTree = BUILT_PRODUCTS_DIR; };
 		BB0000000000000000000002 /* PI-IOSUITests.xctest */ = {isa = PBXFileReference; explicitFileType = wrapper.cfbundle; includeInIndex = 0; path = "PI-IOSUITests.xctest"; sourceTree = BUILT_PRODUCTS_DIR; };
 		CC0000000000000000000002 /* PI-IOSTests.xctest */ = {isa = PBXFileReference; explicitFileType = wrapper.cfbundle; includeInIndex = 0; path = "PI-IOSTests.xctest"; sourceTree = BUILT_PRODUCTS_DIR; };
+		DD0000000000000000000002 /* PI-IOSLiveActivity.appex */ = {isa = PBXFileReference; explicitFileType = "wrapper.app-extension"; includeInIndex = 0; path = "PI-IOSLiveActivity.appex"; sourceTree = BUILT_PRODUCTS_DIR; };
+		DD0000000000000000000020 /* PITaskActivityAttributes.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "Shared/PITaskActivityAttributes.swift"; sourceTree = "<group>"; };
 /* End PBXFileReference section */
 
 /* Begin PBXFileSystemSynchronizedRootGroup section */
@@ -51,6 +77,11 @@
 		CC0000000000000000000001 /* PI-IOSTests */ = {
 			isa = PBXFileSystemSynchronizedRootGroup;
 			path = "PI-IOSTests";
+			sourceTree = "<group>";
+		};
+		DD0000000000000000000001 /* PI-IOSLiveActivity */ = {
+			isa = PBXFileSystemSynchronizedRootGroup;
+			path = "PI-IOSLiveActivity";
 			sourceTree = "<group>";
 		};
 /* End PBXFileSystemSynchronizedRootGroup section */
@@ -82,6 +113,13 @@
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
+		DD0000000000000000000005 /* Frameworks */ = {
+			isa = PBXFrameworksBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
 /* End PBXFrameworksBuildPhase section */
 
 /* Begin PBXGroup section */
@@ -89,6 +127,8 @@
 			isa = PBXGroup;
 			children = (
 				AA0000000000000000000004 /* PI-IOS */,
+				DD0000000000000000000001 /* PI-IOSLiveActivity */,
+				DD0000000000000000000020 /* PITaskActivityAttributes.swift */,
 				BB0000000000000000000001 /* PI-IOSUITests */,
 				CC0000000000000000000001 /* PI-IOSTests */,
 				AA0000000000000000000003 /* Products */,
@@ -99,6 +139,7 @@
 			isa = PBXGroup;
 			children = (
 				AA0000000000000000000006 /* PI-IOS.app */,
+				DD0000000000000000000002 /* PI-IOSLiveActivity.appex */,
 				BB0000000000000000000002 /* PI-IOSUITests.xctest */,
 				CC0000000000000000000002 /* PI-IOSTests.xctest */,
 			);
@@ -115,10 +156,12 @@
 				AA0000000000000000000007 /* Sources */,
 				AA0000000000000000000008 /* Frameworks */,
 				AA0000000000000000000009 /* Resources */,
+				DD0000000000000000000010 /* Embed Foundation Extensions */,
 			);
 			buildRules = (
 			);
 			dependencies = (
+				DD0000000000000000000007 /* PBXTargetDependency */,
 			);
 			fileSystemSynchronizedGroups = (
 				AA0000000000000000000004 /* PI-IOS */,
@@ -132,6 +175,28 @@
 			productName = "PI-IOS";
 			productReference = AA0000000000000000000006 /* PI-IOS.app */;
 			productType = "com.apple.product-type.application";
+		};
+		DD0000000000000000000003 /* PI-IOSLiveActivity */ = {
+			isa = PBXNativeTarget;
+			buildConfigurationList = DD0000000000000000000011 /* Build configuration list for PBXNativeTarget "PI-IOSLiveActivity" */;
+			buildPhases = (
+				DD0000000000000000000004 /* Sources */,
+				DD0000000000000000000005 /* Frameworks */,
+				DD0000000000000000000006 /* Resources */,
+			);
+			buildRules = (
+			);
+			dependencies = (
+			);
+			fileSystemSynchronizedGroups = (
+				DD0000000000000000000001 /* PI-IOSLiveActivity */,
+			);
+			name = "PI-IOSLiveActivity";
+			packageProductDependencies = (
+			);
+			productName = "PI-IOSLiveActivity";
+			productReference = DD0000000000000000000002 /* PI-IOSLiveActivity.appex */;
+			productType = "com.apple.product-type.app-extension";
 		};
 		BB0000000000000000000003 /* PI-IOSUITests */ = {
 			isa = PBXNativeTarget;
@@ -202,6 +267,9 @@
 						CreatedOnToolsVersion = 27.0;
 						TestTargetID = AA0000000000000000000005;
 					};
+					DD0000000000000000000003 = {
+						CreatedOnToolsVersion = 27.0;
+					};
 				};
 			};
 			buildConfigurationList = AA0000000000000000000010 /* Build configuration list for PBXProject "PI-IOS" */;
@@ -224,6 +292,7 @@
 			projectRoot = "";
 			targets = (
 				AA0000000000000000000005 /* PI-IOS */,
+				DD0000000000000000000003 /* PI-IOSLiveActivity */,
 				BB0000000000000000000003 /* PI-IOSUITests */,
 				CC0000000000000000000003 /* PI-IOSTests */,
 			);
@@ -252,6 +321,13 @@
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
+		DD0000000000000000000006 /* Resources */ = {
+			isa = PBXResourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
 /* End PBXResourcesBuildPhase section */
 
 /* Begin PBXSourcesBuildPhase section */
@@ -259,6 +335,7 @@
 			isa = PBXSourcesBuildPhase;
 			buildActionMask = 2147483647;
 			files = (
+				DD0000000000000000000021 /* PITaskActivityAttributes.swift in Sources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
@@ -276,6 +353,14 @@
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
+		DD0000000000000000000004 /* Sources */ = {
+			isa = PBXSourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+				DD0000000000000000000022 /* PITaskActivityAttributes.swift in Sources */,
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
 /* End PBXSourcesBuildPhase section */
 
 /* Begin PBXTargetDependency section */
@@ -288,6 +373,11 @@
 			isa = PBXTargetDependency;
 			target = AA0000000000000000000005 /* PI-IOS */;
 			targetProxy = CC0000000000000000000008 /* PBXContainerItemProxy */;
+		};
+		DD0000000000000000000007 /* PBXTargetDependency */ = {
+			isa = PBXTargetDependency;
+			target = DD0000000000000000000003 /* PI-IOSLiveActivity */;
+			targetProxy = DD0000000000000000000008 /* PBXContainerItemProxy */;
 		};
 /* End PBXTargetDependency section */
 
@@ -418,7 +508,7 @@
 			buildSettings = {
 				ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
 				CODE_SIGN_STYLE = Automatic;
-				CURRENT_PROJECT_VERSION = 32;
+				CURRENT_PROJECT_VERSION = 33;
 				ENABLE_PREVIEWS = YES;
 				GENERATE_INFOPLIST_FILE = YES;
 				INFOPLIST_FILE = "PI-IOS-Info.plist";
@@ -430,7 +520,7 @@
 				INFOPLIST_KEY_UISupportedInterfaceOrientations = UIInterfaceOrientationPortrait;
 				INFOPLIST_KEY_UIUserInterfaceStyle = Automatic;
 				IPHONEOS_DEPLOYMENT_TARGET = 17.0;
-				MARKETING_VERSION = 0.1.9;
+				MARKETING_VERSION = 0.2.0;
 				PRODUCT_BUNDLE_IDENTIFIER = "dev.piios.PI-IOS";
 				PRODUCT_NAME = "PI-IOS";
 				SWIFT_EMIT_LOC_STRINGS = YES;
@@ -445,7 +535,7 @@
 			buildSettings = {
 				CODE_SIGN_STYLE = Automatic;
 				ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
-				CURRENT_PROJECT_VERSION = 32;
+				CURRENT_PROJECT_VERSION = 33;
 				ENABLE_PREVIEWS = YES;
 				GENERATE_INFOPLIST_FILE = YES;
 				INFOPLIST_FILE = "PI-IOS-Info.plist";
@@ -457,7 +547,7 @@
 				INFOPLIST_KEY_UISupportedInterfaceOrientations = UIInterfaceOrientationPortrait;
 				INFOPLIST_KEY_UIUserInterfaceStyle = Automatic;
 				IPHONEOS_DEPLOYMENT_TARGET = 17.0;
-				MARKETING_VERSION = 0.1.9;
+				MARKETING_VERSION = 0.2.0;
 				PRODUCT_BUNDLE_IDENTIFIER = "dev.piios.PI-IOS";
 				PRODUCT_NAME = "PI-IOS";
 				SWIFT_EMIT_LOC_STRINGS = YES;
@@ -479,7 +569,7 @@
 					"@executable_path/Frameworks",
 					"@loader_path/Frameworks",
 				);
-				MARKETING_VERSION = 0.1.9;
+				MARKETING_VERSION = 0.2.0;
 				PRODUCT_BUNDLE_IDENTIFIER = "dev.piios.PI-IOSUITests";
 				PRODUCT_NAME = "$(TARGET_NAME)";
 				SWIFT_EMIT_LOC_STRINGS = NO;
@@ -502,7 +592,7 @@
 					"@executable_path/Frameworks",
 					"@loader_path/Frameworks",
 				);
-				MARKETING_VERSION = 0.1.9;
+				MARKETING_VERSION = 0.2.0;
 				PRODUCT_BUNDLE_IDENTIFIER = "dev.piios.PI-IOSUITests";
 				PRODUCT_NAME = "$(TARGET_NAME)";
 				SWIFT_EMIT_LOC_STRINGS = NO;
@@ -556,6 +646,58 @@
 				TARGETED_DEVICE_FAMILY = 1;
 				TEST_HOST = "$(BUILT_PRODUCTS_DIR)/PI-IOS.app/PI-IOS";
 				TEST_TARGET_NAME = "PI-IOS";
+			};
+			name = Release;
+		};
+		DD0000000000000000000012 /* Debug */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				APPLICATION_EXTENSION_API_ONLY = YES;
+				CODE_SIGN_STYLE = Automatic;
+				CURRENT_PROJECT_VERSION = 33;
+				GENERATE_INFOPLIST_FILE = YES;
+				INFOPLIST_FILE = "PI-IOSLiveActivity-Info.plist";
+				INFOPLIST_KEY_CFBundleDisplayName = "PI-IOS Live Activity";
+				IPHONEOS_DEPLOYMENT_TARGET = 17.0;
+				LD_RUNPATH_SEARCH_PATHS = (
+					"$(inherited)",
+					"@executable_path/Frameworks",
+					"@executable_path/../../Frameworks",
+				);
+				MARKETING_VERSION = 0.2.0;
+				PRODUCT_BUNDLE_IDENTIFIER = "dev.piios.PI-IOS.LiveActivity";
+				PRODUCT_NAME = "$(TARGET_NAME)";
+				SKIP_INSTALL = YES;
+				SWIFT_EMIT_LOC_STRINGS = YES;
+				SWIFT_STRICT_CONCURRENCY = minimal;
+				SWIFT_VERSION = 5.0;
+				TARGETED_DEVICE_FAMILY = 1;
+			};
+			name = Debug;
+		};
+		DD0000000000000000000013 /* Release */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				APPLICATION_EXTENSION_API_ONLY = YES;
+				CODE_SIGN_STYLE = Automatic;
+				CURRENT_PROJECT_VERSION = 33;
+				GENERATE_INFOPLIST_FILE = YES;
+				INFOPLIST_FILE = "PI-IOSLiveActivity-Info.plist";
+				INFOPLIST_KEY_CFBundleDisplayName = "PI-IOS Live Activity";
+				IPHONEOS_DEPLOYMENT_TARGET = 17.0;
+				LD_RUNPATH_SEARCH_PATHS = (
+					"$(inherited)",
+					"@executable_path/Frameworks",
+					"@executable_path/../../Frameworks",
+				);
+				MARKETING_VERSION = 0.2.0;
+				PRODUCT_BUNDLE_IDENTIFIER = "dev.piios.PI-IOS.LiveActivity";
+				PRODUCT_NAME = "$(TARGET_NAME)";
+				SKIP_INSTALL = YES;
+				SWIFT_EMIT_LOC_STRINGS = YES;
+				SWIFT_STRICT_CONCURRENCY = minimal;
+				SWIFT_VERSION = 5.0;
+				TARGETED_DEVICE_FAMILY = 1;
 			};
 			name = Release;
 		};
@@ -630,6 +772,15 @@
 			buildConfigurations = (
 				CC0000000000000000000012 /* Debug */,
 				CC0000000000000000000013 /* Release */,
+			);
+			defaultConfigurationIsVisible = 0;
+			defaultConfigurationName = Release;
+		};
+		DD0000000000000000000011 /* Build configuration list for PBXNativeTarget "PI-IOSLiveActivity" */ = {
+			isa = XCConfigurationList;
+			buildConfigurations = (
+				DD0000000000000000000012 /* Debug */,
+				DD0000000000000000000013 /* Release */,
 			);
 			defaultConfigurationIsVisible = 0;
 			defaultConfigurationName = Release;

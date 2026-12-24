@@ -8,9 +8,8 @@ final class CompactionTimelineUITests: XCTestCase {
     override func setUpWithError() throws {
         continueAfterFailure = false
         app.launchFixture("online-compaction")
-        XCTAssertTrue(app.buttons["sidebar.session.S1"].waitForExistence(timeout: 8))
-        app.buttons["sidebar.session.S1"].tap()
-        XCTAssertTrue(app.buttons["sidebar.close"].waitForNonExistence(timeout: 5))
+        XCTAssertTrue(app.buttons["workstation.session.S1"].waitForExistence(timeout: 8))
+        app.buttons["workstation.session.S1"].tap()
     }
 
     override func tearDownWithError() throws {

@@ -6,7 +6,7 @@ final class SessionExperienceUITests: XCTestCase {
     override func setUpWithError() throws {
         continueAfterFailure = false
         app.launchFixture("online-session-experience")
-        XCTAssertTrue(app.buttons["sidebar.session.S1"].waitForExistence(timeout: 8))
+        XCTAssertTrue(app.buttons["workstation.session.S1"].waitForExistence(timeout: 8))
     }
 
     override func tearDownWithError() throws { app.terminate() }
@@ -16,7 +16,8 @@ final class SessionExperienceUITests: XCTestCase {
         XCTAssertEqual(input.placeholderValue, "输入任务…")
         let originalHeight = input.frame.height
         XCTAssertLessThanOrEqual(originalHeight, 44)
-        XCTAssertFalse(app.buttons["conversation.enhancePrompt"].exists)
+        XCTAssertTrue(app.buttons["conversation.voiceInput"].exists, "空草稿时发送键左侧显示语音输入按钮")
+        XCTAssertFalse(app.buttons["conversation.enhancePrompt"].exists, "空草稿时提示词增强按钮不占位")
         XCTAssertFalse(app.buttons["composer.thinkingChip"].exists)
         app.buttons["会话操作"].tap()
         let usage = app.buttons["任务用量"].firstMatch
@@ -40,7 +41,6 @@ final class SessionExperienceUITests: XCTestCase {
         app.buttons["composer.actions"].tap()
         XCTAssertTrue(app.buttons["添加图片"].waitForExistence(timeout: 3))
         XCTAssertTrue(app.buttons["引用项目文件"].exists)
-        XCTAssertTrue(app.buttons["优化提示词"].exists)
         XCTAssertTrue(app.buttons["设置任务预算"].exists)
         app.buttons["设置任务预算"].tap()
         let requests = app.textFields["budget.requests"]
@@ -58,8 +58,7 @@ final class SessionExperienceUITests: XCTestCase {
     }
 
     func testOpeningProjectSessionShowsLoadingThenPreviewsAndInsertsRelativeFilePath() {
-        app.buttons["sidebar.root.projects"].tap()
-        XCTAssertTrue(app.buttons["sidebar.close"].waitForNonExistence(timeout: 5))
+        app.showRoot("项目")
         XCTAssertTrue(app.navigationBars["项目"].waitForExistence(timeout: 5))
         app.buttons["projects.row.P1"].tap()
         let target = app.buttons["projectDetail.session.S1"]
@@ -85,16 +84,15 @@ final class SessionExperienceUITests: XCTestCase {
 
     func testEnhancementPreviewsAndCanReplaceTheDraftWithoutSending() {
         let input = openComposer()
-        let actions = app.buttons["composer.actions"]
-        let enhance = app.buttons["优化提示词"]
+        let enhance = app.buttons["conversation.enhancePrompt"]
+        XCTAssertTrue(app.buttons["conversation.voiceInput"].waitForExistence(timeout: 5), "空草稿显示语音键")
         XCTAssertFalse(enhance.exists)
         input.tap()
         input.typeText("Keep the API unchanged")
-        actions.tap()
+        XCTAssertTrue(enhance.waitForExistence(timeout: 5), "输入文字后发送键左侧切换为提示词强化")
         let enabled = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in enhance.isEnabled }, object: nil)
         XCTAssertEqual(XCTWaiter.wait(for: [enabled], timeout: 5), .completed)
-        XCTAssertGreaterThanOrEqual(enhance.frame.width, 44)
-        XCTAssertLessThan(actions.frame.midX, app.buttons["conversation.send"].frame.midX)
+        XCTAssertLessThan(enhance.frame.midX, app.buttons["conversation.send"].frame.midX)
         enhance.tap()
         let preview = app.staticTexts["conversation.enhancedDraft"]
         XCTAssertTrue(preview.waitForExistence(timeout: 5))
@@ -102,7 +100,6 @@ final class SessionExperienceUITests: XCTestCase {
         app.buttons["conversation.keepOriginalDraft"].tap()
         XCTAssertTrue(input.waitForExistence(timeout: 4))
         XCTAssertEqual(input.value as? String, "Keep the API unchanged")
-        actions.tap()
         enhance.tap()
         let replace = app.buttons["conversation.applyEnhancedDraft"]
         XCTAssertTrue(replace.waitForExistence(timeout: 5))
@@ -113,11 +110,10 @@ final class SessionExperienceUITests: XCTestCase {
     }
 
     func testNewSessionUsesChosenDefaultsWithoutChangingAnExistingSession() {
-        app.buttons["sidebar.root.settings"].tap()
-        let preferences = app.buttons["settings.preferences"]
-        XCTAssertTrue(preferences.waitForExistence(timeout: 5))
-        preferences.tap()
-        app.buttons["preferences.sessionDefaults"].tap()
+        app.showRoot("设置")
+        let sessionDefaults = app.buttons["settings.sessionDefaults"]
+        XCTAssertTrue(sessionDefaults.waitForExistence(timeout: 5))
+        sessionDefaults.tap()
         XCTAssertTrue(app.navigationBars["会话默认设置"].waitForExistence(timeout: 5))
         app.buttons["sessionDefaults.model.prv_beta.beta-basic"].tap()
         let automatic = app.buttons["sessionDefaults.permission.auto"]
@@ -125,13 +121,14 @@ final class SessionExperienceUITests: XCTestCase {
         XCTAssertTrue(automatic.isEnabled)
         automatic.tap()
         app.navigationBars["会话默认设置"].buttons.firstMatch.tap()
-        app.navigationBars["本机偏好"].buttons.firstMatch.tap()
-        app.buttons["打开侧边栏"].tap()
+        app.showRoot("工作台")
         let input = openComposer()
         let modelChip = app.buttons["composer.modelChip"]
         XCTAssertTrue(waitForLabel(modelChip, containing: "Alpha Pro"))
-        app.buttons["打开侧边栏"].tap()
-        app.buttons["sidebar.newSession"].tap()
+        app.goBack()
+        let newButton = app.buttons["workstation.newSession"]
+        XCTAssertTrue(newButton.waitForExistence(timeout: 5))
+        newButton.tap()
         XCTAssertTrue(app.navigationBars["新会话"].waitForExistence(timeout: 5))
         XCTAssertTrue(input.waitForExistence(timeout: 8))
         XCTAssertTrue(waitForLabel(modelChip, containing: "Beta Basic"))
@@ -142,7 +139,7 @@ final class SessionExperienceUITests: XCTestCase {
     }
 
     private func openComposer() -> XCUIElement {
-        app.buttons["sidebar.session.S1"].tap()
+        app.openSession("S1", fromConversation: false)
         let input = app.textFields["conversation.composer"]
         XCTAssertTrue(input.waitForExistence(timeout: 8))
         return input

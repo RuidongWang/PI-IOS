@@ -116,14 +116,7 @@ final class ServerInstallLatestUITests: XCTestCase {
     }
 
     private func openSettings(_ app: XCUIApplication) {
-        if app.navigationBars["设置"].exists { return }
-        if !app.buttons["设置"].exists, app.buttons["打开侧边栏"].exists {
-            app.buttons["打开侧边栏"].tap()
-        }
-        let settings = app.buttons["设置"].firstMatch
-        XCTAssertTrue(settings.waitForExistence(timeout: 10), "找不到设置入口")
-        settings.tap()
-        XCTAssertTrue(app.navigationBars["设置"].waitForExistence(timeout: 10))
+        app.showRoot("设置")
     }
 
     /// 契约 §5.1：主机列表挂在「设置 › 服务器」之下，先进列表再找主机行。

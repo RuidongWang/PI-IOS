@@ -60,13 +60,18 @@ extension AppModel {
         rememberSession(summary.id)
         let session = connection.session
         session.prepareToOpen(sessionId: summary.id)
-        switchRoot(.conversation)
+        openConversation()
         guard session.openingSessionID == summary.id else { return }
         let selection = session.attachmentSelectionGeneration
         Task {
             guard currentHost?.id == hostID, session.attachmentSelectionGeneration == selection,
                   session.openingSessionID == summary.id, !connection.sessionActionInFlight else { return }
             await session.attach(sessionId: summary.id, source: source)
+            if session.attachedSessionId == summary.id,
+               session.trimmedDraft.isEmpty,
+               let offline = takeOfflineDraftIfNeeded(hostID: hostID, sessionID: summary.id) {
+                session.draftText = offline
+            }
         }
     }
 
@@ -115,7 +120,7 @@ extension AppModel {
         rememberProject(reportedProjectID)
         rememberSession(created.id)
         connection.session.prepareToOpen(sessionId: created.id)
-        switchRoot(.conversation)
+        openConversation()
         await connection.session.attach(sessionId: created.id, source: "create")
     }
 

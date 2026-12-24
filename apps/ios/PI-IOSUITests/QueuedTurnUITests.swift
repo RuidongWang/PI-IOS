@@ -14,7 +14,7 @@ final class QueuedTurnUITests: XCTestCase {
     override func setUpWithError() throws {
         continueAfterFailure = false
         app.launchFixture("online-queued-turns")
-        XCTAssertTrue(app.buttons["sidebar.session.S1"].waitForExistence(timeout: 8))
+        XCTAssertTrue(app.buttons["workstation.session.S1"].waitForExistence(timeout: 8))
     }
 
     override func tearDownWithError() throws {
@@ -22,7 +22,7 @@ final class QueuedTurnUITests: XCTestCase {
     }
 
     func testQueuedTurnsShowTextAttachmentFallbackCancelAndQueueHint() {
-        app.buttons["sidebar.session.S1"].tap()
+        app.buttons["workstation.session.S1"].tap()
 
         XCTAssertTrue(
             app.staticTexts["conversation.queueHeader"].waitForExistence(timeout: 8),

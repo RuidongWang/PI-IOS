@@ -102,8 +102,7 @@ final class SingleToolFoldUITests: XCTestCase {
     private func launch(_ scenario: String) {
         continueAfterFailure = false
         app.launchFixture(scenario)
-        XCTAssertTrue(app.buttons["sidebar.session.S1"].waitForExistence(timeout: 8))
-        app.buttons["sidebar.session.S1"].tap()
-        XCTAssertTrue(app.buttons["sidebar.close"].waitForNonExistence(timeout: 5))
+        XCTAssertTrue(app.buttons["workstation.session.S1"].waitForExistence(timeout: 8))
+        app.buttons["workstation.session.S1"].tap()
     }
 }

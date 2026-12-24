@@ -13,13 +13,7 @@ final class UpstreamImportUITests: XCTestCase {
     }
 
     func testFirstUpstreamSyncDefaultsProjectsAndSessionsToArchived() {
-        if app.buttons["sidebar.close"].waitForExistence(timeout: 2) {
-            app.buttons["sidebar.close"].tap()
-            XCTAssertTrue(app.buttons["sidebar.close"].waitForNonExistence(timeout: 5))
-        }
-        app.buttons["打开侧边栏"].tap()
-        XCTAssertTrue(app.buttons["项目"].waitForExistence(timeout: 5))
-        app.buttons["项目"].tap()
+        app.showRoot("项目")
         XCTAssertTrue(app.navigationBars["项目"].waitForExistence(timeout: 5))
 
         let archivedP1 = app.descendants(matching: .any)["projects.archived.P1"]

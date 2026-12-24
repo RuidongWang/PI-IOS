@@ -14,6 +14,19 @@ struct TaskNoticeHandler: ViewModifier {
     func body(content: Content) -> some View {
         content
             .onOpenURL { url in
+                if url.scheme?.lowercased() == "pi-ios", url.host?.lowercased() == "live-activity" {
+                    let sessionID = url.path.trimmingCharacters(in: CharacterSet(charactersIn: "/"))
+                    if !sessionID.isEmpty,
+                       let summary = model.connection.catalog.session(for: sessionID),
+                       model.connection.state.isOnline {
+                        model.openCatalogSession(summary, source: "liveActivity")
+                    } else if model.connection.session.attachedSessionId != nil {
+                        model.openConversation()
+                    } else {
+                        model.switchRoot(.conversation)
+                    }
+                    return
+                }
                 guard let route = TaskNotificationRoute(url: url), pending != route,
                       !model.openingTaskNotice,
                       lastOpened != route.id || Date().timeIntervalSince(openedAt) > 5 else { return }
@@ -106,7 +119,6 @@ extension AppModel {
             connection.tasks.publish(index)
             connection.scheduleTaskSync()
             guard connection.session.attachmentSelectionGeneration == startingSelection else { throw CancellationError() }
-            closeSidebar()
             if target.kind != .approval {
                 navigation.taskSheet = TaskSheet(hostID: hostID, binding: binding, turnID: turn.id)
                 return true

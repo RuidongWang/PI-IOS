@@ -13,7 +13,7 @@ final class OnlineReadingPositionUITests: XCTestCase {
     override func setUpWithError() throws {
         continueAfterFailure = false
         app.launchFixture("online-reading-two-sessions")
-        XCTAssertTrue(app.buttons["sidebar.session.S1"].waitForExistence(timeout: 5))
+        XCTAssertTrue(app.buttons["workstation.session.S1"].waitForExistence(timeout: 8))
     }
 
     override func tearDownWithError() throws { app.terminate() }

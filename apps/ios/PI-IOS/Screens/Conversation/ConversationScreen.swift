@@ -97,6 +97,10 @@ struct ConversationScreen: View {
     @State var photoReadFailureCount = 0
     @State var photoReadSucceededCount = 0
     @State var photoReadAcknowledged = false
+    @StateObject var voiceInput = VoiceInputController()
+    @State var quotedSnippet: String?
+    @State var offlineDraftText = ""
+    @State var offlineDraftSessionKey: String?
 
     var currentHost: HostRecord? { model.currentHost }
 
@@ -122,10 +126,9 @@ struct ConversationScreen: View {
     }
 
     var body: some View {
-        NavigationStack {
-            VStack(spacing: 0) {
-                sessionStatusStrip
-                readingRestoreRetryStrip
+        VStack(spacing: 0) {
+            sessionStatusStrip
+            readingRestoreRetryStrip
                 // 待审批卡片固定在滚动区之上，不随会话滚动：它是「工具正在等你的决定」的
                 // 唯一入口，放进滚动内容时会被自动滚到底部的逻辑顶出视口（长历史下差上千点），
                 // 用户看不到卡片就只能中止，表现为「工具一直在执行中」。
@@ -302,12 +305,16 @@ struct ConversationScreen: View {
                 }
                 if showsComposer {
                     composer
+                } else if !connection.state.isOnline, let sessionId = cachedSessionId, let hostID = currentHost?.id {
+                    offlineDraftComposer(hostID: hostID, sessionID: sessionId)
                 }
             }
             // 仅忽略底部容器安全区（键盘安全区仍正常避让），避免外层 VStack 在滚动区与输入栏之间留出安全区空白带。
             .ignoresSafeArea(.container, edges: .bottom)
+            .toolbar(.hidden, for: .tabBar)
             .environment(\.conversationHistoryTextLoader, historyTextLoader)
             .environment(\.branchConversation, branchAction)
+            .environment(\.quoteMessage, quoteAction)
             .sheet(isPresented: $showingUsage) {
                 TurnUsageSheet(session: session)
             }
@@ -396,7 +403,7 @@ struct ConversationScreen: View {
             }
             // 会话页内容自带常驻状态区，用 inline 标题：大标题会跟着内嵌滚动视图
             // 下拉进出，压在状态区上（标题被同步下拉）。
-            .piRootNavBar(sessionTitle, displayMode: .inline, onMenu: model.openSidebar) {
+            .piRootNavBar(sessionTitle, displayMode: .inline) {
                 TaskCenterButton(onlyPending: true, excludingSessionID: session.pendingApprovals.isEmpty ? nil : session.attachedSessionId)
                 Menu {
 #if DEBUG
@@ -465,6 +472,8 @@ struct ConversationScreen: View {
                 showingUsage = false
                 cancelPhotoRead()
                 cancelPromptEnhancement()
+                voiceInput.cancel()
+                quotedSnippet = nil
                 submissionID = nil
                 isDraggingThread = false
                 automaticFollowTask?.cancel()
@@ -481,6 +490,7 @@ struct ConversationScreen: View {
             .onDisappear {
                 cancelPhotoRead()
                 cancelPromptEnhancement()
+                voiceInput.cancel()
                 submissionID = nil
                 recordReadingPosition()
                 automaticFollowTask?.cancel()
@@ -507,7 +517,6 @@ struct ConversationScreen: View {
                 photoReadSucceededCount = 0
                 photoReadAcknowledged = false
             }
-        }
     }
 
     var sessionTitle: String {
@@ -713,12 +722,24 @@ struct ConversationScreen: View {
         if connection.state.isOnline, session.attachedSessionId == nil {
             PIEmptyState(
                 title: "还没有打开会话",
-                actionTitle: "选择会话",
-                action: model.openSidebar,
+                actionTitle: "返回工作台",
+                action: model.closeConversation,
                 actionIdentifier: "conversation.openProjects",
                 icon: "bubble.left.and.text.bubble.right"
             )
             .padding(.top, 56)
+        }
+    }
+
+    var quoteAction: @MainActor (String) -> Void {
+        { rawText in
+            let cleaned = rawText
+                .trimmingCharacters(in: .whitespacesAndNewlines)
+                .replacingOccurrences(of: "\n", with: " ")
+            guard !cleaned.isEmpty else { return }
+            let excerpt = cleaned.count <= 140 ? cleaned : String(cleaned.prefix(140)) + "…"
+            quotedSnippet = excerpt
+            PIHaptics.light()
         }
     }
 

@@ -14,9 +14,8 @@ final class ToolRenderLatencyUITests: XCTestCase {
         app.launchEnvironment["PI_IOS_MEASURE_TOOL_RENDER"] = "1"
         app.launchFixture("online-large-tool-result")
 
-        XCTAssertTrue(app.buttons["sidebar.session.S1"].waitForExistence(timeout: 8))
-        app.buttons["sidebar.session.S1"].tap()
-        XCTAssertTrue(app.buttons["sidebar.close"].waitForNonExistence(timeout: 5))
+        XCTAssertTrue(app.buttons["workstation.session.S1"].waitForExistence(timeout: 8))
+        app.buttons["workstation.session.S1"].tap()
 
         // 工具卡标题也必须稳定可定位：渲染测量挂在 toggle 上，标题是它的视觉锚点。
         XCTAssertTrue(app.staticTexts["toolCard.large-tool.title"].waitForExistence(timeout: 8))

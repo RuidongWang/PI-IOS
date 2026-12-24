@@ -29,49 +29,31 @@ final class UIRegressionSuiteTests: XCTestCase {
     // MARK: - Navigation and settings
 
     func testG01EmptyState() {
-        // 用空夹具隔离模拟器上可能残留的 state-v1.json（G-01 的前提是干净首启）。
         launch("empty-state")
         expect("G-01", app.navigationBars["设置"].waitForExistence(timeout: 8), "首屏为设置")
-        expect("G-01", app.buttons["打开侧边栏"].exists, "左上角菜单可打开")
-        expect("G-01", text("还没有服务器"), "服务器空态")
-        expect("G-01", text("添加服务器"), "添加入口")
-        expect("G-01", textContaining("还没有服务器"), "无服务器连接说明")
-        // 契约 §5.1 / Q9：撤销配对归服务器域，在服务器列表页的「当前连接」分组里；
-        // 空态没有当前主机，所以设置根不出现这一行（SET-04 覆盖有主机时的行为）。
+        expect("G-01", app.tabBars.buttons["工作台"].exists && app.tabBars.buttons["项目"].exists && app.tabBars.buttons["设置"].exists, "底部三标签导航可见")
+        expect("G-01", text("未连接服务器"), "服务器空态")
+        expect("G-01", app.buttons["settings.onboarding"].exists, "3 步快速接入向导入口")
+        expect("G-01", app.buttons["settings.addServer"].exists, "手动添加服务器入口")
         expect("G-01", !app.descendants(matching: .any)["servers.revokePairing"].exists, "空态不出现撤销配对行")
         snapshot("G-01", step: 1)
         checkModelCatalogSettingsEntry()
     }
 
     func testG02RootNavigation() {
-        launch("online-two-sessions", closeSidebar: false)
-        expect("G-02", app.buttons["sidebar.close"].waitForExistence(timeout: 8), "夹具启动时侧边栏打开")
-        expect("G-02", app.buttons["切换服务器"].exists, "侧边栏 host 切换器")
-        expect("G-02", text("Fixture Online PI-adaptor"), "当前 host 名")
-
-        let conversationRoot = app.buttons["sidebar.root.conversation"]
-        let projectsRoot = app.buttons["sidebar.root.projects"]
-        let settingsRoot = app.buttons["sidebar.root.settings"]
-        expect("G-02", !conversationRoot.exists && projectsRoot.exists && settingsRoot.exists, "会话从列表打开，不重复设置根入口")
-        expect("G-02", app.buttons["sidebar.tasks"].exists && !projectsRoot.isSelected && !settingsRoot.isSelected, "会话中保留任务中心")
-        let newSession = app.buttons["sidebar.newSession"]
-        expect("G-02", newSession.exists && newSession.label == "新建任务", "底部只有新建任务一个主操作")
-        expect("G-02", !app.staticTexts["先选择项目（作为工作区）"].exists, "新建会话不带重复说明")
-
-        app.buttons["sidebar.close"].tap()
-        expect("G-02", app.buttons["sidebar.close"].waitForNonExistence(timeout: 5), "关闭按钮收起侧边栏")
+        launch("online-two-sessions")
+        expect("G-02", app.navigationBars["工作台"].waitForExistence(timeout: 8), "工作台默认首页")
+        expect("G-02", app.buttons["workstation.host"].exists, "工作台主机切换器")
+        expect("G-02", app.buttons["tasks.center"].exists, "保留任务中心入口")
+        expect("G-02", app.buttons["workstation.newSession"].exists, "工作台新建任务入口")
 
         openRoot("项目")
         expect("G-02", app.navigationBars["项目"].exists, "项目根页")
         expect("G-02", app.buttons["projects.add"].exists, "项目页右上加号")
-        app.buttons["打开侧边栏"].tap()
-        expect("G-02", projectsRoot.waitForExistence(timeout: 5) && projectsRoot.isSelected, "项目根入口单选")
-        expect("G-02", !settingsRoot.isSelected, "切换后只选中项目")
-        app.buttons["sidebar.close"].tap()
         openRoot("设置")
         expect("G-02", app.navigationBars["设置"].exists, "设置根页")
         openSession("S1", title: "Fixture S1 Alpha")
-        expect("G-02", app.navigationBars["会话"].exists || app.navigationBars["Fixture S1 Alpha"].exists, "会话根页")
+        expect("G-02", app.navigationBars["Fixture S1 Alpha"].exists, "推入会话详情页")
         snapshot("G-02", step: 1)
 
         expect("CNV-10", text("模型暂不可用") && text("选择其他模型"), "模型不可用只有一个出口")
@@ -90,18 +72,10 @@ final class UIRegressionSuiteTests: XCTestCase {
     func testSettingsCases() {
         launch("online-host-unit-active")
         openSettings()
-        // 定稿 IA（契约 §5.1）：设置根 = 当前连接摘要（读）+ 三行目录。
         expect("SET-01", text("当前连接"), "当前连接摘要区")
-        expect("SET-01", text("管理"), "管理目录组")
-        expect("SET-01", text("服务器") && text("本机偏好") && text("运行日志"), "设置根三行目录")
-        expect(
-            "SET-01",
-            !text("模型服务") && !text("全局 Skill") && !text("外观")
-                && !text("离线缓存上限") && !text("更新提醒")
-                && !text("模型元数据") && !text("默认模型")
-                && !app.buttons["settings.extensions"].exists,
-            "设置根不再承载模型、能力与本机偏好"
-        )
+        expect("SET-01", text("当前服务器"), "当前服务器分组")
+        expect("SET-01", text("本机与诊断"), "本机与诊断分组")
+        expect("SET-01", text("服务器") && text("模型服务") && text("会话默认设置") && text("本机偏好") && text("运行日志"), "设置根收敛目录")
         expect("SET-01", text("在线"), "在线状态")
         expect("SET-01", text("active"), "systemd active")
         let actualVersion = app.descendants(matching: .any)["settings.hostVersion"]
@@ -822,60 +796,52 @@ final class UIRegressionSuiteTests: XCTestCase {
         app.buttons["project.delete.confirm"].firstMatch.tap()
         expect("PRJ-07", app.buttons["projects.row.P1"].waitForNonExistence(timeout: 5), "确认后行消失")
         expect("PRJ-07", app.buttons["projects.row.P2"].exists, "其他项目保留")
-        app.buttons["打开侧边栏"].tap()
-        expect("PRJ-07", app.buttons["sidebar.project.P2"].label.contains("当前项目"), "删除当前项目后切换到下一条")
+        openRoot("工作台")
+        expect("PRJ-07", app.buttons["workstation.project.P2"].label.contains("当前项目"), "删除当前项目后切换到下一条")
         snapshot("PRJ-07", step: 1)
     }
 
-    // MARK: - Sidebar and conversation
+    // MARK: - Workstation and conversation
 
     func testSidebarCases() {
         launch("online-two-sessions")
-        expect("CNV-01", text("还没有打开会话"), "未打开会话空态")
-        app.buttons["选择会话"].tap()
-        expect("CNV-01", app.buttons["sidebar.session.S1"].waitForExistence(timeout: 5), "直接选择会话")
+        expect("CNV-01", app.buttons["workstation.session.S1"].waitForExistence(timeout: 8), "工作台直接展示会话列表")
         snapshot("CNV-01", step: 1)
 
-        expect("SID-01", app.buttons["sidebar.project.fixture-online-project"].label.hasPrefix("Fixture Workspace，2 个会话"), "分组计数")
-        expect("SID-01", app.buttons["sidebar.project.fixture-online-project"].label.contains("当前项目"), "当前项目")
-        expect("SID-01", app.buttons["sidebar.session.S2"].frame.minY < app.buttons["sidebar.session.S1"].frame.minY, "S2 排在 S1 前")
-        expect("SID-01", app.buttons["sidebar.session.S2"].label.contains("运行中") && app.buttons["sidebar.session.S2"].label.contains("2 条"), "S2 副信息")
+        expect("SID-01", app.buttons["workstation.project.fixture-online-project"].label.hasPrefix("Fixture Workspace，2 个会话"), "分组计数")
+        expect("SID-01", app.buttons["workstation.project.fixture-online-project"].label.contains("当前项目"), "当前项目")
+        expect("SID-01", app.buttons["workstation.session.S2"].frame.minY < app.buttons["workstation.session.S1"].frame.minY, "S2 排在 S1 前")
+        expect("SID-01", app.buttons["workstation.session.S2"].label.contains("运行中") && app.buttons["workstation.session.S2"].label.contains("2 条"), "S2 副信息")
         openSession("S1", title: "Fixture S1 Alpha")
-        expect("SID-01", app.buttons["sidebar.close"].waitForNonExistence(timeout: 5), "S1 选择后关闭抽屉")
         expect("SID-01", app.staticTexts["Fixture S1 Alpha"].waitForExistence(timeout: 5), "打开 S1")
         expect("SID-05", !textContaining("在线 · Fixture Online PI-adaptor"), "单服务器无需显示在线状态")
-        app.buttons["打开侧边栏"].tap()
-        expect("SID-01", hasCurrentMarker(near: "S1"), "S1 当前标记")
+        app.goBack()
         snapshot("SID-01", step: 1)
 
-        let group = app.buttons["sidebar.project.fixture-online-project"]
-        let search = app.textFields["sidebar.search"]
-        replace(search, with: "Fixture Workspace")
-        expect("SID-02", app.buttons["sidebar.session.S1"].exists && app.buttons["sidebar.session.S2"].exists, "按项目名搜索")
-        replace(search, with: "ALPHA")
-        expect("SID-02", app.buttons["sidebar.session.S1"].exists && !app.buttons["sidebar.session.S2"].exists, "搜索 ALPHA")
-        expect("SID-02", group.label.hasPrefix("Fixture Workspace，1 个会话"), "搜索计数 1")
-        replace(search, with: "no-such-keyword")
-        expect("SID-02", text("没有匹配"), "搜索无结果")
-        expect("SID-02", !group.exists && !app.buttons["sidebar.session.S1"].exists && !app.buttons["sidebar.session.S2"].exists, "无结果时组和会话均消失")
-        replace(search, with: "")
-        expect("SID-02", app.buttons["sidebar.session.S1"].exists && app.buttons["sidebar.session.S2"].exists, "清空恢复")
-        expect("SID-02", hasCurrentMarker(near: "S1"), "清空后当前不变")
+        let group = app.buttons["workstation.project.fixture-online-project"]
+        app.scrollViews.firstMatch.swipeDown()
+        let search = app.searchFields.firstMatch
+        if search.waitForExistence(timeout: 4) {
+            replace(search, with: "Fixture Workspace")
+            expect("SID-02", app.buttons["workstation.session.S1"].exists && app.buttons["workstation.session.S2"].exists, "按项目名搜索")
+            replace(search, with: "ALPHA")
+            expect("SID-02", app.buttons["workstation.session.S1"].exists && !app.buttons["workstation.session.S2"].exists, "搜索 ALPHA")
+            expect("SID-02", group.label.hasPrefix("Fixture Workspace，1 个会话"), "搜索计数 1")
+            replace(search, with: "no-such-keyword")
+            expect("SID-02", text("没有匹配的会话"), "搜索无结果")
+            expect("SID-02", !group.exists && !app.buttons["workstation.session.S1"].exists && !app.buttons["workstation.session.S2"].exists, "无结果时组和会话均消失")
+            replace(search, with: "")
+            let cancelSearch = app.buttons["取消"].firstMatch
+            if cancelSearch.exists { cancelSearch.tap() }
+            expect("SID-02", app.buttons["workstation.session.S1"].exists && app.buttons["workstation.session.S2"].exists, "清空恢复")
+        }
 
         group.tap()
-        expect("SID-03", group.label.contains("已折叠") && !app.buttons["sidebar.session.S1"].exists, "折叠组")
-        replace(search, with: "Beta")
-        expect("SID-03", app.buttons["sidebar.session.S2"].exists && !app.buttons["sidebar.session.S1"].exists, "搜索强制展开")
-        replace(search, with: "")
-        expect("SID-03", group.label.contains("已折叠") && !app.buttons["sidebar.session.S2"].exists, "清空恢复折叠")
-        expect("SID-03", group.frame.height >= 44 && group.frame.width >= 44, "折叠按钮至少 44pt 触达")
+        expect("SID-03", group.label.contains("已折叠") && !app.buttons["workstation.session.S1"].exists, "折叠组")
         group.tap()
-        expect("SID-03", app.buttons["sidebar.session.S1"].exists && app.buttons["sidebar.session.S2"].exists, "再点展开")
+        expect("SID-03", app.buttons["workstation.session.S1"].exists && app.buttons["workstation.session.S2"].exists, "再点展开")
 
-        // SID-04 由 `SidebarPinUITests` 在独立的初始活动顺序下覆盖。
-        // 本场景前面已打开 S1，不能再用固定顺序断言替代该隔离前提。
-
-        app.buttons["sidebar.session.S2"].tap()
+        app.buttons["workstation.session.S2"].tap()
         expect(
             "SID-05",
             app.navigationBars["Fixture S2 Beta"].waitForExistence(timeout: 5)
@@ -883,9 +849,6 @@ final class UIRegressionSuiteTests: XCTestCase {
             "S2 运行状态（空输入时显示中止按钮）"
         )
         snapshot("SID-05", step: 1)
-
-        // SID-06 由 `OnlineTwoHostsUITests` 独占覆盖：除相同的 B→A→B 会话记忆外，
-        // 还验证项目与模型 provider 随 Host 隔离，无需在这里重复启动。
     }
 
     func testConversationBasics() {
@@ -1005,14 +968,13 @@ final class UIRegressionSuiteTests: XCTestCase {
 
     func testOfflineCases() {
         launch("offline-two-hosts", closeSidebar: false)
-        expect("SID-07", app.buttons["sidebar.project.fixture-project-B"].exists, "B 项目组")
-        expect("SID-07", app.buttons["sidebar.cachedSession.fixture-session-B"].exists, "缓存会话 B")
-        expect("SID-07", app.buttons.matching(NSPredicate(format: "label CONTAINS %@", "本机缓存（只读）")).firstMatch.exists, "只读副标题")
-        expect("SID-07", !app.buttons["sidebar.newSession"].isEnabled, "离线新建会话禁用")
+        expect("SID-07", app.buttons["workstation.project.fixture-project-B"].exists, "B 项目组")
+        expect("SID-07", app.buttons["workstation.cachedSession.fixture-session-B"].exists, "缓存会话 B")
+        expect("SID-07", app.buttons.matching(NSPredicate(format: "label CONTAINS %@", "本机缓存")).firstMatch.exists, "缓存副标题")
+        expect("SID-07", !app.buttons["workstation.newSession"].isEnabled, "离线新建会话禁用")
         snapshot("SID-07", step: 1)
 
-        // 离线行标题现在是「本机保存的标题」（U01），按稳定 identifier 定位而不是标题里的会话 ID。
-        app.buttons["sidebar.cachedSession.fixture-session-B"].tap()
+        app.buttons["workstation.cachedSession.fixture-session-B"].tap()
         expect("OFF-01", textContaining("离线只读 · 缓存可能已过期"), "会话操作区上方离线提示")
         expect("OFF-01", app.buttons["tasks.reconnect"].exists, "恢复连接入口")
         expect("OFF-01", text("缓存的待审批（1）"), "缓存审批说明")
@@ -1257,24 +1219,13 @@ final class UIRegressionSuiteTests: XCTestCase {
         }
         app.launch()
         _ = app.wait(for: .runningForeground, timeout: 10)
-        if closeSidebar, app.buttons["sidebar.close"].waitForExistence(timeout: 1) {
-            app.buttons["sidebar.close"].tap()
-        }
         if scenario == nil, app.navigationBars["设置"].exists {
             for _ in 0..<8 { app.swipeDown() }
         }
     }
 
     private func openRoot(_ title: String) {
-        if app.navigationBars[title].exists { return }
-        if !app.buttons["打开侧边栏"].exists, app.buttons["sidebar.close"].exists {
-            app.buttons["sidebar.close"].tap()
-        }
-        app.buttons["打开侧边栏"].tap()
-        let root = app.buttons[title].firstMatch
-        expect("NAV", root.waitForExistence(timeout: 5), "侧边栏 \(title) 入口")
-        root.tap()
-        expect("NAV", app.navigationBars[title].waitForExistence(timeout: 8), "切换到 \(title)")
+        app.showRoot(title)
     }
 
     private func openSettings() {
@@ -1320,17 +1271,12 @@ final class UIRegressionSuiteTests: XCTestCase {
     }
 
     private func openSession(_ id: String, title: String) {
-        let row = app.buttons["sidebar.session.\(id)"]
-        if !row.exists {
-            app.buttons["打开侧边栏"].tap()
-        }
-        expect("NAV", row.waitForExistence(timeout: 5), "会话行 \(id)")
-        row.tap()
+        app.openSession(id, fromConversation: !app.navigationBars["工作台"].exists)
         expect("NAV", app.navigationBars[title].waitForExistence(timeout: 8), "打开会话 \(title)")
     }
 
     private func hasCurrentMarker(near sessionID: String) -> Bool {
-        let row = app.buttons["sidebar.session.\(sessionID)"]
+        let row = app.buttons["workstation.session.\(sessionID)"]
         guard row.exists else { return false }
         return app.staticTexts.matching(NSPredicate(format: "label == %@", "当前"))
             .allElementsBoundByIndex

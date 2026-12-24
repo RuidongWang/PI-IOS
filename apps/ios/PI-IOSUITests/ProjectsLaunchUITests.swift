@@ -385,29 +385,6 @@ final class ProjectsLaunchUITests: XCTestCase {
     }
 
     private func showRoot(_ title: String) {
-        if app.navigationBars[title].waitForExistence(timeout: 8) {
-            return
-        }
-
-        let menu = app.buttons["打开侧边栏"]
-        XCTAssertTrue(menu.waitForExistence(timeout: 8), "The root navigation menu must exist.")
-        menu.tap()
-
-        let root = app.buttons[Self.sidebarRootIdentifier(for: title)].firstMatch
-        XCTAssertTrue(root.waitForExistence(timeout: 5), "The \(title) root entry must exist.")
-        root.tap()
-        XCTAssertTrue(
-            app.navigationBars[title].waitForExistence(timeout: 10),
-            "The \(title) screen must be reachable without mutating server state."
-        )
-    }
-
-    /// 侧边栏根入口按 identifier 定位（quiet-v2 §7：定位与文案解耦）。
-    private static func sidebarRootIdentifier(for title: String) -> String {
-        switch title {
-        case "项目": return "sidebar.root.projects"
-        case "设置": return "sidebar.root.settings"
-        default: return "sidebar.root.\(title)"
-        }
+        app.showRoot(title)
     }
 }

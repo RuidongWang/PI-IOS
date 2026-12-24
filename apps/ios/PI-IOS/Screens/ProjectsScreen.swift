@@ -53,7 +53,7 @@ struct ProjectsScreen: View {
             }
             .piPageBackground()
             .piMessageAlert(title: "操作未完成", message: $actionError)
-            .piRootNavBar("项目", onMenu: model.openSidebar) {
+            .piRootNavBar("项目") {
                 HStack(spacing: PISpacing.s4) {
                     TaskCenterButton()
                     if !activeProjects.isEmpty, canOpenProjectBrowser {

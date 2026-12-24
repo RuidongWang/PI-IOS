@@ -8,7 +8,7 @@ final class TaskReportUITests: XCTestCase {
         app.launchArguments += ["-pi.appearance", "light"]
         app.launchFixture("token-activity")
         defer { app.terminate() }
-        let center = app.buttons["sidebar.tasks"]
+        let center = app.buttons["tasks.center"]
         XCTAssertTrue(center.waitForExistence(timeout: 8))
         center.tap()
         let link = app.buttons["tasks.tokenActivity"]
@@ -52,9 +52,9 @@ final class TaskReportUITests: XCTestCase {
         let app = XCUIApplication()
         app.launchFixture("task-center-approval")
         defer { app.terminate() }
-        let center = app.buttons["sidebar.tasks"]
+        let center = app.buttons["tasks.center"]
         XCTAssertTrue(center.waitForExistence(timeout: 8))
-        XCTAssertTrue(center.label.contains("1 项待处理"))
+        XCTAssertEqual(center.value as? String, "1 项待处理")
         center.tap()
         let row = app.buttons["tasks.turn.turn-pending-approval"]
         XCTAssertTrue(row.waitForExistence(timeout: 4))
@@ -83,8 +83,8 @@ final class TaskReportUITests: XCTestCase {
         let app = XCUIApplication()
         app.launchFixture("task-report-long")
         defer { app.terminate() }
-        XCTAssertTrue(app.buttons["sidebar.tasks"].waitForExistence(timeout: 8))
-        app.buttons["sidebar.tasks"].tap()
+        XCTAssertTrue(app.buttons["tasks.center"].waitForExistence(timeout: 8))
+        app.buttons["tasks.center"].tap()
         app.buttons["tasks.turn.long-result"].tap()
         XCTAssertTrue(app.staticTexts["src/file-3.swift"].waitForExistence(timeout: 4))
         XCTAssertFalse(app.staticTexts["src/file-4.swift"].exists)
