@@ -52,9 +52,10 @@ final class OfflineSessionCacheSchemaTests: XCTestCase {
 
         XCTAssertEqual(decoded.version, OfflineSessionCacheDocument.currentVersion)
         XCTAssertEqual(decoded.snapshot, snapshot)
-        XCTAssertEqual(decoded.snapshot.cachedSession(hostID: hostA, sessionID: "ses_1")?.cursor?.sequence, 314)
-        XCTAssertEqual(decoded.snapshot.cachedSession(hostID: hostA, sessionID: "ses_1")?.approvals.first?.revision, 9)
-        XCTAssertEqual(decoded.snapshot.cachedSession(hostID: hostA, sessionID: "ses_1")?.draft?.idempotencyKey, "turn_stable")
+        let cached = try XCTUnwrap(decoded.snapshot.cachedSession(hostID: hostA, sessionID: "ses_1"))
+        XCTAssertEqual(cached.cursor?.sequence, 314)
+        XCTAssertEqual(cached.approvals.first?.revision, 9)
+        XCTAssertEqual(cached.draft?.idempotencyKey, "turn_stable")
     }
 
     private func checkLegacyEntriesOnlyFileDecodesAndUpgradesWithoutDataLoss() throws {
@@ -106,16 +107,13 @@ final class OfflineSessionCacheSchemaTests: XCTestCase {
             ]
         )
 
-        let cachedA = snapshot.cachedSession(hostID: hostA, sessionID: "ses_1")
-        let cachedB = snapshot.cachedSession(hostID: hostB, sessionID: "ses_1")
-        XCTAssertEqual(cachedA?.entries.map(\.text), ["A"])
-        XCTAssertEqual(cachedA?.cursor?.sequence, 10)
-        XCTAssertEqual(cachedA?.approvals.first?.revision, 1)
-        XCTAssertEqual(cachedA?.draft?.text, "draft A")
-        XCTAssertEqual(cachedB?.entries.map(\.text), ["B"])
-        XCTAssertEqual(cachedB?.cursor?.sequence, 20)
-        XCTAssertEqual(cachedB?.approvals.first?.revision, 2)
-        XCTAssertEqual(cachedB?.draft?.text, "draft B")
+        for (host, label, sequence, revision) in [(hostA, "A", 10, 1), (hostB, "B", 20, 2)] {
+            let cached = snapshot.cachedSession(hostID: host, sessionID: "ses_1")
+            XCTAssertEqual(cached?.entries.map(\.text), [label], label)
+            XCTAssertEqual(cached?.cursor?.sequence, sequence, label)
+            XCTAssertEqual(cached?.approvals.first?.revision, revision, label)
+            XCTAssertEqual(cached?.draft?.text, "draft \(label)", label)
+        }
         XCTAssertNil(snapshot.cachedSession(hostID: nil, sessionID: "ses_1"))
     }
 
@@ -191,25 +189,14 @@ final class OfflineSessionCacheSchemaTests: XCTestCase {
         var snapshot = OfflineSessionCacheSnapshot()
         for sessionIndex in 0..<25 {
             let sessionID = "ses_\(sessionIndex)"
-            snapshot.drafts.append(
-                draft(
-                    sessionID,
-                    host: hostA,
-                    text: "draft",
-                    offset: TimeInterval(sessionIndex * 1_000)
-                )
-            )
+            let start = sessionIndex * 1_000
+            snapshot.drafts.append(draft(sessionID, host: hostA, text: "draft", offset: TimeInterval(start)))
             snapshot.cursors.append(cursor(sessionID, host: hostA, sequence: sessionIndex))
-            for itemIndex in 0..<205 {
-                snapshot.entries.append(
-                    entry(
-                        "itm_\(itemIndex)",
-                        session: sessionID,
-                        host: hostA,
-                        offset: TimeInterval(sessionIndex * 1_000 + itemIndex),
-                        turnId: "turn:\(itemIndex)"
-                    )
-                )
+            for index in 0..<205 {
+                snapshot.entries.append(entry(
+                    "itm_\(index)", session: sessionID, host: hostA,
+                    offset: TimeInterval(start + index), turnId: "turn:\(index)"
+                ))
             }
         }
 

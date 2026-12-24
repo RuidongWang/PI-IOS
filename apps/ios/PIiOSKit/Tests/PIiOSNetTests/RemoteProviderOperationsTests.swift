@@ -62,44 +62,52 @@ final class RemoteProviderOperationsTests: XCTestCase {
 
     func testCreateUsesPayloadScopedIdempotencyAndNeverTreatsConflictAsSuccess() async {
         await assertAsyncNoThrow(checkImportUsesProviderCreateWithWriteContext)
-        await assertAsyncNoThrow(checkCreateConflictNeverClaimsExistingProviderAsImported)
         await assertAsyncNoThrow(checkImportIdempotencyKeyFollowsPayloadFingerprint)
-        await assertAsyncNoThrow(checkImportMapsIdempotencyConflictToConflict)
+        // 同键不同载荷和服务商重名都必须给出可读的冲突提示。
+        let conflicts = [
+            ("CONFLICT", "provider vendorKey already exists", "new-secret"),
+            ("IDEMPOTENCY_CONFLICT", "idempotency key reused with different request", "sk-test"),
+        ]
+        for (code, message, secret) in conflicts {
+            await assertAsyncNoThrow {
+                try await self.checkImportConflict(code: code, message: message, secret: secret)
+            }
+        }
+    }
+
+    private func importPayload(
+        contextWindow: Int = 128_000, secret: String = "sk-test", selectDefault: Bool = true
+    ) -> ProviderImportPayload {
+        let model = ProviderModelSpec(
+            id: "deepseek-chat", contextWindow: contextWindow, maxTokens: 8_192, thinkingLevels: ["off", "high"]
+        )
+        let input = ProviderCreateInput(
+            name: "DeepSeek", vendorKey: "deepseek", type: "openai_compatible",
+            protocol: "openai_compatible", authKind: "api_key_and_base_url", baseUrl: "https://api.deepseek.com",
+            models: [model], secretValue: secret, defaultModelId: selectDefault ? model.id : nil
+        )
+        let selection = selectDefault ? ProviderImportDefaultSelection(providerIndex: 0, modelId: model.id) : nil
+        return ProviderImportPayload.make(inputs: [input], defaultSelection: selection)
+    }
+
+    private func checkImportConflict(code: String, message: String, secret: String) async throws {
+        let client = RecordingProviderV2Client(createError: .server(code: code, message: message))
+        let receipt = try await RemoteProviderOperations.importProviders(
+            client: client, payload: importPayload(secret: secret, selectDefault: false)
+        )
+        guard case .failure(let failure) = receipt else {
+            return XCTFail("\(code) 无法证明远端配置一致，必须失败：\(receipt)")
+        }
+        XCTAssertEqual(failure.code, .conflict, code)
+        XCTAssertTrue(failure.displayMessage.contains("编辑"), code)
+        XCTAssertTrue(failure.displayMessage.contains("覆盖"), code)
+        let methods = await client.methods()
+        XCTAssertEqual(methods, ["provider/create"], code)
     }
 
     private func checkImportUsesProviderCreateWithWriteContext() async throws {
         let client = RecordingProviderV2Client()
-        let payload = ProviderImportPayload.make(
-            inputs: [
-                ProviderCreateInput(
-                    name: "DeepSeek",
-                    vendorKey: "deepseek",
-                    type: "openai_compatible",
-                    protocol: "openai_compatible",
-                    authKind: "api_key_and_base_url",
-                    baseUrl: "https://api.deepseek.com",
-                    models: [
-                        ProviderModelSpec(
-                            id: "deepseek-chat",
-                            contextWindow: 128_000,
-                            maxTokens: 8_192,
-                            thinkingLevels: ["off", "high"]
-                        ),
-                    ],
-                    secretValue: "sk-test",
-                    defaultModelId: "deepseek-chat"
-                ),
-            ],
-            defaultSelection: ProviderImportDefaultSelection(
-                providerIndex: 0,
-                modelId: "deepseek-chat"
-            )
-        )
-
-        let receipt = try await RemoteProviderOperations.importProviders(
-            client: client,
-            payload: payload
-        )
+        let receipt = try await RemoteProviderOperations.importProviders(client: client, payload: importPayload())
         guard case .success(let success) = receipt else {
             return XCTFail("应导入成功：\(receipt)")
         }
@@ -209,44 +217,6 @@ final class RemoteProviderOperationsTests: XCTestCase {
         XCTAssertEqual(methods, ["session/get", "provider/list"])
     }
 
-    private func checkCreateConflictNeverClaimsExistingProviderAsImported() async throws {
-        let client = RecordingProviderV2Client(
-            createError: .server(
-                code: "CONFLICT",
-                message: "provider vendorKey already exists"
-            )
-        )
-        let input = ProviderCreateInput(
-            name: "DeepSeek",
-            vendorKey: "deepseek",
-            type: "openai_compatible",
-            protocol: "openai_compatible",
-            authKind: "api_key_and_base_url",
-            baseUrl: "https://api.deepseek.com",
-            models: [
-                ProviderModelSpec(
-                    id: "deepseek-chat",
-                    contextWindow: 128_000,
-                    maxTokens: 8_192,
-                    thinkingLevels: ["off", "high"]
-                ),
-            ],
-            secretValue: "new-secret"
-        )
-        let receipt = try await RemoteProviderOperations.importProviders(
-            client: client,
-            payload: ProviderImportPayload.make(inputs: [input])
-        )
-        guard case .failure(let failure) = receipt else {
-            return XCTFail("CONFLICT 无法证明远端配置一致，必须失败：\(receipt)")
-        }
-        XCTAssertEqual(failure.code, .conflict)
-        XCTAssertTrue(failure.displayMessage.contains("编辑"))
-        XCTAssertTrue(failure.displayMessage.contains("覆盖"))
-        let methods = await client.methods()
-        XCTAssertEqual(methods, ["provider/create"])
-    }
-
     private func checkBindingSecondRPCUsesRemainingAggregateBudget() async throws {
         let client = RecordingProviderV2Client(
             delays: ["session/get": 0.12]
@@ -281,32 +251,7 @@ final class RemoteProviderOperationsTests: XCTestCase {
             let client = RecordingProviderV2Client()
             let receipt = try await RemoteProviderOperations.importProviders(
                 client: client,
-                payload: ProviderImportPayload.make(
-                    inputs: [
-                        ProviderCreateInput(
-                            name: "DeepSeek",
-                            vendorKey: "deepseek",
-                            type: "openai_compatible",
-                            protocol: "openai_compatible",
-                            authKind: "api_key_and_base_url",
-                            baseUrl: "https://api.deepseek.com",
-                            models: [
-                                ProviderModelSpec(
-                                    id: "deepseek-chat",
-                                    contextWindow: contextWindow,
-                                    maxTokens: 8_192,
-                                    thinkingLevels: ["off", "high"]
-                                ),
-                            ],
-                            secretValue: secretValue,
-                            defaultModelId: "deepseek-chat"
-                        ),
-                    ],
-                    defaultSelection: ProviderImportDefaultSelection(
-                        providerIndex: 0,
-                        modelId: "deepseek-chat"
-                    )
-                )
+                payload: importPayload(contextWindow: contextWindow, secret: secretValue)
             )
             if case .failure(let failure) = receipt {
                 XCTFail("导入应成功：\(failure)")
@@ -327,7 +272,9 @@ final class RemoteProviderOperationsTests: XCTestCase {
 
         let parts = first.split(separator: "_").map(String.init)
         let changedParts = changed.split(separator: "_").map(String.init)
-        XCTAssertEqual(parts.count, 4)
+        guard parts.count == 4, changedParts.count == 4 else {
+            return XCTFail("导入键必须包含前缀、操作、来源和指纹")
+        }
         XCTAssertEqual(parts[0], "provider")
         XCTAssertEqual(parts[1], "import")
         XCTAssertEqual(parts[2], changedParts[2], "sourceId 不受载荷其它字段影响")
@@ -361,48 +308,7 @@ final class RemoteProviderOperationsTests: XCTestCase {
                 request.params.value(at: ["context", "idempotencyKey"])?.stringValue
             )
         }
-        XCTAssertNotEqual(keys[0], keys[1], "每次删除尝试都要换幂等键")
-    }
-
-    /// 服务端把「同键不同载荷」报成 IDEMPOTENCY_CONFLICT 时，必须落到可读的冲突提示，
-    /// 而不是被兜底成「导入失败，请查看 PI-adaptor 日志」。
-    private func checkImportMapsIdempotencyConflictToConflict() async throws {
-        let client = RecordingProviderV2Client(
-            createError: .server(
-                code: "IDEMPOTENCY_CONFLICT",
-                message: "idempotency key reused with different request"
-            )
-        )
-        let receipt = try await RemoteProviderOperations.importProviders(
-            client: client,
-            payload: ProviderImportPayload.make(
-                inputs: [
-                    ProviderCreateInput(
-                        name: "DeepSeek",
-                        vendorKey: "deepseek",
-                        type: "openai_compatible",
-                        protocol: "openai_compatible",
-                        authKind: "api_key_and_base_url",
-                        baseUrl: "https://api.deepseek.com",
-                        models: [
-                            ProviderModelSpec(
-                                id: "deepseek-chat",
-                                contextWindow: 128_000,
-                                maxTokens: 8_192,
-                                thinkingLevels: ["off", "high"]
-                            ),
-                        ],
-                        secretValue: "sk-test"
-                    ),
-                ]
-            )
-        )
-        guard case .failure(let failure) = receipt else {
-            return XCTFail("幂等冲突必须失败：\(receipt)")
-        }
-        XCTAssertEqual(failure.code, .conflict)
-        XCTAssertTrue(failure.displayMessage.contains("编辑"))
-        XCTAssertTrue(failure.displayMessage.contains("覆盖"))
+        XCTAssertEqual(Set(keys).count, 2, "每次删除尝试都要换幂等键")
     }
 }
 

@@ -1,12 +1,56 @@
 import XCTest
 
 final class TaskReportUITests: XCTestCase {
+    func testTokenActivityShowsDailyWeeklyAndCumulativeUsageOffline() {
+        continueAfterFailure = false
+        let app = XCUIApplication()
+        app.launchEnvironment["PI_IOS_UI_FIXTURE_COLOR_THEME"] = "cool"
+        app.launchArguments += ["-pi.appearance", "light"]
+        app.launchFixture("token-activity")
+        defer { app.terminate() }
+        let center = app.buttons["sidebar.tasks"]
+        XCTAssertTrue(center.waitForExistence(timeout: 8))
+        center.tap()
+        let link = app.buttons["tasks.tokenActivity"]
+        XCTAssertTrue(link.waitForExistence(timeout: 5))
+        attachScreenshot("token-entry", of: app)
+        link.tap()
+        let total = app.descendants(matching: .any)["tokens.total"].firstMatch
+        XCTAssertTrue(total.waitForExistence(timeout: 5))
+        let selected = app.descendants(matching: .any)["tokens.periodTotal"].firstMatch
+        XCTAssertTrue(selected.waitForExistence(timeout: 5))
+        attachScreenshot("token-day", of: app)
+        XCTAssertEqual(selected.value as? String, "5,000 Token")
+        if app.buttons["上一天"].isEnabled {
+            app.buttons["上一天"].tap()
+            XCTAssertEqual(selected.value as? String, "22,000 Token")
+        }
+        app.buttons["每周"].tap()
+        XCTAssertTrue(app.buttons["上一周"].waitForExistence(timeout: 3))
+        attachScreenshot("token-week", of: app)
+        let date = app.staticTexts["tokens.period"]
+        let week = date.label
+        let trend = app.descendants(matching: .any)["tokens.trend"].firstMatch
+        if app.buttons["上一周"].isEnabled {
+            trend.coordinate(withNormalizedOffset: CGVector(dx: 0.35, dy: 0.65)).tap()
+            XCTAssertNotEqual(date.label, week)
+        }
+        app.buttons["累计总量"].tap()
+        XCTAssertTrue(app.buttons["上一天"].waitForExistence(timeout: 3))
+        let overall = total.value as? String
+        XCTAssertNotNil(overall)
+        XCTAssertEqual(selected.value as? String, (overall ?? "") + " Token")
+        attachScreenshot("token-cumulative", of: app)
+        app.buttons["tokens.year"].tap()
+        let priorYear = Calendar(identifier: .gregorian).component(.year, from: Date()) - 1
+        app.buttons["\(String(priorYear)) 年"].firstMatch.tap()
+        XCTAssertNotEqual(selected.value as? String, (overall ?? "") + " Token")
+    }
+
     func testPendingTaskOpensDecisionDirectlyAndSessionGrantRequiresConfirmation() {
         continueAfterFailure = false
         let app = XCUIApplication()
-        app.launchArguments = ["-AppleLanguages", "(zh-Hans)", "-AppleLocale", "zh_CN"]
-        app.launchEnvironment["PI_IOS_UI_FIXTURE_SCENARIO"] = "task-center-approval"
-        app.launch()
+        app.launchFixture("task-center-approval")
         defer { app.terminate() }
         let center = app.buttons["sidebar.tasks"]
         XCTAssertTrue(center.waitForExistence(timeout: 8))
@@ -24,10 +68,7 @@ final class TaskReportUITests: XCTestCase {
         XCTAssertFalse(app.buttons["本会话允许"].exists)
         XCTAssertTrue(app.staticTexts["$ echo test"].exists)
         XCTAssertTrue(deny.isHittable && app.buttons[prefix + "allowOnce"].isHittable)
-        let screenshot = XCTAttachment(screenshot: app.screenshot())
-        screenshot.name = "approval"
-        screenshot.lifetime = .keepAlways
-        add(screenshot)
+        attachScreenshot("approval", of: app)
         app.buttons[prefix + "more"].tap()
         app.buttons["本会话允许"].tap()
         let alert = app.alerts.firstMatch
@@ -40,9 +81,7 @@ final class TaskReportUITests: XCTestCase {
     func testLongReportKeepsDecisionBarVisibleWhenExpandingFiles() {
         continueAfterFailure = false
         let app = XCUIApplication()
-        app.launchArguments = ["-AppleLanguages", "(zh-Hans)", "-AppleLocale", "zh_CN"]
-        app.launchEnvironment["PI_IOS_UI_FIXTURE_SCENARIO"] = "task-report-long"
-        app.launch()
+        app.launchFixture("task-report-long")
         defer { app.terminate() }
         XCTAssertTrue(app.buttons["sidebar.tasks"].waitForExistence(timeout: 8))
         app.buttons["sidebar.tasks"].tap()
@@ -53,10 +92,7 @@ final class TaskReportUITests: XCTestCase {
         let accept = app.buttons["tasks.accept"]
         let more = app.buttons["tasks.expandFiles"]
         XCTAssertTrue(accept.isHittable)
-        let screenshot = XCTAttachment(screenshot: app.screenshot())
-        screenshot.name = "report"
-        screenshot.lifetime = .keepAlways
-        add(screenshot)
+        attachScreenshot("report", of: app)
         if !more.isHittable { app.swipeUp() }
         more.tap()
         XCTAssertTrue(app.staticTexts["src/file-4.swift"].exists)
@@ -68,12 +104,7 @@ final class TaskReportUITests: XCTestCase {
     }
 
     func testOfflineReportsOpenExactRoundWithoutEnablingActions() {
-        let app = XCUIApplication()
-        app.launchArguments = ["-AppleLanguages", "(zh-Hans)", "-AppleLocale", "zh_CN"]
-        app.launchEnvironment["PI_IOS_UI_FIXTURE_SCENARIO"] = "task-report-history"
-        app.launchEnvironment["PI_IOS_UI_FIXTURE_ROOT"] = "projects"
-        app.launchEnvironment["PI_IOS_UI_FIXTURE_SIDEBAR"] = "0"
-        app.launch()
+        let app = XCUIApplication.launchProjectsFixture("task-report-history")
         defer { app.terminate() }
         let entry = app.buttons["tasks.center"]
         XCTAssertTrue(entry.waitForExistence(timeout: 8))

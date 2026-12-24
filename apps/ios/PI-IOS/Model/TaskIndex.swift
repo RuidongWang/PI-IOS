@@ -1,10 +1,16 @@
 import Foundation
+import CryptoKit
 import PIiOSCore
 
-struct TaskBinding: Codable, Equatable, Sendable {
+struct TaskBinding: Codable, Hashable, Sendable {
     let hostID: UUID
     let serverID: String
     let deviceID: String
+
+    var usageScope: String {
+        let identity = "\(serverID.utf8.count):\(serverID)\(deviceID)"
+        return Data(SHA256.hash(data: Data(identity.utf8))).base64EncodedString()
+    }
 }
 
 struct TaskIndex: Codable, Sendable {
@@ -29,6 +35,38 @@ struct TaskIndex: Codable, Sendable {
     var accepted: Set<Data> = []
     var reports: [TurnReport] = []
     var sources: [Data: String] = [:]
+    // 这里只暂存待写入的增量，长期数据按轮次独立加密。内存夹具也沿用相同去重规则。
+    private(set) var usage: [String: TokenSample] = [:]
+    private(set) var usageRevision: UInt64?
+    private(set) var usageCursor: TokenUsageCursor?
+    private var usageMigrated: Bool?
+
+    private enum CodingKeys: String, CodingKey {
+        case binding, revision, lastSync, retention, turns, titles, submissions, confirmedKeys
+        case accepted, reports, sources, usageCursor, usageMigrated, usageRevision
+    }
+
+    mutating func backfillUsage() {
+        guard usageMigrated != true else { return }
+        usageMigrated = true
+        for turn in turns { recordUsage(turn) }
+    }
+
+    mutating func recordUsage(_ turn: RACPTurnRef) {
+        guard let sample = TokenSample(turn) else { return }
+        record(sample)
+    }
+
+    mutating func applyUsage(_ page: TokenUsagePage) {
+        for entry in page.entries { record(entry) }
+        usageCursor = page.cursor
+    }
+
+    private mutating func record(_ sample: TokenSample) {
+        guard sample.improves(usage[sample.digest]) else { return }
+        usage[sample.digest] = sample
+        usageRevision = revision &+ 1
+    }
 
     func turn(_ id: String) -> RACPTurnRef? { turns.first { $0.id.utf8.elementsEqual(id.utf8) } }
 
@@ -40,14 +78,17 @@ struct TaskIndex: Codable, Sendable {
         } else {
             turns.insert(turn, at: 0)
         }
+        recordUsage(turn)
     }
 
     mutating func reconcile(_ page: [RACPTurnRef], retention: Int) {
         let previous = Dictionary(turns.map { (Data($0.id.utf8), $0) }, uniquingKeysWith: { first, _ in first })
+        backfillUsage()
         turns = page.map { incoming in
-            guard let prior = previous[Data(incoming.id.utf8)], prior.sessionId == incoming.sessionId,
-                  prior.isFinished, !incoming.isFinished else { return incoming }
-            return prior
+            let prior = previous[Data(incoming.id.utf8)]
+            if let prior, prior.sessionId == incoming.sessionId, prior.isFinished, !incoming.isFinished { return prior }
+            if prior != incoming { recordUsage(incoming) }
+            return incoming
         }
         self.retention = retention
         lastSync = Date()
@@ -55,6 +96,7 @@ struct TaskIndex: Codable, Sendable {
     }
 
     mutating func remove(_ sessions: Set<Data>) {
+        backfillUsage()
         turns.removeAll { sessions.contains(Data(($0.sessionId ?? "").utf8)) }
         submissions.removeAll { sessions.contains(Data($0.sessionID.utf8)) }
         prune()

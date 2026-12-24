@@ -371,13 +371,39 @@ final class SessionCacheWorker: @unchecked Sendable {
         guard fileURL != nil else { return memoryTasks[hostID] }
         guard let database else { throw CocoaError(.fileReadUnknown) }
         guard let data = try database.loadTaskIndex(hostID: hostID) else { return nil }
-        return try JSONDecoder().decode(TaskIndex.self, from: data)
+        var index = try JSONDecoder().decode(TaskIndex.self, from: data)
+        index.backfillUsage()
+        return index
     }
 
     private func writeTasks(_ tasks: TaskIndex?, hostID: UUID) throws {
         guard fileURL != nil else { memoryTasks[hostID] = tasks; return }
         guard let database else { throw CocoaError(.fileWriteUnknown) }
-        try database.saveTaskIndex(try tasks.map { try JSONEncoder().encode($0) }, hostID: hostID)
+        guard let tasks else { return try database.saveTaskIndex(nil, hostID: hostID) }
+        try database.saveTaskIndex(try JSONEncoder().encode(tasks), hostID: hostID,
+                                   scope: tasks.binding.usageScope, usage: Array(tasks.usage.values))
+    }
+
+    /// 仅在打开统计页时读取长期账本。旧版任务索引在首次写入前也能展示已有用量。
+    func tokenActivity(_ index: TaskIndex, now: Date, timeZone: TimeZone) async throws -> TokenActivity {
+        try await withCheckedThrowingContinuation { continuation in
+            enqueueOperation { [self] in
+                defer { endOperation() }
+                continuation.resume(with: Result {
+                    var samples = index.usage
+                    if fileURL != nil {
+                        retryEncryptedCacheLoad()
+                        guard let database else { throw CocoaError(.fileReadUnknown) }
+                        let binding = index.binding
+                        let saved = try database.loadTokenUsage(hostID: binding.hostID, scope: binding.usageScope)
+                        for sample in saved where sample.improves(samples[sample.digest]) {
+                            samples[sample.digest] = sample
+                        }
+                    }
+                    return TokenActivity(samples: samples.values, now: now, timeZone: timeZone)
+                })
+            }
+        }
     }
 
     @MainActor

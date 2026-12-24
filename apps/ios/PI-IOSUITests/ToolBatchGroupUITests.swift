@@ -9,9 +9,7 @@ final class ToolBatchGroupUITests: XCTestCase {
 
     override func setUpWithError() throws {
         continueAfterFailure = false
-        app.launchEnvironment["PI_IOS_UI_FIXTURE_SCENARIO"] = "online-tool-batch"
-        app.launchArguments += ["-AppleLanguages", "(zh-Hans)", "-AppleLocale", "zh_CN"]
-        app.launch()
+        app.launchFixture("online-tool-batch")
         XCTAssertTrue(app.buttons["sidebar.session.S1"].waitForExistence(timeout: 8))
     }
 
@@ -40,12 +38,12 @@ final class ToolBatchGroupUITests: XCTestCase {
             app.descendants(matching: .any)["conversation.agentMessage.batch_final"].exists,
             "最终回复必须保持展开"
         )
-        snapshot("tool-batch-collapsed")
+        attachScreenshot("tool-batch-collapsed", of: app)
 
         group.tap()
         XCTAssertTrue(child.waitForExistence(timeout: 2), "展开分组后应看到组内工具行")
         XCTAssertEqual(app.staticTexts["toolCard.batch_tool_1.title"].label, "bash")
-        snapshot("tool-batch-expanded")
+        attachScreenshot("tool-batch-expanded", of: app)
 
         child.tap()
         let preview = app.staticTexts["toolCard.batch_tool_1.preview"]
@@ -56,12 +54,5 @@ final class ToolBatchGroupUITests: XCTestCase {
         XCTAssertTrue(child.waitForNonExistence(timeout: 2), "再次点击分组应整体收起")
         XCTAssertEqual(group.value as? String, "collapsed")
         XCTAssertTrue(app.descendants(matching: .any)["conversation.agentMessage.batch_final"].exists)
-    }
-
-    private func snapshot(_ name: String) {
-        let attachment = XCTAttachment(screenshot: app.screenshot())
-        attachment.name = name
-        attachment.lifetime = .keepAlways
-        add(attachment)
     }
 }

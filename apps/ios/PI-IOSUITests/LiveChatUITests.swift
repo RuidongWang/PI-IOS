@@ -58,14 +58,14 @@ final class LiveChatUITests: XCTestCase {
         // assertion, and the reply query excludes the user bubble (which contains the
         // whole prompt). Previously a `CONTAINS` over any static text matched the user's
         // own message even when no assistant reply ever arrived.
-        let marker = "LIVE-CHAT-KEY-OK-\(UUID().uuidString.prefix(8))"
-        let prompt = "Reply with exactly \(marker)"
+        let marker = "Orchid-\(UUID().uuidString.prefix(8))"
+        let prompt = "For a chat display test, reply with only this fictional flower name in plain text: \(marker)"
         // Prefer the stable identifier: the composer's accessibility type flips
         // between TextField/TextView, so a label-only query is flaky.
-        let composer = app.textFields["conversation.composer"]
+        let composer = app.descendants(matching: .any)["conversation.composer"].firstMatch
         XCTAssertTrue(composer.waitForExistence(timeout: 10), "输入框必须有稳定 identifier")
         composer.tap()
-        composer.typeText(prompt)
+        composer.replaceFocusedText(with: prompt)
         // quiet-v2：发送/中止按钮按 identifier 定位，文案不再参与定位。
         let send = app.buttons["conversation.send"]
         XCTAssertTrue(send.waitForExistence(timeout: 5))
@@ -73,23 +73,12 @@ final class LiveChatUITests: XCTestCase {
         send.tap()
 
         XCTAssertTrue(
-            app.staticTexts
-                .matching(NSPredicate(format: "label CONTAINS %@", prompt))
-                .firstMatch
-                .waitForExistence(timeout: 10),
+            app.userMessage(matching: prompt).waitForExistence(timeout: 10),
             "The typed prompt must appear in the conversation before waiting for a reply."
         )
-        let reply = app.staticTexts
-            .matching(
-                NSPredicate(
-                    format: "label CONTAINS %@ AND NOT (label CONTAINS %@)",
-                    marker,
-                    "Reply with exactly"
-                )
-            )
-            .firstMatch
-        XCTAssertTrue(
-            reply.waitForExistence(timeout: 90),
+        let reply = app.assistantReply(matching: marker)
+        XCTAssertEqual(
+            XCTWaiter.wait(for: [reply], timeout: 90), .completed,
             "The imported provider key must produce a real assistant response."
         )
     }

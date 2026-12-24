@@ -2,6 +2,7 @@ import XCTest
 import SwiftUI
 import UIKit
 import Foundation
+import Observation
 @testable import PI_IOS
 
 final class PIColorTests: XCTestCase {
@@ -235,10 +236,30 @@ final class PIColorTests: XCTestCase {
     /// 方案表（`PIColorThemeValues`）是 Swift 侧的色值来源，和 JSON / CSS 两份
     /// 由 `check_colors.py` 逐项比对；这里守的是**运行时解析链路**：切换方案后
     /// dynamic UIColor 是否真的取到新值（缓存按方案分组，键是 KeyPath 实例）。
-    func testEveryThemeResolvesItsOwnPalette() {
+    @MainActor
+    func testEveryThemeResolvesItsPaletteAndMeetsContrastRequirements() {
+        // 正文已建立观察后，首次渲染链接会填入强调色，不能触发本轮布局重入。
+        let coldStore = PIColorThemeStore()
+        withObservationTracking {
+            _ = coldStore.color(\.text)
+        } onChange: {
+            XCTFail("首次读取链接颜色触发了视图刷新")
+        }
+        _ = coldStore.color(\.accent)
+
         let store = PIColorThemeStore.shared
         for theme in PIColorTheme.allCases {
             store.current = theme
+            for role in [PIMarkdownTextRole.body, .list] {
+                let message = PIMarkdownInline.attributed(
+                    "查看 [文档](https://example.org)", role: role, dynamicTypeSize: .large
+                )
+                let context = "\(theme.rawValue)/\(role.cacheKey)"
+                XCTAssertEqual(message.runs.first?.foregroundColor, PIColor.text, context)
+                XCTAssertEqual(message.runs.last?.foregroundColor, PIColor.accent, context)
+            }
+            // 每次切换后重新取色，覆盖文字 4.5:1、边界 3:1 和高对比色。
+            assertContrastPairs(theme: theme)
             guard let values = PIColorThemeValues.parsed[theme] else {
                 XCTFail("配色方案 \(theme.rawValue) 缺少色值")
                 continue
@@ -255,15 +276,6 @@ final class PIColorTests: XCTestCase {
                     )
                 }
             }
-        }
-    }
-
-    /// 所有方案都按文字 4.5:1、必要边界 3:1 校验，包含默认方案的高对比色。
-    func testEveryThemeMeetsContrastContract() {
-        for theme in PIColorTheme.allCases {
-            PIColorThemeStore.shared.current = theme
-            // PIColor 在读取时就按当前方案取值，不能把颜色表提到切换之前。
-            assertContrastPairs(theme: theme)
         }
     }
 

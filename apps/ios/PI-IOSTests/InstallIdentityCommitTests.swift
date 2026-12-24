@@ -102,15 +102,7 @@ final class AppModelInstallCommitTests: XCTestCase {
             return true
         }
         let target = try XCTUnwrap(model.hosts.first.map(model.installTargetSnapshot(for:)))
-        let commit = BootstrapPairingCommit(
-            target: target,
-            adaptorHostId: "host_new",
-            port: 44_271,
-            version: "0.0.2",
-            attemptId: "attempt-a",
-            releaseSource: nil,
-            directEndpoint: "wss://pi.example:9443/v1/racp/ws"
-        )
+        let commit = makeCommit(target, endpoint: "wss://pi.example:9443/v1/racp/ws")
 
         XCTAssertEqual(model.completeAdaptorInstallation(commit, promoteStaged: {
             XCTAssertNil(model.hosts[0].pairedAt)
@@ -125,11 +117,6 @@ final class AppModelInstallCommitTests: XCTestCase {
         XCTAssertEqual(model.hosts[0].installReceipt?.attemptId, "attempt-a")
         XCTAssertEqual(model.hosts[0].installReceipt?.hostPort, 44_271)
         XCTAssertEqual(model.hosts[0].directEndpoint, "wss://pi.example:9443/v1/racp/ws")
-
-        // A second commit of the same attempt must not duplicate the receipt path:
-        // it sees the same target generation and would only rewrite identical data.
-        // The screen no longer calls this a second time; assert the receipt count is 1.
-        XCTAssertNotNil(model.hosts[0].installReceipt)
     }
 
     private func checkChangedTargetReturnsStaleAndWritesNothing() throws {
@@ -146,15 +133,7 @@ final class AppModelInstallCommitTests: XCTestCase {
             directEndpoint: target.directEndpoint,
             identityGeneration: target.identityGeneration
         )
-        let commit = BootstrapPairingCommit(
-            target: stale,
-            adaptorHostId: "host_new",
-            port: 44_271,
-            version: "0.0.2",
-            attemptId: "attempt-a",
-            releaseSource: nil,
-            directEndpoint: nil
-        )
+        let commit = makeCommit(stale)
 
         XCTAssertEqual(model.completeAdaptorInstallation(commit, promoteStaged: {
             XCTFail("a stale install must not promote its credential")
@@ -180,15 +159,7 @@ final class AppModelInstallCommitTests: XCTestCase {
             frozen.identityGeneration
         )
 
-        let commit = BootstrapPairingCommit(
-            target: frozen,
-            adaptorHostId: "host_new",
-            port: 44_271,
-            version: "0.0.2",
-            attemptId: "attempt-a",
-            releaseSource: nil,
-            directEndpoint: nil
-        )
+        let commit = makeCommit(frozen)
         XCTAssertEqual(model.completeAdaptorInstallation(commit), .staleTarget)
         XCTAssertNil(model.hosts[0].installReceipt)
     }
@@ -208,15 +179,7 @@ final class AppModelInstallCommitTests: XCTestCase {
             target.identityGeneration
         )
 
-        let commit = BootstrapPairingCommit(
-            target: target,
-            adaptorHostId: "host_new",
-            port: 44_271,
-            version: "0.0.2",
-            attemptId: "attempt-a",
-            releaseSource: nil,
-            directEndpoint: nil
-        )
+        let commit = makeCommit(target)
         XCTAssertEqual(model.completeAdaptorInstallation(commit, promoteStaged: { true }), .committed)
         XCTAssertEqual(model.hosts[0].installReceipt?.hostPort, 44_271)
     }
@@ -227,15 +190,7 @@ final class AppModelInstallCommitTests: XCTestCase {
         model.persistenceOverrideForTesting = { true }
         let endpoint = "wss://pi.example:9443/v1/racp/ws"
         let target = try XCTUnwrap(model.hosts.first.map(model.installTargetSnapshot(for:)))
-        let commit = BootstrapPairingCommit(
-            target: target,
-            adaptorHostId: "host_new",
-            port: 44_271,
-            version: "0.0.2",
-            attemptId: "attempt-a",
-            releaseSource: nil,
-            directEndpoint: endpoint
-        )
+        let commit = makeCommit(target, endpoint: endpoint)
         XCTAssertEqual(model.completeAdaptorInstallation(commit, promoteStaged: { true }), .committed)
         XCTAssertEqual(model.hosts[0].connectionPreference, .sshOnly)
 
@@ -281,22 +236,15 @@ final class AppModelInstallCommitTests: XCTestCase {
         )
     }
 
-    func testDirectVerificationFailureLeavesSSHOnlyAndKeepsDiagnostics() throws {
+    func testSSHOnlyRetainsFailedDirectDiagnosticsAndClearsOldRouteOnReinstall() throws {
+        checkSSHOnlyReinstallClearsThePreviouslyVerifiedDirectRoute()
+
         let host = makeHost()
         let model = AppModel(seed: PersistedState(hosts: [host]))
         model.persistenceOverrideForTesting = { true }
         let endpoint = "wss://pi.example:9443/v1/racp/ws"
         let target = try XCTUnwrap(model.hosts.first.map(model.installTargetSnapshot(for:)))
-        let commit = BootstrapPairingCommit(
-            target: target,
-            adaptorHostId: "host_new",
-            port: 44_271,
-            version: "0.0.2",
-            attemptId: "attempt-a",
-            releaseSource: nil,
-            directEndpoint: endpoint,
-            directListenerPortOverride: 9444
-        )
+        let commit = makeCommit(target, endpoint: endpoint, listenerPort: 9444)
         XCTAssertEqual(model.completeAdaptorInstallation(commit, promoteStaged: { true }), .committed)
 
         // Direct failed before saving a pin: the preference must stay sshOnly and
@@ -376,15 +324,7 @@ final class AppModelInstallCommitTests: XCTestCase {
         let model = AppModel(seed: PersistedState(hosts: [host]))
         model.persistenceOverrideForTesting = { false }
         let target = try XCTUnwrap(model.hosts.first.map(model.installTargetSnapshot(for:)))
-        let commit = BootstrapPairingCommit(
-            target: target,
-            adaptorHostId: "host_new",
-            port: 44_271,
-            version: "0.0.2",
-            attemptId: "attempt-a",
-            releaseSource: nil,
-            directEndpoint: "wss://pi.example:9443/v1/racp/ws"
-        )
+        let commit = makeCommit(target, endpoint: "wss://pi.example:9443/v1/racp/ws")
 
         guard case .receiptPersistenceFailed = model.completeAdaptorInstallation(commit, promoteStaged: { true }) else {
             return XCTFail("expected receipt persistence failure")
@@ -627,7 +567,7 @@ final class AppModelInstallCommitTests: XCTestCase {
         XCTAssertNil(coordinator.pendingDirectTrust)
     }
 
-    func testSSHOnlyReinstallClearsThePreviouslyVerifiedDirectRoute() {
+    private func checkSSHOnlyReinstallClearsThePreviouslyVerifiedDirectRoute() {
         var host = makeHost()
         host.directEndpoint = "wss://pi.example:9443/v1/racp/ws"
         host.connectionPreference = .directPreferred
@@ -642,6 +582,16 @@ final class AppModelInstallCommitTests: XCTestCase {
         XCTAssertEqual(model.completeAdaptorInstallation(commit, promoteStaged: { true }), .committed)
         XCTAssertNil(model.currentHost?.directEndpoint)
         XCTAssertEqual(model.currentHost?.connectionPreference, .sshOnly)
+    }
+
+    private func makeCommit(
+        _ target: InstallTargetSnapshot, endpoint: String? = nil, listenerPort: Int? = nil
+    ) -> BootstrapPairingCommit {
+        BootstrapPairingCommit(
+            target: target, adaptorHostId: "host_new", port: 44_271,
+            version: "0.0.2", attemptId: "attempt-a", releaseSource: nil,
+            directEndpoint: endpoint, directListenerPortOverride: listenerPort
+        )
     }
 
     private func makeHost() -> HostRecord {

@@ -12,9 +12,7 @@ final class RACPExtensionEventsTests: XCTestCase {
     private func checkQueriesUseReadOnlyWireAndExtensionEventsAreAcknowledged() async throws {
         let socket = ExtensionRecordingSocket()
         let client = RACPClient(testingSocket: socket, subscriptionId: "sub", subscribedSessionId: "s")
-        let pump = Task {
-            for await data in socket.inbound { await client.receiveForTesting(data) }
-        }
+        let pump = socket.forwardInbound(to: client)
         let inventory: RACPExtensionInventory = try await client.request(
             .extensionList, params: .object([:]), timeout: 2)
         let result: RACPSessionExtensions = try await client.request(

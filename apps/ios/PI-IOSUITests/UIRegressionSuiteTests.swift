@@ -40,6 +40,7 @@ final class UIRegressionSuiteTests: XCTestCase {
         // 空态没有当前主机，所以设置根不出现这一行（SET-04 覆盖有主机时的行为）。
         expect("G-01", !app.descendants(matching: .any)["servers.revokePairing"].exists, "空态不出现撤销配对行")
         snapshot("G-01", step: 1)
+        checkModelCatalogSettingsEntry()
     }
 
     func testG02RootNavigation() {
@@ -72,6 +73,17 @@ final class UIRegressionSuiteTests: XCTestCase {
         openSession("S1", title: "Fixture S1 Alpha")
         expect("G-02", app.navigationBars["会话"].exists || app.navigationBars["Fixture S1 Alpha"].exists, "会话根页")
         snapshot("G-02", step: 1)
+
+        expect("CNV-10", text("模型暂不可用") && text("选择其他模型"), "模型不可用只有一个出口")
+        let modelWarning = app.descendants(matching: .any)["composer.modelAvailabilityWarning"].firstMatch
+        let timeline = app.scrollViews["conversation.timeline"]
+        expect("CNV-10", modelWarning.exists && timeline.exists && modelWarning.frame.minY >= timeline.frame.maxY,
+               "模型原因固定在输入区，位于聊天滚动区下方")
+        expect("CNV-10", !app.buttons["发送"].isEnabled, "模型不可用禁用发送")
+        app.buttons["选择其他模型"].tap()
+        expect("CNV-10", app.navigationBars["模型服务"].waitForExistence(timeout: 8), "恢复入口直达模型服务")
+        app.goBack()
+        snapshot("CNV-10", step: 1)
     }
 
     /// 覆盖 SET-01/02/03/05/06/07。
@@ -169,9 +181,8 @@ final class UIRegressionSuiteTests: XCTestCase {
         expect("SET-02", text("跟随系统") && text("浅色") && text("深色"), "三种外观")
         app.buttons["preferences.appearance.dark"].firstMatch.tap()
         snapshot("SET-02", step: 1)
-        goBack()
+        app.goBack()
         expect("SET-02", appearance.waitForExistence(timeout: 3) && appearance.label.contains("深色"), "外观行显示深色")
-        app.terminate()
         launch("online-two-hosts")
         openSettings()
         openListRow("本机偏好", requireExact: false)
@@ -180,12 +191,11 @@ final class UIRegressionSuiteTests: XCTestCase {
         expect("SET-02", appearanceAfterRestart.label.contains("深色"), "重启后保留深色")
         appearanceAfterRestart.tap()
         app.buttons["preferences.appearance.system"].firstMatch.tap()
-        goBack()
+        app.goBack()
         expect("SET-02", appearanceAfterRestart.waitForExistence(timeout: 3) && appearanceAfterRestart.label.contains("跟随系统"), "可切回跟随系统")
 
         launch("offline-cache-205")
         openSettings()
-        scrollUntil(text: "离线缓存上限")
         // 缓存上限现在在本机偏好之下（契约 §5.1），且是独立子页而非浮层。
         openListRow("本机偏好", requireExact: false)
         expect("SET-03", app.navigationBars["本机偏好"].waitForExistence(timeout: 5), "进入本机偏好")
@@ -201,10 +211,7 @@ final class UIRegressionSuiteTests: XCTestCase {
 
     }
 
-    func testModelCatalogSettingsEntry() {
-        launch("empty-state")
-        openSettings()
-
+    private func checkModelCatalogSettingsEntry() {
         // 「模型元数据」在「设置 › 服务器 › 模型服务」之下（契约 §5.1）。
         openServersPage()
         expect("MDL-META", app.navigationBars["服务器"].waitForExistence(timeout: 5), "进入服务器")
@@ -238,7 +245,7 @@ final class UIRegressionSuiteTests: XCTestCase {
         expect("MDL-META", reset.exists && !reset.isEnabled, "内置快照时恢复按钮禁用")
     }
 
-    func testUpdateRemindersCanBeDisabledAndEnabledAfterAuthorization() {
+    private func openUpdateReminders() -> XCUIElement {
         launch("online-host-unit-active")
         openSettings()
         openListRow("本机偏好", requireExact: false)
@@ -246,20 +253,19 @@ final class UIRegressionSuiteTests: XCTestCase {
         let toggle = app.switches["preferences.updateReminders.toggle"]
         scrollUntilHittable(toggle)
         XCTAssertTrue(toggle.waitForExistence(timeout: 5))
-        if toggle.value as? String == "0" { tapSwitch(toggle) }
+        return toggle
+    }
+
+    func testUpdateRemindersCanBeDisabledAndEnabledAfterAuthorization() {
+        let toggle = openUpdateReminders()
+        if toggle.value as? String == "0" { toggle.tapSwitch() }
         XCTAssertEqual(toggle.value as? String, "1")
-        tapSwitch(toggle)
+        toggle.tapSwitch()
         XCTAssertEqual(toggle.value as? String, "0")
 
-        launch("online-host-unit-active")
-        openSettings()
-        openListRow("本机偏好", requireExact: false)
-        openListRow("任务提醒", requireExact: false)
-        let restored = app.switches["preferences.updateReminders.toggle"]
-        scrollUntilHittable(restored)
-        XCTAssertTrue(restored.waitForExistence(timeout: 5))
+        let restored = openUpdateReminders()
         XCTAssertEqual(restored.value as? String, "0")
-        tapSwitch(restored)
+        restored.tapSwitch()
         XCTAssertEqual(restored.value as? String, "1")
     }
 
@@ -268,6 +274,16 @@ final class UIRegressionSuiteTests: XCTestCase {
         openSettings()
         // 契约 §5.1 / Q9：撤销配对在服务器列表页的「当前连接」分组里。
         app.buttons["settings.servers"].firstMatch.tap()
+        let onlineHost = hostRow("Fixture Online PI-adaptor")
+        expect("SRV-05", onlineHost.waitForExistence(timeout: 5), "在线 host 行")
+        onlineHost.tap()
+        expect("SRV-05", app.navigationBars["服务器"].waitForExistence(timeout: 5), "在线服务器页")
+        let onlinePiVersion = app.staticTexts["servers.pi.version"].firstMatch
+        scrollUntilHittable(onlinePiVersion)
+        expect("SRV-05", onlinePiVersion.exists && onlinePiVersion.label.contains("1.6.0"), "在线时展示 PI-adaptor 返回的 Pi 版本")
+        app.goBack()
+        expect("SET-04", onlineHost.waitForExistence(timeout: 5), "返回当前连接")
+
         // PIDangerRow 用 .accessibilityElement(children: .combine) 合并整行，
         // 合并后的元素类型不一定是 button，按 any 匹配才稳。
         let revoke = app.descendants(matching: .any)["servers.revokePairing"].firstMatch
@@ -305,9 +321,9 @@ final class UIRegressionSuiteTests: XCTestCase {
         expect("SRV-01", !app.buttons["settings.servers"].exists, "无主机时不出现服务器目录行")
         expect("SRV-01", text("还没有服务器"), "空态说明")
         openListRow("本机偏好", requireExact: false)
-        goBack()
+        app.goBack()
         openListRow("运行日志", requireExact: false)
-        goBack()
+        app.goBack()
         // 空主机时从摘要区进入服务器页
         let addServer = app.buttons["settings.addServer"].firstMatch
         expect("SRV-01", addServer.waitForExistence(timeout: 5), "空态添加入口")
@@ -378,9 +394,9 @@ final class UIRegressionSuiteTests: XCTestCase {
         expect("SRV-04", app.navigationBars["服务器"].waitForExistence(timeout: 5), "新增页取消私钥粘贴")
 
         // 新增表单在服务器列表页之下，返回一次先回列表页，再返回才回设置根。
-        goBack()
+        app.goBack()
         expect("SRV-05", app.buttons["servers.addServer"].firstMatch.waitForExistence(timeout: 5), "返回服务器列表页")
-        goBack()
+        app.goBack()
         expect("SRV-05", app.navigationBars["设置"].waitForExistence(timeout: 5), "返回设置")
         launch("offline-two-hosts")
         openSettings()
@@ -389,7 +405,7 @@ final class UIRegressionSuiteTests: XCTestCase {
         app.buttons["servers.addServer"].firstMatch.tap()
         expect("SRV-05", app.navigationBars["服务器"].waitForExistence(timeout: 5), "新增服务器页")
         expect("SRV-05", !text("主机指纹") && !text("PI-adaptor 连接") && !app.staticTexts["servers.pi.version"].exists && !text("危险操作"), "新增页隐藏已有主机区块")
-        goBack()
+        app.goBack()
         let host = hostRow("Fixture PI-adaptor B")
         expect("SRV-05", host.waitForExistence(timeout: 5), "已有 host 行")
         host.tap()
@@ -402,7 +418,7 @@ final class UIRegressionSuiteTests: XCTestCase {
                 && app.secureTextFields["servers.password"].placeholderValue == "留空沿用已保存凭证",
             "沿用已保存凭证写进占位符"
         )
-        scrollUntil(text: "主机指纹")
+        scrollUntilHittable(app.staticTexts["主机指纹"])
         expect("SRV-05", text("主机指纹") && text("PI-adaptor 连接") && text("危险操作"), "编辑页显示已有主机区块")
         let piVersionRow = app.staticTexts["servers.pi.version"].firstMatch
         scrollUntilHittable(piVersionRow)
@@ -446,18 +462,6 @@ final class UIRegressionSuiteTests: XCTestCase {
         expect("SRV-06", app.buttons["servers.addServer"].firstMatch.waitForExistence(timeout: 8), "删除后返回服务器列表页")
         expect("SRV-06", hostRow("Fixture PI-adaptor B").waitForNonExistence(timeout: 5), "删除后行消失")
         snapshot("SRV-06", step: 1)
-
-        launch("online-two-sessions")
-        openSettings()
-        // 在线 host 在服务器列表页里，不在设置根。
-        app.buttons["settings.servers"].firstMatch.tap()
-        let onlineHost = hostRow("Fixture Online PI-adaptor")
-        expect("SRV-05", onlineHost.waitForExistence(timeout: 5), "在线 host 行")
-        onlineHost.tap()
-        expect("SRV-05", app.navigationBars["服务器"].waitForExistence(timeout: 5), "在线服务器页")
-        let onlinePiVersion = app.staticTexts["servers.pi.version"].firstMatch
-        scrollUntilHittable(onlinePiVersion)
-        expect("SRV-05", onlinePiVersion.exists && onlinePiVersion.label.contains("1.6.0"), "在线时展示 PI-adaptor 返回的 Pi 版本")
     }
 
     func testInstallValidationAndFailurePages() {
@@ -490,12 +494,12 @@ final class UIRegressionSuiteTests: XCTestCase {
         app.buttons["完成"].firstMatch.tap()
         expect("INS-05", app.navigationBars["安装 PI-adaptor"].waitForExistence(timeout: 5), "关闭后安装页")
 
-        goBack()
+        app.goBack()
         expect("G-03", app.navigationBars["服务器"].waitForExistence(timeout: 5), "安装页返回服务器")
-        goBack()
+        app.goBack()
         // 契约 §5.1：服务器详情页在服务器列表页之下，再返回一次才回设置根。
         expect("G-03", app.buttons["servers.addServer"].firstMatch.waitForExistence(timeout: 5), "服务器返回服务器列表页")
-        goBack()
+        app.goBack()
         expect("G-03", app.navigationBars["设置"].waitForExistence(timeout: 5), "服务器列表页返回设置")
         snapshot("G-03", step: 1)
 
@@ -505,15 +509,42 @@ final class UIRegressionSuiteTests: XCTestCase {
 
     // MARK: - Models, providers, and skills
 
+    // 保存非默认服务的模型参数不能抢走全局默认。随后直接检查 Alpha 详情。
+    private func checkEditingNonDefaultProvider() {
+        let betaRow = app.buttons.matching(NSPredicate(format: "label CONTAINS %@", "Beta Models")).firstMatch
+        XCTAssertTrue(betaRow.waitForExistence(timeout: 5), "非默认服务行可见")
+        betaRow.tap()
+        XCTAssertTrue(app.navigationBars["模型服务详情"].waitForExistence(timeout: 5), "进入 Beta 详情")
+
+        let edit = app.buttons["models.provider.editModel.beta-basic"]
+        XCTAssertTrue(edit.waitForExistence(timeout: 5), "Beta 模型可编辑")
+        edit.tap()
+        XCTAssertTrue(app.navigationBars["编辑模型"].waitForExistence(timeout: 5), "进入编辑模型")
+        // 不做任何修改，直接保存：仍然是「编辑模型」而不是「选择默认模型」。
+        app.buttons["models.provider.saveModel"].tap()
+
+        let alert = app.alerts["模型服务已更新"]
+        XCTAssertTrue(alert.waitForExistence(timeout: 8), "保存成功提示")
+        alert.buttons["知道了"].tap()
+        XCTAssertTrue(app.buttons["models.provider.setDefault.beta-basic"].exists, "Beta Basic 仍可设为默认")
+        app.buttons["完成"].tap()
+    }
+
     func testConfiguredProviderModelUpdate() {
         launch("online-model-update")
         openSettings()
+        expect("MDL-08", app.buttons["settings.servers"].waitForExistence(timeout: 5), "设置里有服务器入口")
         openServersPage()
+        expect("MDL-08", app.buttons["servers.models"].waitForExistence(timeout: 5), "服务器页里有模型服务入口")
         openListRow("模型服务", requireExact: false)
+        expect("MDL-08", app.navigationBars["模型服务"].waitForExistence(timeout: 5), "进入模型服务")
+        checkEditingNonDefaultProvider()
         let provider = app.buttons.matching(NSPredicate(format: "label CONTAINS %@", "Alpha Models")).firstMatch
         expect("MDL-08", provider.waitForExistence(timeout: 5), "Alpha Models 服务行")
         provider.tap()
         expect("MDL-08", app.navigationBars["模型服务详情"].waitForExistence(timeout: 5), "已配置服务详情")
+        expect("MDL-08", app.buttons["models.provider.editModel.alpha-pro"].waitForExistence(timeout: 5), "Alpha Pro 仍可编辑")
+        expect("MDL-08", app.staticTexts["当前"].exists, "编辑 Beta 后 Alpha 仍是默认服务")
         expect("MDL-08", textContaining("2 个模型"), "详情模型计数")
         expect("MDL-08", text("Alpha Pro") && text("Alpha Mini"), "每个模型独立成行")
 
@@ -563,12 +594,31 @@ final class UIRegressionSuiteTests: XCTestCase {
         expect("MDL-08", text("当前"), "默认模型在详情页标记为当前")
         app.buttons["完成"].tap()
         expect("MDL-08", app.navigationBars["模型服务"].waitForExistence(timeout: 5), "关闭详情")
-        goBack()
+        checkOnlineServerRecords()
         // 契约 §5.1：模型服务在服务器页之下，返回一次先回服务器列表页。
         expect("MDL-08", app.buttons["servers.models"].firstMatch.waitForExistence(timeout: 5), "回到服务器列表页")
-        goBack()
+        app.goBack()
         expect("MDL-08", app.navigationBars["设置"].waitForExistence(timeout: 5), "回到设置")
         expect("MDL-08", !text("默认模型"), "设置页不再重复展示默认模型")
+    }
+
+    private func checkOnlineServerRecords() {
+        openServerRecords()
+        expect("HPR-01", app.navigationBars["PI-adaptor Provider"].waitForExistence(timeout: 8), "服务器记录页")
+        expect(
+            "HPR-01",
+            text("新增 provider")
+                && app.textFields["localhost"].exists
+                && app.textFields["https://api.example.com/v1"].exists
+                && app.secureTextFields["sk-…"].exists
+                && app.textFields["model-id"].exists,
+            "新增 provider 四字段"
+        )
+        let saveProvider = app.buttons["保存到 PI-adaptor"]
+        scrollUntilHittable(saveProvider)
+        expect("HPR-01", saveProvider.exists && !saveProvider.isEnabled, "新增 provider 禁用")
+        snapshot("HPR-01", step: 1)
+        returnToSettingsFromServerRecords()
     }
 
     func testModelsProvidersAndSkills() {
@@ -652,29 +702,14 @@ final class UIRegressionSuiteTests: XCTestCase {
         expect("MDL-05", app.buttons.matching(NSPredicate(format: "label CONTAINS %@", "Alpha Models")).firstMatch.exists, "夹具无传输时 alpha 仍在")
         snapshot("MDL-05", step: 1)
 
-        launch("online-model-update")
-        openSettings()
-        openServersPage()
-        openListRow("模型服务", requireExact: false)
-        openServerRecords()
-        expect("HPR-01", app.navigationBars["PI-adaptor Provider"].waitForExistence(timeout: 8), "服务器记录页")
-        expect(
-            "HPR-01",
-            text("新增 provider")
-                && app.textFields["localhost"].exists
-                && app.textFields["https://api.example.com/v1"].exists
-                && app.secureTextFields["sk-…"].exists
-                && app.textFields["model-id"].exists,
-            "新增 provider 四字段"
-        )
-        let saveProvider = app.buttons["保存到 PI-adaptor"]
-        scrollUntilHittable(saveProvider)
-        expect("HPR-01", saveProvider.exists && !saveProvider.isEnabled, "新增 provider 禁用")
-        snapshot("HPR-01", step: 1)
-        returnToSettingsFromServerRecords()
-
-        // 在同一次离线启动中检查服务器记录、导入提示和 Skill 安装门禁。
+        // 共用离线夹具检查项目、服务器记录、导入提示和 Skill 安装门禁。
         launch("offline-two-hosts")
+        openRoot("项目")
+        expect("PRJ-02", textContaining("离线只读"), "离线项目空态")
+        expect("PRJ-02", app.buttons["tasks.reconnect"].exists, "提供恢复连接操作")
+        expect("PRJ-03", !app.buttons["projects.add"].exists, "离线隐藏加号")
+        snapshot("PRJ-02", step: 1)
+
         openSettings()
         openServersPage()
         openListRow("模型服务", requireExact: false)
@@ -688,7 +723,7 @@ final class UIRegressionSuiteTests: XCTestCase {
         )
         expect("MDL-07", textContaining("无法导入模型服务"), "添加模型服务表单内离线导入提示")
         expect("MDL-07", textContaining("PI-adaptor 当前离线"), "离线导入原因")
-        goBack()
+        app.goBack()
         // 契约 §5.1：模型服务在服务器页之下，返回一次先回服务器列表页。
         expect("G-03", app.buttons["servers.models"].firstMatch.waitForExistence(timeout: 5), "模型服务可返回服务器列表页")
 
@@ -790,24 +825,22 @@ final class UIRegressionSuiteTests: XCTestCase {
         app.buttons["打开侧边栏"].tap()
         expect("PRJ-07", app.buttons["sidebar.project.P2"].label.contains("当前项目"), "删除当前项目后切换到下一条")
         snapshot("PRJ-07", step: 1)
-
-        launch("offline-two-hosts")
-        openRoot("项目")
-        expect("PRJ-02", textContaining("离线只读"), "离线项目空态")
-        expect("PRJ-02", app.buttons["tasks.reconnect"].exists, "提供恢复连接操作")
-        expect("PRJ-03", !app.buttons["projects.add"].exists, "离线隐藏加号")
-        snapshot("PRJ-02", step: 1)
     }
 
     // MARK: - Sidebar and conversation
 
     func testSidebarCases() {
-        launch("online-two-sessions", closeSidebar: false)
+        launch("online-two-sessions")
+        expect("CNV-01", text("还没有打开会话"), "未打开会话空态")
+        app.buttons["选择会话"].tap()
+        expect("CNV-01", app.buttons["sidebar.session.S1"].waitForExistence(timeout: 5), "直接选择会话")
+        snapshot("CNV-01", step: 1)
+
         expect("SID-01", app.buttons["sidebar.project.fixture-online-project"].label.hasPrefix("Fixture Workspace，2 个会话"), "分组计数")
         expect("SID-01", app.buttons["sidebar.project.fixture-online-project"].label.contains("当前项目"), "当前项目")
         expect("SID-01", app.buttons["sidebar.session.S2"].frame.minY < app.buttons["sidebar.session.S1"].frame.minY, "S2 排在 S1 前")
         expect("SID-01", app.buttons["sidebar.session.S2"].label.contains("运行中") && app.buttons["sidebar.session.S2"].label.contains("2 条"), "S2 副信息")
-        app.buttons["sidebar.session.S1"].tap()
+        openSession("S1", title: "Fixture S1 Alpha")
         expect("SID-01", app.buttons["sidebar.close"].waitForNonExistence(timeout: 5), "S1 选择后关闭抽屉")
         expect("SID-01", app.staticTexts["Fixture S1 Alpha"].waitForExistence(timeout: 5), "打开 S1")
         expect("SID-05", !textContaining("在线 · Fixture Online PI-adaptor"), "单服务器无需显示在线状态")
@@ -853,34 +886,9 @@ final class UIRegressionSuiteTests: XCTestCase {
 
         // SID-06 由 `OnlineTwoHostsUITests` 独占覆盖：除相同的 B→A→B 会话记忆外，
         // 还验证项目与模型 provider 随 Host 隔离，无需在这里重复启动。
-
-        launch("offline-two-hosts", closeSidebar: false)
-        expect("SID-07", app.buttons["sidebar.project.fixture-project-B"].exists, "B 项目组")
-        expect("SID-07", app.buttons["sidebar.cachedSession.fixture-session-B"].exists, "缓存会话 B")
-        expect("SID-07", app.buttons.matching(NSPredicate(format: "label CONTAINS %@", "本机缓存（只读）")).firstMatch.exists, "只读副标题")
-        expect("SID-07", !app.buttons["sidebar.newSession"].isEnabled, "离线新建会话禁用")
-        snapshot("SID-07", step: 1)
     }
 
     func testConversationBasics() {
-        launch("online-two-sessions")
-        expect("CNV-01", text("还没有打开会话"), "未打开会话空态")
-        app.buttons["选择会话"].tap()
-        expect("CNV-01", app.buttons["sidebar.session.S1"].waitForExistence(timeout: 5), "直接选择会话")
-        snapshot("CNV-01", step: 1)
-
-        openSession("S1", title: "Fixture S1 Alpha")
-        expect("CNV-10", text("模型暂不可用") && text("选择其他模型"), "模型不可用只有一个出口")
-        let modelWarning = app.descendants(matching: .any)["composer.modelAvailabilityWarning"].firstMatch
-        let timeline = app.scrollViews["conversation.timeline"]
-        expect("CNV-10", modelWarning.exists && timeline.exists && modelWarning.frame.minY >= timeline.frame.maxY,
-               "模型原因固定在输入区，位于聊天滚动区下方")
-        expect("CNV-10", !app.buttons["发送"].isEnabled, "模型不可用禁用发送")
-        app.buttons["选择其他模型"].tap()
-        expect("CNV-10", app.navigationBars["模型服务"].waitForExistence(timeout: 8), "恢复入口直达模型服务")
-        goBack()
-        snapshot("CNV-10", step: 1)
-
         launch("online-reading-two-sessions")
         openSession("S1", title: "Fixture S1 Alpha")
         expect("CNV-02", app.staticTexts.matching(NSPredicate(format: "label CONTAINS %@", "Reading S1 item 040")).firstMatch.exists, "打开落在最新")
@@ -987,6 +995,7 @@ final class UIRegressionSuiteTests: XCTestCase {
         allowSession.tap()
         expect("CNV-05", app.alerts.firstMatch.waitForExistence(timeout: 3) && textContaining("同名工具"), "授权同名工具前须确认")
         app.alerts.buttons["取消"].tap()
+        let timeline = app.scrollViews["conversation.timeline"]
         timeline.swipeDown()
         timeline.swipeDown()
         expect("CNV-05", window.intersects(allowOnce.frame) && allowOnce.isHittable && deny.isHittable, "翻历史后审批卡仍可点")
@@ -996,6 +1005,12 @@ final class UIRegressionSuiteTests: XCTestCase {
 
     func testOfflineCases() {
         launch("offline-two-hosts", closeSidebar: false)
+        expect("SID-07", app.buttons["sidebar.project.fixture-project-B"].exists, "B 项目组")
+        expect("SID-07", app.buttons["sidebar.cachedSession.fixture-session-B"].exists, "缓存会话 B")
+        expect("SID-07", app.buttons.matching(NSPredicate(format: "label CONTAINS %@", "本机缓存（只读）")).firstMatch.exists, "只读副标题")
+        expect("SID-07", !app.buttons["sidebar.newSession"].isEnabled, "离线新建会话禁用")
+        snapshot("SID-07", step: 1)
+
         // 离线行标题现在是「本机保存的标题」（U01），按稳定 identifier 定位而不是标题里的会话 ID。
         app.buttons["sidebar.cachedSession.fixture-session-B"].tap()
         expect("OFF-01", textContaining("离线只读 · 缓存可能已过期"), "会话操作区上方离线提示")
@@ -1132,7 +1147,7 @@ final class UIRegressionSuiteTests: XCTestCase {
         let pair = app.buttons.matching(NSPredicate(
             format: "identifier == %@ OR label == %@", "servers.pairing.submit", "配对并连接"
         )).firstMatch
-        pasteLivePairingToken(token, into: field, submit: pair)
+        app.pasteLivePairingToken(token, into: field, submit: pair)
         dismissKeyboard()
         scrollUntilHittable(pair)
         expect("SRV-02", pair.isHittable && pair.isEnabled, "配对令牌可提交")
@@ -1162,7 +1177,8 @@ final class UIRegressionSuiteTests: XCTestCase {
         expect("HPR-02", app.staticTexts["还没有 provider"].firstMatch.waitForExistence(timeout: 15), "隔离实例没有已有 provider")
         let providerName = "l4-provider"
         replace(app.textFields["providers.createName"].firstMatch, with: providerName)
-        replace(app.textFields["providers.createBaseURL"].firstMatch, with: "https://example.com/v1")
+        // CRUD 只验证配置的保存和删除，使用支持的回环地址，避免依赖示例域名的 DNS 结果。
+        replace(app.textFields["providers.createBaseURL"].firstMatch, with: "http://127.0.0.1:8080/v1")
         replace(app.secureTextFields["providers.createAPIKey"].firstMatch, with: "fixture-only")
         replace(app.textFields["providers.createModelID"].firstMatch, with: "l4-model")
         let saveProvider = app.buttons["providers.createSave"].firstMatch
@@ -1190,7 +1206,9 @@ final class UIRegressionSuiteTests: XCTestCase {
         let directorySource = segmentedButton("服务器目录")
         scrollUntilHittable(directorySource)
         directorySource.tap()
-        replace(app.textFields["skills.sourceValue"].firstMatch, with: fixtureHome + "/l4-skill")
+        let source = app.textFields["skills.sourceValue"].firstMatch
+        replace(source, with: fixtureHome + "/l4-skill")
+        if app.keyboards.firstMatch.exists { source.typeText("\n") }
         let install = app.buttons["skills.install"].firstMatch
         scrollUntilHittable(install)
         expect("SKL-02", install.isHittable && install.isEnabled, "可安装目录来源")
@@ -1206,8 +1224,8 @@ final class UIRegressionSuiteTests: XCTestCase {
         expect("SKL-02", skillAlert.staticTexts["PI-adaptor 上的安装副本会被删除。"].firstMatch.waitForExistence(timeout: 8), "删除 Skill 确认")
         skillAlert.buttons["删除安装副本"].firstMatch.tap()
         expect("SKL-02", app.staticTexts["还没有全局 Skill"].firstMatch.waitForExistence(timeout: 20), "删除后服务器 Skill 列表为空")
-        goBack()
-        goBack()
+        app.goBack()
+        app.goBack()
 
         // PRJ-04: register one server directory twice and verify the same project is selected.
         openRoot("项目")
@@ -1348,8 +1366,12 @@ final class UIRegressionSuiteTests: XCTestCase {
             app.swipeDown()
         }
         field.tap()
-        _ = app.keyboards.firstMatch.waitForExistence(timeout: 3)
-        sleep(1)
+        // 系统密码建议消失后，第一次点击可能只收起浮层，需重新聚焦输入框。
+        let keyboard = app.keyboards.firstMatch
+        if !keyboard.waitForExistence(timeout: 3) {
+            field.tap()
+            _ = keyboard.waitForExistence(timeout: 3)
+        }
         // 不能拿 value 和 placeholder 比较后再决定删不删：SSH 端口默认值「22」
         // 与占位符完全相同，会被误判成空字段，输入变成「2222」并连到错误端口。
         // 空字段里发删除键是无害的，所以一律先清空。
@@ -1376,20 +1398,11 @@ final class UIRegressionSuiteTests: XCTestCase {
     }
 
     private func returnToSettingsFromServerRecords() {
-        goBack()
+        app.goBack()
         expect("NAV", app.navigationBars["模型服务"].waitForExistence(timeout: 8), "服务器记录返回模型服务")
-        goBack()
+        app.goBack()
         // 契约 §5.1：模型服务在服务器页之下，返回一次先回服务器列表页。
         expect("NAV", app.buttons["servers.models"].firstMatch.waitForExistence(timeout: 8), "模型服务返回服务器列表页")
-    }
-
-    private func goBack() {
-        let back = app.navigationBars.buttons.element(boundBy: 0)
-        if back.exists {
-            back.tap()
-        } else {
-            app.swipeRight()
-        }
     }
 
     private func hostRow(_ name: String) -> XCUIElement {
@@ -1419,21 +1432,6 @@ final class UIRegressionSuiteTests: XCTestCase {
         // Files 的网格会把文件名单列为 StaticText；点标题不会选文件，缩略图才是命中区。
         keyLabel.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5))
             .withOffset(CGVector(dx: 0, dy: -54)).tap()
-    }
-
-    private func pasteLivePairingToken(_ token: String, into field: XCUIElement, submit: XCUIElement) {
-        // typeText 会把实际字符写进 XCTest 活动；只把令牌短暂放进剪贴板和 SecureField。
-        UIPasteboard.general.string = token
-        defer { UIPasteboard.general.string = nil }
-        field.tap()
-        field.typeKey("v", modifierFlags: .command)
-        let enabled = NSPredicate(format: "enabled == true")
-        if XCTWaiter.wait(for: [XCTNSPredicateExpectation(predicate: enabled, object: submit)], timeout: 3) == .completed { return }
-        // 部分模拟器的软键盘不接收快捷键；保留剪贴板直到编辑菜单粘贴完成。
-        field.press(forDuration: 1)
-        let paste = app.menuItems.matching(NSPredicate(format: "label IN %@", ["粘贴", "Paste"])).firstMatch
-        if paste.waitForExistence(timeout: 4) { paste.tap() }
-        expect("SRV-02", XCTWaiter.wait(for: [XCTNSPredicateExpectation(predicate: enabled, object: submit)], timeout: 5) == .completed, "已将令牌粘贴进安全输入框")
     }
 
     private func dismissFixtureSavePasswordPrompt() {
@@ -1490,13 +1488,6 @@ final class UIRegressionSuiteTests: XCTestCase {
             .firstMatch.exists
     }
 
-    private func scrollUntil(text value: String) {
-        let element = app.staticTexts[value]
-        for _ in 0..<10 where !element.exists || !element.isHittable {
-            app.swipeUp()
-        }
-    }
-
     private func scrollUntil(textContaining value: String) {
         let element = app.descendants(matching: .any)
             .matching(NSPredicate(format: "label CONTAINS %@", value))
@@ -1508,12 +1499,9 @@ final class UIRegressionSuiteTests: XCTestCase {
 
     private func replaceText(_ element: XCUIElement, with newText: String) {
         element.tap()
-        if let text = element.value as? String, !text.isEmpty {
-            let delete = String(repeating: XCUIKeyboardKey.delete.rawValue, count: text.count)
-            element.typeText(delete)
-        }
-        element.typeText(newText)
+        element.replaceFocusedText(with: newText)
     }
+
     private func scrollUntilHittable(_ element: XCUIElement) {
         for _ in 0..<12 {
             if element.exists, element.isHittable { return }
@@ -1523,15 +1511,6 @@ final class UIRegressionSuiteTests: XCTestCase {
                 app.swipeUp()
             }
         }
-    }
-
-    /// 点开关本体。
-    ///
-    /// SwiftUI 的 `Toggle` 在无障碍树里是**整行一个元素**（标签 + 开关），
-    /// 元素中心落在标签与开关之间的空白处，点那里什么也不会发生。
-    /// 开关本体在行的最右端，所以要点行宽的 ~92% 处。
-    private func tapSwitch(_ element: XCUIElement) {
-        element.coordinate(withNormalizedOffset: CGVector(dx: 0.92, dy: 0.5)).tap()
     }
 
     private func expect(_ id: String, _ condition: @autoclosure () -> Bool, _ message: String) {

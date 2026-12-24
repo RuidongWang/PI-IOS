@@ -244,6 +244,7 @@ final class AppModel: ObservableObject {
                     + "日志=\(logConfiguration.isEnabled ? "on" : "off")/\(logConfiguration.level.label) binary=\(PIBuildIdentity.current)"
             )
         }
+#if DEBUG
         if usesUITestFixture {
             // 夹具默认从会话页开始，便于会话类用例直接进入内容；
             // 空夹具（G-01）没有主机，仍按 LandingRule 落在设置页空态。
@@ -258,6 +259,7 @@ final class AppModel: ObservableObject {
             }
             return
         }
+#endif
         Task { [weak self] in
             await self?.connectCurrentHostIfPaired()
         }

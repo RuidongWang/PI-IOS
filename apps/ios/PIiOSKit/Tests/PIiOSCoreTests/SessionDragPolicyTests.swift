@@ -3,42 +3,22 @@ import XCTest
 @testable import PIiOSCore
 
 final class SessionDragPolicyTests: XCTestCase {
-    func testLongPressAndMovementRespectGestureThresholds() {
+    func testDragActivationAndDropRespectGesturePinAndProjectBoundaries() {
         XCTAssertEqual(SessionDragPolicy.longPressDuration, 0.5)
         XCTAssertEqual(SessionDragPolicy.scrollCancellationDistance, 8)
 
         let start = CGPoint(x: 20, y: 30)
 
-        XCTAssertFalse(
-            SessionDragPolicy.movementCancelsActivation(
-                from: start,
-                to: CGPoint(x: 26, y: 34)
-            )
-        )
-        XCTAssertFalse(
-            SessionDragPolicy.movementCancelsActivation(
-                from: start,
-                to: CGPoint(x: 28, y: 30)
-            )
-        )
-        XCTAssertTrue(
-            SessionDragPolicy.movementCancelsActivation(
-                from: start,
-                to: CGPoint(x: 28.01, y: 30)
-            )
-        )
-        XCTAssertTrue(
-            SessionDragPolicy.movementCancelsActivation(
-                from: start,
-                to: CGPoint(x: 26, y: 36)
-            )
-        )
-    }
+        let cases: [(CGFloat, CGFloat, Bool)] = [
+            (26, 34, false), (28, 30, false), (28.01, 30, true), (26, 36, true),
+        ]
+        for (x, y, cancels) in cases {
+            let end = CGPoint(x: x, y: y)
+            XCTAssertEqual(SessionDragPolicy.movementCancelsActivation(from: start, to: end), cancels, "\(end)")
+        }
 
-    func testReorderingTargetsOnlyOtherPinsWithinProjectAndRestoresRecencyOnUnpin() {
         checkReorderScopeContainsOnlyPinnedSessionsInSameProject()
         checkDropResolutionSelectsBeforeAndAfterEdgesInsideProject()
-        checkDraggedSessionCannotResolveAsItsOwnDropTarget()
         checkRemovingPinOrderRestoresRecentActivityOrder()
     }
 
@@ -54,27 +34,12 @@ final class SessionDragPolicyTests: XCTestCase {
             SessionDragPolicy.reorderableSessionIDs(from: candidates, projectID: "alpha"),
             ["a", "d"]
         )
-        XCTAssertTrue(
-            SessionDragPolicy.canStartDrag(
-                sessionID: "a",
-                candidates: candidates,
-                projectID: "alpha"
+        for (id, allowed) in [("a", true), ("b", false), ("c", false)] {
+            XCTAssertEqual(
+                SessionDragPolicy.canStartDrag(sessionID: id, candidates: candidates, projectID: "alpha"),
+                allowed, id
             )
-        )
-        XCTAssertFalse(
-            SessionDragPolicy.canStartDrag(
-                sessionID: "b",
-                candidates: candidates,
-                projectID: "alpha"
-            )
-        )
-        XCTAssertFalse(
-            SessionDragPolicy.canStartDrag(
-                sessionID: "c",
-                candidates: candidates,
-                projectID: "alpha"
-            )
-        )
+        }
     }
 
     private func checkDropResolutionSelectsBeforeAndAfterEdgesInsideProject() {
@@ -83,87 +48,37 @@ final class SessionDragPolicyTests: XCTestCase {
             SessionDragCandidate(sessionID: "b", projectID: "alpha", isPinned: true),
             SessionDragCandidate(sessionID: "c", projectID: "beta", isPinned: true),
         ]
+        let sourceFrame = CGRect(x: 0, y: 0, width: 300, height: 60)
         let frames = [
-            "a": CGRect(x: 0, y: 0, width: 300, height: 60),
+            "a": sourceFrame,
             "b": CGRect(x: 0, y: 60, width: 300, height: 60),
             "c": CGRect(x: 0, y: 120, width: 300, height: 60),
         ]
 
-        XCTAssertEqual(
-            SessionDragPolicy.resolveDrop(
-                at: CGPoint(x: 100, y: 70),
-                sourceID: "a",
-                projectID: "alpha",
-                candidates: candidates,
-                frames: frames
-            ),
-            SessionDropResolution(targetID: "b", edge: .before)
-        )
-        XCTAssertEqual(
-            SessionDragPolicy.resolveDrop(
-                at: CGPoint(x: 100, y: 90),
-                sourceID: "a",
-                projectID: "alpha",
-                candidates: candidates,
-                frames: frames
-            ),
-            SessionDropResolution(targetID: "b", edge: .after)
-        )
-        XCTAssertNil(
-            SessionDragPolicy.resolveDrop(
-                at: CGPoint(x: 100, y: 130),
-                sourceID: "a",
-                projectID: "alpha",
-                candidates: candidates,
-                frames: frames
-            )
-        )
-    }
-
-    private func checkDraggedSessionCannotResolveAsItsOwnDropTarget() {
-        let candidates = [
-            SessionDragCandidate(sessionID: "a", projectID: "alpha", isPinned: true),
+        let cases: [(CGFloat, SessionDropResolution?)] = [
+            (70, .init(targetID: "b", edge: .before)),
+            (90, .init(targetID: "b", edge: .after)),
+            (130, nil), // Other project.
         ]
-        let frames = [
-            "a": CGRect(x: 0, y: 0, width: 300, height: 60),
-        ]
-
-        XCTAssertNil(
-            SessionDragPolicy.resolveDrop(
-                at: CGPoint(x: 100, y: 30),
-                sourceID: "a",
-                projectID: "alpha",
-                candidates: candidates,
-                frames: frames
+        for (y, expected) in cases {
+            let drop = SessionDragPolicy.resolveDrop(
+                at: CGPoint(x: 100, y: y), sourceID: "a", projectID: "alpha",
+                candidates: candidates, frames: frames
             )
-        )
+            XCTAssertEqual(drop, expected, "y=\(y)")
+        }
+        XCTAssertNil(SessionDragPolicy.resolveDrop(
+            at: CGPoint(x: 100, y: 30), sourceID: "a", projectID: "alpha",
+            candidates: [candidates[0]], frames: ["a": sourceFrame]
+        ), "The dragged session cannot target itself")
     }
 
     private func checkRemovingPinOrderRestoresRecentActivityOrder() {
         let now = Date()
         let ids = ["older", "newer"]
 
-        XCTAssertEqual(
-            SessionOrderingPolicy.orderedIDs(
-                ids,
-                pinnedOrders: ["older": 0],
-                lastActivity: [
-                    "older": now.addingTimeInterval(-60),
-                    "newer": now,
-                ]
-            ),
-            ["older", "newer"]
-        )
-        XCTAssertEqual(
-            SessionOrderingPolicy.orderedIDs(
-                ids,
-                pinnedOrders: [:],
-                lastActivity: [
-                    "older": now.addingTimeInterval(-60),
-                    "newer": now,
-                ]
-            ),
-            ["newer", "older"]
-        )
+        let activity = ["older": now.addingTimeInterval(-60), "newer": now]
+        XCTAssertEqual(SessionOrderingPolicy.orderedIDs(ids, pinnedOrders: ["older": 0], lastActivity: activity), ids)
+        XCTAssertEqual(SessionOrderingPolicy.orderedIDs(ids, pinnedOrders: [:], lastActivity: activity), ["newer", "older"])
     }
 }

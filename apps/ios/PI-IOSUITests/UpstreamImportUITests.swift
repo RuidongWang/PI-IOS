@@ -5,9 +5,7 @@ final class UpstreamImportUITests: XCTestCase {
 
     override func setUpWithError() throws {
         continueAfterFailure = false
-        app.launchEnvironment["PI_IOS_UI_FIXTURE_SCENARIO"] = "online-upstream-import"
-        app.launchArguments += ["-AppleLanguages", "(zh-Hans)", "-AppleLocale", "zh_CN"]
-        app.launch()
+        app.launchFixture("online-upstream-import")
     }
 
     override func tearDownWithError() throws {

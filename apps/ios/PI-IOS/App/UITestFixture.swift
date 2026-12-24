@@ -98,6 +98,7 @@ struct UITestFixture {
             return fixture
         case "offline-cache-205": return offlineCache205()
         case "online-two-sessions": return onlineTwoSessions()
+        case "token-activity": return tokenActivity()
         case "task-center-approval":
             var fixture = onlineLongHistoryPendingApproval()
             guard let catalog = fixture.catalog, let serverID = catalog.info.hostId else { return nil }
@@ -762,12 +763,14 @@ struct UITestFixture {
 
         **磁盘使用情况（df -h）**
 
+        参见 [命令说明](https://example.org/df)。
+
         | 文件系统 | 大小 | 使用率 |
         | --- | --- | --- |
         | /dev/sda1 | 194G | 23% |
 
         - `sda1` — 199.9G 主磁盘
-        - 剩余约 **150G** 可用
+        - 剩余约 **150G** 可用，查看 [空间明细](https://example.org/disk)
 
         ```bash
         df -h
@@ -834,6 +837,33 @@ struct UITestFixture {
             "id": .string(id), "role": .string("assistant"), "itemType": .string("message"),
             "text": .string(preview), "textByteLength": .number(Double(fullMarkdownReplyFixture.utf8.count)),
         ]))]
+        return fixture
+    }
+
+    private static func tokenActivity() -> Self {
+        var fixture = onlineTwoSessions()
+        let binding = TaskBinding(hostID: fixture.state.hosts[0].id, serverID: "fixture", deviceID: "local")
+        var index = TaskIndex(binding: binding)
+        let calendar = Calendar(identifier: .gregorian)
+        let today = calendar.startOfDay(for: Date())
+        let turns: [RACPTurnRef] = (0..<380).compactMap { offset in
+            guard offset % 5 != 3, offset % 7 != 6,
+                  let day = calendar.date(byAdding: .day, value: -offset, to: today) else { return nil }
+            let factor = (offset * 17 + 4) % 29 + 1
+            let progress: JSONValue = .object([
+                "phase": .string("running"), "requests": .number(2),
+                "tokens": .object(["input": .number(Double(factor * 600)), "output": .number(Double(factor * 200)),
+                                   "cacheRead": .number(Double(factor * 180)), "cacheWrite": .number(Double(factor * 20)),
+                                   "total": .number(Double(factor * 1000))])
+            ])
+            return try? RACPTurnRef.decoded(from: .object([
+                "id": .string("usage-\(offset)"), "sessionId": .string(offset.isMultiple(of: 2) ? "S1" : "S2"),
+                "status": .string("completed"), "settledAt": .string(day.ISO8601Format()), "progress": progress
+            ]))
+        }
+        index.reconcile(turns, retention: 1000)
+        fixture.tasks = index
+        fixture.connectionState = .offline(reason: nil)
         return fixture
     }
 

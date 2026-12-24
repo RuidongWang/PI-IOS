@@ -7,9 +7,7 @@ final class StabilityAttachmentUITests: XCTestCase {
 
     override func setUpWithError() throws {
         continueAfterFailure = false
-        app.launchEnvironment["PI_IOS_UI_FIXTURE_SCENARIO"] = "stability-images"
-        app.launchArguments += ["-AppleLanguages", "(zh-Hans)", "-AppleLocale", "zh_CN"]
-        app.launch()
+        app.launchFixture("stability-images")
         XCTAssertTrue(app.buttons["sidebar.session.S1"].waitForExistence(timeout: 8))
     }
 

@@ -5,25 +5,21 @@ import XCTest
 @testable import PIiOSNet
 
 final class RACPTurnHistoryTests: XCTestCase {
-    func testSlowSessionSubscriptionRebuildsSnapshotOnTheSameSocket() async throws {
+    private func checkSlowSessionSubscriptionRebuildsSnapshotOnTheSameSocket() async throws {
         let socket = TurnHistorySocket()
         socket.queueAttach("session", items: [item("old", role: "user")], hasMore: false)
         socket.queueAttach("session", items: [item("new", role: "user")], hasMore: false, revision: 2)
-        let client = RACPClient(testingSocket: socket, subscriptionId: nil, subscribedSessionId: nil)
-        let pump = startPump(client: client, socket: socket)
-        let recorder = UpdateRecorder()
-        let collector = await startCollector(client: client, recorder: recorder)
-        _ = try await client.attach(sessionId: "session")
-        await waitUntil { recorder.sessionChangedCount == 1 }
-        socket.enqueue(Data(#"{"jsonrpc":"2.0","method":"events/closed","params":{"subscriptionId":"sub-1","code":"CLIENT_TOO_SLOW","lastSafeCursor":{"epoch":"epoch","sequence":0}}}"#.utf8))
-        await waitUntil { recorder.sessionChangedCount == 2 }
-        let view = await client.sessionView()
-        XCTAssertEqual(view.items.map(\.id), ["new"])
-        XCTAssertEqual(socket.abortCallCount, 0)
-        collector.cancel()
-        pump.cancel()
-        await client.stop()
+        try await withRecordedClient(socket) { client, recorder in
+            _ = try await client.attach(sessionId: "session")
+            await waitUntil { recorder.sessionChangedCount == 1 }
+            socket.enqueue(Data(#"{"jsonrpc":"2.0","method":"events/closed","params":{"subscriptionId":"sub-1","code":"CLIENT_TOO_SLOW","lastSafeCursor":{"epoch":"epoch","sequence":0}}}"#.utf8))
+            await waitUntil { recorder.sessionChangedCount == 2 }
+            let view = await client.sessionView()
+            XCTAssertEqual(view.items.map(\.id), ["new"])
+            XCTAssertEqual(socket.abortCallCount, 0)
+        }
     }
+
     func testAttachPublishesOnceAtReliableTurnBoundaryOrWarnsAtExhaustion() async {
         await assertAsyncNoThrow(checkAttachStagesMultiplePagesAndSuppressesReplayUntilOneFinalPublication)
         await assertAsyncNoThrow(checkAttachHidesIncompleteLeadingTurnWithoutPagingHistory)
@@ -51,28 +47,22 @@ final class RACPTurnHistoryTests: XCTestCase {
             socket.enqueue(Self.event(session: session, sequence: 1, itemID: "live"))
         }
 
-        let client = RACPClient(testingSocket: socket, subscriptionId: nil, subscribedSessionId: nil)
-        let pump = startPump(client: client, socket: socket)
-        let recorder = UpdateRecorder()
-        let collector = await startCollector(client: client, recorder: recorder)
-        let attach = Task { try await client.attach(sessionId: "session") }
+        try await withRecordedClient(socket) { client, recorder in
+            let attach = Task { try await client.attach(sessionId: "session") }
 
-        await fulfillment(of: [historyStarted], timeout: 2)
-        XCTAssertEqual(recorder.sessionChangedCount, 0, "subscribe/replay and the first staged page must not publish")
-        socket.releaseHistory(at: 1)
-        let included = try await attach.value
-        XCTAssertEqual(included, true)
-        await waitUntil { recorder.sessionChangedCount == 1 }
+            await fulfillment(of: [historyStarted], timeout: 2)
+            XCTAssertEqual(recorder.sessionChangedCount, 0, "subscribe/replay and the first staged page must not publish")
+            socket.releaseHistory(at: 1)
+            let included = try await attach.value
+            XCTAssertEqual(included, true)
+            await waitUntil { recorder.sessionChangedCount == 1 }
 
-        let view = await client.sessionView()
-        XCTAssertEqual(view.items.map(\.id), ["u1", "a1", "a2", "a3", "live"])
-        XCTAssertEqual(socket.historyRequests.map(\.beforeItemID), ["a3", "a2"])
-        XCTAssertFalse(view.hasMoreHistory)
-        XCTAssertEqual(recorder.sessionChangedCount, 1)
-
-        collector.cancel()
-        pump.cancel()
-        await client.stop()
+            let view = await client.sessionView()
+            XCTAssertEqual(view.items.map(\.id), ["u1", "a1", "a2", "a3", "live"])
+            XCTAssertEqual(socket.historyRequests.map(\.beforeItemID), ["a3", "a2"])
+            XCTAssertFalse(view.hasMoreHistory)
+            XCTAssertEqual(recorder.sessionChangedCount, 1)
+        }
     }
 
     private func checkAttachHidesIncompleteLeadingTurnWithoutPagingHistory() async throws {
@@ -83,26 +73,19 @@ final class RACPTurnHistoryTests: XCTestCase {
             item("u1", role: "user"),
             item("a1", role: "assistant"),
         ], hasMore: true)
-        let client = RACPClient(testingSocket: socket, subscriptionId: nil, subscribedSessionId: nil)
-        let pump = startPump(client: client, socket: socket)
-        let recorder = UpdateRecorder()
-        let collector = await startCollector(client: client, recorder: recorder)
-
-        let included = try await client.attach(sessionId: "session")
-        XCTAssertEqual(included, true)
-        await waitUntil { recorder.sessionChangedCount == 1 }
-        let view = await client.sessionView()
-        XCTAssertEqual(view.items.map(\.id), ["u1", "a1"])
-        XCTAssertTrue(view.hasMoreHistory)
-        XCTAssertTrue(
-            socket.historyRequests.isEmpty,
-            "attach must not page through the whole session to complete an older turn"
-        )
-        XCTAssertTrue(ConversationTurnPolicy.hasTaskBoundary(view.items))
-
-        collector.cancel()
-        pump.cancel()
-        await client.stop()
+        try await withRecordedClient(socket) { client, recorder in
+            let included = try await client.attach(sessionId: "session")
+            XCTAssertEqual(included, true)
+            await waitUntil { recorder.sessionChangedCount == 1 }
+            let view = await client.sessionView()
+            XCTAssertEqual(view.items.map(\.id), ["u1", "a1"])
+            XCTAssertTrue(view.hasMoreHistory)
+            XCTAssertTrue(
+                socket.historyRequests.isEmpty,
+                "attach must not page through the whole session to complete an older turn"
+            )
+            XCTAssertTrue(ConversationTurnPolicy.hasTaskBoundary(view.items))
+        }
     }
 
     private func checkAttachStopsAtFirstUserInsteadOfWalkingWholeLegacyHistory() async throws {
@@ -124,27 +107,20 @@ final class RACPTurnHistoryTests: XCTestCase {
                 item("a-95", role: "assistant"),
             ], hasMore: true),
         ])
-        let client = RACPClient(testingSocket: socket, subscriptionId: nil, subscribedSessionId: nil)
-        let pump = startPump(client: client, socket: socket)
-        let recorder = UpdateRecorder()
-        let collector = await startCollector(client: client, recorder: recorder)
-
-        let included = try await client.attach(sessionId: "session")
-        XCTAssertEqual(included, true)
-        await waitUntil { recorder.sessionChangedCount == 1 }
-        let view = await client.sessionView()
-        XCTAssertEqual(
-            socket.historyRequests.map(\.beforeItemID),
-            ["a-100", "a-98"],
-            "must stop after the first user anchor instead of walking legacy history to the session start"
-        )
-        XCTAssertEqual(view.items.first?.id, "u-last")
-        XCTAssertEqual(view.items.map(\.id), ["u-last", "a-95", "a-98", "t-97", "a-100", "t-99"])
-        XCTAssertTrue(view.hasMoreHistory)
-
-        collector.cancel()
-        pump.cancel()
-        await client.stop()
+        try await withRecordedClient(socket) { client, recorder in
+            let included = try await client.attach(sessionId: "session")
+            XCTAssertEqual(included, true)
+            await waitUntil { recorder.sessionChangedCount == 1 }
+            let view = await client.sessionView()
+            XCTAssertEqual(
+                socket.historyRequests.map(\.beforeItemID),
+                ["a-100", "a-98"],
+                "must stop after the first user anchor instead of walking legacy history to the session start"
+            )
+            XCTAssertEqual(view.items.first?.id, "u-last")
+            XCTAssertEqual(view.items.map(\.id), ["u-last", "a-95", "a-98", "t-97", "a-100", "t-99"])
+            XCTAssertTrue(view.hasMoreHistory)
+        }
     }
 
     func testCoalescingSkipsOldQueuedSignalAndNeverReadsCandidateHalfTurn() async throws {
@@ -158,7 +134,7 @@ final class RACPTurnHistoryTests: XCTestCase {
         socket.onHistoryRequest = { call in if call == 1 { historyStarted.fulfill() } }
 
         let client = RACPClient(testingSocket: socket, subscriptionId: nil, subscribedSessionId: nil)
-        let pump = startPump(client: client, socket: socket)
+        let pump = socket.forwardInbound(to: client)
         await client.enableSessionChangeCoalescing()
         let stream = await client.stream()
         await client.emitUpdateForTesting(.sessionChanged) // old attachment's queued receipt
@@ -193,7 +169,8 @@ final class RACPTurnHistoryTests: XCTestCase {
         await client.stop()
     }
 
-    func testFailedBackfillOrSubscribeInvalidatesCandidateBeforePublication() async {
+    func testFailedBackfillOrSubscribeInvalidatesOnlyItsOwnCandidate() async {
+        await assertAsyncNoThrow(checkOldSubscribeFailureCannotClearNewCandidatePublicationSuspension)
         await assertAsyncNoThrow(checkBackfillFailureInvalidatesCandidateBlocksLateFramesAndAllowsFreshAttach)
         await assertAsyncNoThrow(checkSubscribeFailureAlsoInvalidatesCandidateWithoutPublishing)
     }
@@ -209,44 +186,37 @@ final class RACPTurnHistoryTests: XCTestCase {
             guard call == 1 else { return }
             socket.enqueue(Self.event(session: session, sequence: 1, itemID: "replay-half"))
         }
-        let client = RACPClient(testingSocket: socket, subscriptionId: nil, subscribedSessionId: nil)
-        let pump = startPump(client: client, socket: socket)
-        let recorder = UpdateRecorder()
-        let collector = await startCollector(client: client, recorder: recorder)
+        try await withRecordedClient(socket) { client, recorder in
+            do {
+                _ = try await client.attach(sessionId: "session")
+                XCTFail("initial backfill failure must escape attach")
+            } catch {
+                XCTAssertFalse(error is CancellationError)
+            }
+            var view = await client.sessionView()
+            XCTAssertNil(view.sessionId)
+            XCTAssertNil(view.summary)
+            XCTAssertNil(view.cursor)
+            XCTAssertEqual(view.items, [])
+            XCTAssertFalse(view.hasMoreHistory)
 
-        do {
-            _ = try await client.attach(sessionId: "session")
-            XCTFail("initial backfill failure must escape attach")
-        } catch {
-            XCTAssertFalse(error is CancellationError)
+            socket.enqueue(Self.event(session: "session", sequence: 2, itemID: "late-live"))
+            try await Task.sleep(for: .milliseconds(50))
+            view = await client.sessionView()
+            XCTAssertEqual(view.items, [])
+            XCTAssertEqual(recorder.sessionChangedCount, 0)
+
+            let freshIncluded = try await client.attach(sessionId: "session")
+            XCTAssertEqual(freshIncluded, true)
+            await waitUntil { recorder.sessionChangedCount == 1 }
+            view = await client.sessionView()
+            XCTAssertEqual(view.items.map(\.id), ["fresh-user"])
+            XCTAssertEqual(view.sessionId, "session")
+            XCTAssertEqual(recorder.sessionChangedCount, 1)
         }
-        var view = await client.sessionView()
-        XCTAssertNil(view.sessionId)
-        XCTAssertNil(view.summary)
-        XCTAssertNil(view.cursor)
-        XCTAssertEqual(view.items, [])
-        XCTAssertFalse(view.hasMoreHistory)
-
-        socket.enqueue(Self.event(session: "session", sequence: 2, itemID: "late-live"))
-        try await Task.sleep(for: .milliseconds(50))
-        view = await client.sessionView()
-        XCTAssertEqual(view.items, [])
-        XCTAssertEqual(recorder.sessionChangedCount, 0)
-
-        let freshIncluded = try await client.attach(sessionId: "session")
-        XCTAssertEqual(freshIncluded, true)
-        await waitUntil { recorder.sessionChangedCount == 1 }
-        view = await client.sessionView()
-        XCTAssertEqual(view.items.map(\.id), ["fresh-user"])
-        XCTAssertEqual(view.sessionId, "session")
-        XCTAssertEqual(recorder.sessionChangedCount, 1)
-
-        collector.cancel()
-        pump.cancel()
-        await client.stop()
     }
 
-    func testOldSubscribeFailureCannotClearNewCandidatePublicationSuspension() async throws {
+    private func checkOldSubscribeFailureCannotClearNewCandidatePublicationSuspension() async throws {
         let socket = TurnHistorySocket()
         socket.queueAttach("old", items: [item("old-user", role: "user")], hasMore: false)
         socket.queueAttach("new", items: [item("new-a", role: "assistant", turnID: "new-turn")], hasMore: true)
@@ -260,33 +230,27 @@ final class RACPTurnHistoryTests: XCTestCase {
         socket.pauseHistory(at: 1)
         socket.onHistoryRequest = { call in if call == 1 { newBackfill.fulfill() } }
 
-        let client = RACPClient(testingSocket: socket, subscriptionId: nil, subscribedSessionId: nil)
-        let pump = startPump(client: client, socket: socket)
-        let recorder = UpdateRecorder()
-        let collector = await startCollector(client: client, recorder: recorder)
-        let oldAttach = Task { try await client.attach(sessionId: "old") }
-        await fulfillment(of: [oldSubscribe], timeout: 2)
-        let newAttach = Task { try await client.attach(sessionId: "new") }
-        await fulfillment(of: [newBackfill], timeout: 2)
+        try await withRecordedClient(socket) { client, recorder in
+            let oldAttach = Task { try await client.attach(sessionId: "old") }
+            await fulfillment(of: [oldSubscribe], timeout: 2)
+            let newAttach = Task { try await client.attach(sessionId: "new") }
+            await fulfillment(of: [newBackfill], timeout: 2)
 
-        socket.releaseSubscribe(session: "old", errorCode: "SERVER_INTERNAL")
-        let oldIncluded = try await oldAttach.value
-        XCTAssertNil(oldIncluded, "the superseded attach must not invalidate its replacement")
-        socket.enqueue(Self.event(session: "new", sequence: 1, itemID: "new-live"))
-        try await Task.sleep(for: .milliseconds(50))
-        XCTAssertEqual(recorder.sessionChangedCount, 0, "old defer/error cleanup must not clear the new publication token")
+            socket.releaseSubscribe(session: "old", errorCode: "SERVER_INTERNAL")
+            let oldIncluded = try await oldAttach.value
+            XCTAssertNil(oldIncluded, "the superseded attach must not invalidate its replacement")
+            socket.enqueue(Self.event(session: "new", sequence: 1, itemID: "new-live"))
+            try await Task.sleep(for: .milliseconds(50))
+            XCTAssertEqual(recorder.sessionChangedCount, 0, "old defer/error cleanup must not clear the new publication token")
 
-        socket.releaseHistory(at: 1)
-        let newIncluded = try await newAttach.value
-        XCTAssertEqual(newIncluded, true)
-        await waitUntil { recorder.sessionChangedCount == 1 }
-        let view = await client.sessionView()
-        XCTAssertEqual(view.sessionId, "new")
-        XCTAssertEqual(view.items.map(\.id), ["new-u", "new-a", "new-live"])
-
-        collector.cancel()
-        pump.cancel()
-        await client.stop()
+            socket.releaseHistory(at: 1)
+            let newIncluded = try await newAttach.value
+            XCTAssertEqual(newIncluded, true)
+            await waitUntil { recorder.sessionChangedCount == 1 }
+            let view = await client.sessionView()
+            XCTAssertEqual(view.sessionId, "new")
+            XCTAssertEqual(view.items.map(\.id), ["new-u", "new-a", "new-live"])
+        }
     }
 
     func testManualHistoryPublishesOnlyCompleteAdvancingPages() async {
@@ -305,43 +269,37 @@ final class RACPTurnHistoryTests: XCTestCase {
         socket.queueHistory(before: "old-a2", [
             HistoryReply(items: [item("old-u", role: "user", turnID: "old-turn")], hasMore: true),
         ])
-        let client = RACPClient(testingSocket: socket, subscriptionId: nil, subscribedSessionId: nil)
-        let pump = startPump(client: client, socket: socket)
-        let recorder = UpdateRecorder()
-        let collector = await startCollector(client: client, recorder: recorder)
-        let initialIncluded = try await client.attach(sessionId: "session")
-        XCTAssertEqual(initialIncluded, true)
-        await waitUntil { recorder.sessionChangedCount == 1 }
+        try await withRecordedClient(socket) { client, recorder in
+            let initialIncluded = try await client.attach(sessionId: "session")
+            XCTAssertEqual(initialIncluded, true)
+            await waitUntil { recorder.sessionChangedCount == 1 }
 
-        let inserted = try await client.loadEarlierHistory(limit: 1_000)
-        XCTAssertEqual(inserted, 2)
-        await waitUntil { recorder.sessionChangedCount == 2 }
-        var view = await client.sessionView()
-        XCTAssertEqual(view.items.map(\.id), ["old-u", "old-a2", "current-u"])
-        XCTAssertTrue(socket.historyRequests.allSatisfy { $0.limit == 200 })
+            let inserted = try await client.loadEarlierHistory(limit: 1_000)
+            XCTAssertEqual(inserted, 2)
+            await waitUntil { recorder.sessionChangedCount == 2 }
+            var view = await client.sessionView()
+            XCTAssertEqual(view.items.map(\.id), ["old-u", "old-a2", "current-u"])
+            XCTAssertTrue(socket.historyRequests.allSatisfy { $0.limit == 200 })
 
-        // Reconfigure the same earliest boundary so a later request fails after one
-        // successfully staged page; neither that page nor an event may leak out.
-        socket.queueHistory(before: "old-u", [
-            HistoryReply(items: [item("older-a", role: "assistant", turnID: "older-turn")], hasMore: true),
-        ])
-        socket.queueHistory(before: "older-a", [
-            HistoryReply(items: [], hasMore: true, errorCode: "SERVER_INTERNAL"),
-        ])
-        do {
-            _ = try await client.loadEarlierHistory()
-            XCTFail("the later page failure must escape")
-        } catch {
-            XCTAssertFalse(error is CancellationError)
+            // Reconfigure the same earliest boundary so a later request fails after one
+            // successfully staged page; neither that page nor an event may leak out.
+            socket.queueHistory(before: "old-u", [
+                HistoryReply(items: [item("older-a", role: "assistant", turnID: "older-turn")], hasMore: true),
+            ])
+            socket.queueHistory(before: "older-a", [
+                HistoryReply(items: [], hasMore: true, errorCode: "SERVER_INTERNAL"),
+            ])
+            do {
+                _ = try await client.loadEarlierHistory()
+                XCTFail("the later page failure must escape")
+            } catch {
+                XCTAssertFalse(error is CancellationError)
+            }
+            view = await client.sessionView()
+            XCTAssertEqual(view.items.map(\.id), ["old-u", "old-a2", "current-u"])
+            XCTAssertTrue(view.hasMoreHistory)
+            XCTAssertEqual(recorder.sessionChangedCount, 2)
         }
-        view = await client.sessionView()
-        XCTAssertEqual(view.items.map(\.id), ["old-u", "old-a2", "current-u"])
-        XCTAssertTrue(view.hasMoreHistory)
-        XCTAssertEqual(recorder.sessionChangedCount, 2)
-
-        collector.cancel()
-        pump.cancel()
-        await client.stop()
     }
 
     private func checkManualHistoryWithNilTurnIDPagesPastNonUserPrefixAndTrimsOnlyIncompletePrefix() async throws {
@@ -353,25 +311,19 @@ final class RACPTurnHistoryTests: XCTestCase {
         socket.queueHistory(before: "old-t2", [
             HistoryReply(items: [item("older-a0", role: "assistant"), item("old-u", role: "user"), item("old-a1", role: "assistant")], hasMore: true),
         ])
-        let client = RACPClient(testingSocket: socket, subscriptionId: nil, subscribedSessionId: nil)
-        let pump = startPump(client: client, socket: socket)
-        let recorder = UpdateRecorder()
-        let collector = await startCollector(client: client, recorder: recorder)
-        let initialIncluded = try await client.attach(sessionId: "session")
-        XCTAssertEqual(initialIncluded, true)
-        await waitUntil { recorder.sessionChangedCount == 1 }
+        try await withRecordedClient(socket) { client, recorder in
+            let initialIncluded = try await client.attach(sessionId: "session")
+            XCTAssertEqual(initialIncluded, true)
+            await waitUntil { recorder.sessionChangedCount == 1 }
 
-        let inserted = try await client.loadEarlierHistory()
-        XCTAssertEqual(inserted, 4)
-        await waitUntil { recorder.sessionChangedCount == 2 }
-        let view = await client.sessionView()
-        XCTAssertEqual(view.items.map(\.id), ["old-u", "old-a1", "old-t2", "old-a2", "current-u", "current-a"])
-        XCTAssertEqual(socket.historyRequests.map(\.beforeItemID), ["current-u", "old-t2"])
-        XCTAssertTrue(view.hasMoreHistory)
-
-        collector.cancel()
-        pump.cancel()
-        await client.stop()
+            let inserted = try await client.loadEarlierHistory()
+            XCTAssertEqual(inserted, 4)
+            await waitUntil { recorder.sessionChangedCount == 2 }
+            let view = await client.sessionView()
+            XCTAssertEqual(view.items.map(\.id), ["old-u", "old-a1", "old-t2", "old-a2", "current-u", "current-a"])
+            XCTAssertEqual(socket.historyRequests.map(\.beforeItemID), ["current-u", "old-t2"])
+            XCTAssertTrue(view.hasMoreHistory)
+        }
     }
 
     private func checkManualHistoryKeepsLeadingNonUserItemsWhenSessionStartIsReached() async throws {
@@ -380,24 +332,18 @@ final class RACPTurnHistoryTests: XCTestCase {
         socket.queueHistory(before: "current-u", [
             HistoryReply(items: [item("initial-system", role: "system"), item("initial-a", role: "assistant")], hasMore: false),
         ])
-        let client = RACPClient(testingSocket: socket, subscriptionId: nil, subscribedSessionId: nil)
-        let pump = startPump(client: client, socket: socket)
-        let recorder = UpdateRecorder()
-        let collector = await startCollector(client: client, recorder: recorder)
-        let initialIncluded = try await client.attach(sessionId: "session")
-        XCTAssertEqual(initialIncluded, true)
-        await waitUntil { recorder.sessionChangedCount == 1 }
+        try await withRecordedClient(socket) { client, recorder in
+            let initialIncluded = try await client.attach(sessionId: "session")
+            XCTAssertEqual(initialIncluded, true)
+            await waitUntil { recorder.sessionChangedCount == 1 }
 
-        let inserted = try await client.loadEarlierHistory()
-        XCTAssertEqual(inserted, 2)
-        await waitUntil { recorder.sessionChangedCount == 2 }
-        let view = await client.sessionView()
-        XCTAssertEqual(view.items.map(\.id), ["initial-system", "initial-a", "current-u"])
-        XCTAssertFalse(view.hasMoreHistory)
-
-        collector.cancel()
-        pump.cancel()
-        await client.stop()
+            let inserted = try await client.loadEarlierHistory()
+            XCTAssertEqual(inserted, 2)
+            await waitUntil { recorder.sessionChangedCount == 2 }
+            let view = await client.sessionView()
+            XCTAssertEqual(view.items.map(\.id), ["initial-system", "initial-a", "current-u"])
+            XCTAssertFalse(view.hasMoreHistory)
+        }
     }
 
     private func checkDuplicatePageFailsWithoutPrependOrPublication() async throws {
@@ -406,28 +352,22 @@ final class RACPTurnHistoryTests: XCTestCase {
         socket.queueHistory(before: "current-u", [
             HistoryReply(items: [item("current-u", role: "user")], hasMore: true),
         ])
-        let client = RACPClient(testingSocket: socket, subscriptionId: nil, subscribedSessionId: nil)
-        let pump = startPump(client: client, socket: socket)
-        let recorder = UpdateRecorder()
-        let collector = await startCollector(client: client, recorder: recorder)
-        let initialIncluded = try await client.attach(sessionId: "session")
-        XCTAssertEqual(initialIncluded, true)
-        await waitUntil { recorder.sessionChangedCount == 1 }
+        try await withRecordedClient(socket) { client, recorder in
+            let initialIncluded = try await client.attach(sessionId: "session")
+            XCTAssertEqual(initialIncluded, true)
+            await waitUntil { recorder.sessionChangedCount == 1 }
 
-        do {
-            _ = try await client.loadEarlierHistory()
-            XCTFail("a non-advancing page must fail rather than loop")
-        } catch let error as RACPClientError {
-            guard case .malformedFrame = error else { return XCTFail("unexpected error: \(error)") }
+            do {
+                _ = try await client.loadEarlierHistory()
+                XCTFail("a non-advancing page must fail rather than loop")
+            } catch let error as RACPClientError {
+                guard case .malformedFrame = error else { return XCTFail("unexpected error: \(error)") }
+            }
+            let view = await client.sessionView()
+            XCTAssertEqual(view.items.map(\.id), ["current-u"])
+            XCTAssertTrue(view.hasMoreHistory)
+            XCTAssertEqual(recorder.sessionChangedCount, 1)
         }
-        let view = await client.sessionView()
-        XCTAssertEqual(view.items.map(\.id), ["current-u"])
-        XCTAssertTrue(view.hasMoreHistory)
-        XCTAssertEqual(recorder.sessionChangedCount, 1)
-
-        collector.cancel()
-        pump.cancel()
-        await client.stop()
     }
 
     func testLateHistoryResponseAfterSessionSwitchIsCancelledWithoutTouchingNewSnapshot() async throws {
@@ -440,60 +380,47 @@ final class RACPTurnHistoryTests: XCTestCase {
         let historyStarted = XCTestExpectation(description: "old history is pending")
         socket.pauseHistory(at: 1)
         socket.onHistoryRequest = { call in if call == 1 { historyStarted.fulfill() } }
-        let client = RACPClient(testingSocket: socket, subscriptionId: nil, subscribedSessionId: nil)
-        let pump = startPump(client: client, socket: socket)
-        let recorder = UpdateRecorder()
-        let collector = await startCollector(client: client, recorder: recorder)
-        let oldInitialIncluded = try await client.attach(sessionId: "old")
-        XCTAssertEqual(oldInitialIncluded, true)
-        await waitUntil { recorder.sessionChangedCount == 1 }
+        try await withRecordedClient(socket) { client, recorder in
+            let oldInitialIncluded = try await client.attach(sessionId: "old")
+            XCTAssertEqual(oldInitialIncluded, true)
+            await waitUntil { recorder.sessionChangedCount == 1 }
 
-        let loading = Task { try await client.loadEarlierHistory() }
-        await fulfillment(of: [historyStarted], timeout: 2)
-        let newInitialIncluded = try await client.attach(sessionId: "new")
-        XCTAssertEqual(newInitialIncluded, true)
-        await waitUntil { recorder.sessionChangedCount == 2 }
-        socket.releaseHistory(at: 1)
-        do {
-            _ = try await loading.value
-            XCTFail("the old history operation must be cancelled")
-        } catch is CancellationError {
-            // expected
+            let loading = Task { try await client.loadEarlierHistory() }
+            await fulfillment(of: [historyStarted], timeout: 2)
+            let newInitialIncluded = try await client.attach(sessionId: "new")
+            XCTAssertEqual(newInitialIncluded, true)
+            await waitUntil { recorder.sessionChangedCount == 2 }
+            socket.releaseHistory(at: 1)
+            do {
+                _ = try await loading.value
+                XCTFail("the old history operation must be cancelled")
+            } catch is CancellationError {
+                // expected
+            }
+            let view = await client.sessionView()
+            XCTAssertEqual(view.sessionId, "new")
+            XCTAssertEqual(view.items.map(\.id), ["new-user"])
+            XCTAssertEqual(recorder.sessionChangedCount, 2)
         }
-        let view = await client.sessionView()
-        XCTAssertEqual(view.sessionId, "new")
-        XCTAssertEqual(view.items.map(\.id), ["new-user"])
-        XCTAssertEqual(recorder.sessionChangedCount, 2)
-
-        collector.cancel()
-        pump.cancel()
-        await client.stop()
     }
 
     private func checkSubscribeFailureAlsoInvalidatesCandidateWithoutPublishing() async throws {
         let socket = TurnHistorySocket()
         socket.queueAttach("session", items: [item("partial", role: "assistant")], hasMore: true)
         socket.subscribeErrors["session"] = "SERVER_INTERNAL"
-        let client = RACPClient(testingSocket: socket, subscriptionId: nil, subscribedSessionId: nil)
-        let pump = startPump(client: client, socket: socket)
-        let recorder = UpdateRecorder()
-        let collector = await startCollector(client: client, recorder: recorder)
-
-        do {
-            _ = try await client.attach(sessionId: "session")
-            XCTFail("subscribe failure must escape attach")
-        } catch {
-            // Transport classification is owned by subscribeSession; candidate cleanup is asserted below.
+        await withRecordedClient(socket) { client, recorder in
+            do {
+                _ = try await client.attach(sessionId: "session")
+                XCTFail("subscribe failure must escape attach")
+            } catch {
+                // Transport classification is owned by subscribeSession; candidate cleanup is asserted below.
+            }
+            let view = await client.sessionView()
+            XCTAssertNil(view.sessionId)
+            XCTAssertNil(view.summary)
+            XCTAssertEqual(view.items, [])
+            XCTAssertEqual(recorder.sessionChangedCount, 0)
         }
-        let view = await client.sessionView()
-        XCTAssertNil(view.sessionId)
-        XCTAssertNil(view.summary)
-        XCTAssertEqual(view.items, [])
-        XCTAssertEqual(recorder.sessionChangedCount, 0)
-
-        collector.cancel()
-        pump.cancel()
-        await client.stop()
     }
 
     func testOldReplayCannotClearNewRebuildFlagOrBufferRegardlessOfResult() async {
@@ -506,7 +433,8 @@ final class RACPTurnHistoryTests: XCTestCase {
         }
     }
 
-    func testReplaySnapshotAfterNilAttachBackfillsWithoutAbortingSocket() async {
+    func testSlowSubscriptionAndNilAttachRecoverSnapshotsOnTheSameSocket() async {
+        await assertAsyncNoThrow(checkSlowSessionSubscriptionRebuildsSnapshotOnTheSameSocket)
         await assertAsyncNoThrow(checkReplaySnapshotBackfillsEvenWhenInitialAttachHadNoSnapshot)
         await assertAsyncNoThrow(checkEpochRebuildAcceptsReplaySnapshotAfterInitialNilWithoutAbortingSocket)
     }
@@ -524,22 +452,15 @@ final class RACPTurnHistoryTests: XCTestCase {
         socket.queueHistory(before: "replay-a", [
             HistoryReply(items: [item("replay-u", role: "user", turnID: "turn-replay")], hasMore: false),
         ])
-        let client = RACPClient(testingSocket: socket, subscriptionId: nil, subscribedSessionId: nil)
-        let pump = startPump(client: client, socket: socket)
-        let recorder = UpdateRecorder()
-        let collector = await startCollector(client: client, recorder: recorder)
-
-        let included = try await client.attach(sessionId: "session")
-        XCTAssertEqual(included, false, "the public result describes the initial attach response")
-        await waitUntil { recorder.sessionChangedCount == 1 }
-        let view = await client.sessionView()
-        XCTAssertEqual(view.items.map(\.id), ["replay-u", "replay-a"])
-        XCTAssertEqual(socket.historyRequests.map(\.beforeItemID), ["replay-a"])
-        XCTAssertEqual(recorder.sessionChangedCount, 1)
-
-        collector.cancel()
-        pump.cancel()
-        await client.stop()
+        try await withRecordedClient(socket) { client, recorder in
+            let included = try await client.attach(sessionId: "session")
+            XCTAssertEqual(included, false, "the public result describes the initial attach response")
+            await waitUntil { recorder.sessionChangedCount == 1 }
+            let view = await client.sessionView()
+            XCTAssertEqual(view.items.map(\.id), ["replay-u", "replay-a"])
+            XCTAssertEqual(socket.historyRequests.map(\.beforeItemID), ["replay-a"])
+            XCTAssertEqual(recorder.sessionChangedCount, 1)
+        }
     }
 
     private func checkEpochRebuildAcceptsReplaySnapshotAfterInitialNilWithoutAbortingSocket() async throws {
@@ -557,37 +478,31 @@ final class RACPTurnHistoryTests: XCTestCase {
         socket.onAttachRequest = { session, call in
             if session == "session", call == 3 { replaySnapshot.fulfill() }
         }
-        let client = RACPClient(testingSocket: socket, subscriptionId: nil, subscribedSessionId: nil)
-        let pump = startPump(client: client, socket: socket)
-        let recorder = UpdateRecorder()
-        let collector = await startCollector(client: client, recorder: recorder)
-        let initialIncluded = try await client.attach(sessionId: "session")
-        XCTAssertEqual(initialIncluded, true)
-        await waitUntil { recorder.sessionChangedCount == 1 }
-        socket.subscribeReplayComplete["session"] = false
+        try await withRecordedClient(socket) { client, recorder in
+            let initialIncluded = try await client.attach(sessionId: "session")
+            XCTAssertEqual(initialIncluded, true)
+            await waitUntil { recorder.sessionChangedCount == 1 }
+            socket.subscribeReplayComplete["session"] = false
 
-        // The real receive path returns requiresSnapshotRebuild and invokes
-        // rebuildFromSnapshot; it does not call the public attach helper directly.
-        socket.enqueue(Self.event(
-            session: "session",
-            sequence: 1,
-            itemID: "epoch-trigger",
-            epoch: "epoch-next"
-        ))
-        await fulfillment(of: [replaySnapshot], timeout: 2)
-        await waitUntil { recorder.sessionChangedCount == 2 }
+            // The real receive path returns requiresSnapshotRebuild and invokes
+            // rebuildFromSnapshot; it does not call the public attach helper directly.
+            socket.enqueue(Self.event(
+                session: "session",
+                sequence: 1,
+                itemID: "epoch-trigger",
+                epoch: "epoch-next"
+            ))
+            await fulfillment(of: [replaySnapshot], timeout: 2)
+            await waitUntil { recorder.sessionChangedCount == 2 }
 
-        let view = await client.sessionView()
-        XCTAssertEqual(view.items.map(\.id), ["rebuilt-u"])
-        XCTAssertEqual(view.cursor?.epoch, "epoch-rebuilt")
-        XCTAssertEqual(view.sessionId, "session")
-        XCTAssertEqual(socket.abortCallCount, 0, "a replay-applied snapshot is a successful rebuild")
-        XCTAssertEqual(socket.closeCallCount, 0)
-        XCTAssertEqual(recorder.sessionChangedCount, 2)
-
-        collector.cancel()
-        pump.cancel()
-        await client.stop()
+            let view = await client.sessionView()
+            XCTAssertEqual(view.items.map(\.id), ["rebuilt-u"])
+            XCTAssertEqual(view.cursor?.epoch, "epoch-rebuilt")
+            XCTAssertEqual(view.sessionId, "session")
+            XCTAssertEqual(socket.abortCallCount, 0, "a replay-applied snapshot is a successful rebuild")
+            XCTAssertEqual(socket.closeCallCount, 0)
+            XCTAssertEqual(recorder.sessionChangedCount, 2)
+        }
     }
 
     func testSuspensionRevokesQueuedReceiptsAndSuppressesDirtyFinish() async {
@@ -612,7 +527,7 @@ final class RACPTurnHistoryTests: XCTestCase {
         // Keep the session key unchanged across attach so the queued receipt has
         // exactly the same coalescing key as the candidate.
         let client = RACPClient(testingSocket: socket, subscriptionId: nil, subscribedSessionId: "session")
-        let pump = startPump(client: client, socket: socket)
+        let pump = socket.forwardInbound(to: client)
         await client.enableSessionChangeCoalescing()
         let stream = await client.stream()
         if let catchUpReceipt = await client.beginSessionChangeConsumption() {
@@ -663,7 +578,7 @@ final class RACPTurnHistoryTests: XCTestCase {
         }
         socket.onHistoryRequest = { call in if call == 1 { historyStarted.fulfill() } }
         let client = RACPClient(testingSocket: socket, subscriptionId: nil, subscribedSessionId: "session")
-        let pump = startPump(client: client, socket: socket)
+        let pump = socket.forwardInbound(to: client)
         await client.enableSessionChangeCoalescing()
         if let catchUpReceipt = await client.beginSessionChangeConsumption() {
             await client.finishSessionChangeConsumption(catchUpReceipt)
@@ -706,7 +621,7 @@ final class RACPTurnHistoryTests: XCTestCase {
             hasMore: false
         )
         let client = RACPClient(testingSocket: socket, subscriptionId: nil, subscribedSessionId: nil)
-        let pump = startPump(client: client, socket: socket)
+        let pump = socket.forwardInbound(to: client)
 
         let included = try await client.attach(sessionId: "session", subscribe: false)
         XCTAssertEqual(included, true)
@@ -742,52 +657,46 @@ final class RACPTurnHistoryTests: XCTestCase {
             if session == "new", call == 2 { newReplay.fulfill() }
         }
 
-        let client = RACPClient(testingSocket: socket, subscriptionId: nil, subscribedSessionId: nil)
-        let pump = startPump(client: client, socket: socket)
-        let recorder = UpdateRecorder()
-        let collector = await startCollector(client: client, recorder: recorder)
-        let oldAttach = Task { try await client.attach(sessionId: "old") }
-        await fulfillment(of: [oldReplay], timeout: 2)
-        let newAttach = Task { try await client.attach(sessionId: "new") }
-        await fulfillment(of: [newReplay], timeout: 2)
+        try await withRecordedClient(socket) { client, recorder in
+            let oldAttach = Task { try await client.attach(sessionId: "old") }
+            await fulfillment(of: [oldReplay], timeout: 2)
+            let newAttach = Task { try await client.attach(sessionId: "new") }
+            await fulfillment(of: [newReplay], timeout: 2)
 
-        socket.enqueue(Self.event(session: "new", sequence: 1, itemID: "new-buffered"))
-        socket.releaseAttach(
-            session: "old",
-            at: 2,
-            errorCode: oldReplayFails ? "SERVER_INTERNAL" : nil
-        )
-        if oldReplayFails {
-            do {
-                _ = try await oldAttach.value
-                XCTFail("the old replay failure must escape its own attach")
-            } catch {
-                // expected; it must not invalidate the new attachment
+            socket.enqueue(Self.event(session: "new", sequence: 1, itemID: "new-buffered"))
+            socket.releaseAttach(
+                session: "old",
+                at: 2,
+                errorCode: oldReplayFails ? "SERVER_INTERNAL" : nil
+            )
+            if oldReplayFails {
+                do {
+                    _ = try await oldAttach.value
+                    XCTFail("the old replay failure must escape its own attach")
+                } catch {
+                    // expected; it must not invalidate the new attachment
+                }
+            } else {
+                let oldIncluded = try await oldAttach.value
+                XCTAssertNil(oldIncluded)
             }
-        } else {
-            let oldIncluded = try await oldAttach.value
-            XCTAssertNil(oldIncluded)
+
+            // This arrives after the old defer. If that defer cleared the new flag it
+            // reduces immediately; if it cleared the new buffer both live items vanish.
+            socket.enqueue(Self.event(session: "new", sequence: 2, itemID: "new-after-old-defer"))
+            try await Task.sleep(for: .milliseconds(50))
+            var view = await client.sessionView()
+            XCTAssertEqual(view.items.map(\.id), ["new-initial"])
+            XCTAssertEqual(recorder.sessionChangedCount, 0)
+
+            socket.releaseAttach(session: "new", at: 2)
+            let newIncluded = try await newAttach.value
+            XCTAssertEqual(newIncluded, true)
+            await waitUntil { recorder.sessionChangedCount == 1 }
+            view = await client.sessionView()
+            XCTAssertEqual(view.items.map(\.id), ["new-replay", "new-buffered", "new-after-old-defer"])
+            XCTAssertEqual(view.sessionId, "new")
         }
-
-        // This arrives after the old defer. If that defer cleared the new flag it
-        // reduces immediately; if it cleared the new buffer both live items vanish.
-        socket.enqueue(Self.event(session: "new", sequence: 2, itemID: "new-after-old-defer"))
-        try await Task.sleep(for: .milliseconds(50))
-        var view = await client.sessionView()
-        XCTAssertEqual(view.items.map(\.id), ["new-initial"])
-        XCTAssertEqual(recorder.sessionChangedCount, 0)
-
-        socket.releaseAttach(session: "new", at: 2)
-        let newIncluded = try await newAttach.value
-        XCTAssertEqual(newIncluded, true)
-        await waitUntil { recorder.sessionChangedCount == 1 }
-        view = await client.sessionView()
-        XCTAssertEqual(view.items.map(\.id), ["new-replay", "new-buffered", "new-after-old-defer"])
-        XCTAssertEqual(view.sessionId, "new")
-
-        collector.cancel()
-        pump.cancel()
-        await client.stop()
     }
 
     private func item(_ id: String, role: String, turnID: String? = nil) -> [String: Any] {
@@ -824,12 +733,26 @@ final class RACPTurnHistoryTests: XCTestCase {
         return try! JSONSerialization.data(withJSONObject: object)
     }
 
-    private func startPump(client: RACPClient, socket: TurnHistorySocket) -> Task<Void, Never> {
-        Task {
-            for await data in socket.inbound {
-                await client.receiveForTesting(data)
-            }
+    private func withRecordedClient(
+        _ socket: TurnHistorySocket,
+        check: (RACPClient, UpdateRecorder) async throws -> Void
+    ) async rethrows {
+        let client = RACPClient(testingSocket: socket, subscriptionId: nil, subscribedSessionId: nil)
+        let pump = socket.forwardInbound(to: client)
+        let recorder = UpdateRecorder()
+        let collector = await startCollector(client: client, recorder: recorder)
+        func stop() async {
+            collector.cancel()
+            pump.cancel()
+            await client.stop()
         }
+        do {
+            try await check(client, recorder)
+        } catch {
+            await stop()
+            throw error
+        }
+        await stop()
     }
 
     private func startCollector(client: RACPClient, recorder: UpdateRecorder) async -> Task<Void, Never> {

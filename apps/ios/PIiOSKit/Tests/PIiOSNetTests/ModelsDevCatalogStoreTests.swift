@@ -51,36 +51,30 @@ final class ModelsDevCatalogStoreTests: XCTestCase {
 
     @MainActor
     func testMissingOrInvalidCacheUsesBundledCatalogWithAppropriateWarning() async {
-        await assertAsyncNoThrow(checkLoadsBundledCatalogWhenNoCacheExists)
-        await assertAsyncNoThrow(checkInvalidCacheFallsBackToBundledWithWarning)
+        for corrupt in [false, true] {
+            await assertAsyncNoThrow {
+                let directory = try self.makeTemporaryDirectory()
+                defer { try? FileManager.default.removeItem(at: directory) }
+                if corrupt {
+                    try Data("not-json".utf8).write(to: directory.appendingPathComponent(Self.cacheFileName))
+                }
+                let store = ModelsDevCatalogStore(cacheDirectory: directory, bundledData: Self.bundledData)
+                await store.loadIfNeeded()
+                XCTAssertEqual(store.snapshot.source, .bundled)
+                XCTAssertEqual(store.snapshot.providerCount, 1)
+                XCTAssertEqual(store.snapshot.modelCount, 1)
+                XCTAssertNotNil(store.catalog.match(modelId: "example-chat"))
+                if corrupt {
+                    XCTAssertTrue(store.snapshot.warning?.contains("缓存不可用") == true)
+                } else {
+                    XCTAssertNil(store.snapshot.warning)
+                }
+            }
+        }
     }
 
     @MainActor
-    private func checkLoadsBundledCatalogWhenNoCacheExists() async throws {
-        let directory = try makeTemporaryDirectory()
-        defer { try? FileManager.default.removeItem(at: directory) }
-
-        let store = ModelsDevCatalogStore(
-            cacheDirectory: directory,
-            bundledData: Self.bundledData
-        )
-        await store.loadIfNeeded()
-
-        XCTAssertEqual(store.snapshot.source, .bundled)
-        XCTAssertEqual(store.snapshot.providerCount, 1)
-        XCTAssertEqual(store.snapshot.modelCount, 1)
-        XCTAssertNil(store.snapshot.warning)
-        XCTAssertNotNil(store.catalog.match(modelId: "example-chat"))
-    }
-
-    @MainActor
-    func testRefreshAndResetKeepDiskAndLiveCatalogInSync() async {
-        await assertAsyncNoThrow(checkRefreshWritesCacheAndReplacesLiveCatalog)
-        await assertAsyncNoThrow(checkResetToBundledRemovesDownloadedCache)
-    }
-
-    @MainActor
-    private func checkRefreshWritesCacheAndReplacesLiveCatalog() async throws {
+    func testRefreshAndResetKeepDiskAndLiveCatalogInSync() async throws {
         let directory = try makeTemporaryDirectory()
         defer { try? FileManager.default.removeItem(at: directory) }
 
@@ -123,101 +117,6 @@ final class ModelsDevCatalogStoreTests: XCTestCase {
         XCTAssertEqual(reloaded.snapshot.source, .downloaded)
         XCTAssertEqual(reloaded.snapshot.updatedAt, Self.fixedDate)
         XCTAssertNotNil(reloaded.catalog.match(modelId: "example-downloaded"))
-    }
-
-    @MainActor
-    private func checkInvalidCacheFallsBackToBundledWithWarning() async throws {
-        let directory = try makeTemporaryDirectory()
-        defer { try? FileManager.default.removeItem(at: directory) }
-        try Data("not-json".utf8).write(
-            to: directory.appendingPathComponent(Self.cacheFileName)
-        )
-
-        let store = ModelsDevCatalogStore(
-            cacheDirectory: directory,
-            bundledData: Self.bundledData
-        )
-        await store.loadIfNeeded()
-
-        XCTAssertEqual(store.snapshot.source, .bundled)
-        XCTAssertTrue(store.snapshot.warning?.contains("缓存不可用") == true)
-        XCTAssertNotNil(store.catalog.match(modelId: "example-chat"))
-    }
-
-    @MainActor
-    func testFailedRefreshPreservesCatalogAndRejectsEmptyCache() async {
-        await assertAsyncNoThrow(checkHTTPFailureKeepsExistingCatalog)
-        await assertAsyncNoThrow(checkEmptyCatalogIsRejectedWithoutWritingCache)
-    }
-
-    @MainActor
-    private func checkHTTPFailureKeepsExistingCatalog() async throws {
-        let directory = try makeTemporaryDirectory()
-        defer { try? FileManager.default.removeItem(at: directory) }
-
-        let store = ModelsDevCatalogStore(
-            cacheDirectory: directory,
-            bundledData: Self.bundledData,
-            http: StubHTTP(result: .success((Data(), 503)))
-        )
-        await store.loadIfNeeded()
-
-        do {
-            try await store.refresh()
-            XCTFail("503 应失败")
-        } catch let error as ModelsDevCatalogStoreError {
-            XCTAssertEqual(error, .httpStatus(503))
-        }
-
-        XCTAssertEqual(store.snapshot.source, .bundled)
-        XCTAssertNotNil(store.catalog.match(modelId: "example-chat"))
-        XCTAssertFalse(
-            FileManager.default.fileExists(
-                atPath: directory.appendingPathComponent(Self.cacheFileName).path
-            )
-        )
-    }
-
-    @MainActor
-    private func checkEmptyCatalogIsRejectedWithoutWritingCache() async throws {
-        let directory = try makeTemporaryDirectory()
-        defer { try? FileManager.default.removeItem(at: directory) }
-
-        let store = ModelsDevCatalogStore(
-            cacheDirectory: directory,
-            bundledData: Self.bundledData,
-            http: StubHTTP(result: .success((Data("{}".utf8), 200)))
-        )
-        await store.loadIfNeeded()
-
-        do {
-            try await store.refresh()
-            XCTFail("空目录应失败")
-        } catch let error as ModelsDevCatalogStoreError {
-            XCTAssertEqual(error, .emptyCatalog)
-        }
-
-        XCTAssertEqual(store.snapshot.source, .bundled)
-        XCTAssertFalse(
-            FileManager.default.fileExists(
-                atPath: directory.appendingPathComponent(Self.cacheFileName).path
-            )
-        )
-    }
-
-    @MainActor
-    private func checkResetToBundledRemovesDownloadedCache() async throws {
-        let directory = try makeTemporaryDirectory()
-        defer { try? FileManager.default.removeItem(at: directory) }
-
-        let store = ModelsDevCatalogStore(
-            cacheDirectory: directory,
-            bundledData: Self.bundledData,
-            http: StubHTTP(result: .success((Self.downloadedData, 200)))
-        )
-        await store.loadIfNeeded()
-        try await store.refresh()
-        XCTAssertEqual(store.snapshot.source, .downloaded)
 
         try await store.resetToBundled()
 
@@ -225,16 +124,36 @@ final class ModelsDevCatalogStoreTests: XCTestCase {
         XCTAssertEqual(store.snapshot.providerCount, 1)
         XCTAssertNotNil(store.catalog.match(modelId: "example-chat"))
         XCTAssertNil(store.catalog.match(modelId: "example-downloaded"))
-        XCTAssertFalse(
-            FileManager.default.fileExists(
-                atPath: directory.appendingPathComponent(Self.cacheFileName).path
-            )
-        )
-        XCTAssertFalse(
-            FileManager.default.fileExists(
-                atPath: directory.appendingPathComponent(Self.metadataFileName).path
-            )
-        )
+        for name in [Self.cacheFileName, Self.metadataFileName] {
+            XCTAssertFalse(FileManager.default.fileExists(atPath: directory.appendingPathComponent(name).path), name)
+        }
+    }
+
+    @MainActor
+    func testFailedRefreshPreservesCatalogAndRejectsEmptyCache() async {
+        let cases: [(Data, Int, ModelsDevCatalogStoreError)] = [
+            (Data(), 503, .httpStatus(503)), (Data("{}".utf8), 200, .emptyCatalog),
+        ]
+        for (body, status, expected) in cases {
+            await assertAsyncNoThrow {
+                let directory = try self.makeTemporaryDirectory()
+                defer { try? FileManager.default.removeItem(at: directory) }
+                let store = ModelsDevCatalogStore(
+                    cacheDirectory: directory, bundledData: Self.bundledData,
+                    http: StubHTTP(result: .success((body, status)))
+                )
+                await store.loadIfNeeded()
+                do {
+                    try await store.refresh()
+                    XCTFail("Expected \(expected)")
+                } catch let error as ModelsDevCatalogStoreError {
+                    XCTAssertEqual(error, expected)
+                }
+                XCTAssertEqual(store.snapshot.source, .bundled)
+                XCTAssertNotNil(store.catalog.match(modelId: "example-chat"))
+                XCTAssertFalse(FileManager.default.fileExists(atPath: directory.appendingPathComponent(Self.cacheFileName).path))
+            }
+        }
     }
 
     private func makeTemporaryDirectory() throws -> URL {

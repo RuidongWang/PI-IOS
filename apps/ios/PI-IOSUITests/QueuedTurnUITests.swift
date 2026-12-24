@@ -13,9 +13,7 @@ final class QueuedTurnUITests: XCTestCase {
 
     override func setUpWithError() throws {
         continueAfterFailure = false
-        app.launchEnvironment["PI_IOS_UI_FIXTURE_SCENARIO"] = "online-queued-turns"
-        app.launchArguments += ["-AppleLanguages", "(zh-Hans)", "-AppleLocale", "zh_CN"]
-        app.launch()
+        app.launchFixture("online-queued-turns")
         XCTAssertTrue(app.buttons["sidebar.session.S1"].waitForExistence(timeout: 8))
     }
 
@@ -62,9 +60,6 @@ final class QueuedTurnUITests: XCTestCase {
         XCTAssertFalse(app.staticTexts["当前 turn 运行中，发送将排队"].exists)
         XCTAssertFalse(app.staticTexts["当前 turn 结束后自动开始"].exists, "行为解释不得再出现在卡片上")
 
-        let attachment = XCTAttachment(screenshot: app.screenshot())
-        attachment.name = "conversation-queued-turns"
-        attachment.lifetime = .keepAlways
-        add(attachment)
+        attachScreenshot("conversation-queued-turns", of: app)
     }
 }

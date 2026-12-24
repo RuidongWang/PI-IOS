@@ -112,24 +112,16 @@ final class ModelGroupingTests: XCTestCase {
         XCTAssertEqual(result.groups.map(\.isUnconfirmed), [false, true, true])
     }
 
+    private func provider(_ id: String?, name: String, model: String) -> ProviderRecord {
+        ProviderRecord(providerId: id, name: name, models: [ModelRecord(providerId: id, modelId: model)])
+    }
+
     private func checkFix2_disambiguationIsIdempotentWhenLiteralNameCollidesWithSuffix() {
         let providers = [
-            ProviderRecord(
-                providerId: "prv_x_aaa111",
-                name: "X",
-                models: [ModelRecord(providerId: "prv_x_aaa111", modelId: "m1")]
-            ),
-            ProviderRecord(
-                providerId: "prv_y_bbb222",
-                name: "X",
-                models: [ModelRecord(providerId: "prv_y_bbb222", modelId: "m2")]
-            ),
+            provider("prv_x_aaa111", name: "X", model: "m1"),
+            provider("prv_y_bbb222", name: "X", model: "m2"),
             // 名称字面量正好是「X · aaa111」：只做一轮消歧会产出两个同名标题。
-            ProviderRecord(
-                providerId: "prv_z_ccc333",
-                name: "X · aaa111",
-                models: [ModelRecord(providerId: "prv_z_ccc333", modelId: "m3")]
-            ),
+            provider("prv_z_ccc333", name: "X · aaa111", model: "m3"),
         ]
 
         let groups = groupModelsByProvider(providers)
@@ -144,7 +136,7 @@ final class ModelGroupingTests: XCTestCase {
     private func checkEqualProviderIDSuffixesStillGiveUniqueStableTitles() {
         let ids = ["11111111-1111-4111-8111-111111123456", "22222222-2222-4222-8222-222222123456", "literal"]
         let providers = zip(ids, ["Office", "Office", "Office · 123456"]).map { id, name in
-            ProviderRecord(providerId: id, name: name, models: [ModelRecord(providerId: id, modelId: "m")])
+            provider(id, name: name, model: "m")
         }
         let groups = groupModelsByProvider(providers)
         XCTAssertEqual(Set(groups.map(\.name)).count, ids.count)
@@ -156,13 +148,9 @@ final class ModelGroupingTests: XCTestCase {
 
     private func checkFix11_unconfirmedRecordNameDoesNotInflateProviderNameCounts() {
         let providers = [
-            ProviderRecord(
-                providerId: "prv_real_555555",
-                name: "Shared",
-                models: [ModelRecord(providerId: "prv_real_555555", modelId: "m1")]
-            ),
+            provider("prv_real_555555", name: "Shared", model: "m1"),
             // 未确认记录的名称撞上正常 provider 的名称：不该让正常 provider 被加后缀。
-            ProviderRecord(providerId: nil, name: "Shared", models: [ModelRecord(providerId: nil, modelId: "m2")]),
+            provider(nil, name: "Shared", model: "m2"),
         ]
 
         let groups = groupModelsByProvider(providers)
@@ -174,25 +162,13 @@ final class ModelGroupingTests: XCTestCase {
 
     private func checkFix12_emptyProviderNameFallsBackToStableTitle() {
         let single = groupModelsByProvider([
-            ProviderRecord(
-                providerId: "prv_nan_666666",
-                name: "",
-                models: [ModelRecord(providerId: "prv_nan_666666", modelId: "m1")]
-            )
+            provider("prv_nan_666666", name: "", model: "m1")
         ])
         XCTAssertEqual(single.map(\.name), [unnamedProviderGroupName], "空名称不能渲染成空标题")
 
         let pair = groupModelsByProvider([
-            ProviderRecord(
-                providerId: "prv_nan_666666",
-                name: "",
-                models: [ModelRecord(providerId: "prv_nan_666666", modelId: "m1")]
-            ),
-            ProviderRecord(
-                providerId: "prv_nan_777777",
-                name: "   ",
-                models: [ModelRecord(providerId: "prv_nan_777777", modelId: "m2")]
-            ),
+            provider("prv_nan_666666", name: "", model: "m1"),
+            provider("prv_nan_777777", name: "   ", model: "m2"),
         ])
         XCTAssertEqual(
             Set(pair.map(\.name)).count, 2,

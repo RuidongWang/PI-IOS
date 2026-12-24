@@ -7,7 +7,8 @@ final class DirectConnectionUITests: XCTestCase {
         app.terminate()
     }
 
-    func testServersShowsRealEndpointPinHostIdAndSSHRoute() {
+    func testSavedDirectRouteAndInstallerShowMatchingTrustBeforeSSHOnlyChoice() {
+        app.launchEnvironment["PI_IOS_INSTALL_FIXTURE_DIRECT"] = "confirm"
         openHost(scenario: "online-direct-ssh")
         let endpoint = anyElement("directConnection.endpoint")
         for _ in 0..<6 where !endpoint.isHittable { app.swipeUp() }
@@ -20,10 +21,8 @@ final class DirectConnectionUITests: XCTestCase {
         XCTAssertEqual(anyElement("directConnection.hostId").label, "host_fixture_direct")
         XCTAssertTrue(anyElement("directConnection.activeRoute").label.contains("SSH"))
         XCTAssertTrue(anyElement("directConnection.retry").isEnabled)
-    }
 
-    func testInstallShowsDirectParametersAndCompleteTrustBeforeSSHOnlyChoice() {
-        openInstall(scenario: "online-direct-ssh", directFixture: "confirm")
+        app.openFixtureInstaller()
         XCTAssertEqual(anyElement("installHost.directEndpoint").value as? String, "wss://host.example:9443/v1/racp/ws")
         let trustPin = anyElement("installHost.directTrustPin")
         XCTAssertTrue(trustPin.waitForExistence(timeout: 5))
@@ -47,7 +46,9 @@ final class DirectConnectionUITests: XCTestCase {
     }
 
     func testDirectFailureRequiresExplicitSSHOnlyCompletionAndKeepsDiagnostic() {
-        openInstall(scenario: "online-direct-ssh", directFixture: "failed")
+        app.launchEnvironment["PI_IOS_INSTALL_FIXTURE_DIRECT"] = "failed"
+        openHost(scenario: "online-direct-ssh")
+        app.openFixtureInstaller()
         XCTAssertTrue(anyElement("installHost.directError").waitForExistence(timeout: 5))
         XCTAssertTrue(anyElement("installHost.completeSSHOnly").exists)
         XCTAssertFalse(app.staticTexts["安装与设备验证完成"].exists)
@@ -71,45 +72,7 @@ final class DirectConnectionUITests: XCTestCase {
     }
 
     private func openHost(scenario: String) {
-        app.launchEnvironment["PI_IOS_UI_FIXTURE_SCENARIO"] = scenario
-        app.launchArguments += ["-AppleLanguages", "(zh-Hans)", "-AppleLocale", "zh_CN"]
-        app.launch()
-        if app.buttons["sidebar.close"].waitForExistence(timeout: 5) {
-            app.buttons["sidebar.close"].tap()
-            XCTAssertTrue(app.buttons["sidebar.close"].waitForNonExistence(timeout: 5))
-        }
-        app.buttons["打开侧边栏"].tap()
-        XCTAssertTrue(app.buttons["设置"].waitForExistence(timeout: 5))
-        app.buttons["设置"].tap()
-        XCTAssertTrue(app.navigationBars["设置"].waitForExistence(timeout: 5))
-        // 契约 §5.1：主机列表挂在「设置 › 服务器」之下，先进列表再进主机详情。
-        let servers = app.buttons["settings.servers"].firstMatch
-        XCTAssertTrue(servers.waitForExistence(timeout: 5), "设置 › 服务器 入口")
-        servers.tap()
-        XCTAssertTrue(app.navigationBars["服务器"].waitForExistence(timeout: 5), "服务器列表页")
-        let host = app.buttons.matching(
-            NSPredicate(
-                format: "identifier BEGINSWITH %@ AND label CONTAINS %@",
-                "servers.host.",
-                "Fixture Lifecycle PI-adaptor"
-            )
-        ).firstMatch
-        XCTAssertTrue(host.waitForExistence(timeout: 5), "主机列表里应有该主机")
-        host.tap()
-        XCTAssertTrue(app.navigationBars["服务器"].waitForExistence(timeout: 5))
-        XCTAssertTrue(app.buttons["servers.install"].waitForExistence(timeout: 5), "主机详情页")
-    }
-
-    private func openInstall(scenario: String, directFixture: String) {
-        app.launchEnvironment["PI_IOS_INSTALL_FIXTURE_DIRECT"] = directFixture
-        openHost(scenario: scenario)
-        let install = app.buttons.matching(
-            NSPredicate(format: "label CONTAINS %@", "安装或修复 PI-adaptor")
-        ).firstMatch
-        for _ in 0..<10 where !install.isHittable { app.swipeUp() }
-        XCTAssertTrue(install.isHittable)
-        install.tap()
-        XCTAssertTrue(app.navigationBars["安装 PI-adaptor"].waitForExistence(timeout: 5))
+        app.openFixtureHost("Fixture Lifecycle PI-adaptor", scenario: scenario)
     }
 
     private func anyElement(_ identifier: String) -> XCUIElement {

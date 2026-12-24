@@ -7,9 +7,7 @@ final class SidebarPinUITests: XCTestCase {
 
     override func setUpWithError() throws {
         continueAfterFailure = false
-        app.launchEnvironment["PI_IOS_UI_FIXTURE_SCENARIO"] = "online-two-sessions"
-        app.launchArguments += ["-AppleLanguages", "(zh-Hans)", "-AppleLocale", "zh_CN"]
-        app.launch()
+        app.launchFixture("online-two-sessions")
         XCTAssertTrue(app.buttons["sidebar.project.fixture-online-project"].waitForExistence(timeout: 5))
         assertOrder("S2", before: "S1")
     }
@@ -18,31 +16,31 @@ final class SidebarPinUITests: XCTestCase {
         app.terminate()
     }
 
-    func testPinControlsKeepInsertionOrderAndUnpinRestoresActivityOrder() {
+    func testPinOrderCanBeRearrangedAndUnpinningRestoresActivityOrder() {
         changePin("S1", expecting: "置顶会话")
         assertOrder("S1", before: "S2")
 
-        changePin("S2", expecting: "置顶会话")
-        assertOrder("S1", before: "S2")
-
-        changePin("S1", expecting: "取消置顶")
-        assertOrder("S2", before: "S1")
-        changePin("S2", expecting: "取消置顶")
-        assertOrder("S2", before: "S1")
-    }
-
-    func testPinnedHandleReordersTheSession() {
-        changePin("S1", expecting: "置顶会话")
         changePin("S2", expecting: "置顶会话")
         assertOrder("S1", before: "S2")
 
         let handle = app.descendants(matching: .any)["sidebar.reorder.S1"].firstMatch
         XCTAssertTrue(handle.waitForExistence(timeout: 5))
-        let start = handle.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5))
-        let drop = row("S2").coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.8))
-        start.press(forDuration: 0.8, thenDragTo: drop)
+        func dragS1(toHeight fraction: CGFloat) {
+            let start = handle.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5))
+            let drop = row("S2").coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: fraction))
+            start.press(forDuration: 0.8, thenDragTo: drop)
+        }
+        dragS1(toHeight: 0.8)
         assertOrder("S2", before: "S1")
         XCTAssertFalse(app.navigationBars["会话操作"].exists)
+
+        // Restore insertion order first so unpinning S1 must visibly change the order.
+        dragS1(toHeight: 0.2)
+        assertOrder("S1", before: "S2")
+        changePin("S1", expecting: "取消置顶")
+        assertOrder("S2", before: "S1")
+        changePin("S2", expecting: "取消置顶")
+        assertOrder("S2", before: "S1")
     }
 
     private func row(_ id: String) -> XCUIElement { app.buttons["sidebar.session.\(id)"] }

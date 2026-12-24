@@ -17,9 +17,7 @@ final class NotificationPromptPolicyTests: XCTestCase {
         )
     }
 
-    // MARK: - 何时该问
-
-    func testPromptAndDeliveryRespectOptOutAndResumableWork() {
+    func testNotificationPromptAndDeliveryRespectAuthorizationOptOutAndResumableWork() {
         XCTAssertEqual(NotificationPromptPolicy.decision(context(status: .notDetermined, hasResumableWork: false)),
                        .hidden, "首次启动还没有可继续的会话时不能弹解释，更不能弹系统授权")
         XCTAssertEqual(NotificationPromptPolicy.decision(context(status: .notDetermined)), .explain)
@@ -29,34 +27,27 @@ final class NotificationPromptPolicyTests: XCTestCase {
             XCTAssertEqual(NotificationPromptPolicy.decision(context(status: .notDetermined, userEnabled: true, explained: explained)),
                            .requestAuthorization, "用户明确启用，explained=\(explained)")
         }
-        for status: LocalNotificationAuthorizationStatus in [.authorized, .denied, .provisional, .ephemeral] {
-            XCTAssertEqual(
-                NotificationPromptPolicy.decision(
-                    context(status: status, userEnabled: false, explained: false)
-                ),
-                .hidden,
-                "系统已有结论（\(status)）时不能重复询问"
-            )
-        }
-
-        for status: LocalNotificationAuthorizationStatus in [.authorized, .provisional, .ephemeral] {
-            XCTAssertTrue(NotificationPromptPolicy.settingsEnabled(preference: nil, status: status))
-            XCTAssertFalse(NotificationPromptPolicy.settingsEnabled(preference: false, status: status))
-            XCTAssertFalse(LocalNotificationAuthorizationPolicy.canDeliver(status: status, userEnabled: false))
-            XCTAssertTrue(LocalNotificationAuthorizationPolicy.canDeliver(status: status, userEnabled: true))
-        }
-        for status: LocalNotificationAuthorizationStatus in [.notDetermined, .denied] {
-            XCTAssertFalse(NotificationPromptPolicy.settingsEnabled(preference: nil, status: status))
-            XCTAssertTrue(NotificationPromptPolicy.settingsEnabled(preference: true, status: status))
-            XCTAssertFalse(LocalNotificationAuthorizationPolicy.canDeliver(status: status, userEnabled: true))
+        let states: [(LocalNotificationAuthorizationStatus, Bool)] = [
+            (.authorized, true), (.provisional, true), (.ephemeral, true),
+            (.denied, false), (.notDetermined, false),
+        ]
+        for (status, allowed) in states {
+            let label = "\(status)"
+            if status != .notDetermined {
+                XCTAssertEqual(NotificationPromptPolicy.decision(context(status: status)), .hidden, label)
+            }
+            XCTAssertEqual(LocalNotificationAuthorizationPolicy.shouldRequest(status: status, alreadyAttempted: false),
+                           status == .notDetermined, label)
+            XCTAssertFalse(LocalNotificationAuthorizationPolicy.shouldRequest(status: status, alreadyAttempted: true), label)
+            XCTAssertEqual(NotificationPromptPolicy.settingsEnabled(preference: nil, status: status), allowed, label)
+            XCTAssertEqual(NotificationPromptPolicy.settingsEnabled(preference: !allowed, status: status), !allowed, label)
+            XCTAssertEqual(LocalNotificationAuthorizationPolicy.canDeliver(status: status), allowed, label)
+            XCTAssertEqual(LocalNotificationAuthorizationPolicy.canDeliver(status: status, userEnabled: true), allowed, label)
+            XCTAssertFalse(LocalNotificationAuthorizationPolicy.canDeliver(status: status, userEnabled: false), label)
         }
     }
 
-    // MARK: - 文案真实性
-
     func testExplanationAndPreferenceKeysStayStable() {
-        // quiet-v2：解释卡只剩一行标题。断言它说清「要不要开」、不承诺后台推送、
-        // 不把产品解释搬进 UI。
         let title = NotificationPromptPolicy.explanationTitle
         XCTAssertFalse(title.isEmpty)
         XCTAssertLessThanOrEqual(title.count, 20, "一行标题不超过 20 字")

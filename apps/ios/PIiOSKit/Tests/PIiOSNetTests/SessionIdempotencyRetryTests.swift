@@ -35,15 +35,17 @@ final class SessionIdempotencyRetryTests: XCTestCase {
         }
     }
 
-    func testTurnRetriesSurviveRelaunchAndRejectPayloadConflicts() throws {
-        XCTAssertNoThrow(try verifyAcceptedRetry(.turn(text: "fixture message")))
-        try resetFixture()
+    func testRetriesPreserveOperationKeysAndValidatePayloadRevisionAndPermissions() throws {
+        let actions: [SessionRequestAction] = [
+            .turn(text: "fixture message"),
+            .approval(decision: .allowOnce, permissionMode: nil),
+            .contract(decision: .approve, permissionMode: .ask),
+        ]
+        for action in actions {
+            XCTAssertNoThrow(try verifyAcceptedRetry(action), "\(action)")
+            try resetFixture()
+        }
         XCTAssertNoThrow(try checkTurnKeyReusedWithChangedPayloadConflicts())
-    }
-
-    func testDecisionRetriesRespectResolutionRevisionAndPermissionValidation() throws {
-        XCTAssertNoThrow(try verifyAcceptedRetry(.approval(decision: .allowOnce, permissionMode: nil)))
-        XCTAssertNoThrow(try verifyAcceptedRetry(.contract(decision: .approve, permissionMode: .ask)))
         try resetFixture()
         XCTAssertNoThrow(try checkUnacceptedApprovalRetryUsesCurrentCardRevisionWithSameKey())
         try resetFixture()

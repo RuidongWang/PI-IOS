@@ -497,7 +497,9 @@ struct PIMarkdownInline: View {
         dynamicTypeSize: DynamicTypeSize
     ) -> AttributedString {
         let contentSizeCategory = dynamicTypeSize.piMarkdownContentSizeCategory.rawValue
-        let key = "\(role.cacheKey)|\(contentSizeCategory)|\(text)" as NSString
+        // 缓存的富文本包含正文色和链接色，命中时也要观察当前配色方案。
+        let theme = PIColorThemeStore.shared.current
+        let key = "\(theme.rawValue)|\(role.cacheKey)|\(contentSizeCategory)|\(text)" as NSString
         if let cached = PIMarkdownInlineCache.shared.value(forKey: key) {
             return cached
         }

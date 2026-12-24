@@ -2,7 +2,7 @@ import XCTest
 @testable import PIiOSCore
 
 final class ConversationTurnPolicyTests: XCTestCase {
-    func testReliableUserBoundaryDistinguishesLegacyAndTruncatedPrefixes() {
+    func testTurnBoundariesAndKeysHandleLegacyAndTruncatedPrefixes() {
         XCTAssertFalse(ConversationTurnPolicy.hasTaskBoundary([]))
         XCTAssertTrue(ConversationTurnPolicy.hasTaskBoundary([
             item("u", role: "user"),
@@ -33,11 +33,8 @@ final class ConversationTurnPolicyTests: XCTestCase {
         XCTAssertEqual(ConversationTurnPolicy.incompleteLeadingPrefixCount([item("u", role: "user")]), 0)
         XCTAssertEqual(ConversationTurnPolicy.incompleteLeadingPrefixCount([item("a", role: "assistant")]), 0)
 
-        XCTAssertTrue(ConversationTurnPolicy.hasUsableTaskBoundary([
-            item("legacy-a", role: "assistant"),
-            item("legacy-t", role: "tool"),
-            item("u", role: "user"),
-        ]))
+        let legacyPrefix = [item("legacy-a", role: "assistant"), item("legacy-t", role: "tool"), item("u", role: "user")]
+        XCTAssertTrue(ConversationTurnPolicy.hasUsableTaskBoundary(legacyPrefix))
         XCTAssertFalse(ConversationTurnPolicy.hasUsableTaskBoundary([
             item("a", role: "assistant"),
         ]))
@@ -45,9 +42,7 @@ final class ConversationTurnPolicyTests: XCTestCase {
             item("a", role: "assistant", turnID: "turn-1"),
             item("u", role: "user", turnID: "turn-2"),
         ]), "a reliable turn id without its own user must still be backfilled")
-    }
 
-    func testTurnKeysKeepLegacyPrefixAndAdvanceOnlyAtUserItems() {
         var keyer = ConversationTurnKeyer()
         XCTAssertEqual(keyer.key(itemID: "old-a", role: "assistant", turnID: "turn-old"), "turn:turn-old")
         XCTAssertEqual(keyer.key(itemID: "old-tool", role: "tool", turnID: nil), "turn:turn-old")
@@ -56,13 +51,8 @@ final class ConversationTurnPolicyTests: XCTestCase {
         XCTAssertEqual(keyer.key(itemID: "u2", role: "user", turnID: "turn-2"), "turn:turn-2")
         XCTAssertEqual(keyer.key(itemID: "t2", role: "tool", turnID: nil), "turn:turn-2")
 
-        let items = [
-            item("legacy-a", role: "assistant"),
-            item("legacy-t", role: "tool"),
-            item("u", role: "user"),
-            item("a", role: "assistant"),
-        ]
-        XCTAssertEqual(ConversationTurnPolicy.keys(for: items), [
+        let history = legacyPrefix + [item("a", role: "assistant")]
+        XCTAssertEqual(ConversationTurnPolicy.keys(for: history), [
             "legacy-a": "legacy:legacy-a",
             "legacy-t": "legacy:legacy-a",
             "u": "user:u",

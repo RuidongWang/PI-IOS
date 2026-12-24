@@ -5,14 +5,20 @@ import XCTest
 
 @testable import PIiOSNet
 
+extension RACPSocket {
+    func forwardInbound(to client: RACPClient) -> Task<Void, Never> {
+        Task {
+            for await data in inbound { await client.receiveForTesting(data) }
+        }
+    }
+}
+
 final class RACPInboundAckTests: XCTestCase {
-    func testBufferedDirectAcksStayWithTheirSubscriptionAndStopWithTheSocket() async throws {
+    private func checkBufferedDirectAcksStayWithTheirSubscriptionAndStopWithTheSocket() async throws {
         let socket = AckingSocket()
         let client = RACPClient(testingSocket: socket, subscriptionId: "original", subscribedSessionId: "session")
         await client.setOnlineForTesting(route: .direct)
-        let pump = Task {
-            for await data in socket.inbound { await client.receiveForTesting(data) }
-        }
+        let pump = socket.forwardInbound(to: client)
         defer { pump.cancel() }
         func event(_ sequence: Int) -> Data {
             Data(#"{"jsonrpc":"2.0","method":"events/event","params":{"event":{"scope":"session","sessionId":"session","kind":"item.delta","epoch":"epoch","sequence":\#(sequence),"payload":{"itemId":"item","delta":"hi"}}}}"#.utf8)
@@ -35,9 +41,7 @@ final class RACPInboundAckTests: XCTestCase {
         let socket = AckingSocket()
         let client = RACPClient(testingSocket: socket, subscriptionId: "sub", subscribedSessionId: "session")
         await client.setOnlineForTesting(route: .direct)
-        let pump = Task {
-            for await data in socket.inbound { await client.receiveForTesting(data) }
-        }
+        let pump = socket.forwardInbound(to: client)
         defer { pump.cancel() }
         for sequence in 1...80 {
             let event = #"{"jsonrpc":"2.0","method":"events/event","params":{"event":{"scope":"session","kind":"item.delta","sessionId":"session","epoch":"epoch","sequence":\#(sequence),"payload":{"itemId":"item","itemType":"message","delta":"hi"}}}}"#
@@ -56,30 +60,23 @@ final class RACPInboundAckTests: XCTestCase {
     }
 
     func testReceiveLoopAcknowledgesSessionAndWrappedEvents() async {
-        await assertAsyncNoThrow(checkSessionAckResponseIsConsumedWhileReceiveLoopContinues)
-        await assertAsyncNoThrow(checkV2WrappedEventEnvelopeIsDecodedAndAcknowledged)
+        let frames = [
+            ("legacy", #"{"jsonrpc":"2.0","method":"events/event","params":{"sequence":1,"epoch":"epoch_1","item":{"id":"item_1","kind":"message","text":"hello"}}}"#),
+            ("v2", #"{"jsonrpc":"2.0","method":"events/event","params":{"event":{"scope":"session","kind":"item.delta","epoch":"epoch_1","sequence":1,"payload":{"itemId":"item_1","itemType":"message","delta":"hi"}}}}"#),
+        ]
+        for (version, frame) in frames {
+            await assertAsyncNoThrow { try await self.checkAcknowledgement(frame, version: version) }
+        }
     }
 
-    private func checkSessionAckResponseIsConsumedWhileReceiveLoopContinues() async throws {
+    private func checkAcknowledgement(_ frame: String, version: String) async throws {
         let socket = AckingSocket()
-        let client = RACPClient(
-            testingSocket: socket,
-            subscriptionId: "sub_1",
-            subscribedSessionId: "session_1"
-        )
-        let pump = Task {
-            for await data in socket.inbound {
-                await client.receiveForTesting(data)
-            }
-        }
-
-        let event = """
-        {"jsonrpc":"2.0","method":"events/event","params":{"sequence":1,"epoch":"epoch_1","item":{"id":"item_1","kind":"message","text":"hello"}}}
-        """
-        socket.enqueue(Data(event.utf8))
-
+        let client = RACPClient(testingSocket: socket, subscriptionId: "sub_1", subscribedSessionId: "session_1")
+        let pump = socket.forwardInbound(to: client)
+        defer { pump.cancel() }
+        socket.enqueue(Data(frame.utf8))
         await fulfillment(of: [socket.firstAck], timeout: 2)
-        XCTAssertEqual(socket.ackRecords(), [RecordedAck(subscriptionId: "sub_1", sequence: 1)])
+        XCTAssertEqual(socket.ackRecords(), [RecordedAck(subscriptionId: "sub_1", sequence: 1)], version)
 
         let deadline = ContinuousClock.now + .seconds(1)
         var pending = await client.pendingRequestCountForTesting()
@@ -90,10 +87,10 @@ final class RACPInboundAckTests: XCTestCase {
         XCTAssertEqual(pending, 0, "ACK 响应必须能进入接收循环；不能在 ACK 等待中自锁")
 
         await socket.close()
-        pump.cancel()
     }
 
     func testReplacedOrClosedSubscriptionsCannotReceiveNewAcknowledgements() async {
+        await assertAsyncNoThrow(checkBufferedDirectAcksStayWithTheirSubscriptionAndStopWithTheSocket)
         await assertAsyncNoThrow(checkLateAckFromReplacedSubscriptionNeverUsesNewSubscriptionID)
         await assertAsyncNoThrow(checkTerminalClosedNoticeEmitsErrorAndClosesSubscription)
     }
@@ -110,44 +107,13 @@ final class RACPInboundAckTests: XCTestCase {
         try await Task.sleep(for: .milliseconds(50))
         XCTAssertTrue(socket.ackRecords().isEmpty)
 
-        let pump = Task {
-            for await data in socket.inbound {
-                await client.receiveForTesting(data)
-            }
-        }
+        let pump = socket.forwardInbound(to: client)
         await client.enqueueSessionAckForTesting(subscriptionId: "sub_new", sequence: 10)
         let deadline = ContinuousClock.now + .seconds(1)
         while socket.ackRecords().isEmpty, ContinuousClock.now < deadline {
             try await Task.sleep(for: .milliseconds(10))
         }
         XCTAssertEqual(socket.ackRecords(), [RecordedAck(subscriptionId: "sub_new", sequence: 10)])
-
-        await socket.close()
-        pump.cancel()
-    }
-
-    /// v2 PI-adaptor 把事件包在 `params.event` 里（见冻结 golden 的 `events/event`）。
-    /// 客户端必须解包后再归约并按 durable sequence ACK，否则实时流会被静默丢弃。
-    private func checkV2WrappedEventEnvelopeIsDecodedAndAcknowledged() async throws {
-        let socket = AckingSocket()
-        let client = RACPClient(
-            testingSocket: socket,
-            subscriptionId: "sub_1",
-            subscribedSessionId: "session_1"
-        )
-        let pump = Task {
-            for await data in socket.inbound {
-                await client.receiveForTesting(data)
-            }
-        }
-
-        let event = """
-        {"jsonrpc":"2.0","method":"events/event","params":{"event":{"scope":"session","kind":"item.delta","epoch":"epoch_1","sequence":1,"payload":{"itemId":"item_1","itemType":"message","delta":"hi"}}}}
-        """
-        socket.enqueue(Data(event.utf8))
-
-        await fulfillment(of: [socket.firstAck], timeout: 2)
-        XCTAssertEqual(socket.ackRecords(), [RecordedAck(subscriptionId: "sub_1", sequence: 1)])
 
         await socket.close()
         pump.cancel()
@@ -193,7 +159,6 @@ private final class AckingSocket: RACPSocket, @unchecked Sendable {
     private let continuation: AsyncStream<Data>.Continuation
     private let lock = NSLock()
     private var records: [RecordedAck] = []
-    private var fulfilledFirstAck = false
 
     init() {
         var sink: AsyncStream<Data>.Continuation!
@@ -206,9 +171,7 @@ private final class AckingSocket: RACPSocket, @unchecked Sendable {
     }
 
     func ackRecords() -> [RecordedAck] {
-        lock.lock()
-        defer { lock.unlock() }
-        return records
+        lock.withLock { records }
     }
 
     func send(text: String) async throws {
@@ -220,11 +183,10 @@ private final class AckingSocket: RACPSocket, @unchecked Sendable {
               let subscriptionId = params["subscriptionId"] as? String,
               let sequence = params["sequence"] as? Int
         else { return }
-        lock.lock()
-        records.append(RecordedAck(subscriptionId: subscriptionId, sequence: sequence))
-        let shouldFulfillFirst = !fulfilledFirstAck
-        fulfilledFirstAck = true
-        lock.unlock()
+        let shouldFulfillFirst = lock.withLock {
+            records.append(RecordedAck(subscriptionId: subscriptionId, sequence: sequence))
+            return records.count == 1
+        }
         if shouldFulfillFirst {
             firstAck.fulfill()
         }

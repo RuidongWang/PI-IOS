@@ -133,7 +133,7 @@ final class DefaultModelRecordingTests: XCTestCase {
 
     // MARK: - 新会话默认绑定
 
-    func testDefaultSelectionExposesProviderModelAndThinking() throws {
+    private func checkDefaultSelectionExposesProviderModelAndThinking() throws {
         var alpha = provider("prv_alpha", defaultModel: "alpha-mini", models: ["alpha-pro", "alpha-mini"])
         alpha.models[0].thinkingLevels = ["off", "low"]
         alpha.models[0].defaultThinkingLevel = nil
@@ -152,7 +152,8 @@ final class DefaultModelRecordingTests: XCTestCase {
 
     // MARK: - 首条导入
 
-    func testOnlyFirstProviderImportAdoptsServerDefault() throws {
+    func testOnlyFirstImportAdoptsServerDefaultAndNewSessionsUseItsModelAndThinking() throws {
+        XCTAssertNoThrow(try checkDefaultSelectionExposesProviderModelAndThinking())
         let alpha = provider("prv_alpha", defaultModel: "alpha-pro", models: ["alpha-pro"])
         let cases: [(existing: [StoredModelProvider], providerID: String, input: ProviderCreateInput, expected: String?)] = [
             ([], "prv_first", importInput(name: "First Models", baseURL: "https://first.invalid",
@@ -160,8 +161,8 @@ final class DefaultModelRecordingTests: XCTestCase {
             ([alpha], "prv_beta", importInput(name: "Beta Models", baseURL: "https://beta.invalid",
                                              models: [spec("beta-basic")]), nil),
         ]
-        for (index, item) in cases.enumerated() {
-            if index > 0 { try resetFixture() }
+        for item in cases {
+            try resetFixture()
             let model = makeModel(providers: item.existing)
             XCTAssertTrue(model.recordImportedProvider(
                 context: try operationContext(model), input: item.input,

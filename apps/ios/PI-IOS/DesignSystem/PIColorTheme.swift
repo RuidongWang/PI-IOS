@@ -157,11 +157,9 @@ final class PIColorThemeStore {
         }
     }
 
-    /// 缓存每个方案每个 token 的 dynamic UIColor：UIKit 按 traits 自动解析浅/深色。
-    ///
-    /// 键用 `ObjectIdentifier(KeyPath)` —— KeyPath 本身是引用类型且唯一，
-    /// 不必把它转成字符串（那依赖反射出来的描述，既慢又不稳定）。
-    private var cache: [PIColorTheme: [ObjectIdentifier: UIColor]] = [:]
+    /// 按方案和色值路径缓存动态 UIColor。SwiftUI 布局时会按需填充缓存，
+    /// 只有切换 `current` 才应触发视图刷新。
+    @ObservationIgnored private var cache: [PIColorTheme: [ObjectIdentifier: UIColor]] = [:]
 
     private let defaults: UserDefaults
 

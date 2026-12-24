@@ -14,25 +14,29 @@ final class AttachmentImageLoaderTests: XCTestCase {
     private let hostID = UUID(uuidString: "11111111-2222-3333-4444-555555555555")!
 
     func testTransferHonorsSizeBoundariesDigestAndEmptyFileSemantics() async {
-        await assertAsyncNoThrow(checkMultiChunkReadUsesBoundedRequestsAndVerifiesDigest)
-        await assertAsyncNoThrow(checkExactlyTwentyMiBIsAcceptedAtTheBoundary)
+        await assertAsyncNoThrow {
+            try await self.checkFullReads(Self.patternedData(count: 5 * 1024 * 1024 + 17))
+        }
+        await assertAsyncNoThrow {
+            try await self.checkFullReads(Data(count: AttachmentImageLoader.fileLimit))
+        }
         await assertAsyncNoThrow(checkMetadataOverTwentyMiBIsRejectedBeforeAnyRead)
         await assertAsyncNoThrow(checkEmptyFileCompletesTransferButCannotDecodeAsImage)
     }
 
-    private func checkMultiChunkReadUsesBoundedRequestsAndVerifiesDigest() async throws {
-        let data = Self.patternedData(count: 5 * 1024 * 1024 + 17)
+    private func checkedRead(_ data: Data, maxChunk: Int = .max) async throws -> [ReadProbe.Call] {
         let metadata = Self.makeAttachment(data: data)
         let probe = ReadProbe()
-        let loader = AttachmentImageLoader()
-
-        let output = try await loader.original(attachment: metadata) { offset, length in
+        let output = try await AttachmentImageLoader().original(attachment: metadata) { offset, length in
             await probe.record(offset: offset, length: length)
-            return Self.chunkResponse(data: data, attachment: metadata, offset: offset, length: length)
+            return Self.chunkResponse(data: data, attachment: metadata, offset: offset, length: min(length, maxChunk))
         }
+        XCTAssertEqual(output, data, "bytes: \(data.count)")
+        return await probe.snapshot()
+    }
 
-        XCTAssertEqual(output, data)
-        let calls = await probe.snapshot()
+    private func checkFullReads(_ data: Data) async throws {
+        let calls = try await checkedRead(data)
         XCTAssertGreaterThan(calls.count, 1)
         var expectedOffset = 0
         for (index, call) in calls.enumerated() {
@@ -45,24 +49,10 @@ final class AttachmentImageLoaderTests: XCTestCase {
             }
         }
         XCTAssertEqual(expectedOffset, data.count)
-    }
-
-    private func checkExactlyTwentyMiBIsAcceptedAtTheBoundary() async throws {
-        let data = Data(count: AttachmentImageLoader.fileLimit)
-        let metadata = Self.makeAttachment(data: data)
-        let probe = ReadProbe()
-        let loader = AttachmentImageLoader()
-
-        let output = try await loader.original(attachment: metadata) { offset, length in
-            await probe.record(offset: offset, length: length)
-            return Self.chunkResponse(data: data, attachment: metadata, offset: offset, length: length)
+        if data.count == AttachmentImageLoader.fileLimit {
+            XCTAssertEqual(calls.count, AttachmentImageLoader.fileLimit / AttachmentImageLoader.chunkLimit)
+            XCTAssertEqual(calls.last?.length, AttachmentImageLoader.chunkLimit)
         }
-
-        XCTAssertEqual(output.count, AttachmentImageLoader.fileLimit)
-        let calls = await probe.snapshot()
-        XCTAssertEqual(calls.count, AttachmentImageLoader.fileLimit / AttachmentImageLoader.chunkLimit)
-        XCTAssertTrue(calls.allSatisfy { $0.length <= AttachmentImageLoader.chunkLimit })
-        XCTAssertEqual(calls.last?.length, AttachmentImageLoader.chunkLimit)
     }
 
     private func checkMetadataOverTwentyMiBIsRejectedBeforeAnyRead() async throws {
@@ -111,49 +101,28 @@ final class AttachmentImageLoaderTests: XCTestCase {
     func testShortReadsContinueOnlyWithinRequestAndDurationBudgets() async {
         await assertAsyncNoThrow(checkPositiveShortReadBeforeEOFContinues)
         await assertAsyncNoThrow(checkReasonableShortReadsStayWithinRequestBudget)
-        await assertAsyncNoThrow(checkPathologicalOneByteShortReadsStopAtRequestBudget)
-        await assertAsyncNoThrow(checkSlowShortReadsStopAtDurationBudget)
+        XCTAssertEqual(AttachmentImageLoader.maximumReadRequests, 1_024)
+        XCTAssertEqual(AttachmentImageLoader.maximumReadDuration, 300)
+        let metadata = Self.makeAttachment(data: Data(count: AttachmentImageLoader.fileLimit))
+        await assertAsyncNoThrow {
+            try await self.checkReadBudget(metadata, loader: AttachmentImageLoader(), expectedReads: 1_024)
+        }
+        let clock = TestClock()
+        let loader = AttachmentImageLoader(now: { clock.now() })
+        await assertAsyncNoThrow {
+            try await self.checkReadBudget(metadata, loader: loader, expectedReads: 6) { clock.advance(by: 60) }
+        }
     }
 
     private func checkPositiveShortReadBeforeEOFContinues() async throws {
         let data = Data((0..<10).map { UInt8($0) })
-        let metadata = Self.makeAttachment(data: data)
-        let probe = ReadProbe()
-        let loader = AttachmentImageLoader()
-
-        let output = try await loader.original(attachment: metadata) { offset, length in
-            await probe.record(offset: offset, length: length)
-            return Self.chunkResponse(
-                data: data,
-                attachment: metadata,
-                offset: offset,
-                length: min(length, 3)
-            )
-        }
-
-        XCTAssertEqual(output, data)
-        let calls = await probe.snapshot()
+        let calls = try await checkedRead(data, maxChunk: 3)
         XCTAssertEqual(calls.map(\.offset), [0, 3, 6, 9])
     }
 
     private func checkReasonableShortReadsStayWithinRequestBudget() async throws {
         let data = Self.patternedData(count: 4 * 1024 * 1024)
-        let metadata = Self.makeAttachment(data: data)
-        let probe = ReadProbe()
-        let loader = AttachmentImageLoader()
-
-        let output = try await loader.original(attachment: metadata) { offset, length in
-            await probe.record(offset: offset, length: length)
-            return Self.chunkResponse(
-                data: data,
-                attachment: metadata,
-                offset: offset,
-                length: min(length, 32 * 1024)
-            )
-        }
-
-        XCTAssertEqual(output, data)
-        let calls = await probe.snapshot()
+        let calls = try await checkedRead(data, maxChunk: 32 * 1024)
         XCTAssertEqual(calls.count, data.count / (32 * 1024))
         XCTAssertLessThan(calls.count, AttachmentImageLoader.maximumReadRequests)
         XCTAssertGreaterThanOrEqual(
@@ -163,65 +132,32 @@ final class AttachmentImageLoaderTests: XCTestCase {
         )
     }
 
-    private func checkPathologicalOneByteShortReadsStopAtRequestBudget() async throws {
-        XCTAssertEqual(AttachmentImageLoader.maximumReadRequests, 1_024)
-        let data = Data(count: AttachmentImageLoader.fileLimit)
-        let metadata = Self.makeAttachment(data: data)
+    private func checkReadBudget(
+        _ metadata: RACPV2Attachment, loader: AttachmentImageLoader, expectedReads: Int,
+        advance: @escaping @Sendable () -> Void = {}
+    ) async throws {
         let probe = ReadProbe()
-        let loader = AttachmentImageLoader()
-
         do {
             _ = try await loader.original(attachment: metadata) { offset, length in
                 await probe.record(offset: offset, length: length)
+                advance()
                 return RACPV2AttachmentReadResult(
-                    attachment: metadata,
-                    dataBase64: Data([0x00]).base64EncodedString(),
-                    eof: false
+                    attachment: metadata, dataBase64: Data([0x00]).base64EncodedString(), eof: false
                 )
             }
-            XCTFail("1 字节短读不能无限占用许可")
+            XCTFail("1 字节短读必须在请求数或时间耗尽后停止")
         } catch let error as AttachmentImageError {
             XCTAssertEqual(error, .readBudgetExceeded)
         }
-
         let calls = await probe.snapshot()
-        XCTAssertEqual(calls.count, AttachmentImageLoader.maximumReadRequests)
+        XCTAssertEqual(calls.count, expectedReads)
         let metrics = await loader.metrics()
         XCTAssertEqual(metrics.active, 0)
         XCTAssertEqual(metrics.waiting, 0)
     }
 
-    private func checkSlowShortReadsStopAtDurationBudget() async throws {
-        XCTAssertEqual(AttachmentImageLoader.maximumReadDuration, 300)
-        let clock = TestClock()
-        let data = Data(count: AttachmentImageLoader.fileLimit)
-        let metadata = Self.makeAttachment(data: data)
-        let probe = ReadProbe()
-        let loader = AttachmentImageLoader(now: { clock.now() })
-
-        do {
-            _ = try await loader.original(attachment: metadata) { offset, length in
-                await probe.record(offset: offset, length: length)
-                clock.advance(by: 60)
-                return RACPV2AttachmentReadResult(
-                    attachment: metadata,
-                    dataBase64: Data([0x00]).base64EncodedString(),
-                    eof: false
-                )
-            }
-            XCTFail("总读取时长超过预算必须失败")
-        } catch let error as AttachmentImageError {
-            XCTAssertEqual(error, .readBudgetExceeded)
-        }
-
-        let calls = await probe.snapshot()
-        XCTAssertEqual(calls.count, 6)
-        XCTAssertLessThan(calls.count, AttachmentImageLoader.maximumReadRequests)
-        let metrics = await loader.metrics()
-        XCTAssertEqual(metrics.active, 0)
-    }
-
-    func testChunkValidationRequiresStableIdentityAndMatchingFinalDigest() async {
+    func testChunkErrorsAbortTransfersAndOnlyVerifiedContentCanBeCached() async {
+        await assertAsyncNoThrow(checkReadFailureStopsNextChunkReturnsPermitAndDoesNotCache)
         await assertAsyncNoThrow(checkInvalidChunksFailInsteadOfCompletingOrRetrying)
         await assertAsyncNoThrow(checkMetadataIdentityMismatchFails)
         await assertAsyncNoThrow(checkSecondChunkMetadataMismatchFails)
@@ -324,14 +260,8 @@ final class AttachmentImageLoaderTests: XCTestCase {
         returned.createdAt = "2025-01-01T00:00:00Z"
         let loader = AttachmentImageLoader()
 
-        let output = try await loader.original(attachment: metadata) { _, _ in
-            RACPV2AttachmentReadResult(
-                attachment: returned,
-                dataBase64: data.base64EncodedString(),
-                eof: true
-            )
-        }
-
+        let response = RACPV2AttachmentReadResult(attachment: returned, dataBase64: data.base64EncodedString(), eof: true)
+        let output = try await loader.original(attachment: metadata) { _, _ in response }
         XCTAssertEqual(output, data)
     }
 
@@ -532,7 +462,8 @@ final class AttachmentImageLoaderTests: XCTestCase {
         XCTAssertEqual(metrics.cachedBytes, 0)
     }
 
-    func testThumbnailsDownsampleOffMainWithinSharedConcurrencyLimit() async {
+    func testDetailKeepsVerifiedBytesAndThumbnailsDownsampleOffMainWithinSharedLimit() async {
+        await assertAsyncNoThrow(checkDetailReturnsVerifiedOriginalBytes)
         await assertAsyncNoThrow(checkThumbnailIsDecodedOffMainAndBoundedTo1024Pixels)
         await assertAsyncNoThrow(checkTwentyThumbnailLoadsShareTwoPermitsAndDownsampleEightKPixelSource)
     }
@@ -620,6 +551,7 @@ final class AttachmentImageLoaderTests: XCTestCase {
     }
 
     func testThumbnailCacheEnforcesBudgetAndHostScope() async {
+        checkImageKeyIdentity()
         await assertAsyncNoThrow(checkThumbnailCacheEvictsToStayWithinBudget)
         await assertAsyncNoThrow(checkThumbnailCacheIsScopedToHostIdentity)
     }
@@ -630,40 +562,19 @@ final class AttachmentImageLoaderTests: XCTestCase {
         let first = Self.makeAttachment(id: "first", data: firstData)
         let second = Self.makeAttachment(id: "second", data: secondData)
         let token = NSObject()
-        let probeLoader = AttachmentImageLoader()
-        let firstBitmap = try await probeLoader.thumbnail(
-            key: AttachmentImageKey(
-                hostID: hostID,
-                connectionID: ObjectIdentifier(token),
-                attachment: first
-            ),
-            attachment: first
-        ) { offset, length in
-            Self.chunkResponse(data: firstData, attachment: first, offset: offset, length: length)
+        func thumbnail(
+            _ loader: AttachmentImageLoader, _ attachment: RACPV2Attachment, _ data: Data
+        ) async throws -> AttachmentBitmap {
+            let key = AttachmentImageKey(hostID: hostID, connectionID: ObjectIdentifier(token), attachment: attachment)
+            return try await loader.thumbnail(key: key, attachment: attachment) { offset, length in
+                Self.chunkResponse(data: data, attachment: attachment, offset: offset, length: length)
+            }
         }
+        let firstBitmap = try await thumbnail(AttachmentImageLoader(), first, firstData)
         let cacheLimit = firstBitmap.cost + firstBitmap.cost / 2
         let loader = AttachmentImageLoader(cacheLimit: cacheLimit)
-
-        _ = try await loader.thumbnail(
-            key: AttachmentImageKey(
-                hostID: hostID,
-                connectionID: ObjectIdentifier(token),
-                attachment: first
-            ),
-            attachment: first
-        ) { offset, length in
-            Self.chunkResponse(data: firstData, attachment: first, offset: offset, length: length)
-        }
-        _ = try await loader.thumbnail(
-            key: AttachmentImageKey(
-                hostID: hostID,
-                connectionID: ObjectIdentifier(token),
-                attachment: second
-            ),
-            attachment: second
-        ) { offset, length in
-            Self.chunkResponse(data: secondData, attachment: second, offset: offset, length: length)
-        }
+        _ = try await thumbnail(loader, first, firstData)
+        _ = try await thumbnail(loader, second, secondData)
 
         let metrics = await loader.metrics()
         XCTAssertLessThanOrEqual(metrics.cachedCount, 1)
@@ -678,39 +589,20 @@ final class AttachmentImageLoaderTests: XCTestCase {
         let otherHostID = UUID(uuidString: "99999999-8888-7777-6666-555555555555")!
         let probe = ReadProbe()
 
-        let firstKey = AttachmentImageKey(
-            hostID: hostID,
-            connectionID: ObjectIdentifier(token),
-            attachment: attachment
-        )
-        let otherKey = AttachmentImageKey(
-            hostID: otherHostID,
-            connectionID: ObjectIdentifier(token),
-            attachment: attachment
-        )
-
-        _ = try await loader.thumbnail(key: firstKey, attachment: attachment) { offset, length in
-            await probe.record(offset: offset, length: length)
-            return Self.chunkResponse(data: data, attachment: attachment, offset: offset, length: length)
+        for (host, expectedReads) in [(hostID, 1), (otherHostID, 2), (hostID, 2)] {
+            let key = AttachmentImageKey(hostID: host, connectionID: ObjectIdentifier(token), attachment: attachment)
+            _ = try await loader.thumbnail(key: key, attachment: attachment) { offset, length in
+                await probe.record(offset: offset, length: length)
+                return Self.chunkResponse(data: data, attachment: attachment, offset: offset, length: length)
+            }
+            let reads = await probe.snapshot()
+            XCTAssertEqual(reads.count, expectedReads, "仅同一 Host 再次加载应命中缓存")
         }
-        _ = try await loader.thumbnail(key: otherKey, attachment: attachment) { offset, length in
-            await probe.record(offset: offset, length: length)
-            return Self.chunkResponse(data: data, attachment: attachment, offset: offset, length: length)
-        }
-        let afterBothHosts = await probe.snapshot()
-        XCTAssertEqual(afterBothHosts.count, 2, "不同 Host 不能共用缩略图缓存")
-
-        _ = try await loader.thumbnail(key: firstKey, attachment: attachment) { offset, length in
-            await probe.record(offset: offset, length: length)
-            return Self.chunkResponse(data: data, attachment: attachment, offset: offset, length: length)
-        }
-        let afterCacheHit = await probe.snapshot()
-        XCTAssertEqual(afterCacheHit.count, 2, "同一 Host 再次加载应命中缓存")
         let metrics = await loader.metrics()
         XCTAssertEqual(metrics.cachedCount, 2)
     }
 
-    func testDetailReturnsVerifiedOriginalBytes() async throws {
+    private func checkDetailReturnsVerifiedOriginalBytes() async throws {
         let data = try Self.pngData(width: 2_048, height: 1_024)
         let metadata = Self.makeAttachment(data: data)
         let loader = AttachmentImageLoader()
@@ -726,55 +618,23 @@ final class AttachmentImageLoaderTests: XCTestCase {
         )
     }
 
-    func testImageKeyIsolatesHostConnectionAndContentIdentity() {
-        let data = Data([0x01, 0x02, 0x03])
-        let attachment = Self.makeAttachment(data: data)
+    private func checkImageKeyIdentity() {
+        let attachment = Self.makeAttachment(data: Data([0x01, 0x02, 0x03]))
         let firstToken = NSObject()
         let secondToken = NSObject()
-
-        let baseline = AttachmentImageKey(
-            hostID: hostID,
-            connectionID: ObjectIdentifier(firstToken),
-            attachment: attachment
-        )
-        XCTAssertEqual(
-            baseline,
-            AttachmentImageKey(
-                hostID: hostID,
-                connectionID: ObjectIdentifier(firstToken),
-                attachment: attachment
-            )
-        )
-        XCTAssertNotEqual(
-            baseline,
-            AttachmentImageKey(
-                hostID: UUID(),
-                connectionID: ObjectIdentifier(firstToken),
-                attachment: attachment
-            )
-        )
-        XCTAssertNotEqual(
-            baseline,
-            AttachmentImageKey(
-                hostID: hostID,
-                connectionID: ObjectIdentifier(secondToken),
-                attachment: attachment
-            )
-        )
-
+        func key(_ host: UUID, _ token: NSObject, _ item: RACPV2Attachment) -> AttachmentImageKey {
+            AttachmentImageKey(hostID: host, connectionID: ObjectIdentifier(token), attachment: item)
+        }
+        let baseline = key(hostID, firstToken, attachment)
+        XCTAssertEqual(baseline, key(hostID, firstToken, attachment))
+        XCTAssertNotEqual(baseline, key(UUID(), firstToken, attachment))
+        XCTAssertNotEqual(baseline, key(hostID, secondToken, attachment))
         var changed = attachment
         changed.sha256 = String(repeating: "a", count: 64)
-        XCTAssertNotEqual(
-            baseline,
-            AttachmentImageKey(
-                hostID: hostID,
-                connectionID: ObjectIdentifier(firstToken),
-                attachment: changed
-            )
-        )
+        XCTAssertNotEqual(baseline, key(hostID, firstToken, changed))
     }
 
-    func testReadFailureMidTransferStopsNextChunkReturnsPermitAndDoesNotCache() async throws {
+    private func checkReadFailureStopsNextChunkReturnsPermitAndDoesNotCache() async throws {
         let data = Self.patternedData(count: AttachmentImageLoader.chunkLimit * 2 + 17)
         let metadata = Self.makeAttachment(data: data)
         let key = AttachmentImageKey(hostID: hostID, connectionID: ObjectIdentifier(self), attachment: metadata)

@@ -12,25 +12,23 @@ final class OnlineReadingPositionUITests: XCTestCase {
 
     override func setUpWithError() throws {
         continueAfterFailure = false
-        app.launchEnvironment["PI_IOS_UI_FIXTURE_SCENARIO"] = "online-reading-two-sessions"
-        app.launchArguments += ["-AppleLanguages", "(zh-Hans)", "-AppleLocale", "zh_CN"]
-        app.launch()
+        app.launchFixture("online-reading-two-sessions")
         XCTAssertTrue(app.buttons["sidebar.session.S1"].waitForExistence(timeout: 5))
     }
 
     override func tearDownWithError() throws { app.terminate() }
 
-    func testEachSessionRestoresItsOwnScrolledHistory() {
+    func testEachSessionRestoresItsOwnScrolledHistory() throws {
         openSession("S1", fromConversation: false)
         scrollToLatest("S1")
         scrollToEarlierItem("S1", number: 20)
-        let s1Top = try! XCTUnwrap(stableTopItem(prefix: "reading-S1-"))
+        let s1Top = try XCTUnwrap(stableTopItem(prefix: "reading-S1-"))
 
         openSession("S2")
         scrollToLatest("S2")
         XCTAssertFalse(item("S1", 20).exists)
         scrollToEarlierItem("S2", number: 10)
-        let s2Top = try! XCTUnwrap(stableTopItem(prefix: "reading-S2-"))
+        let s2Top = try XCTUnwrap(stableTopItem(prefix: "reading-S2-"))
 
         openSession("S1")
         assertRestored("S1", itemID: s1Top, absent: "S2")
@@ -38,7 +36,7 @@ final class OnlineReadingPositionUITests: XCTestCase {
         assertRestored("S2", itemID: s2Top, absent: "S1")
 
         latest.tap()
-        waitUntil { self.item("S2", 40).isHittable && !self.latest.exists }
+        XCTAssertTrue(waitForCondition { self.item("S2", 40).isHittable && !self.latest.exists })
         openSession("S1")
         assertRestored("S1", itemID: s1Top, absent: "S2")
     }
@@ -49,11 +47,7 @@ final class OnlineReadingPositionUITests: XCTestCase {
     }
 
     private func openSession(_ id: String, fromConversation: Bool = true) {
-        if fromConversation { app.buttons["打开侧边栏"].tap() }
-        let row = app.buttons["sidebar.session.\(id)"]
-        XCTAssertTrue(row.waitForExistence(timeout: 5))
-        row.tap()
-        XCTAssertTrue(app.buttons["sidebar.close"].waitForNonExistence(timeout: 5))
+        app.openSession(id, fromConversation: fromConversation)
         let title = id == "S1" ? "Fixture S1 Alpha" : "Fixture S2 Beta"
         XCTAssertTrue(app.navigationBars[title].waitForExistence(timeout: 5))
     }
@@ -121,10 +115,6 @@ final class OnlineReadingPositionUITests: XCTestCase {
         )
         XCTAssertFalse(item(session, 40).isHittable, "Restoration must not jump to the newest message.")
         XCTAssertFalse(item(absent, 20).exists, "The previous session's items must be removed.")
-    }
-
-    private func waitUntil(file: StaticString = #filePath, line: UInt = #line, _ condition: @escaping () -> Bool) {
-        XCTAssertTrue(waitForCondition(condition), file: file, line: line)
     }
 
     private var restorationDebug: String {

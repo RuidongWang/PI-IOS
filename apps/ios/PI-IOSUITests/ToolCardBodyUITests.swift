@@ -14,9 +14,7 @@ final class ToolCardBodyUITests: XCTestCase {
 
     override func setUpWithError() throws {
         continueAfterFailure = false
-        app.launchEnvironment["PI_IOS_UI_FIXTURE_SCENARIO"] = "online-tool-result-body"
-        app.launchArguments += ["-AppleLanguages", "(zh-Hans)", "-AppleLocale", "zh_CN"]
-        app.launch()
+        app.launchFixture("online-tool-result-body")
         XCTAssertTrue(app.buttons["sidebar.session.S1"].waitForExistence(timeout: 8))
     }
 

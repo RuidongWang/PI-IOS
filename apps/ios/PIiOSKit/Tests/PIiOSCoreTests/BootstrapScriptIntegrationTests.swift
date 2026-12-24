@@ -21,7 +21,7 @@ final class BootstrapScriptIntegrationTests: XCTestCase {
             let previous = try installCurrentFixture(diskVersion, in: environment)
             let forced = random.bool()
             let evidence = "\(trial.label) running=\(newer) current=\(diskVersion) force=\(forced)"
-            let process = try launch(script: generatedScript(environment, force: forced), environment: environment)
+            let process = try launch(environment, force: forced)
             defer { terminateIfNeeded(process) }
             try waitForExit(process, timeout: 10)
             let state = try decodeState(environment.stateURL)
@@ -58,15 +58,7 @@ final class BootstrapScriptIntegrationTests: XCTestCase {
         try Data("0.21.0  old  manifest\n".utf8)
             .write(to: legacyRoot.appendingPathComponent(".release.sha256"))
 
-        let process = try launch(
-            script: generatedScript(environment),
-            environment: environment
-        )
-        defer { terminateIfNeeded(process) }
-        try completePairingHandshake(environment: environment, process: process)
-
-        let failureOutput = try capturedFailure(environment)
-        XCTAssertEqual(process.terminationStatus, 0, failureOutput)
+        try installSuccessfully(environment)
         let state = try decodeState(environment.stateURL)
         XCTAssertEqual(state.step, .done)
         XCTAssertEqual(state.status, .ok)
@@ -132,11 +124,7 @@ final class BootstrapScriptIntegrationTests: XCTestCase {
         ]
         try Data((["[Service]"] + settings + [""]).joined(separator: "\n").utf8).write(to: unit)
 
-        let process = try launch(script: generatedScript(environment), environment: environment)
-        defer { terminateIfNeeded(process) }
-        try completePairingHandshake(environment: environment, process: process)
-        let failureOutput = try capturedFailure(environment)
-        XCTAssertEqual(process.terminationStatus, 0, failureOutput)
+        try installSuccessfully(environment)
         let installed = try String(contentsOf: unit, encoding: .utf8)
         let lines = installed.split(separator: "\n")
         for setting in settings { XCTAssertTrue(lines.contains(Substring(setting)), setting) }
@@ -154,12 +142,7 @@ final class BootstrapScriptIntegrationTests: XCTestCase {
             directPort: 9443,
             loopbackPort: 43_871
         )
-        let process = try launch(
-            script: generatedScript(environment, direct: direct),
-            environment: environment
-        )
-        defer { terminateIfNeeded(process) }
-        try completePairingHandshake(environment: environment, process: process)
+        try installSuccessfully(environment, direct: direct)
         let state = try decodeState(environment.stateURL)
         XCTAssertEqual(state.step, .done)
         XCTAssertEqual(state.status, .ok)
@@ -180,7 +163,7 @@ final class BootstrapScriptIntegrationTests: XCTestCase {
         )
         let previous = try installCurrentFixture("2.0.0", in: environment)
         let direct = try BootstrapDirectConfiguration(directName: "new.example", directPort: 9443, loopbackPort: 43_871)
-        let process = try launch(script: generatedScript(environment, direct: direct), environment: environment)
+        let process = try launch(environment, direct: direct)
         defer { terminateIfNeeded(process) }
 
         let trustFile = environment.attemptDirectory.appendingPathComponent("direct-trust.json")
@@ -208,24 +191,29 @@ final class BootstrapScriptIntegrationTests: XCTestCase {
         XCTAssertEqual(try Data(contentsOf: tls.appendingPathComponent("direct-name")), Data("old.example\n".utf8))
     }
 
-    func testDirectBootstrapReusesMatchingIPSANAndReplacesMismatchedIP() throws {
-        try assertExistingDirectCertificate("2001:db8::10", san: "IP:2001:DB8:0:0:0:0:0:10", shouldReuse: true)
-        try assertExistingDirectCertificate("192.0.2.10", san: "IP:192.0.2.100", shouldReuse: false)
-    }
-
-    func testDirectBootstrapReusesOnlyAnExactDNSSAN() throws {
-        try assertExistingDirectCertificate("node.example", san: "DNS:NODE.EXAMPLE", shouldReuse: true)
-        try assertExistingDirectCertificate("node.example", san: "DNS:node.example.other", shouldReuse: false)
-        try assertExistingDirectCertificate("node.example", san: "DNS:*.example", shouldReuse: false)
-        try assertExistingDirectCertificate("node.example", san: nil, shouldReuse: false)
-    }
-
-    private func assertExistingDirectCertificate(_ host: String, san: String?, shouldReuse: Bool) throws {
+    func testDirectBootstrapReusesOnlyExactIPOrDNSSANs() throws {
         let openssl = try XCTUnwrap(findExecutable("openssl"))
         let supportsSAN = try runProcess(openssl.path, arguments: ["x509", "-noout", "-checkip", "::1"], environment: [:], input: URL(fileURLWithPath: "/dev/null"))
         guard !supportsSAN.stderr.contains("unknown option") else {
             throw XCTSkip("需要支持 -checkip 的 OpenSSL")
         }
+        let cases: [(host: String, san: String?, shouldReuse: Bool)] = [
+            ("2001:db8::10", "IP:2001:DB8:0:0:0:0:0:10", true),
+            ("192.0.2.10", "IP:192.0.2.100", false),
+            ("node.example", "DNS:NODE.EXAMPLE", true),
+            ("node.example", "DNS:node.example.other", false),
+            ("node.example", "DNS:*.example", false),
+            ("node.example", nil, false),
+        ]
+        for (host, san, reuse) in cases {
+            XCTAssertNoThrow(
+                try assertExistingDirectCertificate(host, san: san, shouldReuse: reuse, openssl: openssl),
+                "\(host), \(san ?? "no SAN")"
+            )
+        }
+    }
+
+    private func assertExistingDirectCertificate(_ host: String, san: String?, shouldReuse: Bool, openssl: URL) throws {
         let environment = try makeEnvironment(existingDirectIdentity: true)
         let tls = environment.installRoot.appendingPathComponent("tls", isDirectory: true)
         let source = environment.root.appendingPathComponent("direct-test.cnf")
@@ -260,19 +248,14 @@ final class BootstrapScriptIntegrationTests: XCTestCase {
         try FileManager.default.createSymbolicLink(at: fakeOpenSSL, withDestinationURL: openssl)
 
         let direct = try BootstrapDirectConfiguration(directName: host, directPort: 9443, loopbackPort: 43_871)
-        let process = try launch(script: generatedScript(environment, direct: direct), environment: environment)
-        defer { terminateIfNeeded(process) }
-        try completePairingHandshake(environment: environment, process: process)
+        try installSuccessfully(environment, direct: direct)
         XCTAssertEqual(try decodeState(environment.stateURL).status, .ok)
         XCTAssertEqual(try Data(contentsOf: cert) == oldCertificate, shouldReuse, san ?? "no SAN")
     }
 
     func testDownloadFailureResumesAndDoesNotSwitchCurrent() throws {
         let environment = try makeEnvironment(downloadMode: "fail-once")
-        let first = try launch(
-            script: generatedScript(environment),
-            environment: environment
-        )
+        let first = try launch(environment)
         try waitForExit(first, timeout: 10)
         XCTAssertNotEqual(first.terminationStatus, 0)
         let firstState = try decodeState(environment.stateURL)
@@ -284,14 +267,7 @@ final class BootstrapScriptIntegrationTests: XCTestCase {
             )
         )
 
-        let second = try launch(
-            script: generatedScript(environment),
-            environment: environment
-        )
-        defer { terminateIfNeeded(second) }
-        try completePairingHandshake(environment: environment, process: second)
-        let secondFailureOutput = try capturedFailure(environment)
-        XCTAssertEqual(second.terminationStatus, 0, secondFailureOutput)
+        try installSuccessfully(environment)
         XCTAssertEqual(try decodeState(environment.stateURL).step, .done)
     }
 
@@ -305,7 +281,7 @@ final class BootstrapScriptIntegrationTests: XCTestCase {
         let environment = try makeEnvironment(piAdaptorInitiallyActive: true)
         let previous = try installCurrentFixture("2.0.10", in: environment)
         let current = environment.installRoot.appendingPathComponent("current")
-        let process = try launch(script: generatedScript(environment, force: true), environment: environment)
+        let process = try launch(environment, force: true)
         defer { terminateIfNeeded(process) }
         try waitForExit(process, timeout: 10)
 
@@ -325,7 +301,7 @@ final class BootstrapScriptIntegrationTests: XCTestCase {
     private func checkDowngradeIsBlockedWhenTheActiveInvocationIsNewerThanCurrent() throws {
         let environment = try makeEnvironment(piAdaptorInitiallyActive: true, runningVersion: "2.0.10")
         let previous = try installCurrentFixture("2.0.0", in: environment)
-        let process = try launch(script: generatedScript(environment), environment: environment)
+        let process = try launch(environment)
         defer { terminateIfNeeded(process) }
         try waitForExit(process, timeout: 10)
 
@@ -339,7 +315,7 @@ final class BootstrapScriptIntegrationTests: XCTestCase {
 
     private func checkUnverifiableActiveInvocationStopsBeforeDownload() throws {
         let environment = try makeEnvironment(piAdaptorInitiallyActive: true, runningVersion: nil)
-        let process = try launch(script: generatedScript(environment), environment: environment)
+        let process = try launch(environment)
         defer { terminateIfNeeded(process) }
         try waitForExit(process, timeout: 10)
 
@@ -359,7 +335,7 @@ final class BootstrapScriptIntegrationTests: XCTestCase {
         let activeTransaction = environment.workDirectory.appendingPathComponent("transaction.active")
         try writeMarker("boot_previous", to: activeTransaction)
 
-        let process = try launch(script: generatedScript(environment), environment: environment)
+        let process = try launch(environment)
         defer { terminateIfNeeded(process) }
         try waitForExit(process, timeout: 10)
 
@@ -414,10 +390,7 @@ final class BootstrapScriptIntegrationTests: XCTestCase {
 
     func testChecksumMismatchLeavesNoCurrentOrStage() throws {
         let environment = try makeEnvironment(validChecksum: false)
-        let process = try launch(
-            script: generatedScript(environment),
-            environment: environment
-        )
+        let process = try launch(environment)
         try waitForExit(process, timeout: 8)
         XCTAssertNotEqual(process.terminationStatus, 0)
         let state = try decodeState(environment.stateURL)
@@ -434,61 +407,13 @@ final class BootstrapScriptIntegrationTests: XCTestCase {
         XCTAssertTrue(leftovers.isEmpty)
     }
 
-    func testVerifiedReceiptAvoidsRedownloadUnlessForced() {
-        XCTAssertNoThrow(try checkForceReinstallDownloadsAgainAndKeepsTargetVersion())
-        XCTAssertNoThrow(try checkVerifiedReceiptReusesImmutableReleaseWithoutDownloading())
-    }
-
-    private func checkForceReinstallDownloadsAgainAndKeepsTargetVersion() throws {
+    func testVerifiedReceiptAvoidsRedownloadUnlessForced() throws {
         let environment = try makeEnvironment()
-        let first = try launch(
-            script: generatedScript(environment),
-            environment: environment
-        )
-        try completePairingHandshake(environment: environment, process: first)
-        let firstFailureOutput = try capturedFailure(environment)
-        XCTAssertEqual(first.terminationStatus, 0, firstFailureOutput)
+        try installSuccessfully(environment)
         XCTAssertEqual(try downloadCount(environment), 1)
 
-        let second = try launch(
-            script: generatedScript(environment, force: true),
-            environment: environment
-        )
-        defer { terminateIfNeeded(second) }
-        try completePairingHandshake(environment: environment, process: second)
-        let secondFailureOutput = try capturedFailure(environment)
-        XCTAssertEqual(second.terminationStatus, 0, secondFailureOutput)
-        XCTAssertEqual(try downloadCount(environment), 2)
-
-        let current = environment.installRoot.appendingPathComponent("current")
-        let installedVersion = try String(
-            contentsOf: current.appendingPathComponent("package.json"),
-            encoding: .utf8
-        )
-        XCTAssertTrue(installedVersion.contains(#""version":"2.0.1""#))
-    }
-
-    private func checkVerifiedReceiptReusesImmutableReleaseWithoutDownloading() throws {
-        let environment = try makeEnvironment()
-        let first = try launch(
-            script: generatedScript(environment),
-            environment: environment
-        )
-        try completePairingHandshake(environment: environment, process: first)
-        let firstFailure = try capturedFailure(environment)
-        XCTAssertEqual(first.terminationStatus, 0, firstFailure)
-        XCTAssertEqual(try downloadCount(environment), 1)
-
-        let second = try launch(
-            script: generatedScript(environment),
-            environment: environment
-        )
-        defer { terminateIfNeeded(second) }
-        try completePairingHandshake(environment: environment, process: second)
-        let secondFailure = try capturedFailure(environment)
-        XCTAssertEqual(second.terminationStatus, 0, secondFailure)
-        XCTAssertEqual(try downloadCount(environment), 1)
-
+        try installSuccessfully(environment)
+        XCTAssertEqual(try downloadCount(environment), 1, "An intact receipt must reuse the release")
         let receiptData = try Data(
             contentsOf: environment.workDirectory.appendingPathComponent("install-receipt.json")
         )
@@ -498,14 +423,20 @@ final class BootstrapScriptIntegrationTests: XCTestCase {
         XCTAssertEqual(receipt["bundleDirectory"] as? String, environment.release.bundleDirectoryName)
         XCTAssertEqual(receipt["version"] as? String, "2.0.1")
         XCTAssertEqual(receipt["target"] as? String, "linux-arm64")
+
+        try installSuccessfully(environment, force: true)
+        XCTAssertEqual(try downloadCount(environment), 2, "Force must bypass a verified receipt")
+        let current = environment.installRoot.appendingPathComponent("current")
+        let installedVersion = try String(
+            contentsOf: current.appendingPathComponent("package.json"),
+            encoding: .utf8
+        )
+        XCTAssertTrue(installedVersion.contains(#""version":"2.0.1""#))
     }
 
     func testLegacyPPT1IsRejectedAndTransactionRollsBack() throws {
         let environment = try makeEnvironment(tokenPrefix: "ppt1")
-        let process = try launch(
-            script: generatedScript(environment),
-            environment: environment
-        )
+        let process = try launch(environment)
         try waitForExit(process, timeout: 15)
         XCTAssertNotEqual(process.terminationStatus, 0)
         let state = try decodeState(environment.stateURL)
@@ -529,22 +460,14 @@ final class BootstrapScriptIntegrationTests: XCTestCase {
 
     func testLegacyUnitHandoffPreservesOwnershipAndRestoresPriorEnablement() {
         XCTAssertNoThrow(try checkLegacyUnitIsStoppedOnlyWhenItOccupiesTheTargetPort())
-        XCTAssertNoThrow(try checkLegacyConflictIsRestoredAfterFailedInstall())
-        XCTAssertNoThrow(try checkLegacyEnabledRuntimeIsDisabledAndRestoredExactly())
-        XCTAssertNoThrow(try checkLinkedLegacyUnitIsStoppedWithoutChangingEnableState())
+        for (state, enabled) in [("enabled", true), ("enabled-runtime", true), ("linked", false)] {
+            XCTAssertNoThrow(try checkLegacyRollback(state, enabled: enabled), state)
+        }
     }
 
     private func checkLegacyUnitIsStoppedOnlyWhenItOccupiesTheTargetPort() throws {
         let environment = try makeEnvironment(legacyConflict: true)
-        let process = try launch(
-            script: generatedScript(environment),
-            environment: environment
-        )
-        defer { terminateIfNeeded(process) }
-        try completePairingHandshake(environment: environment, process: process)
-
-        let failure = try capturedFailure(environment)
-        XCTAssertEqual(process.terminationStatus, 0, failure)
+        try installSuccessfully(environment)
         XCTAssertEqual(try decodeState(environment.stateURL).step, .done)
         XCTAssertFalse(
             FileManager.default.fileExists(
@@ -558,116 +481,22 @@ final class BootstrapScriptIntegrationTests: XCTestCase {
         )
     }
 
-    private func checkLegacyConflictIsRestoredAfterFailedInstall() throws {
-        let environment = try makeEnvironment(tokenPrefix: "ppt1", legacyConflict: true)
-        let process = try launch(
-            script: generatedScript(environment),
-            environment: environment
-        )
-        try waitForExit(process, timeout: 15)
-
-        XCTAssertNotEqual(process.terminationStatus, 0)
+    private func checkLegacyRollback(_ original: String, enabled: Bool) throws {
+        let environment = try makeEnvironment(tokenPrefix: "ppt1", legacyConflict: true, legacyEnableState: original)
+        let process = try launch(environment)
+        try waitForExit(process, timeout: original == "enabled" ? 15 : 20)
+        XCTAssertNotEqual(process.terminationStatus, 0, original)
         let state = try decodeState(environment.stateURL)
-        XCTAssertEqual(state.failureCode, .pairFailed)
-        let legacyUnits = try XCTUnwrap(
-            state.error?.value(at: ["details", "legacyUnits"])?.arrayValue
-        )
-        XCTAssertEqual(legacyUnits.first?.value(at: ["unit"])?.stringValue, "pi-host.service")
-        XCTAssertTrue(
-            FileManager.default.fileExists(
-                atPath: environment.home.appendingPathComponent(".fake-legacy-active").path
-            )
-        )
-        XCTAssertTrue(
-            FileManager.default.fileExists(
-                atPath: environment.home.appendingPathComponent(".fake-legacy-enabled").path
-            )
-        )
-        XCTAssertFalse(
-            FileManager.default.fileExists(
-                atPath: environment.installRoot.appendingPathComponent("current").path
-            )
-        )
-    }
-
-    private func checkLegacyEnabledRuntimeIsDisabledAndRestoredExactly() throws {
-        let environment = try makeEnvironment(
-            tokenPrefix: "ppt1",
-            legacyConflict: true,
-            legacyEnableState: "enabled-runtime"
-        )
-        let process = try launch(
-            script: generatedScript(environment),
-            environment: environment
-        )
-        try waitForExit(process, timeout: 20)
-
-        XCTAssertNotEqual(process.terminationStatus, 0)
-        let state = try decodeState(environment.stateURL)
-        XCTAssertEqual(state.failureCode, .pairFailed)
-        let legacyUnits = try XCTUnwrap(
-            state.error?.value(at: ["details", "legacyUnits"])?.arrayValue
-        )
-        XCTAssertEqual(
-            legacyUnits.first?.value(at: ["originalEnableState"])?.stringValue,
-            "enabled-runtime"
-        )
-        XCTAssertEqual(
-            legacyUnits.first?.value(at: ["originalEnabled"])?.boolValue,
-            true
-        )
-        XCTAssertEqual(
-            try String(
-                contentsOf: environment.home.appendingPathComponent(".fake-legacy-enable-state"),
-                encoding: .utf8
-            ),
-            "enabled-runtime\n"
-        )
-        XCTAssertTrue(
-            FileManager.default.fileExists(
-                atPath: environment.home.appendingPathComponent(".fake-legacy-active").path
-            )
-        )
-    }
-
-    private func checkLinkedLegacyUnitIsStoppedWithoutChangingEnableState() throws {
-        let environment = try makeEnvironment(
-            tokenPrefix: "ppt1",
-            legacyConflict: true,
-            legacyEnableState: "linked"
-        )
-        let process = try launch(
-            script: generatedScript(environment),
-            environment: environment
-        )
-        try waitForExit(process, timeout: 20)
-
-        XCTAssertNotEqual(process.terminationStatus, 0)
-        let state = try decodeState(environment.stateURL)
-        XCTAssertEqual(state.failureCode, .pairFailed)
-        let legacyUnits = try XCTUnwrap(
-            state.error?.value(at: ["details", "legacyUnits"])?.arrayValue
-        )
-        XCTAssertEqual(
-            legacyUnits.first?.value(at: ["originalEnableState"])?.stringValue,
-            "linked"
-        )
-        XCTAssertEqual(
-            legacyUnits.first?.value(at: ["originalEnabled"])?.boolValue,
-            false
-        )
-        XCTAssertEqual(
-            try String(
-                contentsOf: environment.home.appendingPathComponent(".fake-legacy-enable-state"),
-                encoding: .utf8
-            ),
-            "linked\n"
-        )
-        XCTAssertTrue(
-            FileManager.default.fileExists(
-                atPath: environment.home.appendingPathComponent(".fake-legacy-active").path
-            )
-        )
+        XCTAssertEqual(state.failureCode, .pairFailed, original)
+        let unit = try XCTUnwrap(state.error?.value(at: ["details", "legacyUnits"])?.arrayValue?.first, original)
+        XCTAssertEqual(unit.value(at: ["unit"])?.stringValue, "pi-host.service", original)
+        XCTAssertEqual(unit.value(at: ["originalEnableState"])?.stringValue, original)
+        XCTAssertEqual(unit.value(at: ["originalEnabled"])?.boolValue, enabled, original)
+        let status = environment.home.appendingPathComponent(".fake-legacy-enable-state")
+        XCTAssertEqual(try String(contentsOf: status, encoding: .utf8), original + "\n")
+        XCTAssertTrue(FileManager.default.fileExists(atPath: environment.home.appendingPathComponent(".fake-legacy-active").path), original)
+        XCTAssertEqual(FileManager.default.fileExists(atPath: environment.home.appendingPathComponent(".fake-legacy-enabled").path), enabled, original)
+        XCTAssertFalse(FileManager.default.fileExists(atPath: environment.installRoot.appendingPathComponent("current").path), original)
     }
 
     func testRollbackSurfacesServiceStopAndLegacyRestoreFailures() throws {
@@ -677,10 +506,7 @@ final class BootstrapScriptIntegrationTests: XCTestCase {
                 failPiAdaptorStop: true,
                 piAdaptorInitiallyActive: true
             )
-            let process = try launch(
-                script: generatedScript(environment),
-                environment: environment
-            )
+            let process = try launch(environment)
             try waitForExit(process, timeout: 20)
 
             XCTAssertNotEqual(process.terminationStatus, 0)
@@ -709,10 +535,7 @@ final class BootstrapScriptIntegrationTests: XCTestCase {
             legacyConflict: true,
             failLegacyRestore: true
         )
-        let process = try launch(
-            script: generatedScript(environment),
-            environment: environment
-        )
+        let process = try launch(environment)
         try waitForExit(process, timeout: 20)
 
         XCTAssertNotEqual(process.terminationStatus, 0)
@@ -810,7 +633,7 @@ final class BootstrapScriptIntegrationTests: XCTestCase {
 
     func testStandaloneRollbackCannotChangeCurrentWhileBootstrapHoldsTheLock() throws {
         let environment = try makeEnvironment()
-        let process = try launch(script: generatedScript(environment), environment: environment)
+        let process = try launch(environment)
         defer { terminateIfNeeded(process) }
         _ = try waitForFile(environment.attemptDirectory.appendingPathComponent("pair.json"), timeout: 15)
         let rollback = try runProcess(
@@ -1247,7 +1070,10 @@ final class BootstrapScriptIntegrationTests: XCTestCase {
         return url
     }
 
-    private func launch(script: URL, environment: Environment) throws -> Process {
+    private func launch(
+        _ environment: Environment, force: Bool = false, direct: BootstrapDirectConfiguration? = nil
+    ) throws -> Process {
+        let script = try generatedScript(environment, force: force, direct: direct)
         let stdout = try FileHandle(forWritingTo: createEmptyFile(environment.stdoutURL))
         defer { try? stdout.close() }
         let stderr = try FileHandle(forWritingTo: createEmptyFile(environment.stderrURL))
@@ -1270,6 +1096,17 @@ final class BootstrapScriptIntegrationTests: XCTestCase {
     private func createEmptyFile(_ url: URL) throws -> URL {
         _ = FileManager.default.createFile(atPath: url.path, contents: Data())
         return url
+    }
+
+    private func installSuccessfully(
+        _ environment: Environment, force: Bool = false, direct: BootstrapDirectConfiguration? = nil,
+        file: StaticString = #filePath, line: UInt = #line
+    ) throws {
+        let process = try launch(environment, force: force, direct: direct)
+        defer { terminateIfNeeded(process) }
+        try completePairingHandshake(environment: environment, process: process)
+        let failure = try capturedFailure(environment)
+        XCTAssertEqual(process.terminationStatus, 0, failure, file: file, line: line)
     }
 
     private func completePairingHandshake(

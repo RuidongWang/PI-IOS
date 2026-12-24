@@ -5,9 +5,7 @@ final class OnlineTwoHostsUITests: XCTestCase {
 
     override func setUpWithError() throws {
         continueAfterFailure = false
-        app.launchEnvironment["PI_IOS_UI_FIXTURE_SCENARIO"] = "online-two-hosts"
-        app.launchArguments += ["-AppleLanguages", "(zh-Hans)", "-AppleLocale", "zh_CN"]
-        app.launch()
+        app.launchFixture("online-two-hosts")
         XCTAssertTrue(app.buttons["sidebar.session.B-session"].waitForExistence(timeout: 8))
     }
 

@@ -9,6 +9,7 @@ final class TaskInbox {
     var index: TaskIndex?
     var syncing = false
     var error: String?
+    var usageError: String?
     var reminders: TaskNotificationPreference?
     var changingReminders = false
     var reminderError: String?
@@ -39,6 +40,7 @@ final class TaskInbox {
 
 extension ConnectionModel {
     var supportsTaskHistory: Bool { info?.capabilities?.value(at: ["taskHistory"])?.boolValue == true }
+    var supportsTokenUsage: Bool { info?.capabilities?.value(at: ["tokenUsage"])?.boolValue == true }
     var supportsTaskReports: Bool { info?.capabilities?.value(at: ["taskReports"])?.boolValue == true }
     var supportsTaskReminders: Bool { info?.capabilities?.value(at: ["taskNotifications"])?.boolValue == true }
 
@@ -54,6 +56,7 @@ extension ConnectionModel {
         tasks.binding = binding
         tasks.index = nil
         tasks.error = nil
+        tasks.usageError = nil
         tasks.reminders = nil
         tasks.reminderError = nil
         tasks.focusApprovalID = nil
@@ -139,6 +142,25 @@ extension ConnectionModel {
         }
         tasks.publish(updated)
         if resync { scheduleTaskSync() }
+    }
+
+    /// 终态先记账，随后任务目录即使已移除该轮，也不会丢掉已收到的消耗。
+    func recordTerminalUsage(_ event: RACPEvent) async {
+        guard let binding = onlineTaskBinding,
+              let raw = event.payload.value(at: ["payload", "turn"]),
+              let turn = try? RACPTurnRef.decoded(from: raw), turn.isFinished,
+              let sessionID = turn.sessionId, !sessionID.isEmpty,
+              event.sessionId?.utf8.elementsEqual(sessionID.utf8) != false,
+              event.payload.value(at: ["turnId"])?.stringValue?.utf8.elementsEqual(turn.id.utf8) != false,
+              event.kind == "turn." + (turn.status ?? "") else { return }
+        let generation = tasks.generation
+        do {
+            let updated = try await cacheStore.worker.taskIndex(binding) { $0.recordUsage(turn) }
+            guard generation == tasks.generation else { return }
+            tasks.publish(updated)
+        } catch {
+            if generation == tasks.generation { tasks.usageError = "用量保存失败，请解锁后刷新。" }
+        }
     }
 
     func scheduleTaskSync() {
@@ -231,6 +253,42 @@ extension ConnectionModel {
         try check()
         tasks.publish(updated)
         tasks.error = nil
+        guard supportsTokenUsage else {
+            tasks.usageError = nil
+            return
+        }
+        do {
+            try await syncTokenUsage(updated, client: client, check: check)
+            tasks.usageError = nil
+        } catch {
+            try check()
+            if let code = SessionController.serverCode(from: error), [.unauthorized, .forbidden].contains(code) { throw error }
+            tasks.usageError = "历史用量同步未完成，下拉可重试。"
+        }
+    }
+
+    private func syncTokenUsage(_ index: TaskIndex, client: RACPClient, check: () throws -> Void) async throws {
+        var cursor = index.usageCursor
+        var latest = index
+        var firstPage = true
+        // 每页提交后才推进游标。中途切换服务器或断网时，从上次成功提交的位置继续。
+        while true {
+            let page = try await client.tokenUsage(after: cursor)
+            try check()
+            guard firstPage || (page.epoch == cursor?.epoch && page.after == cursor?.after) else {
+                throw RACPClientError.protocolMismatch("Token 用量同步期间账本已变化")
+            }
+            if !page.entries.isEmpty || page.cursor != cursor {
+                latest = try await cacheStore.worker.taskIndex(index.binding) { $0.applyUsage(page) }
+                try check()
+            }
+            if !page.hasMore || tasks.needsSync {
+                tasks.publish(latest)
+                return
+            }
+            cursor = page.cursor
+            firstPage = false
+        }
     }
 
     func retireReviewedSubmission(_ entry: TaskIndex.Submission, binding: TaskBinding) async throws {

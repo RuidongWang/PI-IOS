@@ -3,7 +3,7 @@ import XCTest
 @testable import PIiOSCore
 
 final class BootstrapDirectTrustTests: XCTestCase {
-    func testTrustAcceptsOnlyExactAttemptScopedMetadata() throws {
+    func testDirectTrustReadValidationAndCleanupAreAttemptScoped() throws {
         do {
             let trust = try BootstrapDirectTrust.parse(
                 data: Data(validJSON.utf8),
@@ -18,49 +18,28 @@ final class BootstrapDirectTrustTests: XCTestCase {
             XCTFail("ValidTrustMetadataParsesStrictly: \(error)")
         }
 
-        XCTAssertThrowsError(try BootstrapDirectTrust.parse(
-            data: Data(validJSON.utf8), expectedAttemptId: "older_attempt"
-        ))
-        XCTAssertThrowsError(try BootstrapDirectTrust.parse(
-            data: Data(validJSON.replacingOccurrences(
-                of: String(repeating: "a", count: 64),
-                with: "ABC"
-            ).utf8),
-            expectedAttemptId: "boot_test"
-        ))
-        let extra = validJSON.replacingOccurrences(
-            of: "\"schemaVersion\":1,",
-            with: "\"schemaVersion\":1,\"endpoint\":\"wss://untrusted\","
-        )
-        XCTAssertThrowsError(try BootstrapDirectTrust.parse(
-            data: Data(extra.utf8), expectedAttemptId: "boot_test"
-        ))
-        let booleanSchema = validJSON.replacingOccurrences(
-            of: "\"schemaVersion\":1", with: "\"schemaVersion\":true"
-        )
-        XCTAssertThrowsError(try BootstrapDirectTrust.parse(
-            data: Data(booleanSchema.utf8), expectedAttemptId: "boot_test"
-        ))
-        XCTAssertThrowsError(try BootstrapDirectTrust.parse(
-            data: Data(repeating: 0x20, count: 4097), expectedAttemptId: "boot_test"
-        ))
-        XCTAssertThrowsError(try BootstrapDirectTrust.parse(
-            data: Data([0xFF]), expectedAttemptId: "boot_test"
-        ))
-    }
+        let invalid: [(String, Data)] = [
+            ("fingerprint", Data(validJSON.replacingOccurrences(of: String(repeating: "a", count: 64), with: "ABC").utf8)),
+            ("extra field", Data(validJSON.replacingOccurrences(
+                of: "\"schemaVersion\":1,", with: "\"schemaVersion\":1,\"endpoint\":\"wss://untrusted\","
+            ).utf8)),
+            ("boolean schema", Data(validJSON.replacingOccurrences(of: "\"schemaVersion\":1", with: "\"schemaVersion\":true").utf8)),
+            ("oversized", Data(repeating: 0x20, count: 4097)),
+            ("invalid UTF-8", Data([0xFF])),
+        ]
+        XCTAssertThrowsError(try BootstrapDirectTrust.parse(data: Data(validJSON.utf8), expectedAttemptId: "older_attempt"))
+        for (reason, data) in invalid {
+            XCTAssertThrowsError(try BootstrapDirectTrust.parse(data: data, expectedAttemptId: "boot_test"), reason)
+        }
 
-    func testReadCommandChecksOwnerRegularFilePermissionsAndSizeAndClearIsAttemptScoped() {
         let read = BootstrapRemoteCommand.readDirectTrust(attemptId: "boot_test")
-        XCTAssertTrue(read.contains("direct-trust.json"))
-        XCTAssertTrue(read.contains("stat -c %u"))
-        XCTAssertTrue(read.contains("stat -c %a"))
-        XCTAssertTrue(read.contains("stat -c %s"))
-        XCTAssertTrue(read.contains("4096"))
-        XCTAssertTrue(read.contains("[ ! -L"))
+        for component in ["direct-trust.json", "stat -c %u", "stat -c %a", "stat -c %s", "4096", "[ ! -L"] {
+            XCTAssertTrue(read.contains(component), component)
+        }
         let clear = BootstrapRemoteCommand.clearDirectTrust(attemptId: "boot_test")
-        XCTAssertTrue(clear.contains("direct-trust.json"))
-        XCTAssertTrue(clear.contains("boot_test"))
-        XCTAssertTrue(clear.contains("rm -f"))
+        for component in ["direct-trust.json", "boot_test", "rm -f"] {
+            XCTAssertTrue(clear.contains(component), component)
+        }
     }
 
     private let validJSON = """

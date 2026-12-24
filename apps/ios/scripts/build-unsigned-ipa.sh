@@ -150,7 +150,7 @@ fi
 
 print "==> 校验 Release 不含 UI fixture 标记"
 fixture_markers=(
-  PI_IOS_UI_FIXTURE_SCENARIO
+  PI_IOS_UI_FIXTURE_
   PI_IOS_INSTALL_FIXTURE_FAILURE
   offline-two-hosts
   offline-cache-205

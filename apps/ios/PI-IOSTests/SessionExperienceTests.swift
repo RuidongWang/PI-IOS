@@ -7,20 +7,29 @@ import PIiOSNet
 
 @MainActor
 final class SessionExperienceTests: XCTestCase {
-    func testResumeOnlyPairedWorkAndDropFeedbackOnSessionChange() {
+    func testResumingAndSwitchingSessionsClearFeedbackAndFlushOnlyPendingWrites() async {
         var current = host("A", current: true)
         XCTAssertEqual(LandingRule.initialRoot(hosts: [current], resumableSession: true), .settings)
         current.pairedAt = Date()
         current.tunnelUpAt = Date()
         XCTAssertEqual(LandingRule.initialRoot(hosts: [current]), .projects)
         XCTAssertEqual(LandingRule.initialRoot(hosts: [current], resumableSession: true), .conversation)
-        let session = makeConnection().session
+        let connection = makeConnection()
+        let session = connection.session
         session.installViewForTesting(.empty, sessionId: "one")
         session.notice = "已中止"
         session.lastError = "原会话失败"
         session.installViewForTesting(.empty, sessionId: "two")
         XCTAssertNil(session.notice)
         XCTAssertNil(session.lastError)
+
+        var flushes = 0
+        connection.beforeCacheFlushHookForTesting = { flushes += 1 }
+        await session.onSessionWillChange?()
+        XCTAssertEqual(flushes, 0)
+        connection.sessionCacheWritePending = true
+        await session.onSessionWillChange?()
+        XCTAssertEqual(flushes, 1)
     }
 
     func testTaskReceiptSurvivesReopenAndRebindingCannotReadIt() async throws {
@@ -240,17 +249,6 @@ final class SessionExperienceTests: XCTestCase {
         connection.info = info
         XCTAssertEqual(model.newSessionPermissionMode, .ask)
         XCTAssertEqual(model.currentHost?.defaultSessionPermission, .auto, "A temporary policy restriction must not erase the preference")
-    }
-
-    func testOnlyPendingCacheWritesUseTheSessionSwitchBarrier() async {
-        let connection = makeConnection()
-        var flushes = 0
-        connection.beforeCacheFlushHookForTesting = { flushes += 1 }
-        await connection.session.onSessionWillChange?()
-        XCTAssertEqual(flushes, 0)
-        connection.sessionCacheWritePending = true
-        await connection.session.onSessionWillChange?()
-        XCTAssertEqual(flushes, 1)
     }
 
     private func activity(_ id: String, status: String, turnID: String? = nil) -> RACPClientUpdate {

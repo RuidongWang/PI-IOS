@@ -334,30 +334,9 @@ final class SessionViewModelTests: XCTestCase {
         )
 
         viewModel.applyEvents([
-            RACPEvent(
-                sequence: 11,
-                epoch: "ep_turn",
-                payload: .object([
-                    "kind": .string("turn.completed"),
-                    "turnId": .string("turn_a"),
-                ])
-            ),
-            RACPEvent(
-                sequence: 12,
-                epoch: "ep_turn",
-                payload: .object([
-                    "kind": .string("turn.started"),
-                    "turnId": .string("turn_q"),
-                ])
-            ),
-            RACPEvent(
-                sequence: 13,
-                epoch: "ep_turn",
-                payload: .object([
-                    "kind": .string("turn.completed"),
-                    "turnId": .string("turn_a"),
-                ])
-            ),
+            turnEvent(11, "turn.completed", "turn_a"),
+            turnEvent(12, "turn.started", "turn_q"),
+            turnEvent(13, "turn.completed", "turn_a"),
         ])
 
         XCTAssertEqual(viewModel.activeTurnId, "turn_q")
@@ -373,29 +352,11 @@ final class SessionViewModelTests: XCTestCase {
             replayComplete: true
         )
 
-        viewModel.applyEvents([
-            RACPEvent(
-                sequence: 21,
-                epoch: "ep_turn",
-                payload: .object([
-                    "kind": .string("turn.queued"),
-                    "turnId": .string("turn_q"),
-                ])
-            )
-        ])
+        viewModel.applyEvents([turnEvent(21, "turn.queued", "turn_q")])
         XCTAssertNil(viewModel.activeTurnId)
         XCTAssertEqual(viewModel.queuedTurns.count, 1)
 
-        viewModel.applyEvents([
-            RACPEvent(
-                sequence: 22,
-                epoch: "ep_turn",
-                payload: .object([
-                    "kind": .string("turn.started"),
-                    "turnId": .string("turn_q"),
-                ])
-            )
-        ])
+        viewModel.applyEvents([turnEvent(22, "turn.started", "turn_q")])
         XCTAssertEqual(viewModel.activeTurnId, "turn_q")
         XCTAssertTrue(viewModel.queuedTurns.isEmpty)
     }
@@ -445,36 +406,20 @@ final class SessionViewModelTests: XCTestCase {
         checkSnapshotAtOrAfterCompletionDoesNotReviveSettledTurn()
         checkCompletedTurnStaysSettledAfterNewIdleSnapshotAndLateReceipts()
         checkCompletionWindowBoundsLateReceiptProjectionAcrossBusySession()
-        checkCompletedTurnDoesNotReviveAcrossStaleEpochRebuild()
     }
 
     private func checkSnapshotAtOrAfterCompletionDoesNotReviveSettledTurn() {
-        let viewModel = SessionViewModel()
-        viewModel.applySnapshot(
-            RACPSnapshot(
-                cursor: RACPCursor(epoch: "ep_turn", sequence: 10),
-                revision: 1,
-                activeTurn: RACPTurnRef(id: "turn_fast", status: "running")
-            ),
-            replayComplete: true
-        )
-        viewModel.applyEvents([
-            RACPEvent(sequence: 11, epoch: "ep_turn", payload: .object([
-                "kind": .string("turn.completed"),
-                "turnId": .string("turn_fast"),
-            ]))
-        ])
-
-        viewModel.applySnapshot(
-            RACPSnapshot(
-                cursor: RACPCursor(epoch: "ep_turn", sequence: 12),
-                revision: 1,
-                activeTurn: RACPTurnRef(id: "turn_fast", status: "running")
-            ),
-            replayComplete: true
-        )
-
-        XCTAssertNil(viewModel.activeTurnId, "快照游标已经越过终态，不得用陈旧的 activeTurn 复活轮次")
+        let turn = RACPTurnRef(id: "turn_fast", status: "running")
+        let rebuilds = [("ep_turn", "ep_turn", 12), ("ep_before", "ep_rebuilt", 0)]
+        for (initial, rebuilt, sequence) in rebuilds {
+            let model = SessionViewModel()
+            let initialSnapshot = RACPSnapshot(cursor: .init(epoch: initial, sequence: 10), revision: 1, activeTurn: turn)
+            model.applySnapshot(initialSnapshot, replayComplete: true)
+            model.applyEvents([turnEvent(11, "turn.completed", "turn_fast", epoch: initial)])
+            let stale = RACPSnapshot(cursor: .init(epoch: rebuilt, sequence: sequence), revision: 1, activeTurn: turn)
+            model.applySnapshot(stale, replayComplete: true)
+            XCTAssertNil(model.activeTurnId, "\(initial) → \(rebuilt): 陈旧的 activeTurn 不得复活已经完成的轮次")
+        }
     }
 
     func testTerminalEventsUpdateOnlyMatchingActiveStateAndPreserveHistory() {
@@ -508,15 +453,11 @@ final class SessionViewModelTests: XCTestCase {
         let epoch = "ep_turn"
         let initial = RACPSnapshot(cursor: .init(epoch: epoch, sequence: 10), revision: 1)
         model.applySnapshot(initial, replayComplete: true)
-        model.applyEvents([.init(sequence: 11, epoch: epoch, payload: .object([
-            "kind": .string("turn.completed"), "turnId": .string(turnID),
-        ]))])
+        model.applyEvents([turnEvent(11, "turn.completed", turnID, epoch: epoch)])
         model.applySnapshot(.init(cursor: .init(epoch: epoch, sequence: 12), revision: 2), replayComplete: true)
         model.recordActiveTurn(id: turnID)
         model.recordQueuedTurn(id: turnID, text: "late")
-        model.applyEvents([.init(sequence: 13, epoch: epoch, payload: .object([
-            "kind": .string("turn.started"), "turnId": .string(turnID),
-        ]))])
+        model.applyEvents([turnEvent(13, "turn.started", turnID, epoch: epoch)])
         XCTAssertNil(model.activeTurnId)
         XCTAssertTrue(model.queuedTurns.isEmpty)
 
@@ -558,35 +499,6 @@ final class SessionViewModelTests: XCTestCase {
                                   activeItems: [item("answer", text: "streaming")]), replayComplete: true)
         model.recordSettledTurn(id: "previous-turn")
         XCTAssertEqual(model.activeItems.map(\.id), ["answer"])
-    }
-
-    private func checkCompletedTurnDoesNotReviveAcrossStaleEpochRebuild() {
-        let viewModel = SessionViewModel()
-        viewModel.applySnapshot(
-            RACPSnapshot(
-                cursor: RACPCursor(epoch: "ep_before", sequence: 10),
-                revision: 1,
-                activeTurn: RACPTurnRef(id: "turn_fast", status: "running")
-            ),
-            replayComplete: true
-        )
-        viewModel.applyEvents([
-            RACPEvent(sequence: 11, epoch: "ep_before", payload: .object([
-                "kind": .string("turn.completed"),
-                "turnId": .string("turn_fast"),
-            ]))
-        ])
-
-        viewModel.applySnapshot(
-            RACPSnapshot(
-                cursor: RACPCursor(epoch: "ep_rebuilt", sequence: 0),
-                revision: 1,
-                activeTurn: RACPTurnRef(id: "turn_fast", status: "running")
-            ),
-            replayComplete: true
-        )
-
-        XCTAssertNil(viewModel.activeTurnId, "跨 epoch 重建不得复活本会话已经完成的轮次")
     }
 
     func testAC14_2_snapshotAndStreamingProjectionMergeItemsByIdentityInOrder() {
@@ -696,7 +608,8 @@ final class SessionViewModelTests: XCTestCase {
 
     // MARK: - 审批卡（AC-14.5 / AC-14.6）
 
-    func testAC14_5_snapshotReconcilesPendingAndExpiredApprovals() {
+    func testAC14_5_snapshotsAndLiveEventsReconcileOnlyMatchingApprovals() {
+        checkLiveApprovalResolution()
         checkAC14_5_pendingApprovalsRebuiltFromSnapshotAndStaleMarked()
         checkFix5_reappearingApprovalIsNoLongerMarkedExpired()
         checkFix20_newlyExpiredApprovalIsReportedOnce()
@@ -861,16 +774,7 @@ final class SessionViewModelTests: XCTestCase {
         )
         XCTAssertEqual(viewModel.items.map(\.id), ["answer"])
 
-        viewModel.applyEvents([
-            RACPEvent(
-                sequence: 2,
-                epoch: "ep_active",
-                payload: .object([
-                    "kind": .string("turn.completed"),
-                    "turnId": .string("turn-active"),
-                ])
-            ),
-        ])
+        viewModel.applyEvents([turnEvent(2, "turn.completed", "turn-active", epoch: "ep_active")])
 
         XCTAssertTrue(viewModel.activeItems.isEmpty)
         XCTAssertNil(viewModel.activeTurnId)
@@ -895,14 +799,7 @@ final class SessionViewModelTests: XCTestCase {
                 ),
                 payload: .object(["kind": .string("item.started")])
             ),
-            RACPEvent(
-                sequence: 2,
-                epoch: "ep_orphan",
-                payload: .object([
-                    "kind": .string("turn.completed"),
-                    "turnId": .string("turn_orphan"),
-                ])
-            ),
+            turnEvent(2, "turn.completed", "turn_orphan", epoch: "ep_orphan"),
         ])
 
         XCTAssertNil(viewModel.activeTurnId)
@@ -917,11 +814,17 @@ final class SessionViewModelTests: XCTestCase {
 
     // MARK: - 工具
 
+    private func turnEvent(_ sequence: Int, _ kind: String, _ id: String, epoch: String = "ep_turn") -> RACPEvent {
+        RACPEvent(sequence: sequence, epoch: epoch, payload: .object([
+            "kind": .string(kind), "turnId": .string(id),
+        ]))
+    }
+
     private func item(_ id: String, text: String) -> RACPItem {
         RACPItem(id: id, payload: .object(["id": .string(id), "text": .string(text)]))
     }
 
-    func testLiveAndAlreadyResolvedApprovalsUpdateOnlyMatchingCards() {
+    private func checkLiveApprovalResolution() {
         // 修复：工具的审批是实时 session 事件（不是历史条目）。客户端若不归约
         // `approval.requested`，卡片永远不出现，工具调用会一直等一个无法做出的决定。
         let model = SessionViewModel()

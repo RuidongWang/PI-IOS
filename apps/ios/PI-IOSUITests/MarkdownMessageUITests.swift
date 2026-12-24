@@ -16,12 +16,14 @@ final class MarkdownMessageUITests: XCTestCase {
 
     **磁盘使用情况（df -h）**
 
+    参见 [命令说明](https://example.org/df)。
+
     | 文件系统 | 大小 | 使用率 |
     | --- | --- | --- |
     | /dev/sda1 | 194G | 23% |
 
     - `sda1` — 199.9G 主磁盘
-    - 剩余约 **150G** 可用
+    - 剩余约 **150G** 可用，查看 [空间明细](https://example.org/disk)
 
     ```bash
     df -h
@@ -30,11 +32,7 @@ final class MarkdownMessageUITests: XCTestCase {
 
     override func setUpWithError() throws {
         continueAfterFailure = false
-        app.launchEnvironment["PI_IOS_UI_FIXTURE_SCENARIO"] = "online-markdown-message"
         app.launchEnvironment["PI_IOS_UI_CLIPBOARD_PROBE"] = "1"
-        app.launchArguments += ["-AppleLanguages", "(zh-Hans)", "-AppleLocale", "zh_CN"]
-        app.launch()
-        XCTAssertTrue(app.buttons["sidebar.session.S1"].waitForExistence(timeout: 8))
     }
 
     override func tearDownWithError() throws {
@@ -51,23 +49,24 @@ final class MarkdownMessageUITests: XCTestCase {
 
         XCTAssertTrue(app.staticTexts["磁盘信息"].waitForExistence(timeout: 5), "标题应去掉 ## 标记")
         XCTAssertTrue(app.staticTexts["磁盘使用情况（df -h）"].exists, "粗体段落应去掉 ** 标记")
+        for link in ["命令说明", "空间明细"] {
+            let label = NSPredicate(format: "label CONTAINS %@", link)
+            XCTAssertTrue(message.descendants(matching: .any).matching(label).firstMatch.exists, link)
+        }
 
         XCTAssertTrue(app.staticTexts["/dev/sda1"].exists, "表格单元格应逐格渲染")
         XCTAssertTrue(app.staticTexts["23%"].exists, "表格数值单元格")
         XCTAssertTrue(textContaining("199.9G"), "列表项正文")
         XCTAssertTrue(app.staticTexts["df -h"].exists, "围栏代码块正文")
 
-        for marker in ["**", "| 文件系统 |", "```"] {
+        for marker in ["**", "| 文件系统 |", "```", "](https://"] {
             XCTAssertFalse(
                 app.staticTexts.matching(NSPredicate(format: "label CONTAINS %@", marker)).firstMatch.exists,
                 "原始 Markdown 标记 \(marker) 不应出现在正文里"
             )
         }
 
-        let attachment = XCTAttachment(screenshot: app.screenshot())
-        attachment.name = "markdown-message"
-        attachment.lifetime = .keepAlways
-        add(attachment)
+        attachScreenshot("markdown-message", of: app)
         // 复制应写入完整原文。先核对渲染没有把正文自动写入剪贴板。
         XCTAssertNotNil(app.waitForClipboard { $0 == "<empty>" }, "仅渲染消息不得自动复制")
 
@@ -78,14 +77,11 @@ final class MarkdownMessageUITests: XCTestCase {
         let userMessage = visibleUserMessage()
         copyMessage(from: userMessage)
         XCTAssertNotNil(app.waitForClipboard { $0 == self.originalUserText }, "必须复制 user 的非空原始正文")
+        checkEmptyToolCopy()
     }
 
     func testWideTablePreservesVerticalAndHorizontalOverflow() {
-        app.terminate()
-        app.launchEnvironment["PI_IOS_UI_FIXTURE_SCENARIO"] = "online-markdown-wide-table"
-        app.launch()
-        XCTAssertTrue(app.buttons["sidebar.session.S1"].waitForExistence(timeout: 8))
-        openSession()
+        openSession("online-markdown-wide-table")
         XCTAssertTrue(app.staticTexts["左右滑动查看完整表格"].waitForExistence(timeout: 5))
         XCTAssertTrue(app.staticTexts["printf value | wc -c"].exists)
         let longCell = app.staticTexts.matching(NSPredicate(format: "label CONTAINS %@", "它的末尾也必须完整显示")).firstMatch
@@ -96,10 +92,7 @@ final class MarkdownMessageUITests: XCTestCase {
         for _ in 0..<5 where !last.isHittable { table.swipeLeft() }
         XCTAssertTrue(last.isHittable, "横向滚动必须能到达表头没有声明的最后一列")
         XCTAssertTrue(app.staticTexts["表格最右列"].exists)
-        let screenshot = XCTAttachment(screenshot: app.screenshot())
-        screenshot.name = "wide-markdown-table-right-edge"
-        screenshot.lifetime = .keepAlways
-        add(screenshot)
+        attachScreenshot("wide-markdown-table-right-edge", of: app)
     }
 
     func testTableRowsFitWrappedTextAndExplicitBreaksThroughLastLine() {
@@ -111,14 +104,10 @@ final class MarkdownMessageUITests: XCTestCase {
     }
 
     private func checkTableRowHeights(accessibilitySize: Bool) {
-        app.terminate()
         if accessibilitySize {
             app.launchArguments += ["-UIPreferredContentSizeCategoryName", "UICTContentSizeCategoryAccessibilityXXXL"]
         }
-        app.launchEnvironment["PI_IOS_UI_FIXTURE_SCENARIO"] = "online-markdown-row-height"
-        app.launch()
-        XCTAssertTrue(app.buttons["sidebar.session.S1"].waitForExistence(timeout: 8))
-        openSession()
+        openSession("online-markdown-row-height")
 
         let reference = app.staticTexts["单行基准"]
         let wrapped = app.staticTexts.matching(NSPredicate(format: "label CONTAINS %@", "自然换行的末尾")).firstMatch
@@ -127,10 +116,7 @@ final class MarkdownMessageUITests: XCTestCase {
         let right = table.staticTexts.matching(NSPredicate(format: "label CONTAINS %@", "处理中")).firstMatch
         XCTAssertTrue(final.waitForExistence(timeout: 5))
         XCTAssertTrue(reference.exists && wrapped.exists && right.exists)
-        let shot = XCTAttachment(screenshot: app.screenshot())
-        shot.name = accessibilitySize ? "markdown-table-row-height-AX5" : "markdown-table-row-height"
-        shot.lifetime = .keepAlways
-        add(shot)
+        attachScreenshot(accessibilitySize ? "markdown-table-row-height-AX5" : "markdown-table-row-height", of: app)
 
         let line = reference.frame.height
         XCTAssertGreaterThan(line, accessibilitySize ? 30 : 0, "验收时应实际采用指定的动态字号")
@@ -144,11 +130,7 @@ final class MarkdownMessageUITests: XCTestCase {
     }
 
     func testFullReplyLoadsTheMissingTableRowsOnDemand() {
-        app.terminate()
-        app.launchEnvironment["PI_IOS_UI_FIXTURE_SCENARIO"] = "online-markdown-truncated"
-        app.launch()
-        XCTAssertTrue(app.buttons["sidebar.session.S1"].waitForExistence(timeout: 8))
-        openSession()
+        openSession("online-markdown-truncated")
         let full = app.buttons["conversation.fullReply.markdown-truncated"]
         XCTAssertTrue(full.waitForExistence(timeout: 5))
         let tail = app.staticTexts["完整表格的末行"]
@@ -161,12 +143,11 @@ final class MarkdownMessageUITests: XCTestCase {
         XCTAssertFalse(tail.exists)
     }
 
-    /// 无正文不等于 kind、工具名或占位文案。当前若返回非空值，应将实际 UI 表现
-    /// 交回 Lead 修 Screen，测试不得把显示 fallback 错认为原始正文。
-    func testEmptyToolCopyDoesNotInventRawBody() {
-        openSession()
+    private func checkEmptyToolCopy() {
         UIPasteboard.general.string = nil
+        let timeline = app.scrollViews["conversation.timeline"]
         let group = app.descendants(matching: .any)["toolGroup.markdown-empty-tool.toggle"]
+        if !group.isHittable { timeline.swipeUp() }
         XCTAssertTrue(group.waitForExistence(timeout: 5))
         group.tap()
         let tool = app.descendants(matching: .any)["toolCard.markdown-empty-tool.toggle"]
@@ -204,7 +185,9 @@ final class MarkdownMessageUITests: XCTestCase {
         return userMessage
     }
 
-    private func openSession() {
+    private func openSession(_ scenario: String = "online-markdown-message") {
+        app.launchFixture(scenario)
+        XCTAssertTrue(app.buttons["sidebar.session.S1"].waitForExistence(timeout: 8))
         app.buttons["sidebar.session.S1"].tap()
         XCTAssertTrue(app.navigationBars["Fixture S1 Alpha"].waitForExistence(timeout: 8))
     }

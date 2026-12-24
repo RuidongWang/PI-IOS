@@ -72,43 +72,9 @@ final class InstallRecoveryUITests: XCTestCase {
     }
 
     private func openInstallFailure(_ failure: String) {
-        app.launchEnvironment["PI_IOS_UI_FIXTURE_SCENARIO"] = "offline-two-hosts"
         app.launchEnvironment["PI_IOS_INSTALL_FIXTURE_FAILURE"] = failure
-        app.launchArguments += ["-AppleLanguages", "(zh-Hans)", "-AppleLocale", "zh_CN"]
-        app.launch()
-
-        if app.buttons["sidebar.close"].waitForExistence(timeout: 5) {
-            app.buttons["sidebar.close"].tap()
-            XCTAssertTrue(app.buttons["sidebar.close"].waitForNonExistence(timeout: 5))
-        }
-        app.buttons["打开侧边栏"].tap()
-        XCTAssertTrue(app.buttons["设置"].waitForExistence(timeout: 5))
-        app.buttons["设置"].tap()
-        XCTAssertTrue(app.navigationBars["设置"].waitForExistence(timeout: 5))
-
-        // 契约 §5.1：主机列表挂在「设置 › 服务器」之下，先进列表再进主机详情。
-        let servers = app.buttons["settings.servers"].firstMatch
-        XCTAssertTrue(servers.waitForExistence(timeout: 5), "设置 › 服务器 入口")
-        servers.tap()
-        XCTAssertTrue(app.navigationBars["服务器"].waitForExistence(timeout: 5), "服务器列表页")
-        let host = app.buttons.matching(
-            NSPredicate(
-                format: "identifier BEGINSWITH %@ AND label CONTAINS %@",
-                "servers.host.",
-                "Fixture PI-adaptor B"
-            )
-        ).firstMatch
-        XCTAssertTrue(host.waitForExistence(timeout: 5), "主机列表里应有该主机")
-        host.tap()
-        XCTAssertTrue(app.navigationBars["服务器"].waitForExistence(timeout: 5))
-
-        let install = app.buttons.matching(
-            NSPredicate(format: "label CONTAINS %@", "安装或修复 PI-adaptor")
-        ).firstMatch
-        for _ in 0..<8 where !install.isHittable { app.swipeUp() }
-        XCTAssertTrue(install.isHittable)
-        install.tap()
-        XCTAssertTrue(app.navigationBars["安装 PI-adaptor"].waitForExistence(timeout: 5))
+        app.openFixtureHost("Fixture PI-adaptor B", scenario: "offline-two-hosts")
+        app.openFixtureInstaller()
         XCTAssertTrue(app.alerts["安装未完成"].waitForExistence(timeout: 5))
         // SwiftUI alert 的按钮在无障碍树里会出现两个同名节点，取第一个即可。
         app.alerts["安装未完成"].buttons["知道了"].firstMatch.tap()

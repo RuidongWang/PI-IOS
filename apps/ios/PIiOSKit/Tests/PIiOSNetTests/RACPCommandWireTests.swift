@@ -11,7 +11,7 @@ final class RACPCommandWireTests: XCTestCase {
     func testTurnControlsRequireCapabilitiesAndBindOperationsToTheAttachedSession() async throws {
         let socket = RevokeRecordingSocket(sessionReply: #"{"id":"child","projectId":"p"}"#)
         let client = RACPClient(testingSocket: socket, subscriptionId: nil, subscribedSessionId: "s")
-        let pump = Task { for await data in socket.inbound { await client.receiveForTesting(data) } }
+        let pump = socket.forwardInbound(to: client)
         defer { pump.cancel() }
         do {
             _ = try await client.startTurn(sessionId: "s", text: "hello", admission: nil, idempotencyKey: "k", budget: .init(maxRequests: 1))
@@ -54,7 +54,7 @@ final class RACPCommandWireTests: XCTestCase {
                                     (#"{"id":"s"}"#, "high")] as [(String, String?)] {
             let socket = RevokeRecordingSocket(sessionReply: session)
             let client = RACPClient(testingSocket: socket, subscriptionId: nil, subscribedSessionId: nil)
-            let pump = Task { for await data in socket.inbound { await client.receiveForTesting(data) } }
+            let pump = socket.forwardInbound(to: client)
             defer { pump.cancel() }
             let result = try await client.configureSession(sessionId: "s", modelId: "target", thinkingLevel: .high)
             XCTAssertEqual(result.thinkingLevel, expected)
@@ -102,11 +102,7 @@ final class RACPCommandWireTests: XCTestCase {
             subscriptionId: nil,
             subscribedSessionId: nil
         )
-        let pump = Task {
-            for await data in socket.inbound {
-                await client.receiveForTesting(data)
-            }
-        }
+        let pump = socket.forwardInbound(to: client)
 
         let revoked = try await client.revokeDevice(deviceId: "dev_staged")
         XCTAssertTrue(revoked)

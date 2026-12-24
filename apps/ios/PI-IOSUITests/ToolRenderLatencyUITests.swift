@@ -11,10 +11,8 @@ final class ToolRenderLatencyUITests: XCTestCase {
     }
 
     func testBoundedToolPreviewRendersWithinTwoHundredMilliseconds() {
-        app.launchEnvironment["PI_IOS_UI_FIXTURE_SCENARIO"] = "online-large-tool-result"
         app.launchEnvironment["PI_IOS_MEASURE_TOOL_RENDER"] = "1"
-        app.launchArguments += ["-AppleLanguages", "(zh-Hans)", "-AppleLocale", "zh_CN"]
-        app.launch()
+        app.launchFixture("online-large-tool-result")
 
         XCTAssertTrue(app.buttons["sidebar.session.S1"].waitForExistence(timeout: 8))
         app.buttons["sidebar.session.S1"].tap()

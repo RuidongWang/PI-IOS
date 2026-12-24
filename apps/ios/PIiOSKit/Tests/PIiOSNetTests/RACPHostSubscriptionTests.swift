@@ -3,11 +3,14 @@ import XCTest
 @testable import PIiOSNet
 
 final class RACPHostSubscriptionTests: XCTestCase {
-    func testHostSubscriptionRestoresCursorAndReplacesSubscriptionIdentity() {
+    func testHostCursorSurvivesReconnectAndResetsOnlyForExplicitRecoveryOrEpochChanges() {
         XCTAssertNoThrow(try checkHostSubscribeWireCarriesHostScopeAndResumeCursorWithoutSessionId())
         XCTAssertNoThrow(try checkReconnectClearsSubscriptionIDButKeepsCursor())
         XCTAssertNoThrow(try checkReplayIncompleteResultDecodesForCatalogRecovery())
         XCTAssertNoThrow(try checkSubscriptionClosedNoticeCarriesResumableHostCursor())
+        checkCursorRecoveryOnlyAcceptsExplicitRecoveryCodes()
+        XCTAssertNoThrow(try checkHostTrackerTreatsNonContiguousGlobalSequenceAsNormalEpochAndResync())
+        XCTAssertNoThrow(try checkEphemeralResyncRequiredTriggersCatalogRefresh())
     }
 
     private func checkHostSubscribeWireCarriesHostScopeAndResumeCursorWithoutSessionId() throws {
@@ -37,25 +40,9 @@ final class RACPHostSubscriptionTests: XCTestCase {
     }
 
     private func checkScopedAndLegacyEventsRouteOnlyToTheirAudience() throws {
-        let host = event(
-            sequence: 7,
-            scope: "host",
-            kind: "session.created",
-            sessionId: "ses_new",
-            revision: 1
-        )
-        let currentSession = event(
-            sequence: 8,
-            scope: "session",
-            kind: "item.completed",
-            sessionId: "ses_current"
-        )
-        let otherSession = event(
-            sequence: 9,
-            scope: "session",
-            kind: "item.completed",
-            sessionId: "ses_other"
-        )
+        let host = event(sequence: 7, kind: "session.created", sessionId: "ses_new", revision: 1)
+        let currentSession = event(sequence: 8, scope: "session", kind: "item.completed", sessionId: "ses_current")
+        let otherSession = event(sequence: 9, scope: "session", kind: "item.completed", sessionId: "ses_other")
 
         let item = try RACPItem(
             payload: .object([
@@ -76,39 +63,21 @@ final class RACPHostSubscriptionTests: XCTestCase {
         XCTAssertEqual(RACPEventRouter.route(unknown, currentSessionID: "ses_1"), .ignored)
     }
 
-    func testOnlyExplicitRecoveryOrEpochChangesInvalidateTheHostCursor() {
-        checkCursorRecoveryOnlyAcceptsExplicitRecoveryCodes()
-        XCTAssertNoThrow(try checkHostTrackerTreatsNonContiguousGlobalSequenceAsNormalEpochAndResync())
-        XCTAssertNoThrow(try checkEphemeralResyncRequiredTriggersCatalogRefresh())
-    }
-
     private func checkCursorRecoveryOnlyAcceptsExplicitRecoveryCodes() {
-        XCTAssertTrue(RACPClient.requiresCursorReset(
-            RACPClientError.server(code: .cursorExpired, message: "expired")
-        ))
-        XCTAssertTrue(RACPClient.requiresCursorReset(
-            RACPClientError.server(code: .clientTooSlow, message: "slow")
-        ))
-        XCTAssertFalse(RACPClient.requiresCursorReset(
-            RACPClientError.server(code: .unauthorized, message: "no")
-        ))
+        let cases: [(RACPErrorCode, String, Bool)] = [
+            (.cursorExpired, "expired", true), (.clientTooSlow, "slow", true), (.unauthorized, "no", false),
+        ]
+        for (code, message, reset) in cases {
+            let error = RACPClientError.server(code: code, message: message)
+            XCTAssertEqual(RACPClient.requiresCursorReset(error), reset, "\(code)")
+        }
         XCTAssertFalse(RACPClient.requiresCursorReset(RACPClientError.notConnected))
     }
 
     private func checkHostTrackerEmitsCatalogChangeAndSuppressesDuplicate() throws {
-        var tracker = RACPHostSubscriptionTracker()
-        tracker.install(
-            subscriptionID: "sub_host_1",
-            starting: RACPCursor(epoch: "ep_host", sequence: 10)
-        )
+        var tracker = installedTracker("sub_host_1", startingAt: 10)
 
-        let created = event(
-            sequence: 10,
-            scope: "host",
-            kind: "session.created",
-            sessionId: "ses_new",
-            revision: 3
-        )
+        let created = event(sequence: 10, kind: "session.created", sessionId: "ses_new", revision: 3)
         let observation = try XCTUnwrap(tracker.observe(created))
         XCTAssertEqual(observation.change.reason, .catalogChanged)
         XCTAssertEqual(observation.change.sessionId, "ses_new")
@@ -120,8 +89,7 @@ final class RACPHostSubscriptionTests: XCTestCase {
     }
 
     private func checkHostActivityAdvancesCursorWithoutScanningCatalog() throws {
-        var tracker = RACPHostSubscriptionTracker()
-        tracker.install(subscriptionID: "host", starting: RACPCursor(epoch: "ep_host", sequence: 10))
+        var tracker = installedTracker("host", startingAt: 10)
         let activity = event(sequence: 14, scope: "host", kind: "session.activity.changed", sessionId: "other")
         let observation = try XCTUnwrap(tracker.observe(activity))
         XCTAssertEqual(observation.change.reason, .sessionActivityChanged)
@@ -132,25 +100,11 @@ final class RACPHostSubscriptionTests: XCTestCase {
     }
 
     private func checkHostTrackerRefreshesCatalogForSessionDeleted() throws {
-        var tracker = RACPHostSubscriptionTracker()
-        tracker.install(
-            subscriptionID: "sub_host_1",
-            starting: RACPCursor(epoch: "ep_host", sequence: 20)
-        )
+        var tracker = installedTracker("sub_host_1", startingAt: 20)
         // 先消费一条 durable 事件把水位推到 20。
-        _ = tracker.observe(event(
-            sequence: 20,
-            scope: "host",
-            kind: "session.changed",
-            sessionId: "ses_1"
-        ))
+        _ = tracker.observe(event(sequence: 20, kind: "session.changed", sessionId: "ses_1"))
 
-        let deleted = try XCTUnwrap(tracker.observe(event(
-            sequence: 21,
-            scope: "host",
-            kind: "session.deleted",
-            sessionId: "ses_1"
-        )))
+        let deleted = try XCTUnwrap(tracker.observe(event(sequence: 21, kind: "session.deleted", sessionId: "ses_1")))
         XCTAssertEqual(deleted.change.reason, .catalogChanged)
         XCTAssertTrue(
             deleted.requiresCatalogRefresh,
@@ -159,63 +113,28 @@ final class RACPHostSubscriptionTests: XCTestCase {
     }
 
     private func checkHostTrackerTreatsNonContiguousGlobalSequenceAsNormalEpochAndResync() throws {
-        var tracker = RACPHostSubscriptionTracker()
-        tracker.install(
-            subscriptionID: "sub_host_1",
-            starting: RACPCursor(epoch: "ep_host", sequence: 10)
-        )
-        _ = tracker.observe(event(
-            sequence: 10,
-            scope: "host",
-            kind: "session.changed",
-            sessionId: "ses_1"
-        ))
+        var tracker = installedTracker("sub_host_1", startingAt: 10)
+        _ = tracker.observe(event(sequence: 10, kind: "session.changed", sessionId: "ses_1"))
 
         // 序号 12 与 10 之间夹着会话事件（全局序号被占用），这不是缺口，
         // 不得据此触发重同步；按 kind 归类为普通目录变化即可。
-        let next = try XCTUnwrap(tracker.observe(event(
-            sequence: 12,
-            scope: "host",
-            kind: "session.changed",
-            sessionId: "ses_1"
-        )))
+        let next = try XCTUnwrap(tracker.observe(event(sequence: 12, kind: "session.changed", sessionId: "ses_1")))
         XCTAssertNotEqual(next.change.reason, .eventGap)
         XCTAssertEqual(next.change.reason, .catalogChanged)
 
-        let epoch = try XCTUnwrap(tracker.observe(event(
-            sequence: 1,
-            epoch: "ep_new",
-            scope: "host",
-            kind: "session.created",
-            sessionId: "ses_2"
-        )))
+        let epoch = try XCTUnwrap(tracker.observe(event(sequence: 1, epoch: "ep_new", kind: "session.created", sessionId: "ses_2")))
         XCTAssertEqual(epoch.change.reason, .epochChanged)
 
-        let resync = try XCTUnwrap(tracker.observe(event(
-            sequence: 2,
-            epoch: "ep_new",
-            scope: "host",
-            kind: "resync.required",
-            sessionId: nil
-        )))
+        let resync = try XCTUnwrap(tracker.observe(event(sequence: 2, epoch: "ep_new", kind: "resync.required", sessionId: nil)))
         XCTAssertEqual(resync.change.reason, .resyncRequired)
         XCTAssertTrue(resync.requiresCatalogRefresh)
     }
 
     private func checkEphemeralResyncRequiredTriggersCatalogRefresh() throws {
-        var tracker = RACPHostSubscriptionTracker()
-        tracker.install(
-            subscriptionID: "sub_host_1",
-            starting: RACPCursor(epoch: "ep_host", sequence: 10)
-        )
+        var tracker = installedTracker("sub_host_1", startingAt: 10)
         // `install(starting:)` 会把持久游标置于 `starting - 1`（重放从 starting 开始），
         // 故先消费一条 durable 事件，把水位推进到 10 作为基线，再验证 ephemeral 帧不篡改它。
-        _ = tracker.observe(event(
-            sequence: 10,
-            scope: "host",
-            kind: "session.created",
-            sessionId: "ses_before_resync"
-        ))
+        _ = tracker.observe(event(sequence: 10, kind: "session.created", sessionId: "ses_before_resync"))
         XCTAssertEqual(tracker.cursor, RACPCursor(epoch: "ep_host", sequence: 10))
         let data = try JSONSerialization.data(withJSONObject: [
             "afterSequence": 12,
@@ -235,17 +154,8 @@ final class RACPHostSubscriptionTests: XCTestCase {
     }
 
     private func checkReconnectClearsSubscriptionIDButKeepsCursor() throws {
-        var tracker = RACPHostSubscriptionTracker()
-        tracker.install(
-            subscriptionID: "sub_old",
-            starting: RACPCursor(epoch: "ep_host", sequence: 10)
-        )
-        _ = tracker.observe(event(
-            sequence: 10,
-            scope: "host",
-            kind: "session.created",
-            sessionId: "ses_new"
-        ))
+        var tracker = installedTracker("sub_old", startingAt: 10)
+        _ = tracker.observe(event(sequence: 10, kind: "session.created", sessionId: "ses_new"))
 
         tracker.prepareForReconnect()
         XCTAssertNil(tracker.subscriptionID)
@@ -258,12 +168,7 @@ final class RACPHostSubscriptionTests: XCTestCase {
         XCTAssertEqual(tracker.subscriptionID, "sub_new")
         XCTAssertEqual(tracker.cursor, RACPCursor(epoch: "ep_host", sequence: 10))
 
-        let resumed = try XCTUnwrap(tracker.observe(event(
-            sequence: 11,
-            scope: "host",
-            kind: "session.changed",
-            sessionId: "ses_new"
-        )))
+        let resumed = try XCTUnwrap(tracker.observe(event(sequence: 11, kind: "session.changed", sessionId: "ses_new")))
         XCTAssertEqual(resumed.change.cursor, RACPCursor(epoch: "ep_host", sequence: 11))
     }
 
@@ -301,21 +206,23 @@ final class RACPHostSubscriptionTests: XCTestCase {
         XCTAssertEqual(notice.error?.code, "CLIENT_TOO_SLOW")
         XCTAssertEqual(notice.lastSafeCursor, RACPCursor(epoch: "ep_host", sequence: 88))
 
-        var tracker = RACPHostSubscriptionTracker()
-        tracker.install(
-            subscriptionID: "sub_host",
-            starting: RACPCursor(epoch: "ep_host", sequence: 90)
-        )
+        var tracker = installedTracker("sub_host", startingAt: 90)
         tracker.prepareForReconnect()
         tracker.restoreCursor(try XCTUnwrap(notice.lastSafeCursor))
         XCTAssertNil(tracker.subscriptionID)
         XCTAssertEqual(tracker.cursor, RACPCursor(epoch: "ep_host", sequence: 88))
     }
 
+    private func installedTracker(_ id: String, startingAt sequence: Int) -> RACPHostSubscriptionTracker {
+        var tracker = RACPHostSubscriptionTracker()
+        tracker.install(subscriptionID: id, starting: RACPCursor(epoch: "ep_host", sequence: sequence))
+        return tracker
+    }
+
     private func event(
         sequence: Int,
         epoch: String = "ep_host",
-        scope: String,
+        scope: String = "host",
         kind: String,
         sessionId: String?,
         revision: Int? = nil

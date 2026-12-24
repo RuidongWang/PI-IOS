@@ -65,8 +65,53 @@ final class BootstrapRunnerTests: XCTestCase {
         return SSHExecResult(exitStatus: 0, stdout: Data(json.utf8), stderr: Data())
     }
 
-    private func success() -> SSHExecResult {
-        SSHExecResult(exitStatus: 0, stdout: Data(), stderr: Data())
+    // The mock acknowledges writes by default. Only reads and nonzero exits need scripted replies.
+    private func linuxTransport(
+        states: [SSHExecResult], pairing: [SSHExecResult] = []
+    ) -> MockBootstrapTransport {
+        MockBootstrapTransport(responses: [
+            BootstrapRemoteCommand.probe: [SSHExecResult(
+                exitStatus: 0, stdout: Data("platform=Linux\narch=aarch64\n".utf8), stderr: Data()
+            )],
+            BootstrapRemoteCommand.readState: states,
+            BootstrapRemoteCommand.readPairing: pairing,
+        ])
+    }
+
+    private func successfulTransport() throws -> MockBootstrapTransport {
+        linuxTransport(states: [
+            try state(.startPair), try state(.stopManual), try state(.startUnit),
+            try state(.verifyDevice), try state(.done, status: .ok),
+        ], pairing: [pairingResult()])
+    }
+
+    private func pairingFailureTransport(token: String? = nil) throws -> MockBootstrapTransport {
+        linuxTransport(states: [
+            try state(.startPair),
+            try state(.pair, status: .failed, error: .object(["code": .string("pair-failed")])),
+        ], pairing: [pairingResult(token: token)])
+    }
+
+    private func verificationFailureTransport() throws -> MockBootstrapTransport {
+        linuxTransport(states: [
+            try state(.startPair), try state(.verifyDevice),
+            try state(.verifyDevice, status: .failed, error: .object(["code": .string("verify-device-failed")])),
+        ], pairing: [pairingResult()])
+    }
+
+    private func unusedPairer() -> RecordingPairer {
+        RecordingPairer(result: BootstrapPairedDevice(deviceId: "unused", deviceToken: "unused", roles: []))
+    }
+
+    private func makeRunner(
+        _ transport: MockBootstrapTransport, pairing: RecordingPairer,
+        verifier: RecordingVerifier = RecordingVerifier(), overallTimeout: TimeInterval = 2
+    ) -> BootstrapRunner {
+        BootstrapRunner(
+            transport: transport, pairing: pairing, verifier: verifier,
+            configuration: .init(pollInterval: 0.001, overallTimeout: overallTimeout, commandTimeout: 2),
+            sleeper: { _ in }
+        )
     }
 
     private func recordedTransport(_ value: any BootstrapCommandTransport) -> ObjectIdentifier {
@@ -80,25 +125,7 @@ final class BootstrapRunnerTests: XCTestCase {
     }
 
     private func checkHappyPathUsesOneTransportForPollingPairingAndVerification() async throws {
-        let transport = MockBootstrapTransport(
-            responses: [
-                BootstrapRemoteCommand.probe: [
-                    SSHExecResult(exitStatus: 0, stdout: Data("platform=Linux\narch=aarch64\n".utf8), stderr: Data()),
-                ],
-                BootstrapRemoteCommand.installScript: [success()],
-                BootstrapRemoteCommand.launch: [success()],
-                BootstrapRemoteCommand.readState: [
-                    try state(.startPair),
-                    try state(.stopManual),
-                    try state(.startUnit),
-                    try state(.verifyDevice),
-                    try state(.done, status: .ok),
-                ],
-                BootstrapRemoteCommand.readPairing: [pairingResult()],
-                BootstrapRemoteCommand.writePairingOK: [success()],
-                BootstrapRemoteCommand.writeVerificationOK: [success()],
-            ]
-        )
+        let transport = try successfulTransport()
         let pairing = RecordingPairer(
             result: BootstrapPairedDevice(
                 deviceId: "dev_1",
@@ -156,39 +183,11 @@ final class BootstrapRunnerTests: XCTestCase {
     }
 
     private func checkKeepTransportOpenPreservesBootstrapSSHForDirectValidation() async throws {
-        let transport = MockBootstrapTransport(
-            responses: [
-                BootstrapRemoteCommand.probe: [
-                    SSHExecResult(exitStatus: 0, stdout: Data("platform=Linux\narch=aarch64\n".utf8), stderr: Data()),
-                ],
-                BootstrapRemoteCommand.installScript: [success()],
-                BootstrapRemoteCommand.launch: [success()],
-                BootstrapRemoteCommand.readState: [
-                    try state(.startPair),
-                    try state(.stopManual),
-                    try state(.startUnit),
-                    try state(.verifyDevice),
-                    try state(.done, status: .ok),
-                ],
-                BootstrapRemoteCommand.readPairing: [pairingResult()],
-                BootstrapRemoteCommand.writePairingOK: [success()],
-                BootstrapRemoteCommand.writeVerificationOK: [success()],
-            ]
-        )
+        let transport = try successfulTransport()
         let pairing = RecordingPairer(result: BootstrapPairedDevice(
             deviceId: "dev_1", deviceToken: issuedToken, roles: ["owner"]
         ))
-        let runner = BootstrapRunner(
-            transport: transport,
-            pairing: pairing,
-            verifier: RecordingVerifier(),
-            configuration: BootstrapRunnerConfiguration(
-                pollInterval: 0.001,
-                overallTimeout: 10,
-                commandTimeout: 2
-            ),
-            sleeper: { _ in }
-        )
+        let runner = makeRunner(transport, pairing: pairing, overallTimeout: 10)
         let result = try await runner.run(
             configuration: try configuration(),
             keepTransportOpen: true
@@ -199,7 +198,12 @@ final class BootstrapRunnerTests: XCTestCase {
         XCTAssertTrue(transport.closed)
     }
 
-    func testUnsupportedPlatformDoesNotUploadOrDownload() async throws {
+    func testUnsupportedPlatformAndBusyInstallationStopBeforePollingOrPairing() async {
+        await assertAsyncNoThrow(checkUnsupportedPlatformDoesNotUploadOrDownload)
+        await assertAsyncNoThrow(checkBusyInstallStopsBeforePollingOrCancelling)
+    }
+
+    private func checkUnsupportedPlatformDoesNotUploadOrDownload() async throws {
         let transport = MockBootstrapTransport(
             responses: [
                 BootstrapRemoteCommand.probe: [
@@ -207,22 +211,8 @@ final class BootstrapRunnerTests: XCTestCase {
                 ],
             ]
         )
-        let pairing = RecordingPairer(result: BootstrapPairedDevice(
-            deviceId: "unused",
-            deviceToken: "unused",
-            roles: []
-        ))
-        let runner = BootstrapRunner(
-            transport: transport,
-            pairing: pairing,
-            verifier: RecordingVerifier(),
-            configuration: BootstrapRunnerConfiguration(
-                pollInterval: 0.001,
-                overallTimeout: 2,
-                commandTimeout: 2
-            ),
-            sleeper: { _ in }
-        )
+        let pairing = unusedPairer()
+        let runner = makeRunner(transport, pairing: pairing)
 
         let result = try await runner.run(configuration: try configuration())
 
@@ -243,33 +233,9 @@ final class BootstrapRunnerTests: XCTestCase {
     }
 
     private func checkPairingCallbackFailureWritesFailureMarkerAndReturnsTypedFailure() async throws {
-        let transport = MockBootstrapTransport(
-            responses: [
-                BootstrapRemoteCommand.probe: [
-                    SSHExecResult(exitStatus: 0, stdout: Data("platform=Linux\narch=aarch64\n".utf8), stderr: Data()),
-                ],
-                BootstrapRemoteCommand.installScript: [success()],
-                BootstrapRemoteCommand.launch: [success()],
-                BootstrapRemoteCommand.readState: [
-                    try state(.startPair),
-                    try state(.pair, status: .failed, error: .object(["code": .string("pair-failed")])),
-                ],
-                BootstrapRemoteCommand.readPairing: [pairingResult()],
-                BootstrapRemoteCommand.writePairingFailed: [success()],
-            ]
-        )
+        let transport = try pairingFailureTransport()
         let pairing = RecordingPairer(error: TestError.pairing)
-        let runner = BootstrapRunner(
-            transport: transport,
-            pairing: pairing,
-            verifier: RecordingVerifier(),
-            configuration: BootstrapRunnerConfiguration(
-                pollInterval: 0.001,
-                overallTimeout: 2,
-                commandTimeout: 2
-            ),
-            sleeper: { _ in }
-        )
+        let runner = makeRunner(transport, pairing: pairing)
 
         let result = try await runner.run(configuration: try configuration())
 
@@ -283,31 +249,7 @@ final class BootstrapRunnerTests: XCTestCase {
     }
 
     private func checkDefaultRunnerRejectsLegacyPPT1WithoutCallingPairer() async throws {
-        let transport = MockBootstrapTransport(
-            responses: [
-                BootstrapRemoteCommand.probe: [
-                    SSHExecResult(
-                        exitStatus: 0,
-                        stdout: Data("platform=Linux\narch=aarch64\n".utf8),
-                        stderr: Data()
-                    ),
-                ],
-                BootstrapRemoteCommand.installScript: [success()],
-                BootstrapRemoteCommand.launch: [success()],
-                BootstrapRemoteCommand.readState: [
-                    try state(.startPair),
-                    try state(
-                        .pair,
-                        status: .failed,
-                        error: .object(["code": .string("pair-failed")])
-                    ),
-                ],
-                BootstrapRemoteCommand.readPairing: [
-                    pairingResult(token: "ppt1." + "legacy_token_for_test"),
-                ],
-                BootstrapRemoteCommand.writePairingFailed: [success()],
-            ]
-        )
+        let transport = try pairingFailureTransport(token: "ppt1." + "legacy_token_for_test")
         let pairing = RecordingPairer(
             result: BootstrapPairedDevice(
                 deviceId: "must_not_run",
@@ -315,17 +257,7 @@ final class BootstrapRunnerTests: XCTestCase {
                 roles: ["owner"]
             )
         )
-        let runner = BootstrapRunner(
-            transport: transport,
-            pairing: pairing,
-            verifier: RecordingVerifier(),
-            configuration: BootstrapRunnerConfiguration(
-                pollInterval: 0.001,
-                overallTimeout: 2,
-                commandTimeout: 2
-            ),
-            sleeper: { _ in }
-        )
+        let runner = makeRunner(transport, pairing: pairing)
 
         let result = try await runner.run(configuration: try configuration())
 
@@ -339,16 +271,7 @@ final class BootstrapRunnerTests: XCTestCase {
 
     private func checkPairingCallbackDeadlinePreservesFailureMarkerAndCancellationCleanup() async throws {
         for cancelParent in [false, true] {
-            let transport = MockBootstrapTransport(responses: [
-                BootstrapRemoteCommand.probe: [SSHExecResult(
-                    exitStatus: 0, stdout: Data("platform=Linux\narch=aarch64\n".utf8), stderr: Data()
-                )],
-                BootstrapRemoteCommand.readState: [
-                    try state(.startPair),
-                    try state(.pair, status: .failed, error: .object(["code": .string("pair-failed")])),
-                ],
-                BootstrapRemoteCommand.readPairing: [pairingResult()],
-            ])
+            let transport = try pairingFailureTransport()
             let started = expectation(description: "pairing callback entered")
             let runner = BootstrapRunner(
                 transport: transport,
@@ -386,45 +309,21 @@ final class BootstrapRunnerTests: XCTestCase {
 
     func testVerificationFailureIncludesRuntimeIdentityOrVersionMismatch() async {
         await assertAsyncNoThrow(checkVerificationCallbackFailureWritesFailureMarker)
-        await assertAsyncNoThrow(checkRuntimeNameMismatchReturnsFailureDetail)
-        await assertAsyncNoThrow(checkRuntimeVersionMismatchReturnsFailureDetail)
+        await assertAsyncNoThrow {
+            try await self.checkRuntimeMismatch(name: "pi-host", version: "0.21.0", expected: ["pi-host", "pi-adaptor"])
+        }
+        await assertAsyncNoThrow {
+            try await self.checkRuntimeMismatch(name: "pi-adaptor", version: "0.20.0", expected: ["0.21.0", "0.20.0"])
+        }
     }
 
     private func checkVerificationCallbackFailureWritesFailureMarker() async throws {
-        let transport = MockBootstrapTransport(
-            responses: [
-                BootstrapRemoteCommand.probe: [
-                    SSHExecResult(exitStatus: 0, stdout: Data("platform=Linux\narch=aarch64\n".utf8), stderr: Data()),
-                ],
-                BootstrapRemoteCommand.installScript: [success()],
-                BootstrapRemoteCommand.launch: [success()],
-                BootstrapRemoteCommand.readState: [
-                    try state(.startPair),
-                    try state(.verifyDevice),
-                    try state(.verifyDevice, status: .failed, error: .object(["code": .string("verify-device-failed")])),
-                ],
-                BootstrapRemoteCommand.readPairing: [pairingResult()],
-                BootstrapRemoteCommand.writePairingOK: [success()],
-                BootstrapRemoteCommand.writeVerificationFailed: [success()],
-            ]
-        )
+        let transport = try verificationFailureTransport()
         let verifier = RecordingVerifier(error: TestError.verification)
-        let runner = BootstrapRunner(
-            transport: transport,
-            pairing: RecordingPairer(result: BootstrapPairedDevice(
-                deviceId: "dev_verify",
-                deviceToken: issuedToken,
-                roles: []
-            )),
-            verifier: verifier,
-            configuration: BootstrapRunnerConfiguration(
-                pollInterval: 0.001,
-                overallTimeout: 2,
-                commandTimeout: 2
-            ),
-            sleeper: { _ in }
-        )
-
+        let pairing = RecordingPairer(result: BootstrapPairedDevice(
+            deviceId: "dev_verify", deviceToken: issuedToken, roles: []
+        ))
+        let runner = makeRunner(transport, pairing: pairing, verifier: verifier)
         let result = try await runner.run(configuration: try configuration())
 
         guard case let .failed(failure) = result else {
@@ -436,131 +335,37 @@ final class BootstrapRunnerTests: XCTestCase {
         XCTAssertEqual(verifier.callCount, 1)
     }
 
-    private func checkRuntimeNameMismatchReturnsFailureDetail() async throws {
-        let result = try await runVerificationFailure(
-            serverInfo: RACPServerInfo(
-                protocolVersion: "2.0.0",
-                serverName: "pi-host",
-                serverVersion: "0.21.0",
-                hostId: "host_old",
-                connectionId: "conn_old",
-                roles: ["owner"]
-            )
+    private func checkRuntimeMismatch(name: String, version: String, expected: [String]) async throws {
+        let info = RACPServerInfo(
+            protocolVersion: "2.0.0", serverName: name, serverVersion: version,
+            hostId: "host_old", connectionId: "conn_old", roles: ["owner"]
         )
+        let pairing = RecordingPairer(result: BootstrapPairedDevice(
+            deviceId: "dev_mismatch", deviceToken: issuedToken, roles: ["owner"]
+        ))
+        let runner = makeRunner(try verificationFailureTransport(), pairing: pairing, verifier: RecordingVerifier(serverInfo: info))
+        let result = try await runner.run(configuration: try configuration())
         guard case let .failed(failure) = result else {
-            return XCTFail("旧 PI-adaptor 名称不得通过安装验证：\(result)")
+            return XCTFail("\(name) \(version) 不得通过安装验证：\(result)")
         }
         XCTAssertEqual(failure.code, .verifyDeviceFailed)
-        XCTAssertTrue(failure.detail?.contains("pi-host") ?? false)
-        XCTAssertTrue(failure.detail?.contains("pi-adaptor") ?? false)
-        XCTAssertTrue(failure.detail?.contains("43871") ?? false)
-    }
-
-    private func checkRuntimeVersionMismatchReturnsFailureDetail() async throws {
-        let result = try await runVerificationFailure(
-            serverInfo: RACPServerInfo(
-                protocolVersion: "2.0.0",
-                serverName: "pi-adaptor",
-                serverVersion: "0.20.0",
-                hostId: "host_old",
-                connectionId: "conn_old",
-                roles: ["owner"]
-            )
-        )
-        guard case let .failed(failure) = result else {
-            return XCTFail("错误版本不得通过安装验证：\(result)")
+        for field in expected + ["43871"] {
+            XCTAssertTrue(failure.detail?.contains(field) ?? false, "\(name) \(version): \(field)")
         }
-        XCTAssertEqual(failure.code, .verifyDeviceFailed)
-        XCTAssertTrue(failure.detail?.contains("0.21.0") ?? false)
-        XCTAssertTrue(failure.detail?.contains("0.20.0") ?? false)
-        XCTAssertTrue(failure.detail?.contains("43871") ?? false)
-    }
-
-    private func runVerificationFailure(
-        serverInfo: RACPServerInfo
-    ) async throws -> BootstrapRunResult {
-        let transport = MockBootstrapTransport(
-            responses: [
-                BootstrapRemoteCommand.probe: [
-                    SSHExecResult(
-                        exitStatus: 0,
-                        stdout: Data("platform=Linux\narch=aarch64\n".utf8),
-                        stderr: Data()
-                    ),
-                ],
-                BootstrapRemoteCommand.installScript: [success()],
-                BootstrapRemoteCommand.launch: [success()],
-                BootstrapRemoteCommand.readState: [
-                    try state(.startPair),
-                    try state(.verifyDevice),
-                    try state(
-                        .verifyDevice,
-                        status: .failed,
-                        error: .object(["code": .string("verify-device-failed")])
-                    ),
-                ],
-                BootstrapRemoteCommand.readPairing: [pairingResult()],
-                BootstrapRemoteCommand.writePairingOK: [success()],
-                BootstrapRemoteCommand.writeVerificationFailed: [success()],
-            ]
-        )
-        let runner = BootstrapRunner(
-            transport: transport,
-            pairing: RecordingPairer(
-                result: BootstrapPairedDevice(
-                    deviceId: "dev_mismatch",
-                    deviceToken: issuedToken,
-                    roles: ["owner"]
-                )
-            ),
-            verifier: RecordingVerifier(serverInfo: serverInfo),
-            configuration: BootstrapRunnerConfiguration(
-                pollInterval: 0.001,
-                overallTimeout: 2,
-                commandTimeout: 2
-            ),
-            sleeper: { _ in }
-        )
-        return try await runner.run(configuration: try configuration())
     }
 
     private func checkPairingFileCanAppearAfterInitialPollWithoutLosingTheAttempt() async throws {
         let empty = SSHExecResult(exitStatus: 0, stdout: Data(), stderr: Data())
-        let transport = MockBootstrapTransport(
-            responses: [
-                BootstrapRemoteCommand.probe: [
-                    SSHExecResult(exitStatus: 0, stdout: Data("platform=Linux\narch=aarch64\n".utf8), stderr: Data()),
-                ],
-                BootstrapRemoteCommand.installScript: [success()],
-                BootstrapRemoteCommand.launch: [success()],
-                BootstrapRemoteCommand.readState: [
-                    try state(.startPair),
-                    try state(.startPair),
-                    try state(.stopManual),
-                    try state(.startUnit),
-                    try state(.verifyDevice),
-                    try state(.done, status: .ok),
-                ],
-                BootstrapRemoteCommand.readPairing: [empty, pairingResult()],
-                BootstrapRemoteCommand.writePairingOK: [success()],
-            ]
-        )
+        let transport = linuxTransport(states: [
+            try state(.startPair), try state(.startPair), try state(.stopManual),
+            try state(.startUnit), try state(.verifyDevice), try state(.done, status: .ok),
+        ], pairing: [empty, pairingResult()])
         let pairing = RecordingPairer(result: BootstrapPairedDevice(
             deviceId: "dev_late",
             deviceToken: issuedToken,
             roles: []
         ))
-        let runner = BootstrapRunner(
-            transport: transport,
-            pairing: pairing,
-            verifier: RecordingVerifier(),
-            configuration: BootstrapRunnerConfiguration(
-                pollInterval: 0.001,
-                overallTimeout: 2,
-                commandTimeout: 2
-            ),
-            sleeper: { _ in }
-        )
+        let runner = makeRunner(transport, pairing: pairing)
 
         let result = try await runner.run(configuration: try configuration())
 
@@ -576,28 +381,14 @@ final class BootstrapRunnerTests: XCTestCase {
     }
 
     private func checkStalledProgressEmitsARecoverablePointOnlyOnce() async throws {
-        let transport = MockBootstrapTransport(
-            responses: [
-                BootstrapRemoteCommand.probe: [
-                    SSHExecResult(exitStatus: 0, stdout: Data("platform=Linux\narch=aarch64\n".utf8), stderr: Data()),
-                ],
-                BootstrapRemoteCommand.installScript: [success()],
-                BootstrapRemoteCommand.launch: [success()],
-                BootstrapRemoteCommand.readState: [
-                    try state(.download),
-                    try state(.download),
-                    try state(.download, status: .failed, error: .object(["code": .string("download-failed")])),
-                ],
-            ]
-        )
+        let transport = linuxTransport(states: [
+            try state(.download), try state(.download),
+            try state(.download, status: .failed, error: .object(["code": .string("download-failed")])),
+        ])
         let recorder = EventRecorder()
         let runner = BootstrapRunner(
             transport: transport,
-            pairing: RecordingPairer(result: BootstrapPairedDevice(
-                deviceId: "unused",
-                deviceToken: "unused",
-                roles: []
-            )),
+            pairing: unusedPairer(),
             verifier: RecordingVerifier(),
             configuration: BootstrapRunnerConfiguration(
                 pollInterval: 0.001,
@@ -622,27 +413,11 @@ final class BootstrapRunnerTests: XCTestCase {
     }
 
     private func checkOverallTimeoutRequestsRemoteCancellation() async throws {
-        let transport = MockBootstrapTransport(
-            responses: [
-                BootstrapRemoteCommand.probe: [
-                    SSHExecResult(exitStatus: 0, stdout: Data("platform=Linux\narch=aarch64\n".utf8), stderr: Data()),
-                ],
-                BootstrapRemoteCommand.installScript: [success()],
-                BootstrapRemoteCommand.launch: [success()],
-                BootstrapRemoteCommand.readState: [
-                    try state(.probe),
-                ],
-                BootstrapRemoteCommand.cancel: [success()],
-            ]
-        )
+        let transport = linuxTransport(states: [try state(.probe)])
         let clock = IncrementingClock()
         let runner = BootstrapRunner(
             transport: transport,
-            pairing: RecordingPairer(result: BootstrapPairedDevice(
-                deviceId: "unused",
-                deviceToken: "unused",
-                roles: []
-            )),
+            pairing: unusedPairer(),
             verifier: RecordingVerifier(),
             configuration: BootstrapRunnerConfiguration(
                 pollInterval: 0.001,
@@ -662,19 +437,15 @@ final class BootstrapRunnerTests: XCTestCase {
         XCTAssertEqual(transport.count(for: BootstrapRemoteCommand.cancel), 1)
     }
 
-    func testBusyInstallStopsBeforePollingOrCancelling() async throws {
+    private func checkBusyInstallStopsBeforePollingOrCancelling() async throws {
         let transport = MockBootstrapTransport(responses: [
             BootstrapRemoteCommand.probe: [SSHExecResult(
                 exitStatus: 0, stdout: Data("platform=Linux\narch=aarch64\n".utf8), stderr: Data()
             )],
-            BootstrapRemoteCommand.installScript: [success()],
             BootstrapRemoteCommand.launch: [SSHExecResult(exitStatus: 75, stdout: Data(), stderr: Data())],
         ])
-        let runner = BootstrapRunner(
-            transport: transport,
-            pairing: RecordingPairer(result: BootstrapPairedDevice(deviceId: "unused", deviceToken: "unused", roles: [])),
-            verifier: RecordingVerifier()
-        )
+        let pairing = unusedPairer()
+        let runner = BootstrapRunner(transport: transport, pairing: pairing, verifier: RecordingVerifier())
         let attempt = try configuration()
         do {
             _ = try await runner.run(configuration: attempt)
@@ -688,6 +459,7 @@ final class BootstrapRunnerTests: XCTestCase {
         ))
         XCTAssertEqual(transport.count(for: BootstrapRemoteCommand.readState), 0)
         XCTAssertEqual(transport.count(for: BootstrapRemoteCommand.cancel), 0)
+        XCTAssertEqual(pairing.callCount, 0)
     }
 
     private enum TestError: Error {

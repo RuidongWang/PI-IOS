@@ -20,7 +20,7 @@ final class DirectRACPWebSocketTests: XCTestCase {
         XCTAssertEqual(received, frames)
     }
 
-    func testInboundByteBudgetIsReclaimedAndOverflowDoesNotDeliverLaterFrames() async {
+    private func checkInboundByteBudgetAndOverflow() async {
         let buffer = RACPInboundBuffer(capacity: 8, byteLimit: 4)
         var reader = buffer.stream.makeAsyncIterator()
         XCTAssertTrue(buffer.enqueue(Data([1, 2, 3, 4])))
@@ -36,6 +36,8 @@ final class DirectRACPWebSocketTests: XCTestCase {
     }
 
     func testInboundOverflowStopsDeliveryBeforeAnyLaterAcknowledgement() async {
+        await checkInboundByteBudgetAndOverflow()
+
         let buffer = RACPInboundBuffer(capacity: 2)
         XCTAssertTrue(buffer.enqueue(Data([1])))
         XCTAssertTrue(buffer.enqueue(Data([2])))
@@ -55,6 +57,7 @@ final class DirectRACPWebSocketTests: XCTestCase {
     }
 
     func testDirectRequestsRequireExactEndpointAndHeaderOnlyAuthentication() throws {
+        XCTAssertNoThrow(try checkHTTPRedirectIsRejected())
         for host in ["2001:db8::1", "[2001:db8::1]"] {
             XCTAssertEqual(
                 DirectRACPWebSocket.suggestedEndpoint(sshHost: host)?.absoluteString,
@@ -199,7 +202,7 @@ final class DirectRACPWebSocketTests: XCTestCase {
         }
     }
 
-    func testEveryHTTPRedirectIsRejected() throws {
+    private func checkHTTPRedirectIsRejected() throws {
         let delegate = DirectRACPSessionDelegate(
             endpointHost: "localhost",
             expectedCertificateSHA256: String(repeating: "0", count: 64)
@@ -207,9 +210,10 @@ final class DirectRACPWebSocketTests: XCTestCase {
         let configuration = URLSessionConfiguration.ephemeral
         let session = URLSession(configuration: configuration)
         defer { session.invalidateAndCancel() }
-        let task = session.dataTask(with: try XCTUnwrap(URL(string: "https://localhost/start")))
+        let start = try XCTUnwrap(URL(string: "https://localhost/start"))
+        let task = session.dataTask(with: start)
         let response = try XCTUnwrap(HTTPURLResponse(
-            url: try XCTUnwrap(URL(string: "https://localhost/start")),
+            url: start,
             statusCode: 302,
             httpVersion: nil,
             headerFields: ["Location": "https://other.example/steal"]

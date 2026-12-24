@@ -3,85 +3,45 @@ import XCTest
 @testable import PIiOSCore
 
 final class SidebarFilterPolicyTests: XCTestCase {
-    func testSearchNormalizesTitleAndProjectAndDistinguishesEmptyResults() {
+    func testSearchMatchesTitlesAndProjectsAndControlsGroupVisibilityAndEmptyState() {
         XCTAssertEqual(SidebarFilterPolicy.normalizedQuery("  Alpha  "), "alpha")
         XCTAssertEqual(SidebarFilterPolicy.normalizedQuery("\n\t"), "")
         XCTAssertEqual(SidebarFilterPolicy.normalizedQuery(""), "")
         XCTAssertEqual(SidebarFilterPolicy.normalizedQuery("修复 登录"), "修复 登录")
 
-        XCTAssertTrue(SidebarFilterPolicy.matches(title: "任意", projectName: "任意项目", query: ""))
-        XCTAssertTrue(
-            SidebarFilterPolicy.matches(title: "Alpha One", projectName: "Workspace", query: "alpha")
-        )
-        XCTAssertTrue(
-            SidebarFilterPolicy.matches(title: "alpha one", projectName: "Workspace", query: "ALPHA")
-        )
-        XCTAssertFalse(
-            SidebarFilterPolicy.matches(title: "Beta One", projectName: "Workspace", query: "alpha")
-        )
-        // 项目名命中时，组内每个会话都应命中（与在线既有行为一致：搜项目名能看到该项目全部会话）。
-        let query = "workspace"
-        XCTAssertTrue(
-            SidebarFilterPolicy.matches(title: "随便的标题", projectName: "Fixture Workspace", query: query)
-        )
+        let matches = [
+            ("任意", "任意项目", "", true),
+            ("Alpha One", "Workspace", "alpha", true),
+            ("alpha one", "Workspace", "ALPHA", true),
+            ("Beta One", "Workspace", "alpha", false),
+            ("随便的标题", "Fixture Workspace", "workspace", true),
+        ]
+        for (title, project, query, expected) in matches {
+            XCTAssertEqual(SidebarFilterPolicy.matches(title: title, projectName: project, query: query),
+                           expected, "\(title) / \(project) / \(query)")
+        }
+        let empty = "尚未连接服务器，本机也没有缓存的历史。"
+        let messages = [(false, "", empty), (false, "alpha", empty), (true, "alpha", "本机缓存中无匹配。"), (true, "", empty)]
+        for (cached, query, message) in messages {
+            XCTAssertEqual(SidebarFilterPolicy.offlineEmptyMessage(hasCachedSessions: cached, query: query),
+                           message, "cached=\(cached), query=\(query)")
+        }
 
-        XCTAssertEqual(
-            SidebarFilterPolicy.offlineEmptyMessage(hasCachedSessions: false, query: ""),
-            "尚未连接服务器，本机也没有缓存的历史。",
-            "没有缓存时保持既有文案"
-        )
-        XCTAssertEqual(
-            SidebarFilterPolicy.offlineEmptyMessage(hasCachedSessions: false, query: "alpha"),
-            "尚未连接服务器，本机也没有缓存的历史。"
-        )
-        XCTAssertEqual(
-            SidebarFilterPolicy.offlineEmptyMessage(hasCachedSessions: true, query: "alpha"),
-            "本机缓存中无匹配。",
-            "有缓存但没命中必须与「没有缓存」区分"
-        )
-        XCTAssertEqual(
-            SidebarFilterPolicy.offlineEmptyMessage(hasCachedSessions: true, query: ""),
-            "尚未连接服务器，本机也没有缓存的历史。",
-            "无查询时不引入新文案"
-        )
-    }
+        let groups: [(String, [String], String, Bool)] = [
+            ("Workspace", [], "", true),
+            ("Fixture Workspace", ["Alpha One"], "fixture", true),
+            ("Workspace", ["Alpha One", "Beta Two"], "beta", true),
+            ("Workspace", ["Alpha One"], "gamma", false),
+        ]
+        for (project, titles, query, expected) in groups {
+            XCTAssertEqual(SidebarFilterPolicy.keepsGroup(projectName: project, sessionTitles: titles, query: query),
+                           expected, "\(project) / \(query)")
+        }
 
-    func testSearchOverridesGroupExpansionAndCollapseControls() {
-        XCTAssertTrue(
-            SidebarFilterPolicy.keepsGroup(projectName: "Workspace", sessionTitles: [], query: "")
-        )
-        XCTAssertTrue(
-            SidebarFilterPolicy.keepsGroup(
-                projectName: "Fixture Workspace",
-                sessionTitles: ["Alpha One"],
-                query: "fixture"
-            )
-        )
-        XCTAssertTrue(
-            SidebarFilterPolicy.keepsGroup(
-                projectName: "Workspace",
-                sessionTitles: ["Alpha One", "Beta Two"],
-                query: "beta"
-            )
-        )
-        XCTAssertFalse(
-            SidebarFilterPolicy.keepsGroup(
-                projectName: "Workspace",
-                sessionTitles: ["Alpha One"],
-                query: "gamma"
-            )
-        )
-
-        XCTAssertFalse(
-            SidebarFilterPolicy.isCollapsed(storedCollapsed: true, query: "alpha"),
-            "搜索时必须展开，否则命中内容被折叠隐藏"
-        )
-        XCTAssertTrue(
-            SidebarFilterPolicy.isCollapsed(storedCollapsed: true, query: ""),
-            "清空搜索后恢复用户原来的折叠状态"
-        )
+        for (query, collapsed) in [("alpha", false), ("", true)] {
+            XCTAssertEqual(SidebarFilterPolicy.isCollapsed(storedCollapsed: true, query: query), collapsed, query)
+            XCTAssertEqual(SidebarFilterPolicy.canToggleGroup(query: query), collapsed, query)
+        }
         XCTAssertFalse(SidebarFilterPolicy.isCollapsed(storedCollapsed: false, query: ""))
-        XCTAssertTrue(SidebarFilterPolicy.canToggleGroup(query: ""))
-        XCTAssertFalse(SidebarFilterPolicy.canToggleGroup(query: "alpha"))
     }
 }

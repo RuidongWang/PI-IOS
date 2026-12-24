@@ -74,19 +74,16 @@ final class CacheWorkerTests: XCTestCase {
     }
 
     func testHundredDraftInputsKeepLatestAcceptedState() async throws {
-        let fileURL = root.appendingPathComponent("drafts.sqlite")
-        let store = SessionCacheStore(offlineCacheLimit: 200, fileURL: fileURL)
-        await store.waitUntilReady()
-        let hostID = UUID()
-        let sessionID = "session-draft"
-        let lease = activateLease(in: store, hostID: hostID, sessionID: sessionID)
+        let (store, lease, fileURL) = await leasedCache("drafts.sqlite", sessionID: "session-draft")
+        let hostID = lease.hostID
+        let sessionID = lease.sessionID
 
-        let entered = DispatchSemaphore(value: 0)
+        let entered = XCTestExpectation(description: "first draft commit")
         let release = DispatchSemaphore(value: 0)
         let gate = FirstCommitGate()
         store.worker.beforeCommitForTesting = {
             guard gate.take() else { return }
-            entered.signal()
+            entered.fulfill()
             release.wait()
         }
         defer {
@@ -94,19 +91,7 @@ final class CacheWorkerTests: XCTestCase {
             release.signal()
         }
 
-        let firstPermit = try XCTUnwrap(store.permit(for: lease, draft: true))
-        store.saveDraft(
-            sessionID: sessionID,
-            hostID: hostID,
-            text: "draft-0",
-            idempotencyKey: "key-0",
-            permit: firstPermit
-        )
-        guard waitForSignal(entered) else {
-            return XCTFail("first draft commit did not reach the gate")
-        }
-
-        for index in 1..<100 {
+        for index in 0..<100 {
             let permit = try XCTUnwrap(store.permit(for: lease, draft: true))
             store.saveDraft(
                 sessionID: sessionID,
@@ -115,6 +100,9 @@ final class CacheWorkerTests: XCTestCase {
                 idempotencyKey: "key-\(index)",
                 permit: permit
             )
+            if index == 0, !(await waitForGate(entered)) {
+                return XCTFail("first draft commit did not reach the gate")
+            }
         }
         store.worker.beforeCommitForTesting = nil
         release.signal()
@@ -135,12 +123,9 @@ final class CacheWorkerTests: XCTestCase {
     }
 
     private func checkAbandonedNewerPermitDoesNotSuppressEarlierWrite() async throws {
-        let fileURL = root.appendingPathComponent("abandon.sqlite")
-        let store = SessionCacheStore(offlineCacheLimit: 200, fileURL: fileURL)
-        await store.waitUntilReady()
-        let hostID = UUID()
-        let sessionID = "abandon"
-        let lease = activateLease(in: store, hostID: hostID, sessionID: sessionID)
+        let (store, lease, _) = await leasedCache("abandon.sqlite", sessionID: "abandon")
+        let hostID = lease.hostID
+        let sessionID = lease.sessionID
         let accepted = try XCTUnwrap(store.permit(for: lease, draft: false))
         let abandoned = try XCTUnwrap(store.permit(for: lease, draft: false))
         store.abandon(abandoned)
@@ -159,12 +144,9 @@ final class CacheWorkerTests: XCTestCase {
     }
 
     private func checkAbandonedNewerPermitCannotReopenCommittedFloor() async throws {
-        let fileURL = root.appendingPathComponent("abandon-floor.sqlite")
-        let store = SessionCacheStore(offlineCacheLimit: 200, fileURL: fileURL)
-        await store.waitUntilReady()
-        let hostID = UUID()
-        let sessionID = "abandon-floor"
-        let lease = activateLease(in: store, hostID: hostID, sessionID: sessionID)
+        let (store, lease, fileURL) = await leasedCache("abandon-floor.sqlite", sessionID: "abandon-floor")
+        let hostID = lease.hostID
+        let sessionID = lease.sessionID
 
         // Order: delayed permit 1, permit 2 commits, permit 3 is abandoned.
         // Submitting permit 1 late must not overwrite the committed state.
@@ -202,12 +184,9 @@ final class CacheWorkerTests: XCTestCase {
     }
 
     private func checkDeletingSessionWithSharedPrefixPreservesItsNeighborsWriteOrder() async throws {
-        let fileURL = root.appendingPathComponent("session-prefix.sqlite")
-        let store = SessionCacheStore(offlineCacheLimit: 200, fileURL: fileURL)
-        await store.waitUntilReady()
-        let hostID = UUID()
-        let sessionID = "S|other"
-        let lease = activateLease(in: store, hostID: hostID, sessionID: sessionID)
+        let (store, lease, fileURL) = await leasedCache("session-prefix.sqlite", sessionID: "S|other")
+        let hostID = lease.hostID
+        let sessionID = lease.sessionID
         let older = try XCTUnwrap(store.permit(for: lease, draft: false))
         let newer = try XCTUnwrap(store.permit(for: lease, draft: false))
         assertCommitted(await store.saveSession(makeInput(hostID: hostID, sessionID: sessionID, text: "new"), permit: newer))
@@ -220,12 +199,9 @@ final class CacheWorkerTests: XCTestCase {
     }
 
     private func checkAbandonedAndRepeatedPermitSubmissionsLeaveTheAcceptedWriteIntact() async throws {
-        let fileURL = root.appendingPathComponent("single-use.sqlite")
-        let store = SessionCacheStore(offlineCacheLimit: 200, fileURL: fileURL)
-        await store.waitUntilReady()
-        let hostID = UUID()
-        let sessionID = "S"
-        let lease = activateLease(in: store, hostID: hostID, sessionID: sessionID)
+        let (store, lease, fileURL) = await leasedCache("single-use.sqlite", sessionID: "S")
+        let hostID = lease.hostID
+        let sessionID = lease.sessionID
         let abandoned = try XCTUnwrap(store.permit(for: lease, draft: true))
         store.abandon(abandoned)
         store.saveDraft(sessionID: sessionID, hostID: hostID, text: "abandoned", idempotencyKey: "one", permit: abandoned)
@@ -235,8 +211,7 @@ final class CacheWorkerTests: XCTestCase {
         defer { store.worker.beforeCommitForTesting = nil; release.signal() }
         let accepted = makeInput(hostID: hostID, sessionID: sessionID, text: "accepted")
         let original = Task.detached { await store.saveSession(accepted, permit: permit) }
-        let reached = await Task.detached { entered.wait(timeout: .now() + 2) == .success }.value
-        guard reached else { return XCTFail("initial submission did not reach the commit fence") }
+        guard await waitForGate(entered) else { return XCTFail("initial submission did not reach the commit fence") }
         let duplicate = makeInput(hostID: hostID, sessionID: sessionID, text: "duplicate")
         let retried = expectation(description: "duplicate rejected while original admission is still in flight")
         let duplicateTask = Task {
@@ -430,19 +405,18 @@ final class CacheWorkerTests: XCTestCase {
         XCTAssertNil(store.cachedSession(hostID: hostID, sessionID: newSessionID))
     }
 
-    func testCommitBarriersWaitForFlushAndFenceDeletedWrites() async {
+    func testFlushAndDeleteBarriersFenceBothHydrationAndCommit() async {
         await assertAsyncNoThrow(checkDeleteBarrierRejectsWritePausedBeforeCommit)
         await assertAsyncNoThrow(checkFlushBarrierWaitsForPausedCommit)
+        await assertAsyncNoThrow(checkHydrateIsAFlushBarrierAndAcceptedDeleteIsNeverPublishedAsReady)
+        await assertAsyncNoThrow(checkFlushWaitsForInitialHydrateBarrier)
     }
 
     private func checkDeleteBarrierRejectsWritePausedBeforeCommit() async throws {
-        let fileURL = root.appendingPathComponent("delete.sqlite")
-        let store = SessionCacheStore(offlineCacheLimit: 200, fileURL: fileURL)
-        await store.waitUntilReady()
-        let clientID = UUID()
-        let hostID = UUID()
-        let sessionID = "delete-me"
-        let lease = activateLease(in: store, hostID: hostID, sessionID: sessionID, clientID: clientID)
+        let (store, lease, fileURL) = await leasedCache("delete.sqlite", sessionID: "delete-me")
+        let hostID = lease.hostID
+        let sessionID = lease.sessionID
+        let clientID = lease.clientID
         let permit = try XCTUnwrap(store.permit(for: lease, draft: false))
 
         let (entered, release) = pauseBeforeCommit(in: store)
@@ -456,7 +430,7 @@ final class CacheWorkerTests: XCTestCase {
                 permit: permit
             )
         }
-        guard waitForSignal(entered) else {
+        guard await waitForGate(entered) else {
             return XCTFail("write did not reach the commit gate")
         }
 
@@ -489,12 +463,9 @@ final class CacheWorkerTests: XCTestCase {
     }
 
     private func checkFlushBarrierWaitsForPausedCommit() async throws {
-        let fileURL = root.appendingPathComponent("flush.sqlite")
-        let store = SessionCacheStore(offlineCacheLimit: 200, fileURL: fileURL)
-        await store.waitUntilReady()
-        let hostID = UUID()
-        let sessionID = "flush"
-        let lease = activateLease(in: store, hostID: hostID, sessionID: sessionID)
+        let (store, lease, _) = await leasedCache("flush.sqlite", sessionID: "flush")
+        let hostID = lease.hostID
+        let sessionID = lease.sessionID
         let permit = try XCTUnwrap(store.permit(for: lease, draft: false))
 
         let (entered, release) = pauseBeforeCommit(in: store)
@@ -508,19 +479,11 @@ final class CacheWorkerTests: XCTestCase {
                 permit: permit
             )
         }
-        guard waitForSignal(entered) else {
+        guard await waitForGate(entered) else {
             return XCTFail("write did not reach the flush gate")
         }
 
-        let flushed = CompletionFlag()
-        let flush = Task {
-            let outcome = await store.flush()
-            await flushed.complete()
-            return outcome
-        }
-        try await Task.sleep(for: .milliseconds(80))
-        let completedBeforeRelease = await flushed.isComplete
-        XCTAssertFalse(completedBeforeRelease)
+        let (flush, flushed) = try await pendingFlush(in: store)
 
         store.worker.beforeCommitForTesting = nil
         release.signal()
@@ -530,7 +493,7 @@ final class CacheWorkerTests: XCTestCase {
         XCTAssertTrue(completedAfterRelease)
     }
 
-    func testCorruptFileStaysUntouchedAndWritesFail() async throws {
+    private func checkCorruptDatabaseRejectsWritesAndPreservesBytes() async throws {
         let fileURL = root.appendingPathComponent("corrupt.sqlite")
         let original = Data("not a SQLite database".utf8)
         try original.write(to: fileURL)
@@ -592,13 +555,9 @@ final class CacheWorkerTests: XCTestCase {
 
     @MainActor
     func testMainActorRemainsResponsiveWhileRealWorkerCommitIsBlocked() async throws {
-        let fileURL = root.appendingPathComponent("main-actor-probe.sqlite")
-        let store = SessionCacheStore(offlineCacheLimit: 200, fileURL: fileURL)
-        await store.waitUntilReady()
-
-        let hostID = UUID()
-        let sessionID = "probe"
-        let lease = activateLease(in: store, hostID: hostID, sessionID: sessionID)
+        let (store, lease, _) = await leasedCache("main-actor-probe.sqlite", sessionID: "probe")
+        let hostID = lease.hostID
+        let sessionID = lease.sessionID
         let permit = try XCTUnwrap(store.permit(for: lease, draft: false))
 
         let (entered, release) = pauseBeforeCommit(in: store)
@@ -611,10 +570,7 @@ final class CacheWorkerTests: XCTestCase {
         let save = Task.detached {
             await store.saveSession(input, permit: permit)
         }
-        let enteredCommit = await Task.detached {
-            entered.wait(timeout: .now() + 2) == .success
-        }.value
-        guard enteredCommit else {
+        guard await waitForGate(entered) else {
             return XCTFail("worker did not reach its real commit")
         }
 
@@ -685,28 +641,47 @@ final class CacheWorkerTests: XCTestCase {
         XCTAssertNil(store.cachedSession(hostID: hostID, sessionID: deletedSession))
     }
 
-    func testInitialHydrateHonorsFlushAndAcceptedDeleteBarriers() async {
-        await assertAsyncNoThrow(checkHydrateIsAFlushBarrierAndAcceptedDeleteIsNeverPublishedAsReady)
-        await assertAsyncNoThrow(checkFlushWaitsForInitialHydrateBarrier)
+    private func pendingFlush(
+        in store: SessionCacheStore, file: StaticString = #filePath, line: UInt = #line
+    ) async throws -> (Task<SessionCacheStore.Outcome, Never>, CompletionFlag) {
+        let flushed = CompletionFlag()
+        let flush = Task {
+            let outcome = await store.flush()
+            await flushed.complete()
+            return outcome
+        }
+        try await Task.sleep(for: .milliseconds(80))
+        let completedBeforeRelease = await flushed.isComplete
+        XCTAssertFalse(completedBeforeRelease, file: file, line: line)
+        return (flush, flushed)
+    }
+
+    private func pausedHydration(
+        fileURL: URL, hostID: UUID, sessionID: String, text: String
+    ) throws -> (SessionCacheStore, XCTestExpectation, DispatchSemaphore) {
+        try OfflineSessionCacheSQLite(url: fileURL).save(.init(entries: [
+            makeEntry(hostID: hostID, sessionID: sessionID, text: text),
+        ]))
+
+        let entered = XCTestExpectation(description: "initial cache hydration")
+        let release = DispatchSemaphore(value: 0)
+        let store = SessionCacheStore(
+            offlineCacheLimit: 200,
+            fileURL: fileURL,
+            beforeHydratePublish: {
+                entered.fulfill()
+                release.wait()
+            }
+        )
+        return (store, entered, release)
     }
 
     private func checkHydrateIsAFlushBarrierAndAcceptedDeleteIsNeverPublishedAsReady() async throws {
         let fileURL = root.appendingPathComponent("hydrate-delete.sqlite")
         let hostID = UUID()
         let sessionID = "deleted-during-hydrate"
-        try OfflineSessionCacheSQLite(url: fileURL).save(.init(entries: [
-            makeEntry(hostID: hostID, sessionID: sessionID, text: "old-mirror"),
-        ]))
-
-        let entered = DispatchSemaphore(value: 0)
-        let release = DispatchSemaphore(value: 0)
-        let store = SessionCacheStore(
-            offlineCacheLimit: 200,
-            fileURL: fileURL,
-            beforeHydratePublish: {
-                entered.signal()
-                release.wait()
-            }
+        let (store, entered, release) = try pausedHydration(
+            fileURL: fileURL, hostID: hostID, sessionID: sessionID, text: "old-mirror"
         )
         defer { release.signal() }
 
@@ -717,7 +692,7 @@ final class CacheWorkerTests: XCTestCase {
             else { return }
             probe.recordDeletedEntityPublished()
         }
-        guard waitForSignal(entered) else {
+        guard await waitForGate(entered) else {
             return XCTFail("hydrate did not reach its publish boundary")
         }
 
@@ -730,15 +705,7 @@ final class CacheWorkerTests: XCTestCase {
         )
         store.removeSessions(hostID: hostID, sessionIDs: [sessionID])
 
-        let flushed = CompletionFlag()
-        let flush = Task {
-            let outcome = await store.flush()
-            await flushed.complete()
-            return outcome
-        }
-        try await Task.sleep(for: .milliseconds(80))
-        let completedBeforeRelease = await flushed.isComplete
-        XCTAssertFalse(completedBeforeRelease)
+        let (flush, _) = try await pendingFlush(in: store)
 
         release.signal()
         assertCommitted(await flush.value)
@@ -752,34 +719,15 @@ final class CacheWorkerTests: XCTestCase {
         let fileURL = root.appendingPathComponent("hydrate-only.sqlite")
         let hostID = UUID()
         let sessionID = "hydrated"
-        try OfflineSessionCacheSQLite(url: fileURL).save(.init(entries: [
-            makeEntry(hostID: hostID, sessionID: sessionID, text: "loaded"),
-        ]))
-
-        let entered = DispatchSemaphore(value: 0)
-        let release = DispatchSemaphore(value: 0)
-        let store = SessionCacheStore(
-            offlineCacheLimit: 200,
-            fileURL: fileURL,
-            beforeHydratePublish: {
-                entered.signal()
-                release.wait()
-            }
+        let (store, entered, release) = try pausedHydration(
+            fileURL: fileURL, hostID: hostID, sessionID: sessionID, text: "loaded"
         )
         defer { release.signal() }
-        guard waitForSignal(entered) else {
+        guard await waitForGate(entered) else {
             return XCTFail("hydrate did not start")
         }
 
-        let flushed = CompletionFlag()
-        let flush = Task {
-            let outcome = await store.flush()
-            await flushed.complete()
-            return outcome
-        }
-        try await Task.sleep(for: .milliseconds(80))
-        let completedBeforeRelease = await flushed.isComplete
-        XCTAssertFalse(completedBeforeRelease)
+        let (flush, _) = try await pendingFlush(in: store)
 
         release.signal()
         assertCommitted(await flush.value)
@@ -792,6 +740,7 @@ final class CacheWorkerTests: XCTestCase {
 
     @MainActor
     func testCacheFailureIsObservableUntilDurableRecovery() async {
+        await assertAsyncNoThrow(checkCorruptDatabaseRejectsWritesAndPreservesBytes)
         await assertAsyncNoThrow(checkCorruptHydratePublishesReadyFailureWithoutHanging)
         await assertAsyncNoThrow(checkCacheReadFailureReopensDurableStateBeforeTheNextWrite)
         await assertAsyncNoThrow(checkConnectionFlushSurfacesCacheFailureAndRecoveryClearsIt)
@@ -849,14 +798,9 @@ final class CacheWorkerTests: XCTestCase {
 
     @MainActor
     private func checkConnectionFlushSurfacesCacheFailureAndRecoveryClearsIt() async throws {
-        let fileURL = root.appendingPathComponent("connection-flush.sqlite")
-        let store = SessionCacheStore(offlineCacheLimit: 200, fileURL: fileURL)
-        let model = ConnectionModel(cacheStoreOverride: store)
-        await model.waitForOfflineCacheReady()
-
-        let hostID = UUID()
-        let sessionID = "connection"
-        let lease = activateLease(in: store, hostID: hostID, sessionID: sessionID)
+        let (model, store, lease) = await connectionCache("connection-flush.sqlite", sessionID: "connection")
+        let hostID = lease.hostID
+        let sessionID = lease.sessionID
 
         defer { store.worker.beforeWriteForTesting = nil }
         try await failFirstSessionWrite(in: store, lease: lease)
@@ -884,14 +828,9 @@ final class CacheWorkerTests: XCTestCase {
 
     @MainActor
     private func checkLateFailureStatusCannotOverwriteNewerRecoveredState() async throws {
-        let fileURL = root.appendingPathComponent("connection-late-error.sqlite")
-        let store = SessionCacheStore(offlineCacheLimit: 200, fileURL: fileURL)
-        let model = ConnectionModel(cacheStoreOverride: store)
-        await model.waitForOfflineCacheReady()
-
-        let hostID = UUID()
-        let sessionID = "late-error"
-        let lease = activateLease(in: store, hostID: hostID, sessionID: sessionID)
+        let (model, store, lease) = await connectionCache("connection-late-error.sqlite", sessionID: "late-error")
+        let hostID = lease.hostID
+        let sessionID = lease.sessionID
 
         defer { store.worker.beforeWriteForTesting = nil }
         try await failFirstSessionWrite(in: store, lease: lease)
@@ -918,14 +857,9 @@ final class CacheWorkerTests: XCTestCase {
 
     @MainActor
     private func checkStaleFlushFailureDoesNotOverwriteRealNewerRecovery() async throws {
-        let fileURL = root.appendingPathComponent("connection-real-recovery.sqlite")
-        let store = SessionCacheStore(offlineCacheLimit: 200, fileURL: fileURL)
-        let model = ConnectionModel(cacheStoreOverride: store)
-        await model.waitForOfflineCacheReady()
-
-        let hostID = UUID()
-        let sessionID = "real-recovery"
-        let lease = activateLease(in: store, hostID: hostID, sessionID: sessionID)
+        let (model, store, lease) = await connectionCache("connection-real-recovery.sqlite", sessionID: "real-recovery")
+        let hostID = lease.hostID
+        let sessionID = lease.sessionID
 
         defer { store.worker.beforeWriteForTesting = nil }
         try await failFirstSessionWrite(in: store, lease: lease)
@@ -1030,11 +964,8 @@ final class CacheWorkerTests: XCTestCase {
     }
 
     func testHundredCacheRevisionsConvergeAfterFirstReadIsBlocked() async throws {
-        let fileURL = root.appendingPathComponent("hundred-cache.sqlite")
-        let store = SessionCacheStore(offlineCacheLimit: 200, fileURL: fileURL)
-        await store.waitUntilReady()
-        let lease = activateLease(in: store, hostID: UUID(), sessionID: "hundred")
-        let entered = DispatchSemaphore(value: 0)
+        let (store, lease, fileURL) = await leasedCache("hundred-cache.sqlite", sessionID: "hundred")
+        let entered = XCTestExpectation(description: "first cache read")
         let release = DispatchSemaphore(value: 0)
         let first = FirstCommitGate()
         let probe = CommitProbe()
@@ -1042,7 +973,10 @@ final class CacheWorkerTests: XCTestCase {
             switch stage {
             case .afterRead:
                 probe.enter()
-                if first.take() { entered.signal(); _ = release.wait(timeout: .now() + 5) }
+                if first.take() {
+                    entered.fulfill()
+                    _ = release.wait(timeout: .now() + 5)
+                }
             case .finished: probe.leave()
             default: break
             }
@@ -1051,8 +985,7 @@ final class CacheWorkerTests: XCTestCase {
         let firstPermit = try XCTUnwrap(store.permit(for: lease, draft: false))
         let firstInput = makeInput(hostID: lease.hostID, sessionID: lease.sessionID, text: "cache-0", revision: 0)
         var saves = [Task.detached { await store.saveSession(firstInput, permit: firstPermit) }]
-        let reached = await Task.detached { entered.wait(timeout: .now() + 2) == .success }.value
-        guard reached else { return XCTFail("initial cache read did not reach its gate") }
+        guard await waitForGate(entered) else { return XCTFail("initial cache read did not reach its gate") }
         for revision in 1..<100 {
             let permit = try XCTUnwrap(store.permit(for: lease, draft: false))
             let input = makeInput(hostID: lease.hostID, sessionID: lease.sessionID,
@@ -1097,18 +1030,20 @@ final class CacheWorkerTests: XCTestCase {
         let original = activateLease(in: store, hostID: hostA, sessionID: sessionID)
         let seed = try XCTUnwrap(store.permit(for: original, draft: false))
         assertCommitted(await store.saveSession(makeInput(hostID: hostA, sessionID: sessionID, text: "baseline"), permit: seed))
-        let entered = DispatchSemaphore(value: 0)
+        let entered = XCTestExpectation(description: "\(action)/\(stage)")
         let release = DispatchSemaphore(value: 0)
         let first = FirstCommitGate()
         store.worker.stageHookForTesting = { reached in
-            if reached == stage, first.take() { entered.signal(); _ = release.wait(timeout: .now() + 5) }
+            if reached == stage, first.take() {
+                entered.fulfill()
+                _ = release.wait(timeout: .now() + 5)
+            }
         }
         defer { store.worker.stageHookForTesting = nil; release.signal(); store.observe { _ in } }
         let oldPermit = try XCTUnwrap(store.permit(for: original, draft: false))
         let oldInput = makeInput(hostID: hostA, sessionID: sessionID, text: "obsolete")
         let old = Task.detached { await store.saveSession(oldInput, permit: oldPermit) }
-        let reached = await Task.detached { entered.wait(timeout: .now() + 2) == .success }.value
-        guard reached else { return XCTFail("\(action)/\(stage) did not reach the gate") }
+        guard await waitForGate(entered) else { return XCTFail("\(action)/\(stage) did not reach the gate") }
         let targetHost: UUID
         let targetSession: String
         let nextClient: UUID
@@ -1213,12 +1148,9 @@ final class CacheWorkerTests: XCTestCase {
     }
 
     private func checkOrderedProjectionWithoutDatesKeepsTurnAndOrderAfterSQLiteReopen() async throws {
-        let fileURL = root.appendingPathComponent("ordered-no-dates.sqlite")
-        let store = SessionCacheStore(offlineCacheLimit: 200, fileURL: fileURL)
-        await store.waitUntilReady()
-        let hostID = UUID()
-        let sessionID = "ordered-no-dates"
-        let lease = activateLease(in: store, hostID: hostID, sessionID: sessionID)
+        let (store, lease, fileURL) = await leasedCache("ordered-no-dates.sqlite", sessionID: "ordered-no-dates")
+        let hostID = lease.hostID
+        let sessionID = lease.sessionID
         let specifications = [
             (id: "user", role: "user", itemType: "message", text: "task"),
             (id: "tool", role: "toolResult", itemType: "tool", text: "tool output"),
@@ -1233,24 +1165,7 @@ final class CacheWorkerTests: XCTestCase {
                 "sequence": .number(Double(index + 1)),
             ]))
         }
-        let view = RACPSessionView(
-            sessionId: sessionID,
-            summary: nil,
-            items: items,
-            activeItems: [],
-            queuedTurns: [],
-            pendingApprovals: [],
-            expiredApprovalIds: [],
-            cursor: RACPCursor(epoch: "epoch", sequence: 3),
-            revision: 3,
-            replayComplete: true,
-            hasMoreHistory: false,
-            runningTurnId: nil
-        )
-        let input = SessionCacheStore.SessionInput(
-            view: view, summary: nil, mode: "agent", permission: "ask",
-            modelID: nil, providerID: nil, hostID: hostID, sessionID: sessionID
-        )
+        let input = makeInput(hostID: hostID, sessionID: sessionID, items: items, hasMoreHistory: false)
         let permit = try XCTUnwrap(store.permit(for: lease, draft: false))
         assertCommitted(await store.saveSession(input, permit: permit))
         assertCommitted(await store.flush())
@@ -1268,12 +1183,9 @@ final class CacheWorkerTests: XCTestCase {
     }
 
     private func checkPrependingWithoutDatesKeepsCurrentTurnAndDatesAtLimitOne() async throws {
-        let fileURL = root.appendingPathComponent("prepend-date-anchors.sqlite")
-        let store = SessionCacheStore(offlineCacheLimit: 1, fileURL: fileURL)
-        await store.waitUntilReady()
-        let hostID = UUID()
-        let sessionID = "prepend-date-anchors"
-        let lease = activateLease(in: store, hostID: hostID, sessionID: sessionID)
+        let (store, lease, fileURL) = await leasedCache("prepend-date-anchors.sqlite", sessionID: "prepend-date-anchors", limit: 1)
+        let hostID = lease.hostID
+        let sessionID = lease.sessionID
         let current = [
             makeCacheItem(id: "current-user", role: "user", sequence: 3),
             makeCacheItem(id: "current-tool", role: "toolResult", sequence: 4),
@@ -1307,12 +1219,9 @@ final class CacheWorkerTests: XCTestCase {
     }
 
     private func checkCompleteSnapshotSecondSavePreservesFallbackDates() async throws {
-        let fileURL = root.appendingPathComponent("repeat-date-anchors.sqlite")
-        let store = SessionCacheStore(offlineCacheLimit: 200, fileURL: fileURL)
-        await store.waitUntilReady()
-        let hostID = UUID()
-        let sessionID = "repeat-date-anchors"
-        let lease = activateLease(in: store, hostID: hostID, sessionID: sessionID)
+        let (store, lease, fileURL) = await leasedCache("repeat-date-anchors.sqlite", sessionID: "repeat-date-anchors")
+        let hostID = lease.hostID
+        let sessionID = lease.sessionID
         let items = [
             makeCacheItem(id: "user", role: "user", sequence: 1),
             makeCacheItem(id: "tool", role: "toolResult", sequence: 2),
@@ -1337,12 +1246,9 @@ final class CacheWorkerTests: XCTestCase {
     }
 
     private func checkFallbackDatesInterpolateAroundOriginalAnchorsForOfflineOrder() async throws {
-        let fileURL = root.appendingPathComponent("interpolated-date-anchors.sqlite")
-        let store = SessionCacheStore(offlineCacheLimit: 200, fileURL: fileURL)
-        await store.waitUntilReady()
-        let hostID = UUID()
-        let sessionID = "interpolated-date-anchors"
-        let lease = activateLease(in: store, hostID: hostID, sessionID: sessionID)
+        let (store, lease, fileURL) = await leasedCache("interpolated-date-anchors.sqlite", sessionID: "interpolated-date-anchors")
+        let hostID = lease.hostID
+        let sessionID = lease.sessionID
         let firstAnchor = Date(timeIntervalSince1970: 1_700_000_000)
         let secondAnchor = firstAnchor.addingTimeInterval(0.000_003)
         let items = [
@@ -1408,7 +1314,7 @@ final class CacheWorkerTests: XCTestCase {
         let store = SessionCacheStore(offlineCacheLimit: 2, inMemory: snapshot)
         XCTAssertEqual(store.cachedSession(hostID: hostID, sessionID: sessionID)?.entries.count, 4)
 
-        store.withOfflineCacheLimit(1)
+        _ = store.withOfflineCacheLimit(1)
         assertCommitted(await store.flush())
 
         let cached = try XCTUnwrap(store.cachedSession(hostID: hostID, sessionID: sessionID))
@@ -1442,6 +1348,16 @@ final class CacheWorkerTests: XCTestCase {
         XCTAssertFalse(FileManager.default.fileExists(atPath: legacyURL.path))
     }
 
+    private func leasedCache(
+        _ filename: String, sessionID: String, limit: Int = 200
+    ) async -> (SessionCacheStore, OfflineSessionCacheWriteLease, URL) {
+        let fileURL = root.appendingPathComponent(filename)
+        let store = SessionCacheStore(offlineCacheLimit: limit, fileURL: fileURL)
+        await store.waitUntilReady()
+        let lease = activateLease(in: store, hostID: UUID(), sessionID: sessionID)
+        return (store, lease, fileURL)
+    }
+
     private func activateLease(
         in store: SessionCacheStore, hostID: UUID, sessionID: String, clientID: UUID = UUID()
     ) -> OfflineSessionCacheWriteLease {
@@ -1452,14 +1368,25 @@ final class CacheWorkerTests: XCTestCase {
         return lease
     }
 
-    private func pauseBeforeCommit(in store: SessionCacheStore) -> (entered: DispatchSemaphore, release: DispatchSemaphore) {
-        let entered = DispatchSemaphore(value: 0)
+    private func pauseBeforeCommit(in store: SessionCacheStore) -> (entered: XCTestExpectation, release: DispatchSemaphore) {
+        let entered = XCTestExpectation(description: "cache commit")
         let release = DispatchSemaphore(value: 0)
         store.worker.beforeCommitForTesting = {
-            entered.signal()
+            entered.fulfill()
             release.wait()
         }
         return (entered, release)
+    }
+
+    @MainActor
+    private func connectionCache(
+        _ filename: String, sessionID: String
+    ) async -> (ConnectionModel, SessionCacheStore, OfflineSessionCacheWriteLease) {
+        let store = SessionCacheStore(offlineCacheLimit: 200, fileURL: root.appendingPathComponent(filename))
+        let model = ConnectionModel(cacheStoreOverride: store)
+        await model.waitForOfflineCacheReady()
+        let lease = activateLease(in: store, hostID: UUID(), sessionID: sessionID)
+        return (model, store, lease)
     }
 
     @MainActor
@@ -1495,8 +1422,10 @@ final class CacheWorkerTests: XCTestCase {
         hostID: UUID,
         sessionID: String,
         items: [RACPItem],
-        hasMoreHistory: Bool
+        hasMoreHistory: Bool,
+        revision: Int? = nil
     ) -> SessionCacheStore.SessionInput {
+        let revision = revision ?? items.count
         let view = RACPSessionView(
             sessionId: sessionID,
             summary: nil,
@@ -1505,8 +1434,8 @@ final class CacheWorkerTests: XCTestCase {
             queuedTurns: [],
             pendingApprovals: [],
             expiredApprovalIds: [],
-            cursor: RACPCursor(epoch: "epoch", sequence: items.count),
-            revision: items.count,
+            cursor: RACPCursor(epoch: "epoch", sequence: revision),
+            revision: revision,
             replayComplete: true,
             hasMoreHistory: hasMoreHistory,
             runningTurnId: nil
@@ -1530,29 +1459,9 @@ final class CacheWorkerTests: XCTestCase {
             "createdAt": .number(1_700_000_000),
             "sequence": .number(Double(revision)),
         ])
-        let view = RACPSessionView(
-            sessionId: sessionID,
-            summary: nil,
-            items: [RACPItem(id: itemID, payload: payload)],
-            activeItems: [],
-            queuedTurns: [],
-            pendingApprovals: [],
-            expiredApprovalIds: [],
-            cursor: RACPCursor(epoch: "epoch", sequence: revision),
-            revision: revision,
-            replayComplete: true,
-            hasMoreHistory: false,
-            runningTurnId: nil
-        )
-        return SessionCacheStore.SessionInput(
-            view: view,
-            summary: nil,
-            mode: "agent",
-            permission: "ask",
-            modelID: nil,
-            providerID: nil,
-            hostID: hostID,
-            sessionID: sessionID
+        return makeInput(
+            hostID: hostID, sessionID: sessionID,
+            items: [RACPItem(id: itemID, payload: payload)], hasMoreHistory: false, revision: revision
         )
     }
 
@@ -1572,9 +1481,8 @@ final class CacheWorkerTests: XCTestCase {
         )
     }
 
-    /// `DispatchSemaphore.wait` is unavailable directly from async contexts.
-    private func waitForSignal(_ semaphore: DispatchSemaphore, seconds: Double = 2) -> Bool {
-        semaphore.wait(timeout: .now() + seconds) == .success
+    private func waitForGate(_ entered: XCTestExpectation) async -> Bool {
+        await XCTWaiter.fulfillment(of: [entered], timeout: 2) == .completed
     }
 
     private func assertCommitted(

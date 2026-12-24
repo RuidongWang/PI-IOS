@@ -266,7 +266,7 @@ public final class OfflineSessionCacheSQLite {
         let host = hostID.uuidString
         try execute("BEGIN IMMEDIATE")
         do {
-            for table in ["sessions", "items", "cursors", "approvals", "drafts", "task_index"] {
+            for table in ["sessions", "items", "cursors", "approvals", "drafts", "task_index", "token_usage"] {
                 try execute("DELETE FROM \(table) WHERE host_id = ?", bindings: [.text(host)])
             }
             try execute("COMMIT")
@@ -287,22 +287,60 @@ public final class OfflineSessionCacheSQLite {
         }.first
     }
 
-    public func saveTaskIndex(_ data: Data?, hostID: UUID) throws {
+    public func loadTokenUsage(hostID: UUID, scope: String) throws -> [TokenSample] {
+        lock.lock()
+        defer { lock.unlock() }
+        return try query("SELECT digest, payload FROM token_usage WHERE host_id = ? AND scope = ?",
+                         bindings: [.text(hostID.uuidString), .text(scope)], decodeSample)
+    }
+
+    private func decodeSample(_ statement: OpaquePointer) throws -> TokenSample {
+        guard let raw = text(statement, 1), raw.hasPrefix("enc:v1:"), let json = OfflineCacheCipher.openOrNil(raw),
+              let sample = try? JSONDecoder().decode(TokenSample.self, from: Data(json.utf8)),
+              sample.digest == text(statement, 0) else { throw OfflineSessionCacheSQLiteError.decryptionFailed }
+        return sample
+    }
+
+    /// 用量增量和任务索引里的同步游标在同一事务内提交，删除会话只清理任务索引里的明细。
+    public func saveTaskIndex(_ data: Data?, hostID: UUID, scope: String = "", usage: [TokenSample] = []) throws {
         lock.lock()
         defer { lock.unlock() }
         let key = Binding.text(hostID.uuidString)
-        guard let data else {
-            try execute("DELETE FROM task_index WHERE host_id = ?", bindings: [key])
-            return
+        try execute("BEGIN IMMEDIATE")
+        do {
+            if let data {
+                guard let payload = String(data: data, encoding: .utf8) else { throw CocoaError(.fileWriteInapplicableStringEncoding) }
+                try execute("INSERT OR REPLACE INTO task_index(host_id, payload) VALUES(?, ?)", bindings: [key, .text(try seal(payload))])
+                for sample in usage {
+                    let identity: [Binding] = [key, .text(scope), .text(sample.digest)]
+                    let prior = try query("SELECT digest, payload FROM token_usage WHERE host_id = ? AND scope = ? AND digest = ?",
+                                          bindings: identity, decodeSample).first
+                    guard sample.improves(prior) else { continue }
+                    let raw = String(decoding: try JSONEncoder().encode(sample), as: UTF8.self)
+                    try execute("INSERT OR REPLACE INTO token_usage(host_id, scope, digest, payload) VALUES(?, ?, ?, ?)",
+                                bindings: identity + [.text(try seal(raw))])
+                }
+            } else {
+                try execute("DELETE FROM task_index WHERE host_id = ?", bindings: [key])
+                try execute("DELETE FROM token_usage WHERE host_id = ?", bindings: [key])
+            }
+            try execute("COMMIT")
+        } catch {
+            try? execute("ROLLBACK")
+            throw error
         }
-        guard let payload = String(data: data, encoding: .utf8) else { throw CocoaError(.fileWriteInapplicableStringEncoding) }
-        try execute("INSERT OR REPLACE INTO task_index(host_id, payload) VALUES(?, ?)", bindings: [key, .text(try seal(payload))])
     }
 
     // MARK: - Schema
 
     private func migrate() throws {
         try execute("CREATE TABLE IF NOT EXISTS task_index (host_id TEXT PRIMARY KEY, payload TEXT NOT NULL)")
+        try execute("""
+            CREATE TABLE IF NOT EXISTS token_usage (
+                host_id TEXT NOT NULL, scope TEXT NOT NULL, digest TEXT NOT NULL, payload TEXT NOT NULL,
+                PRIMARY KEY(host_id, scope, digest)
+            ) WITHOUT ROWID
+            """)
         try execute("""
             CREATE TABLE IF NOT EXISTS sessions (
                 host_id TEXT NOT NULL,

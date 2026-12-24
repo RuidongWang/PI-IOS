@@ -35,7 +35,9 @@ final class ConversationStabilityHelpersTests: XCTestCase {
         XCTAssertEqual(ConversationPreviewWindow.range(count: 3_500, anchorIndex: 2_500, limit: 160).count, 160)
     }
 
-    func testVisibleAnchorAndRestorationUseMatchingViewportGeometry() {
+    @MainActor
+    func testVisibleAnchorRegistrationAndRestorationUseMatchingViewportGeometry() {
+        checkViewportMeasurementUnregistersOnlyItsOwnAnchor()
         XCTAssertTrue(ConversationViewportGeometry.isAnchorAlignedAtViewportTop(measuredMinY: 0))
         XCTAssertTrue(ConversationViewportGeometry.isAnchorAlignedAtViewportTop(measuredMinY: 1.5))
         XCTAssertFalse(ConversationViewportGeometry.isAnchorAlignedAtViewportTop(measuredMinY: 20))
@@ -115,7 +117,7 @@ final class ConversationStabilityHelpersTests: XCTestCase {
     }
 
     @MainActor
-    func testViewportMeasurementUnregistersOnlyItsOwnAnchor() {
+    private func checkViewportMeasurementUnregistersOnlyItsOwnAnchor() {
         let measurement = ConversationViewportMeasurement()
         let anchor = UIView()
         let otherAnchor = UIView()

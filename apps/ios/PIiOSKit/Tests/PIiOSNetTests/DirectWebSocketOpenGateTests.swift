@@ -7,28 +7,19 @@ import XCTest
 /// `DirectWebSocketOpenGate` 是 101 升级成功的唯一判据，必须做到：
 /// open / 失败 / 取消 三者只有第一个生效；迟到回调、并发结算与取消都不能让等待者悬挂。
 final class DirectWebSocketOpenGateTests: XCTestCase {
-    func testOpenDeliversNegotiatedProtocolToEarlyAndLateWaiters() async throws {
-        for negotiatedProtocol in [RACPWebSocket.subprotocol, nil] {
-            let label = negotiatedProtocol ?? "no subprotocol"
-            let gate = DirectWebSocketOpenGate()
-            gate.settleOpen(negotiatedProtocol: negotiatedProtocol)
+    func testOpenAndFailureOutcomesPersistForEarlyAndLateWaiters() async throws {
+        func check(_ gate: DirectWebSocketOpenGate, expected: DirectWebSocketOpenGate.Outcome, opened: Bool) async {
             let first = await gate.wait()
             let second = await gate.wait()
-            XCTAssertEqual(first, .opened(negotiatedProtocol: negotiatedProtocol), label)
-            XCTAssertEqual(second, first, label)
-            XCTAssertTrue(gate.didOpen, label)
+            XCTAssertEqual(first, expected)
+            XCTAssertEqual(second, first, "\(expected)")
+            XCTAssertEqual(gate.didOpen, opened, "\(expected)")
         }
-
-        let gate = DirectWebSocketOpenGate()
-        let waiter = Task { await gate.wait() }
-        try await Task.sleep(for: .milliseconds(30))
-        gate.settleOpen(negotiatedProtocol: RACPWebSocket.subprotocol)
-        let outcome = await waiter.value
-        XCTAssertEqual(outcome, .opened(negotiatedProtocol: RACPWebSocket.subprotocol))
-    }
-
-    func testOpenFailurePreservesCloseUpgradeAndTrustCategories() async {
-        // 101 之前收到非 1000 的 close 或升级失败，只能失败，不能当成 open。
+        for name in [RACPWebSocket.subprotocol, nil] {
+            let gate = DirectWebSocketOpenGate()
+            gate.settleOpen(negotiatedProtocol: name)
+            await check(gate, expected: .opened(negotiatedProtocol: name), opened: true)
+        }
         let failures: [(RACPConnectionError, RACPConnectionError)] = [
             (.init(category: .deviceRevoked), .init(category: .deviceRevoked)),
             (DirectRACPWebSocket.connectionError(forHTTPStatus: 401), .init(category: .authentication, httpStatus: 401)),
@@ -36,16 +27,20 @@ final class DirectWebSocketOpenGateTests: XCTestCase {
         for (received, expected) in failures {
             let gate = DirectWebSocketOpenGate()
             gate.settleFailure(received)
-            let outcome = await gate.wait()
-            XCTAssertEqual(outcome, .failed(expected), "\(received)")
-            XCTAssertFalse(gate.didOpen, "\(received)")
+            await check(gate, expected: .failed(expected), opened: false)
         }
 
-        // 契约 §4.2：已确定的 tlsTrust 不得被后续超时改写成 connectTimeout。
         let state = DirectRACPSessionState()
         state.recordTrustFailure()
         let mapped = DirectRACPWebSocket.map(URLError(.timedOut), task: nil, state: state)
         XCTAssertEqual(mapped.category, .tlsTrust)
+
+        let gate = DirectWebSocketOpenGate()
+        let waiter = Task { await gate.wait() }
+        try await Task.sleep(for: .milliseconds(30))
+        gate.settleOpen(negotiatedProtocol: RACPWebSocket.subprotocol)
+        let outcome = await waiter.value
+        XCTAssertEqual(outcome, .opened(negotiatedProtocol: RACPWebSocket.subprotocol))
     }
 
     func testCancellationResumesWaitersAndCannotBeOverwrittenByLateOpen() async {
@@ -82,9 +77,8 @@ final class DirectWebSocketOpenGateTests: XCTestCase {
 
     func testConcurrentSettlementsResolveExactlyOnce() async {
         let gate = DirectWebSocketOpenGate()
-        let sink = OutcomeSink()
         let waiters = (0..<16).map { _ in
-            Task { await sink.append(gate.wait()) }
+            Task { await gate.wait() }
         }
         let settlers = (0..<32).map { index in
             Task {
@@ -97,29 +91,11 @@ final class DirectWebSocketOpenGateTests: XCTestCase {
         }
         for settler in settlers { await settler.value }
         gate.settleOpen(negotiatedProtocol: RACPWebSocket.subprotocol)
-        for waiter in waiters { await waiter.value }
-        let outcomes = await sink.values()
-        XCTAssertEqual(outcomes.count, 16)
-        XCTAssertEqual(Set(outcomes.map(Self.describe)).count, 1, "所有等待者必须拿到同一个终局")
-        if case .opened = outcomes[0] {
-            XCTAssertTrue(gate.didOpen)
+        let settled = await gate.wait()
+        for waiter in waiters {
+            let outcome = await waiter.value
+            XCTAssertEqual(outcome, settled, "所有等待者必须拿到同一个终局")
         }
+        if case .opened = settled { XCTAssertTrue(gate.didOpen) }
     }
-
-    private static func describe(_ outcome: DirectWebSocketOpenGate.Outcome) -> String {
-        switch outcome {
-        case .opened(let `protocol`): return "opened:\(`protocol` ?? "nil")"
-        case .failed(let error): return "failed:\(error.category.rawValue):\(error.httpStatus ?? -1)"
-        }
-    }
-}
-
-private actor OutcomeSink {
-    private var storage: [DirectWebSocketOpenGate.Outcome] = []
-
-    func append(_ outcome: DirectWebSocketOpenGate.Outcome) {
-        storage.append(outcome)
-    }
-
-    func values() -> [DirectWebSocketOpenGate.Outcome] { storage }
 }

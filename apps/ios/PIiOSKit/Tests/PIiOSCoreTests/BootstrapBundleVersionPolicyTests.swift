@@ -3,36 +3,22 @@ import XCTest
 @testable import PIiOSCore
 
 final class BootstrapBundleVersionPolicyTests: XCTestCase {
-    func testClientOnlyReleaseAcceptsItsPinnedHostButWarnsOnUnplannedDrift() {
-        XCTAssertNil(BootstrapBundleVersionPolicy.fallbackWarning(
-            appVersion: PIAdaptorRelease.clientReleaseVersion, bundledReleaseVersion: PIAdaptorRelease.releaseVersion
-        ))
-        XCTAssertNotNil(BootstrapBundleVersionPolicy.fallbackWarning(
-            appVersion: PIAdaptorRelease.clientReleaseVersion, bundledReleaseVersion: "0.0.2"
-        ))
-        XCTAssertNotNil(BootstrapBundleVersionPolicy.fallbackWarning(
-            appVersion: "99.0.0", bundledReleaseVersion: PIAdaptorRelease.releaseVersion
-        ))
-    }
-
-    func testWarnsOnlyForAnOlderParseableBundledRelease() throws {
-        let cases: [(String?, String)] = [
-            ("0.0.3", "0.0.3"), ("v0.0.3", "0.0.3"),
-            (nil, "0.0.3"), ("  ", "0.0.3"), ("0.0.3 beta", "0.0.2"),
+    func testWarnsOnlyForAnOlderParseableBundledRelease() {
+        let client = PIAdaptorRelease.clientReleaseVersion
+        let pinned = PIAdaptorRelease.releaseVersion
+        let cases: [(app: String?, bundled: String, warns: Bool)] = [
+            (client, pinned, false), (client, "0.0.2", true), ("99.0.0", pinned, true),
+            ("0.0.3", "0.0.3", false), ("v0.0.3", "0.0.3", false), ("0.0.3", "0.0.2", true),
+            (nil, "0.0.3", false), ("  ", "0.0.3", false), ("0.0.3 beta", "0.0.2", false),
         ]
-        for (app, bundled) in cases {
-            XCTAssertNil(BootstrapBundleVersionPolicy.fallbackWarning(appVersion: app, bundledReleaseVersion: bundled),
-                         "App=\(String(reflecting: app)), bundled=\(bundled)")
+        for (app, bundled, warns) in cases {
+            let warning = BootstrapBundleVersionPolicy.fallbackWarning(appVersion: app, bundledReleaseVersion: bundled)
+            XCTAssertEqual(warning != nil, warns, "App=\(String(reflecting: app)), bundled=\(bundled)")
+            if let warning, let app {
+                XCTAssertTrue(warning.contains(app), warning)
+                XCTAssertTrue(warning.contains(bundled), warning)
+                XCTAssertTrue(warning.contains("内置"), warning)
+            }
         }
-
-        let warning = try XCTUnwrap(
-            BootstrapBundleVersionPolicy.fallbackWarning(
-                appVersion: "0.0.3",
-                bundledReleaseVersion: "0.0.2"
-            )
-        )
-        XCTAssertTrue(warning.contains("0.0.3"), warning)
-        XCTAssertTrue(warning.contains("0.0.2"), warning)
-        XCTAssertTrue(warning.contains("内置"), warning)
     }
 }

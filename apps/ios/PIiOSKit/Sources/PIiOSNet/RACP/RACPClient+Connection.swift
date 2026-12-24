@@ -502,7 +502,7 @@ extension RACPClient {
             params: RACPEmptyParams(),
             timeout: 20
         )
-        if ["taskHistory", "taskReports", "taskNotifications"].contains(where: {
+        if ["taskHistory", "taskReports", "taskNotifications", "tokenUsage"].contains(where: {
             serverInfo?.capabilities?.value(at: [$0])?.boolValue == true
         }) {
             guard result.ok == true, result.pong == true, let identity = result.hostId, !identity.isEmpty,

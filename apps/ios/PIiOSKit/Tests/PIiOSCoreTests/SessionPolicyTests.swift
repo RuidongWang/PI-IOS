@@ -48,7 +48,8 @@ final class SessionPolicyTests: XCTestCase {
 
     // MARK: - AC-14.5 / AC-14.6 决策
 
-    func testApprovalActionabilityTracksPendingRevisionAndExplicitExpiry() {
+    func testApprovalDecisionsRequireCurrentRevisionsAndAllowedPermissionModes() {
+        XCTAssertNoThrow(try checkContractDecisionRequiresAnAllowedMode())
         let card = RACPApprovalRequest(id: "ap_1", payload: .object(["id": .string("ap_1"), "revision": .number(7)]))
         let pending = DecisionPolicy.approvalAvailability(id: "ap_1", pending: [card], expiredIds: [])
         XCTAssertEqual(pending, .actionable(revision: 7))
@@ -66,7 +67,6 @@ final class SessionPolicyTests: XCTestCase {
             let model = SessionViewModel()
             let card = RACPApprovalRequest(id: "approval", payload: .object(["revision": .number(3)]))
             model.applySnapshot(RACPSnapshot(cursor: RACPCursor(epoch: "fixture", sequence: 1), revision: 30, pendingApprovals: [card]), replayComplete: true)
-            XCTAssertTrue(DecisionPolicy.marksCardStale(after: .approvalStale))
             model.markApprovalExpired(id: card.id)
             XCTAssertEqual(DecisionPolicy.approvalAvailability(id: card.id, pending: model.pendingApprovals, expiredIds: model.expiredApprovalIds), .expired)
             XCTAssertFalse(model.pendingApprovals.isEmpty, "The explicit stale mark must win even before a new snapshot arrives")
@@ -128,11 +128,15 @@ final class SessionPolicyTests: XCTestCase {
         XCTAssertFalse(TurnQueuePolicy.canCancel(queued: queued, id: "turn_5"))
     }
 
-    func testContractDecisionRequiresAnAllowedMode() throws {
+    private func checkContractDecisionRequiresAnAllowedMode() throws {
         let card = RACPApprovalRequest(id: "contract", payload: .object(["allowedPermissionModes": .array([.string("ask"), .string("auto")])]))
-        XCTAssertEqual(try DecisionPolicy.contractAction(for: card, decision: .approve, currentMode: .auto), .contract(decision: .approve, permissionMode: .auto))
-        XCTAssertEqual(try DecisionPolicy.contractAction(for: card, decision: .approve, currentMode: .acceptEdits), .contract(decision: .approve, permissionMode: .ask))
-        XCTAssertEqual(try DecisionPolicy.contractAction(for: card, decision: .reject, currentMode: .auto), .contract(decision: .reject, permissionMode: .auto))
+        let cases: [(RACPContractDecision, RACPPermissionMode, RACPPermissionMode)] = [
+            (.approve, .auto, .auto), (.approve, .acceptEdits, .ask), (.reject, .auto, .auto),
+        ]
+        for (decision, mode, expected) in cases {
+            XCTAssertEqual(try DecisionPolicy.contractAction(for: card, decision: decision, currentMode: mode),
+                           .contract(decision: decision, permissionMode: expected), "\(decision), \(mode)")
+        }
 
         let invalid: [JSONValue] = [.object([:]), .object(["allowedPermissionModes": .array([])]),
                                    .object(["allowedPermissionModes": .array([.string("ask"), .string("future")])]),
@@ -147,6 +151,4 @@ final class SessionPolicyTests: XCTestCase {
             }
         }
     }
-
-    // MARK: - AC-13.1 / AC-13.2 排队
 }

@@ -2,15 +2,10 @@ import XCTest
 
 final class ProjectCatalogUITests: XCTestCase {
     func testTaskCenterOpensWithNoActiveTasksAndOffline() {
-        let app = XCUIApplication()
-        app.launchArguments = ["-AppleLanguages", "(zh-Hans)", "-AppleLocale", "zh_CN"]
-        app.launchEnvironment["PI_IOS_UI_FIXTURE_ROOT"] = "projects"
-        app.launchEnvironment["PI_IOS_UI_FIXTURE_SIDEBAR"] = "0"
         for (scenario, status) in [("online-project-lifecycle", "暂无运行中的任务"),
                                    ("offline-two-hosts", "离线只读 · 缓存可能已过期"),
                                    ("empty-state", "添加服务器后可查看任务")] {
-            app.launchEnvironment["PI_IOS_UI_FIXTURE_SCENARIO"] = scenario
-            app.launch()
+            let app = XCUIApplication.launchProjectsFixture(scenario)
             defer { app.terminate() }
             if scenario == "empty-state" {
                 app.buttons["打开侧边栏"].tap()
@@ -29,12 +24,7 @@ final class ProjectCatalogUITests: XCTestCase {
     }
 
     func testTaskCenterShowsOnlyActiveSessionsAndOpensTheSelectedTask() {
-        let app = XCUIApplication()
-        app.launchArguments = ["-AppleLanguages", "(zh-Hans)", "-AppleLocale", "zh_CN"]
-        app.launchEnvironment["PI_IOS_UI_FIXTURE_SCENARIO"] = "online-two-sessions"
-        app.launchEnvironment["PI_IOS_UI_FIXTURE_ROOT"] = "projects"
-        app.launchEnvironment["PI_IOS_UI_FIXTURE_SIDEBAR"] = "0"
-        app.launch()
+        let app = XCUIApplication.launchProjectsFixture("online-two-sessions")
         defer { app.terminate() }
         let entry = app.buttons["tasks.center"]
         XCTAssertTrue(entry.waitForExistence(timeout: 8))
@@ -55,9 +45,7 @@ final class ProjectCatalogUITests: XCTestCase {
 
     func testCatalogProgressKeepsExistingProjectsAndRetriesAfterTimeout() {
         let app = XCUIApplication()
-        app.launchEnvironment["PI_IOS_UI_FIXTURE_SCENARIO"] = "online-project-catalog-retry"
-        app.launchArguments += ["-AppleLanguages", "(zh-Hans)", "-AppleLocale", "zh_CN"]
-        app.launch()
+        app.launchFixture("online-project-catalog-retry")
         defer { app.terminate() }
         let projectsRoot = app.buttons["sidebar.root.projects"]
         XCTAssertTrue(projectsRoot.waitForExistence(timeout: 5))

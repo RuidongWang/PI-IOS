@@ -9,9 +9,7 @@ final class RACPTurnLifecycleTests: XCTestCase {
     func testReadOnlySessionRejectsSendingUntilAValidatedReopen() async throws {
         let socket = DeferredTurnSocket()
         let client = RACPClient(testingSocket: socket, subscriptionId: nil, subscribedSessionId: "session_2")
-        let pump = Task {
-            for await data in socket.inbound { await client.receiveForTesting(data) }
-        }
+        let pump = socket.forwardInbound(to: client)
         defer { pump.cancel() }
         socket.setReadOnlyReason("append_unverified")
         _ = try await client.attach(sessionId: "session_2", subscribe: false)
@@ -43,9 +41,7 @@ final class RACPTurnLifecycleTests: XCTestCase {
     private func checkLateQueuedResponseDoesNotEnterReplacementSession() async throws {
         let socket = DeferredTurnSocket()
         let client = RACPClient(testingSocket: socket, subscriptionId: nil, subscribedSessionId: "session_1")
-        let pump = Task {
-            for await data in socket.inbound { await client.receiveForTesting(data) }
-        }
+        let pump = socket.forwardInbound(to: client)
         defer { pump.cancel() }
         let start = Task {
             try await client.startTurn(sessionId: "session_1", text: "old draft", admission: .queue, idempotencyKey: "old-attempt")
@@ -82,9 +78,7 @@ final class RACPTurnLifecycleTests: XCTestCase {
 
         let socket = DeferredTurnSocket(statusForGet: "uncertain")
         let client = RACPClient(testingSocket: socket, subscriptionId: nil, subscribedSessionId: "session_1")
-        let pump = Task {
-            for await data in socket.inbound { await client.receiveForTesting(data) }
-        }
+        let pump = socket.forwardInbound(to: client)
         defer { pump.cancel() }
         let send = Task {
             try await client.startTurn(
@@ -103,7 +97,8 @@ final class RACPTurnLifecycleTests: XCTestCase {
         await socket.close()
     }
 
-    func testLateStartResponsesRespectTerminalAndNextRunningTurnState() async {
+    func testLateStartAndSessionReadResponsesRespectTerminalAndNextRunningTurns() async {
+        await assertAsyncNoThrow(checkLateSessionReadCannotClearTurnStartedWhileItWasPending)
         await assertAsyncNoThrow(checkLateRunningStartResponseDoesNotReviveCompletedTurn)
         await assertAsyncNoThrow(checkCompletedResponseDoesNotEraseNextRunningTurn)
         await assertAsyncNoThrow(checkFailedTurnStaysVisibleWhenRunningReceiptArrivesLate)
@@ -116,11 +111,7 @@ final class RACPTurnLifecycleTests: XCTestCase {
             subscriptionId: "sub_1",
             subscribedSessionId: "session_1"
         )
-        let pump = Task {
-            for await data in socket.inbound {
-                await client.receiveForTesting(data)
-            }
-        }
+        let pump = socket.forwardInbound(to: client)
         let start = Task {
             try await client.startTurn(
                 sessionId: "session_1",
@@ -162,11 +153,7 @@ final class RACPTurnLifecycleTests: XCTestCase {
             subscriptionId: "sub_1",
             subscribedSessionId: "session_1"
         )
-        let pump = Task {
-            for await data in socket.inbound {
-                await client.receiveForTesting(data)
-            }
-        }
+        let pump = socket.forwardInbound(to: client)
         let start = Task {
             try await client.startTurn(
                 sessionId: "session_1",
@@ -196,9 +183,7 @@ final class RACPTurnLifecycleTests: XCTestCase {
     private func checkFailedTurnStaysVisibleWhenRunningReceiptArrivesLate() async throws {
         let socket = DeferredTurnSocket()
         let client = RACPClient(testingSocket: socket, subscriptionId: "sub_1", subscribedSessionId: "session_1")
-        let pump = Task {
-            for await data in socket.inbound { await client.receiveForTesting(data) }
-        }
+        let pump = socket.forwardInbound(to: client)
         defer { pump.cancel() }
         let start = Task {
             try await client.startTurn(sessionId: "session_1", text: "draft", admission: nil, idempotencyKey: "draft")
@@ -220,9 +205,7 @@ final class RACPTurnLifecycleTests: XCTestCase {
         for status in ["running", "queued"] {
             let socket = DeferredTurnSocket(statusForGet: "completed", snapshotActiveTurnID: "turn_new")
             let client = RACPClient(testingSocket: socket, subscriptionId: nil, subscribedSessionId: "session_1")
-            let pump = Task {
-                for await data in socket.inbound { await client.receiveForTesting(data) }
-            }
+            let pump = socket.forwardInbound(to: client)
             defer { pump.cancel() }
 
             let start = Task {
@@ -247,9 +230,7 @@ final class RACPTurnLifecycleTests: XCTestCase {
     private func checkTurnAdmittedToQueueAfterSnapshotRemainsVisible() async throws {
         let socket = DeferredTurnSocket(statusForGet: "queued", snapshotActiveTurnID: "turn_current", deferAttach: true)
         let client = RACPClient(testingSocket: socket, subscriptionId: nil, subscribedSessionId: "session_1")
-        let pump = Task {
-            for await data in socket.inbound { await client.receiveForTesting(data) }
-        }
+        let pump = socket.forwardInbound(to: client)
         defer { pump.cancel() }
 
         let start = Task {
@@ -283,9 +264,7 @@ final class RACPTurnLifecycleTests: XCTestCase {
     private func checkUnverifiedLegacyRetryAcknowledgesWithoutOptimisticTurnState() async throws {
         let socket = DeferredTurnSocket()
         let client = RACPClient(testingSocket: socket, subscriptionId: nil, subscribedSessionId: "session_1")
-        let pump = Task {
-            for await data in socket.inbound { await client.receiveForTesting(data) }
-        }
+        let pump = socket.forwardInbound(to: client)
         defer { pump.cancel() }
 
         let start = Task {
@@ -305,12 +284,10 @@ final class RACPTurnLifecycleTests: XCTestCase {
         await socket.close()
     }
 
-    func testLateSessionReadCannotClearTurnStartedWhileItWasPending() async throws {
+    private func checkLateSessionReadCannotClearTurnStartedWhileItWasPending() async throws {
         let socket = DeferredTurnSocket()
         let client = RACPClient(testingSocket: socket, subscriptionId: "sub_1", subscribedSessionId: "session_1")
-        let pump = Task {
-            for await data in socket.inbound { await client.receiveForTesting(data) }
-        }
+        let pump = socket.forwardInbound(to: client)
         defer { pump.cancel() }
 
         let read = Task { try await client.getSession(id: "session_1") }

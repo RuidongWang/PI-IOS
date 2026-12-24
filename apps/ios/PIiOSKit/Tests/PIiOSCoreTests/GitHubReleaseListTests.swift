@@ -68,25 +68,6 @@ final class GitHubReleaseListTests: XCTestCase {
         XCTAssertEqual(AdaptorReleaseSelection.latest(from: entries, target: .linuxArm64, clientVersion: highest)?.version, highest)
     }
 
-    func testBundledHostEnforcesItsOwnClientMinimumEvenWhenReleaseNotesAreLessStrict() {
-        let version = PIAdaptorRelease.releaseVersion
-        let archive = BootstrapPlatformProbe.artifactName(version: version, target: .linuxArm64)
-        let entry = GitHubReleaseListEntry(
-            tagName: PIAdaptorRelease.releaseTag, draft: false, prerelease: false,
-            assets: [.init(name: archive), .init(name: archive + ".sha256")],
-            body: "<!-- pi-ios-min-version: 0.0.0 -->"
-        )
-        func selected(_ client: String) -> String? {
-            AdaptorReleaseSelection.latest(from: [entry], target: .linuxArm64, clientVersion: client)?.version
-        }
-        XCTAssertNil(selected("0.0.0"))
-        XCTAssertEqual(selected(PIAdaptorRelease.minimumBundledClientVersion), version)
-        XCTAssertEqual(selected(PIAdaptorRelease.clientReleaseVersion), version)
-        if !AdaptorReleaseSelection.meetsMinimum(version: version, minimum: PIAdaptorRelease.minimumBundledClientVersion) {
-            XCTAssertNil(selected(version))
-        }
-    }
-
     // MARK: - 跳过不稳定与非 PI-adaptor 发布
 
     private func checkSkipsDraftPrereleaseAndForeignTags() {
@@ -170,6 +151,20 @@ final class GitHubReleaseListTests: XCTestCase {
             from: entries, target: .linuxArm64, clientVersion: "0.0.6"
         )?.version, "2.0.0")
         XCTAssertNil(AdaptorReleaseSelection.latest(from: [release("0.0.5")], target: .linuxArm64))
+
+        // A permissive release note cannot lower the bundled client minimum.
+        let version = PIAdaptorRelease.releaseVersion
+        let entry = release(version, body: "<!-- pi-ios-min-version: 0.0.0 -->")
+        XCTAssertEqual(entry.tagName, PIAdaptorRelease.releaseTag)
+        func selected(_ client: String) -> String? {
+            AdaptorReleaseSelection.latest(from: [entry], target: .linuxArm64, clientVersion: client)?.version
+        }
+        XCTAssertNil(selected("0.0.0"))
+        XCTAssertEqual(selected(PIAdaptorRelease.minimumBundledClientVersion), version)
+        XCTAssertEqual(selected(PIAdaptorRelease.clientReleaseVersion), version)
+        if !AdaptorReleaseSelection.meetsMinimum(version: version, minimum: PIAdaptorRelease.minimumBundledClientVersion) {
+            XCTAssertNil(selected(version))
+        }
     }
 
     // MARK: - 解析容错

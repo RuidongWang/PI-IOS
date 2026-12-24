@@ -1,4 +1,55 @@
 import Foundation
+import CryptoKit
+
+public struct TokenUsageCursor: Codable, Equatable, Sendable {
+    public let epoch: UUID
+    public let after: Int
+}
+
+public struct TokenUsagePage: Decodable, Sendable {
+    public let epoch: UUID
+    public let after: Int
+    public let entries: [TokenSample]
+    public let hasMore: Bool
+
+    public var cursor: TokenUsageCursor { TokenUsageCursor(epoch: epoch, after: after + entries.count) }
+}
+
+public extension RACPTurnRef {
+    static func timestamp(_ value: String?) -> Date? {
+        guard let value else { return nil }
+        return (try? Date.ISO8601FormatStyle(includingFractionalSeconds: true).parse(value))
+            ?? (try? Date.ISO8601FormatStyle().parse(value))
+    }
+}
+
+/// 和服务器账本使用相同的轮次键，保留结算时间和模型计数，不保存会话、项目或消息。
+public struct TokenSample: Codable, Equatable, Sendable {
+    public let digest: String
+    public let settledAt: String
+    public let tokens: RACPTurnProgress.Tokens?
+    public let partial: Bool
+
+    public var date: Date? { RACPTurnRef.timestamp(settledAt) }
+
+    /// 迟到的较小快照、重复回执和缺失值都不能冲掉已经记录的用量。
+    public func improves(_ previous: Self?) -> Bool {
+        guard let previous else { return true }
+        let old = previous.tokens?.total ?? 0
+        let new = tokens?.total ?? 0
+        return new > old || (new == old && previous.partial && !partial)
+    }
+
+    public init?(_ turn: RACPTurnRef) {
+        guard turn.isFinished, turn.status != "canceled", !turn.id.isEmpty,
+              let timestamp = [turn.settledAt, turn.startedAt, turn.createdAt].compactMap({ $0 })
+                .first(where: { RACPTurnRef.timestamp($0) != nil }) else { return nil }
+        digest = SHA256.hash(data: Data(turn.id.utf8)).map { String(format: "%02x", $0) }.joined()
+        settledAt = timestamp
+        partial = turn.progress?.missingUsage == true
+        tokens = turn.progress?.tokens.valid == true ? turn.progress?.tokens : nil
+    }
+}
 
 public struct RACPTurnBudget: Codable, Equatable, Sendable {
     public var maxRequests: Int?
@@ -26,6 +77,16 @@ public struct RACPTurnProgress: Codable, Equatable, Sendable {
         public let cacheRead: Int
         public let cacheWrite: Int
         public let total: Int
+
+        public var valid: Bool {
+            guard total > 0 else { return false }
+            var remaining = total
+            for count in [input, output, cacheRead, cacheWrite] {
+                guard count >= 0, count <= remaining else { return false }
+                remaining -= count
+            }
+            return true
+        }
     }
 
     public struct Context: Codable, Equatable, Sendable {

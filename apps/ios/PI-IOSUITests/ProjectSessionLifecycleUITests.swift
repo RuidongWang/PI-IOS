@@ -5,9 +5,7 @@ final class ProjectSessionLifecycleUITests: XCTestCase {
 
     override func setUpWithError() throws {
         continueAfterFailure = false
-        app.launchEnvironment["PI_IOS_UI_FIXTURE_SCENARIO"] = "online-project-lifecycle"
-        app.launchArguments += ["-AppleLanguages", "(zh-Hans)", "-AppleLocale", "zh_CN"]
-        app.launch()
+        app.launchFixture("online-project-lifecycle")
         XCTAssertTrue(app.buttons["sidebar.session.S1"].waitForExistence(timeout: 8))
     }
 
@@ -38,27 +36,22 @@ final class ProjectSessionLifecycleUITests: XCTestCase {
         XCTAssertTrue(p2.waitForExistence(timeout: 5))
         XCTAssertTrue(p2.label.contains("当前项目"))
         XCTAssertFalse(p1.label.contains("当前项目"))
-    }
 
-    func testSidebarCreatesInFocusedSessionProjectEvenAfterBrowsingAnotherProject() {
-        app.buttons["sidebar.session.S3"].tap()
-        XCTAssertTrue(app.navigationBars["Beta One"].waitForExistence(timeout: 5))
-        app.buttons["打开侧边栏"].tap()
+        // Browsing P1 changes the visible project, but S3 still owns the next session.
         app.buttons["sidebar.root.projects"].tap()
         let otherProject = app.buttons["projects.row.P1"]
         XCTAssertTrue(otherProject.waitForExistence(timeout: 5))
         otherProject.tap()
         app.buttons["完成"].firstMatch.tap()
         app.buttons["打开侧边栏"].tap()
-        XCTAssertTrue(app.buttons["sidebar.project.P1"].label.contains("当前项目"))
+        XCTAssertTrue(p1.label.contains("当前项目"))
 
         app.buttons["sidebar.newSession"].tap()
         XCTAssertTrue(app.navigationBars["新会话"].waitForExistence(timeout: 5))
         app.buttons["打开侧边栏"].tap()
-        let focusedProject = app.buttons["sidebar.project.P2"]
-        XCTAssertTrue(focusedProject.waitForExistence(timeout: 5))
-        XCTAssertTrue(focusedProject.label.contains("当前项目"))
-        XCTAssertTrue(focusedProject.label.contains("2 个会话"))
+        XCTAssertTrue(p2.waitForExistence(timeout: 5))
+        XCTAssertTrue(p2.label.contains("当前项目"))
+        XCTAssertTrue(p2.label.contains("2 个会话"))
     }
 
     func testNewTaskUsesRememberedProjectWithoutAFocusedSession() {
@@ -89,10 +82,7 @@ final class ProjectSessionLifecycleUITests: XCTestCase {
         app.buttons["打开侧边栏"].tap()
         XCTAssertTrue(app.buttons["sidebar.session.S1"].waitForExistence(timeout: 5))
         XCTAssertFalse(app.buttons["sidebar.session.S2"].exists, "CNV-13 已归档会话从侧栏移除")
-        let evidence = XCTAttachment(screenshot: app.screenshot())
-        evidence.name = "CNV-13-session-archived"
-        evidence.lifetime = .keepAlways
-        add(evidence)
+        attachScreenshot("CNV-13-session-archived", of: app)
         app.buttons["sidebar.root.projects"].tap()
         XCTAssertTrue(app.navigationBars["项目"].waitForExistence(timeout: 5))
         app.buttons["projects.row.P1"].tap()

@@ -1,5 +1,4 @@
 import XCTest
-import UIKit
 
 final class RealTwoHostKeychainUITests: XCTestCase {
     private var app: XCUIApplication!
@@ -34,22 +33,12 @@ final class RealTwoHostKeychainUITests: XCTestCase {
             let token = try pairingToken(environment)
             for _ in 0..<8 where !field.isHittable { app.swipeUp() }
             XCTAssertTrue(field.isHittable)
-            UIPasteboard.general.string = token
-            defer { UIPasteboard.general.string = nil }
-            field.tap()
-            field.press(forDuration: 1)
-            let paste = app.menuItems["粘贴"].firstMatch
-            if paste.waitForExistence(timeout: 2) {
-                paste.tap()
-            } else {
-                app.menuItems["Paste"].firstMatch.tap()
-            }
-            UIPasteboard.general.string = nil
-
             // SwiftUI can expose the enclosing form identifier on the button.
             let pair = app.buttons.matching(NSPredicate(
                 format: "identifier == %@ OR label == %@", "servers.pairing.submit", "配对并连接"
             )).firstMatch
+            app.pasteLivePairingToken(token, into: field, submit: pair)
+            if app.keyboards.firstMatch.exists { app.swipeUp() }
             for _ in 0..<5 where !pair.isHittable { app.swipeUp() }
             XCTAssertTrue(pair.isHittable && pair.isEnabled, "配对令牌粘贴后应可提交")
             pair.tap()

@@ -101,9 +101,7 @@ final class SingleToolFoldUITests: XCTestCase {
 
     private func launch(_ scenario: String) {
         continueAfterFailure = false
-        app.launchEnvironment["PI_IOS_UI_FIXTURE_SCENARIO"] = scenario
-        app.launchArguments += ["-AppleLanguages", "(zh-Hans)", "-AppleLocale", "zh_CN"]
-        app.launch()
+        app.launchFixture(scenario)
         XCTAssertTrue(app.buttons["sidebar.session.S1"].waitForExistence(timeout: 8))
         app.buttons["sidebar.session.S1"].tap()
         XCTAssertTrue(app.buttons["sidebar.close"].waitForNonExistence(timeout: 5))

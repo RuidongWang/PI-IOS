@@ -63,6 +63,7 @@ public enum RACPMethod: String, CaseIterable, Sendable {
     case turnSteer = "turn/steer"
     case turnGet = "turn/get"
     case turnList = "turn/list"
+    case usageTokens = "usage/tokens"
     case turnLookup = "turn/lookup"
     case turnReport = "turn/report"
     case taskNotifications = "task/notifications"

@@ -13,9 +13,7 @@ final class InteractionSmoothnessTests: XCTestCase {
     }
 
     private func checkOpeningFeedbackIsSynchronousAndBlocksOldSessionWrites() {
-        let session = SessionController()
-        session.bind(client: nil, online: true)
-        session.applyModelAvailability(availableStatus())
+        let session = availableSession()
         session.draftText = "Keep this draft"
         XCTAssertTrue(session.canSend)
 
@@ -51,10 +49,11 @@ final class InteractionSmoothnessTests: XCTestCase {
         XCTAssertFalse(session.isAttaching)
     }
 
-    func testRecentAvailabilityRequiresFreshConnectionAndExactModelBytes() {
-        let session = SessionController()
-        session.bind(client: nil, online: true)
-        session.applyModelAvailability(availableStatus())
+    func testSendAvailabilityTracksBindingFreshnessAndSessionChanges() async {
+        await checkSwitchingCancelsFrozenSendAndPreservesDraft()
+        checkReselectingCurrentBindingKeepsSendEnabled()
+
+        let session = availableSession()
         XCTAssertTrue(session.hasRecentModelAvailability())
         XCTAssertFalse(session.hasRecentModelAvailability(now: Date().addingTimeInterval(31)))
         XCTAssertFalse(session.hasRecentModelAvailability(now: Date().addingTimeInterval(-1)))
@@ -82,15 +81,8 @@ final class InteractionSmoothnessTests: XCTestCase {
         }
     }
 
-    func testReselectionPreservesSendWhileSwitchingCancelsWithoutDroppingDraft() async {
-        checkReselectingCurrentBindingKeepsSendEnabled()
-        await checkSwitchingCancelsFrozenSendAndPreservesDraft()
-    }
-
     private func checkReselectingCurrentBindingKeepsSendEnabled() {
-        let session = SessionController()
-        session.bind(client: nil, online: true)
-        session.applyModelAvailability(availableStatus())
+        let session = availableSession()
         session.draftText = "Keep this instruction"
 
         session.applyConfiguredBinding(providerId: "provider", modelId: "model", thinkingLevel: nil)
@@ -116,6 +108,13 @@ final class InteractionSmoothnessTests: XCTestCase {
         await session.send(expected: intent)
         XCTAssertEqual(session.draftText, "Keep this instruction")
         XCTAssertTrue(session.notice?.contains("本次发送已取消") == true)
+    }
+
+    private func availableSession() -> SessionController {
+        let session = SessionController()
+        session.bind(client: nil, online: true)
+        session.applyModelAvailability(availableStatus())
+        return session
     }
 
     private func availableStatus() -> ProviderBindingStatus {

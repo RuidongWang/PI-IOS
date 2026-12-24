@@ -97,106 +97,34 @@ final class ProjectRegistrationTests: XCTestCase {
     }
 
     func testDuplicateNameValidationUsesKnownPathOrServerReceipt() {
-        checkProjectNameValidationAllowsKnownPathAndRejectsOtherDuplicate()
-        checkUnresolvedPathNameConflictCanBeVerifiedByServerReceipt()
-    }
-
-    private func checkProjectNameValidationAllowsKnownPathAndRejectsOtherDuplicate() {
-        let existing = [
-            ProjectRegistrationTarget(
-                projectId: "1",
-                displayName: "Desktop",
-                path: "/srv/desktop"
-            ),
+        let known = [
+            ProjectRegistrationTarget(projectId: "1", displayName: "Desktop", path: "/srv/desktop"),
             ProjectRegistrationTarget(projectId: "2", displayName: "Mobile"),
         ]
-
-        XCTAssertNil(
-            ProjectRegistrationRules.validate(
-                name: " Desktop ",
-                path: "/srv/desktop/",
-                existing: existing
-            )
-        )
-        XCTAssertEqual(
-            ProjectRegistrationRules.validate(
-                name: "Desktop",
-                path: "/srv/other",
-                existing: existing
-            ),
-            .duplicateName
-        )
-        XCTAssertEqual(
-            ProjectRegistrationRules.validate(name: "  ", path: "/srv/new", existing: existing),
-            .emptyName
-        )
-        XCTAssertEqual(
-            ProjectRegistrationRules.validate(
-                name: "Desktop",
-                path: "/srv/other",
-                existing: existing,
-                allowUnresolvedNameConflicts: true
-            ),
-            .duplicateName
-        )
-        XCTAssertEqual(
-            ProjectRegistrationRules.validate(
-                name: "Desktop",
-                path: "/srv/bad\npath",
-                existing: existing
-            ),
-            .invalidPath
-        )
-        XCTAssertEqual(
-            ProjectRegistrationRules.validate(
-                name: "Desktop",
-                path: "/" + String(repeating: "a", count: 4_096),
-                existing: existing
-            ),
-            .invalidPath
-        )
-    }
-
-    private func checkUnresolvedPathNameConflictCanBeVerifiedByServerReceipt() {
-        let existing = [
-            ProjectRegistrationTarget(
-                projectId: "1",
-                displayName: "Desktop",
-                path: nil
-            ),
+        let cases: [(name: String, path: String, issue: ProjectRegistrationIssue?)] = [
+            (" Desktop ", "/srv/desktop/", nil),
+            ("Desktop", "/srv/other", .duplicateName),
+            ("  ", "/srv/new", .emptyName),
+            ("Desktop", "/srv/bad\npath", .invalidPath),
+            ("Desktop", "/" + String(repeating: "a", count: 4_096), .invalidPath),
         ]
+        for (name, path, issue) in cases {
+            let result = ProjectRegistrationRules.validate(name: name, path: path, existing: known)
+            XCTAssertEqual(result, issue, "\(name) / \(path.prefix(30))")
+        }
 
-        XCTAssertNil(
-            ProjectRegistrationRules.validate(
-                name: "Desktop",
-                path: "/srv/desktop",
-                existing: existing,
-                allowUnresolvedNameConflicts: true
-            )
-        )
-        XCTAssertTrue(
-            ProjectRegistrationRules.hasUnresolvedNameConflict(
-                name: "Desktop",
-                existing: existing
-            )
-        )
-        XCTAssertEqual(
-            ProjectRegistrationRules.uniqueName(base: "Desktop", existing: existing),
-            "Desktop (2)"
-        )
-        XCTAssertEqual(
-            ProjectRegistrationRules.uniqueName(
-                base: "Desktop",
-                existing: existing + [
-                    ProjectRegistrationTarget(
-                        projectId: "2",
-                        displayName: "Desktop (2)",
-                        path: "/srv/desktop-2"
-                    ),
-                ]
-            ),
-            "Desktop (3)"
-        )
+        // Only an unresolved conflict can be deferred to the server.
+        let unknown = [ProjectRegistrationTarget(projectId: "1", displayName: "Desktop", path: nil)]
+        XCTAssertEqual(ProjectRegistrationRules.validate(
+            name: "Desktop", path: "/srv/other", existing: known, allowUnresolvedNameConflicts: true
+        ), .duplicateName)
+        XCTAssertNil(ProjectRegistrationRules.validate(
+            name: "Desktop", path: "/srv/desktop", existing: unknown, allowUnresolvedNameConflicts: true
+        ))
+        XCTAssertTrue(ProjectRegistrationRules.hasUnresolvedNameConflict(name: "Desktop", existing: unknown))
+        XCTAssertEqual(ProjectRegistrationRules.uniqueName(base: "Desktop", existing: unknown), "Desktop (2)")
+        let second = ProjectRegistrationTarget(projectId: "2", displayName: "Desktop (2)", path: "/srv/desktop-2")
+        XCTAssertEqual(ProjectRegistrationRules.uniqueName(base: "Desktop", existing: unknown + [second]), "Desktop (3)")
     }
 
     func testRegistrationUpdatesProjectsInPlaceWithAllSessionCounts() {

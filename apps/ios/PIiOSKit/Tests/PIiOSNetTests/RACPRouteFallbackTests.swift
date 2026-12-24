@@ -6,52 +6,65 @@ import XCTest
 @testable import PIiOSNet
 
 final class RACPRouteFallbackTests: XCTestCase {
-    func testTaskPagesRejectDuplicateTurnsAndLookupDoesNotSubmit() async throws {
+    func testPagedCatalogOnlyReturnsCompleteDistinctSessions() async {
         for duplicate in [false, true] {
-            let socket = ScriptedSocket()
-            socket.duplicateTask = duplicate
-            let client = makeClient(factory: ScriptedFactory(results: [.success(RACPConnection(socket: socket, route: .direct))]))
-            await client.start()
-            _ = try await waitForStatus(client) { $0.phase == .online(.direct) }
-            do {
-                let result = try await client.taskHistory()
-                XCTAssertFalse(duplicate)
-                XCTAssertEqual(result.turns.map(\.id), ["first", "second"])
-            } catch RACPClientError.protocolMismatch {
-                XCTAssertTrue(duplicate)
+            let sessions = ScriptedSocket()
+            sessions.incompleteCatalog = duplicate
+            await checkPages(on: sessions, duplicate: duplicate, method: "session/list") { client in
+                let page = try await client.listSessions()
+                XCTAssertEqual(page.map(\.id), ["one", "two"])
             }
-            let receipt = try await client.lookupSubmission(sessionID: "one", key: "original")
-            XCTAssertNil(receipt)
-            XCTAssertFalse(socket.methods.contains("turn/start"))
-            await client.stop()
+
+            let tasks = ScriptedSocket()
+            tasks.duplicateTask = duplicate
+            await checkPages(on: tasks, duplicate: duplicate, method: "turn/list") { client in
+                let page = try await client.taskHistory()
+                XCTAssertEqual(page.turns.map(\.id), ["first", "second"])
+            }
         }
     }
 
-    func testPagedCatalogOnlyReturnsCompleteDistinctSessions() async throws {
-        for incomplete in [false, true] {
-            let socket = ScriptedSocket()
-            socket.incompleteCatalog = incomplete
-            let client = makeClient(factory: ScriptedFactory(results: [.success(RACPConnection(socket: socket, route: .direct))]))
-            await client.start()
+    private func checkPages(
+        on socket: ScriptedSocket, duplicate: Bool, method: String, fetch: (RACPClient) async throws -> Void
+    ) async {
+        let factory = ScriptedFactory(results: [.success(RACPConnection(socket: socket, route: .direct))])
+        let client = makeClient(factory: factory)
+        let label = "\(method), duplicate=\(duplicate)"
+        await client.start()
+        do {
             _ = try await waitForStatus(client) { $0.phase == .online(.direct) }
             do {
-                let sessions = try await client.listSessions()
-                XCTAssertFalse(incomplete)
-                XCTAssertEqual(sessions.map(\.id), ["one", "two"])
+                try await fetch(client)
+                XCTAssertFalse(duplicate, label)
             } catch RACPClientError.protocolMismatch {
-                XCTAssertTrue(incomplete)
+                XCTAssertTrue(duplicate, label)
             }
-            XCTAssertEqual(socket.methods.filter { $0 == "session/list" }.count, 2)
-            await client.stop()
+            XCTAssertEqual(socket.methods.filter { $0 == method }.count, 2, label)
+            if method == "turn/list" {
+                do {
+                    let usage = try await client.tokenUsage(after: nil)
+                    XCTAssertFalse(duplicate)
+                    XCTAssertEqual(usage.entries.first?.tokens?.total, 25)
+                    let more = try await client.tokenUsage(after: usage.cursor)
+                    XCTAssertEqual(more.cursor, usage.cursor)
+                    XCTAssertTrue(more.entries.isEmpty && !more.hasMore)
+                } catch RACPClientError.protocolMismatch {
+                    XCTAssertTrue(duplicate)
+                }
+                let receipt = try await client.lookupSubmission(sessionID: "one", key: "original")
+                XCTAssertNil(receipt, label)
+                XCTAssertFalse(socket.methods.contains("turn/start"), label)
+            }
+        } catch {
+            XCTFail("\(label): \(error)")
         }
+        await client.stop()
     }
 
     func testSessionCreateSendsTheSameOperationKeyOnRetry() async throws {
         let socket = ScriptedSocket()
         let client = RACPClient(testingSocket: socket, subscriptionId: nil, subscribedSessionId: nil)
-        let pump = Task {
-            for await data in socket.inbound { await client.receiveForTesting(data) }
-        }
+        let pump = socket.forwardInbound(to: client)
         defer { pump.cancel() }
 
         let draft = RACPSessionCreateParams(projectId: "project-1", providerId: "provider-1")
@@ -67,9 +80,7 @@ final class RACPRouteFallbackTests: XCTestCase {
         let socket = ScriptedSocket()
         socket.historyText = Data(original.utf8)
         let client = RACPClient(testingSocket: socket, subscriptionId: nil, subscribedSessionId: nil)
-        let pump = Task {
-            for await data in socket.inbound { await client.receiveForTesting(data) }
-        }
+        let pump = socket.forwardInbound(to: client)
         defer { pump.cancel() }
 
         let text = try await client.readHistoryText(
@@ -93,9 +104,7 @@ final class RACPRouteFallbackTests: XCTestCase {
             subscriptionId: nil,
             subscribedSessionId: nil
         )
-        let pump = Task {
-            for await data in socket.inbound { await client.receiveForTesting(data) }
-        }
+        let pump = socket.forwardInbound(to: client)
         let identity = try await client.verifyDeviceIdentityForTesting()
         pump.cancel()
         XCTAssertEqual(identity.adaptorHostId, "host_1")
@@ -145,9 +154,7 @@ final class RACPRouteFallbackTests: XCTestCase {
     func testPromotionFenceBlocksBusinessWriteButKeepsReadOnlyPing() async throws {
         let socket = ScriptedSocket()
         let client = RACPClient(testingSocket: socket, subscriptionId: nil, subscribedSessionId: nil)
-        let pump = Task {
-            for await data in socket.inbound { await client.receiveForTesting(data) }
-        }
+        let pump = socket.forwardInbound(to: client)
         await client.setPromotionFenced(true)
         let status = await client.connectionStatus()
         XCTAssertTrue(status.promotionFenced)
@@ -197,9 +204,7 @@ final class RACPRouteFallbackTests: XCTestCase {
             snapshot: snapshot,
             replayComplete: true
         )
-        let pump = Task {
-            for await data in socket.inbound { await client.receiveForTesting(data) }
-        }
+        let pump = socket.forwardInbound(to: client)
         let view = try await client.restoreRecoveryContext(context)
         pump.cancel()
         XCTAssertEqual(view.cursor, snapshot.cursor)
@@ -212,9 +217,7 @@ final class RACPRouteFallbackTests: XCTestCase {
         let socket = ScriptedSocket()
         socket.discoveryUpstreamStatus = 429
         let client = RACPClient(testingSocket: socket, subscriptionId: nil, subscribedSessionId: nil)
-        let pump = Task {
-            for await data in socket.inbound { await client.receiveForTesting(data) }
-        }
+        let pump = socket.forwardInbound(to: client)
         do {
             let _: JSONValue = try await client.request(
                 .providerDiscover,
@@ -227,12 +230,6 @@ final class RACPRouteFallbackTests: XCTestCase {
         }
         await client.stop()
         pump.cancel()
-    }
-
-    func testDefaultDirectBudgetIsEightSeconds() {
-        XCTAssertEqual(RACPConnectionBudgets.default.directConnect, 8)
-        XCTAssertEqual(RACPConnectionBudgets.default.sshConnect, 20)
-        XCTAssertEqual(RACPConnectionBudgets.default.restore, 30)
     }
 
     private func checkIncompleteHostReplayLoadsDirectorySnapshotBeforeOnline() async throws {
@@ -284,6 +281,9 @@ final class RACPRouteFallbackTests: XCTestCase {
     }
 
     func testDirectTransportOrBudgetFailureStartsOneSSHRouteEvenIfCloseHangs() async {
+        XCTAssertEqual(RACPConnectionBudgets.default.directConnect, 8)
+        XCTAssertEqual(RACPConnectionBudgets.default.sshConnect, 20)
+        XCTAssertEqual(RACPConnectionBudgets.default.restore, 30)
         await assertAsyncNoThrow(checkDirectTransportFailureFallsBackExactlyOnce)
         await assertAsyncNoThrow(checkDirectBudgetCancelsSocketAndStartsOnlyOneSSHRoute)
         await assertAsyncNoThrow(checkHangingCloseDoesNotBlockSSHFallback)
@@ -306,53 +306,34 @@ final class RACPRouteFallbackTests: XCTestCase {
     }
 
     func testTrustAuthCapabilityAndBusinessFailuresNeverFallBack() async {
-        await assertAsyncNoThrow(checkTLSAndIdentityFailuresNeverFallBack)
-        await assertAsyncNoThrow(checkAuthenticationAndRestoreBusinessErrorsNeverFallBackOrPublishOnline)
-        await assertAsyncNoThrow(checkDeviceRevokedCloseEndsWithoutSSHFallback)
-        await assertAsyncNoThrow(checkDirectCapabilityMissingStopsBeforePingAndRestore)
-    }
-
-    private func checkTLSAndIdentityFailuresNeverFallBack() async throws {
-        let tlsFactory = ScriptedFactory(results: [.failure(RACPConnectionError(category: .tlsTrust))])
-        let tlsClient = makeClient(factory: tlsFactory)
-        await tlsClient.start()
-        let tlsStatus = try await waitForStatus(tlsClient) { $0.phase == .failed }
-        XCTAssertEqual(tlsStatus.directFailure?.category, .tlsTrust)
-        XCTAssertEqual(tlsFactory.routes(), [.direct])
-        await tlsClient.stop()
-
-        let identitySocket = ScriptedSocket()
-        identitySocket.pingHostID = "different_host"
-        let identityFactory = ScriptedFactory(results: [.success(RACPConnection(socket: identitySocket, route: .direct))])
-        let identityClient = makeClient(factory: identityFactory)
-        await identityClient.start()
-        let identityStatus = try await waitForStatus(identityClient) { $0.phase == .failed }
-        XCTAssertEqual(identityStatus.directFailure?.category, .hostIdentity)
-        XCTAssertEqual(identityFactory.routes(), [.direct])
-        XCTAssertFalse(identitySocket.methods.contains("events/subscribe"))
-        await identityClient.stop()
-    }
-
-    private func checkAuthenticationAndRestoreBusinessErrorsNeverFallBackOrPublishOnline() async throws {
+        let identity = ScriptedSocket()
+        identity.pingHostID = "different_host"
         let unauthorized = ScriptedSocket()
         unauthorized.pingErrorCode = "UNAUTHORIZED"
-        let authFactory = ScriptedFactory(results: [.success(RACPConnection(socket: unauthorized, route: .direct))])
-        let authClient = makeClient(factory: authFactory)
-        await authClient.start()
-        let authStatus = try await waitForStatus(authClient) { $0.phase == .failed }
-        XCTAssertEqual(authStatus.directFailure?.category, .authentication)
-        XCTAssertEqual(authFactory.routes(), [.direct])
-        await authClient.stop()
-
         let restore = ScriptedSocket()
         restore.subscribeErrorCode = "INVALID_ARGUMENT"
-        let restoreFactory = ScriptedFactory(results: [.success(RACPConnection(socket: restore, route: .direct))])
-        let restoreClient = makeClient(factory: restoreFactory)
-        await restoreClient.start()
-        let restoreStatus = try await waitForStatus(restoreClient) { $0.phase == .failed }
-        XCTAssertEqual(restoreStatus.directFailure?.category, .validation)
-        XCTAssertEqual(restoreFactory.routes(), [.direct])
-        await restoreClient.stop()
+        let failures: [(Result<RACPConnection, Error>, ConnectionFailureCategory)] = [
+            (.failure(RACPConnectionError(category: .tlsTrust)), .tlsTrust),
+            (.success(RACPConnection(socket: identity, route: .direct)), .hostIdentity),
+            (.success(RACPConnection(socket: unauthorized, route: .direct)), .authentication),
+            (.success(RACPConnection(socket: restore, route: .direct)), .validation),
+        ]
+        for (result, expected) in failures {
+            let factory = ScriptedFactory(results: [result])
+            let client = makeClient(factory: factory)
+            await client.start()
+            do {
+                let status = try await waitForStatus(client) { $0.phase == .failed }
+                XCTAssertEqual(status.directFailure?.category, expected)
+                XCTAssertEqual(factory.routes(), [.direct], "\(expected)")
+            } catch {
+                XCTFail("\(expected): \(error)")
+            }
+            await client.stop()
+        }
+        XCTAssertFalse(identity.methods.contains("events/subscribe"))
+        await assertAsyncNoThrow(checkDeviceRevokedCloseEndsWithoutSSHFallback)
+        await assertAsyncNoThrow(checkDirectCapabilityMissingStopsBeforePingAndRestore)
     }
 
     private func checkDirectBudgetCancelsSocketAndStartsOnlyOneSSHRoute() async throws {
@@ -651,9 +632,7 @@ final class RACPRouteFallbackTests: XCTestCase {
 
         let socket = ScriptedSocket()
         let client = RACPClient(testingSocket: socket, subscriptionId: nil, subscribedSessionId: nil)
-        let pump = Task {
-            for await data in socket.inbound { await client.receiveForTesting(data) }
-        }
+        let pump = socket.forwardInbound(to: client)
         defer { pump.cancel() }
         try await client.handshake()
         await client.stop()
@@ -911,7 +890,10 @@ private final class ScriptedSocket: RACPSocket, @unchecked Sendable {
         if method == "connection/initialize" {
             var capabilities: [String: Any] = [:]
             if incompleteCatalog != nil { capabilities["sessionPagination"] = true }
-            if duplicateTask != nil { capabilities["taskHistory"] = true }
+            if duplicateTask != nil {
+                capabilities["taskHistory"] = true
+                capabilities["tokenUsage"] = true
+            }
             if let directTransportCapability {
                 capabilities["directTransport"] = directTransportCapability
             }
@@ -958,6 +940,19 @@ private final class ScriptedSocket: RACPSocket, @unchecked Sendable {
                                        "total": 2, "retention": 1000]
             if first { page["nextCursor"] = "next" }
             yieldResult(id: id, result: page)
+            return
+        }
+        if method == "usage/tokens", let duplicateTask, let params = object["params"] as? [String: Any] {
+            let epoch = "3a5f7c71-b92a-496b-8562-49bd03fd3516"
+            let entry: [String: Any] = ["digest": String(repeating: "a", count: 64), "settledAt": "2026-12-17T09:15:10Z",
+                                        "partial": false, "tokens": ["input": 17, "output": 5, "cacheRead": 3, "cacheWrite": 0, "total": 25]]
+            let first = params["after"] == nil
+            if !first {
+                XCTAssertEqual(params["after"] as? Int, 1)
+                XCTAssertEqual(params["epoch"] as? String, epoch)
+            }
+            yieldResult(id: id, result: ["epoch": epoch, "after": first ? 0 : 1, "hasMore": first,
+                                         "entries": duplicateTask ? [entry, entry] : first ? [entry] : []])
             return
         }
         if method == "turn/lookup" {

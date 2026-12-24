@@ -116,39 +116,6 @@ final class BackgroundNotificationPolicyTests: XCTestCase {
         }
     }
 
-    func testAuthorizationControlsPromptRetriesAndDelivery() {
-        XCTAssertTrue(
-            LocalNotificationAuthorizationPolicy.shouldRequest(
-                status: .notDetermined,
-                alreadyAttempted: false
-            )
-        )
-        XCTAssertFalse(
-            LocalNotificationAuthorizationPolicy.shouldRequest(
-                status: .notDetermined,
-                alreadyAttempted: true
-            )
-        )
-        XCTAssertFalse(
-            LocalNotificationAuthorizationPolicy.shouldRequest(
-                status: .denied,
-                alreadyAttempted: false
-            )
-        )
-        XCTAssertFalse(
-            LocalNotificationAuthorizationPolicy.shouldRequest(
-                status: .authorized,
-                alreadyAttempted: false
-            )
-        )
-
-        XCTAssertTrue(LocalNotificationAuthorizationPolicy.canDeliver(status: .authorized))
-        XCTAssertTrue(LocalNotificationAuthorizationPolicy.canDeliver(status: .provisional))
-        XCTAssertTrue(LocalNotificationAuthorizationPolicy.canDeliver(status: .ephemeral))
-        XCTAssertFalse(LocalNotificationAuthorizationPolicy.canDeliver(status: .denied))
-        XCTAssertFalse(LocalNotificationAuthorizationPolicy.canDeliver(status: .notDetermined))
-    }
-
     private func baseline(
         host: UUID?,
         revisions: [String: Int],

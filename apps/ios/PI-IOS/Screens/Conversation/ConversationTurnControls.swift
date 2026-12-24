@@ -100,6 +100,7 @@ private extension RACPTurnBudget {
 
 struct TurnUsageSheet: View {
     @ObservedObject var session: SessionController
+    @EnvironmentObject private var connection: ConnectionModel
     @Environment(\.dismiss) private var dismiss
 
     var body: some View {
@@ -138,6 +139,14 @@ struct TurnUsageSheet: View {
                     }
                 } else {
                     Text("暂无任务用量").foregroundStyle(PIColor.text2)
+                }
+                if let hostID = connection.currentHostID {
+                    NavigationLink {
+                        TokenActivityScreen(hostID: hostID)
+                    } label: {
+                        Label("Token 活动", systemImage: "chart.bar.xaxis")
+                    }
+                    .accessibilityIdentifier("usage.activity")
                 }
             }
             .navigationTitle("任务用量")

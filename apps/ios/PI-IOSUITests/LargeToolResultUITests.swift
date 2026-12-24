@@ -8,9 +8,7 @@ final class LargeToolResultUITests: XCTestCase {
 
     override func setUpWithError() throws {
         continueAfterFailure = false
-        app.launchEnvironment["PI_IOS_UI_FIXTURE_SCENARIO"] = "online-large-tool-result"
-        app.launchArguments += ["-AppleLanguages", "(zh-Hans)", "-AppleLocale", "zh_CN"]
-        app.launch()
+        app.launchFixture("online-large-tool-result")
         XCTAssertTrue(app.buttons["sidebar.session.S1"].waitForExistence(timeout: 8))
     }
 
@@ -38,9 +36,6 @@ final class LargeToolResultUITests: XCTestCase {
         XCTAssertTrue(notice.label.contains("4.0 MB"))
         XCTAssertTrue(notice.label.contains("32.0 KB"))
 
-        let attachment = XCTAttachment(screenshot: app.screenshot())
-        attachment.name = "large-tool-result-expanded"
-        attachment.lifetime = .keepAlways
-        add(attachment)
+        attachScreenshot("large-tool-result-expanded", of: app)
     }
 }

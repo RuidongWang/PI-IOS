@@ -217,10 +217,10 @@ extension ConnectionModel {
             return hasLoadedCatalog
         }
         do {
-            try await Task.sleep(for: .seconds(2))
+            try await Task.sleep(for: .seconds(3))
             guard catalogGeneration == generation else { return false }
             catalogLoadStage = .sessions
-            try await Task.sleep(for: .seconds(2))
+            try await Task.sleep(for: .seconds(3))
             guard catalogGeneration == generation else { return false }
         } catch {
             return false
@@ -237,6 +237,8 @@ extension ConnectionModel {
     func startFixtureCatalogRefreshIfApplicable() async {
 #if DEBUG
         guard fixtureState.catalogRefreshAttempts == 0 else { return }
+        // 等侧栏收起、项目页首次布局完成，再触发这次模拟刷新，避免首帧吞掉 projects 阶段。
+        do { try await Task.sleep(for: .milliseconds(500)) } catch { return }
         await refreshRemote()
 #endif
     }

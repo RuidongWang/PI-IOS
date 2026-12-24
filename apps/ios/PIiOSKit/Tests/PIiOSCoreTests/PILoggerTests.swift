@@ -307,8 +307,6 @@ final class PILoggerTests: XCTestCase {
     func testExportIncludesAllReadableRecordsWithStableHeader() throws {
         checkExportUsesFrozenHeaderAndRendersEmptyAndStoredContents()
         try resetFixture()
-        XCTAssertNoThrow(try checkExportBeyondFiveHundredIncludesFirstAndLastRecords())
-        try resetFixture()
         XCTAssertNoThrow(try checkExportSkipsInvalidUTF8LineWithoutDroppingWholeFile())
     }
 
@@ -342,26 +340,6 @@ final class PILoggerTests: XCTestCase {
         ]).joined(separator: "\n")
 
         XCTAssertEqual(logger.exportText(metadata: metadata), expected)
-    }
-
-    private func checkExportBeyondFiveHundredIncludesFirstAndLastRecords() throws {
-        let totalRecords = 520
-        let logger = makeLogger()
-        for index in 1...totalRecords {
-            logger.log(
-                level: .info,
-                category: "ExportAll",
-                message: String(format: "export-%04d", index)
-            )
-        }
-
-        let export = logger.exportText(metadata: makeMetadata(configuration: epochConfiguration()))
-        let firstLine = "\(Self.fixedMilliseconds) [INFO] [ExportAll] export-0001"
-        let lastLine = "\(Self.fixedMilliseconds) [INFO] [ExportAll] export-0520"
-        XCTAssertTrue(export.contains("记录条数：\(totalRecords)"))
-        let firstRange = try XCTUnwrap(export.range(of: firstLine))
-        let lastRange = try XCTUnwrap(export.range(of: lastLine))
-        XCTAssertLessThan(firstRange.lowerBound, lastRange.lowerBound)
     }
 
     private func checkChangingTimeFormatRerendersExistingRecords() {
@@ -446,64 +424,62 @@ final class PILoggerTests: XCTestCase {
     }
 
     func testRecentAndRelaunchedHistoryApplyOnlyExplicitLimits() throws {
-        checkRecentRecordsDefaultReturnsEveryRecordBeyondFiveHundred()
+        checkLargeHistoryAcrossExportAndRelaunch()
         try resetFixture()
-        checkStoredRecordsAfterRelaunchDefaultReturnsEveryRecordBeyondFiveHundred()
-        try resetFixture()
-        checkStoredRecordsReturnsOldestToNewestLimitedSlice()
+        try checkStoredRecordsAfterWriteFailure()
     }
 
-    private func checkRecentRecordsDefaultReturnsEveryRecordBeyondFiveHundred() {
-        let totalRecords = 560
+    private func checkLargeHistoryAcrossExportAndRelaunch() {
+        // A single log crosses the old 500-record cap in export, disk and memory.
         let logger = makeLogger()
-        for index in 1...totalRecords {
-            logger.log(
-                level: .info,
-                category: "RecentAll",
-                message: String(format: "memory-%04d", index)
-            )
+        func append(_ indices: ClosedRange<Int>) {
+            for index in indices {
+                logger.log(level: .info, category: "History", message: String(format: "record-%04d", index))
+            }
+        }
+        append(1...520)
+        let export = logger.exportText(metadata: makeMetadata(configuration: epochConfiguration()))
+        let prefix = "\(Self.fixedMilliseconds) [INFO] [History] record-"
+        XCTAssertTrue(export.contains("记录条数：520"))
+        if let first = export.range(of: prefix + "0001"), let last = export.range(of: prefix + "0520") {
+            XCTAssertLessThan(first.lowerBound, last.lowerBound)
+        } else {
+            XCTFail("Export must include the first and last records")
         }
 
-        let records = logger.recentRecords()
-        XCTAssertEqual(records.count, totalRecords)
-        XCTAssertEqual(records.first?.message, "memory-0001")
-        XCTAssertEqual(records.last?.message, "memory-0560")
-        XCTAssertEqual(
-            logger.recentRecords(limit: 2).map(\.message),
-            ["memory-0559", "memory-0560"],
-            "显式 limit 仍只投影最新 N 条"
-        )
+        append(521...540)
+        logger.flushSync()
+        let stored = PILogger(directoryURL: logsURL).storedRecords()
+        XCTAssertEqual(stored.count, 540)
+        XCTAssertEqual(stored.first?.message, "record-0001")
+        XCTAssertEqual(stored.last?.message, "record-0540")
+
+        append(541...560)
+        let recent = logger.recentRecords()
+        XCTAssertEqual(recent.count, 560)
+        XCTAssertEqual(recent.first?.message, "record-0001")
+        XCTAssertEqual(recent.last?.message, "record-0560")
+        XCTAssertEqual(logger.recentRecords(limit: 2).map(\.message), ["record-0559", "record-0560"])
         XCTAssertTrue(logger.recentRecords(limit: 0).isEmpty)
         XCTAssertTrue(logger.recentRecords(limit: -1).isEmpty)
-    }
-
-    private func checkStoredRecordsAfterRelaunchDefaultReturnsEveryRecordBeyondFiveHundred() {
-        let totalRecords = 540
-        let logger = makeLogger()
-        for index in 1...totalRecords {
-            logger.log(
-                level: .info,
-                category: "StoredAll",
-                message: String(format: "disk-%04d", index)
-            )
-        }
         logger.flushSync()
-
-        let relaunched = PILogger(directoryURL: logsURL)
-        let records = relaunched.storedRecords()
-        XCTAssertEqual(records.count, totalRecords)
-        XCTAssertEqual(records.first?.message, "disk-0001")
-        XCTAssertEqual(records.last?.message, "disk-0540")
     }
 
-    private func checkStoredRecordsReturnsOldestToNewestLimitedSlice() {
+    private func checkStoredRecordsAfterWriteFailure() throws {
+        // Block the log file deterministically, then restore it before the next batch.
+        let blocked = logsURL.appendingPathComponent(PILogger.fileName)
+        try FileManager.default.createDirectory(at: blocked, withIntermediateDirectories: true)
         let logger = makeLogger()
+        logger.log(level: .info, category: "Recent", message: "memory-only")
+        logger.flushSync()
+        XCTAssertEqual(logger.recentRecords().map(\.message), ["memory-only"])
+        try FileManager.default.removeItem(at: blocked)
         for index in 1...5 {
             logger.log(level: .info, category: "Recent", message: "r\(index)")
         }
         logger.flushSync()
         XCTAssertEqual(logger.storedRecords(limit: 2).map(\.message), ["r4", "r5"])
-        XCTAssertEqual(logger.storedRecords(limit: 99).count, 5)
+        XCTAssertEqual(logger.storedRecords(limit: 99).map(\.message), ["r1", "r2", "r3", "r4", "r5"])
         XCTAssertTrue(logger.storedRecords(limit: 0).isEmpty)
         XCTAssertTrue(logger.storedRecords(limit: -1).isEmpty)
     }
@@ -689,14 +665,6 @@ final class PILoggerTests: XCTestCase {
         XCTAssertNil(records[1].source)
     }
 
-    func testMergeIdentityIncludesSourceAndRejectsDelimiterCollisions() throws {
-        checkMergeDistinguishesDifferentSourcesAndDeduplicatesSameSource()
-        try resetFixture()
-        checkMergeDeduplicatesOverlappingStoredAndRecentRecords()
-        try resetFixture()
-        checkMergeIdentityDoesNotCollideWhenFieldsContainDelimiter()
-    }
-
     /// 同一毫秒、同等级/分类/消息但来源不同：不得误合并，identity 也不得碰撞。
     private func checkMergeDistinguishesDifferentSourcesAndDeduplicatesSameSource() {
         let sourceA = PILogSource(file: "A.swift", function: "a()", line: 10)
@@ -807,14 +775,14 @@ final class PILoggerTests: XCTestCase {
 
     // MARK: - 日志页合并（磁盘快照 + 内存记录）
 
-    func testMergePreservesRelaunchHistoryStableOrderAndNewestSlice() throws {
+    func testMergingRecordsAcrossRelaunchPreservesIdentityOrderAndLimits() {
         checkMergeRelaunchKeepsStoredHistoryAndNewSessionRecords()
-        try resetFixture()
         checkMergeDefaultReturnsEveryRecordBeyondFiveHundred()
-        try resetFixture()
         checkMergeLimitKeepsNewestRecordsAndHandlesNonPositiveLimit()
-        try resetFixture()
         checkMergeOrderIsStableForRecordsInTheSameMillisecond()
+        checkMergeDistinguishesDifferentSourcesAndDeduplicatesSameSource()
+        checkMergeDeduplicatesOverlappingStoredAndRecentRecords()
+        checkMergeIdentityDoesNotCollideWhenFieldsContainDelimiter()
     }
 
     /// 重启场景：磁盘是上一次运行的历史，内存只有本次运行的新记录，合并后两者都必须出现。
@@ -849,22 +817,14 @@ final class PILoggerTests: XCTestCase {
     }
 
     private func checkMergeDefaultReturnsEveryRecordBeyondFiveHundred() {
-        let stored = (1...320).map { index in
+        let records = (1...560).map { index in
             makeRecord(
                 sequence: UInt64(index),
                 milliseconds: Int64(index) * 1_000,
                 message: String(format: "merged-%04d", index)
             )
         }
-        let recent = (321...560).map { index in
-            makeRecord(
-                sequence: UInt64(index),
-                milliseconds: Int64(index) * 1_000,
-                message: String(format: "merged-%04d", index)
-            )
-        }
-
-        let merged = PILogRecordMerge.merge(stored: stored, recent: recent)
+        let merged = PILogRecordMerge.merge(stored: Array(records.prefix(320)), recent: Array(records.dropFirst(320)))
         XCTAssertEqual(merged.count, 560)
         XCTAssertEqual(merged.first?.message, "merged-0001")
         XCTAssertEqual(merged.last?.message, "merged-0560")

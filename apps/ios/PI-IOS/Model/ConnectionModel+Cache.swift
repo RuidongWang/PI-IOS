@@ -1072,6 +1072,10 @@ extension ConnectionModel {
             }
             await client.finishSessionChangeConsumption(receipt)
         case .event(let event):
+            if ["turn.completed", "turn.failed", "turn.interrupted"].contains(event.kind) {
+                await recordTerminalUsage(event)
+                guard self.client === client, connectionGeneration == generation else { return }
+            }
             if let kind = event.kind, kind.hasPrefix("approval.") || ["turn.started", "turn.completed", "turn.failed", "turn.canceled", "turn.interrupted"].contains(kind) {
                 scheduleTaskSync()
             }

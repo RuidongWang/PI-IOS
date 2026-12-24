@@ -6,51 +6,39 @@ final class OfflineHostCacheUITests: XCTestCase {
 
     override func setUpWithError() throws {
         continueAfterFailure = false
-        app.launchEnvironment["PI_IOS_UI_FIXTURE_SCENARIO"] = "offline-two-hosts"
         app.launchEnvironment["TZ"] = "UTC"
-        app.launchArguments += ["-AppleLanguages", "(zh-Hans)", "-AppleLocale", "zh_CN"]
-        app.launch()
+        app.launchFixture("offline-two-hosts")
     }
 
     override func tearDownWithError() throws {
         app.terminate()
     }
 
-    func testOfflineSidebarAndConversationStayWithinSelectedHost() {
+    func testOfflineHostSwitchRestoresPrivateAndCollidingSessionIDs() {
+        checkHostSwitch(kind: "private", sessionB: "fixture-session-B", sessionA: "fixture-session-A")
+        XCTAssertFalse(app.staticTexts["Fixture B shared history"].exists)
+
+        openSidebar()
+        checkHostSwitch(kind: "shared", sessionB: "fixture-shared-session", sessionA: "fixture-shared-session")
+    }
+
+    private func checkHostSwitch(kind: String, sessionB: String, sessionA: String) {
         assertSidebar(host: "B", absent: "A")
-        cachedRow("fixture-session-B").tap()
-        assertReadOnlyConversation(host: "B", kind: "private", absent: "A")
+        cachedRow(sessionB).tap()
+        assertReadOnlyConversation(host: "B", kind: kind, absent: "A")
 
         openSidebar()
         switchHost(to: "A")
         assertSidebar(host: "A", absent: "B")
-        cachedRow("fixture-session-A").tap()
-        assertReadOnlyConversation(host: "A", kind: "private", absent: "B")
+        cachedRow(sessionA).tap()
+        assertReadOnlyConversation(host: "A", kind: kind, absent: "B")
 
-        // Closing the drawer after switching restores B's remembered selection,
-        // not A's last-opened session or the newest (shared) cache row.
+        // Closing the drawer must restore B's remembered selection, even for colliding IDs.
         openSidebar()
         switchHost(to: "B")
         assertSidebar(host: "B", absent: "A")
         closeSidebar()
-        assertReadOnlyConversation(host: "B", kind: "private", absent: "A")
-        XCTAssertFalse(app.staticTexts["Fixture B shared history"].exists)
-    }
-
-    func testCollidingSessionAndItemIDsStayPartitionedAcrossHostSwitch() {
-        assertSidebar(host: "B", absent: "A")
-        cachedRow("fixture-shared-session").tap()
-        assertReadOnlyConversation(host: "B", kind: "shared", absent: "A")
-
-        openSidebar()
-        switchHost(to: "A")
-        cachedRow("fixture-shared-session").tap()
-        assertReadOnlyConversation(host: "A", kind: "shared", absent: "B")
-
-        openSidebar()
-        switchHost(to: "B")
-        closeSidebar()
-        assertReadOnlyConversation(host: "B", kind: "shared", absent: "A")
+        assertReadOnlyConversation(host: "B", kind: kind, absent: "A")
     }
 
     private func cachedRow(_ id: String) -> XCUIElement {

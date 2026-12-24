@@ -115,6 +115,7 @@ struct ActiveTasksSection: View {
         } else {
             let tasks = hostID.map { model.activeTasks(hostID: $0) } ?? []
             SettingsPage(title: "任务中心") {
+                if let hostID { TokenActivityLink(hostID: hostID) }
                 if connection.state.isOnline || hostID == nil {
                     PIGroup("当前任务") {
                         if tasks.isEmpty {
@@ -251,6 +252,7 @@ private struct TurnHistoryView: View {
         let recent = index.turns.filter(\.isFinished)
         ScrollView {
             LazyVStack(alignment: .leading, spacing: PISpacing.s12) {
+                TokenActivityLink(hostID: index.binding.hostID)
                 if !connection.state.isOnline { TaskRecoveryRow() }
                 else if let error = connection.tasks.error { Text(error).foregroundStyle(PIColor.warning) }
                 if !connection.state.isOnline || connection.tasks.error != nil, let date = index.lastSync {

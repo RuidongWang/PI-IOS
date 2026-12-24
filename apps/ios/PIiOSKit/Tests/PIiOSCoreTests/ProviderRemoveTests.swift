@@ -60,14 +60,12 @@ final class ProviderRemoveTests: XCTestCase {
             receipt,
             .defaultTransferOrderUnknown(removedProviderId: providerID, secretCleared: true)
         )
-    }
 
-    func testRemovalFailuresRecognizeCodesAndExplainUnsupportedOperation() {
-        let cases: [(String, ProviderRemoveFailureCode)] = [
+        let failures: [(String, ProviderRemoveFailureCode)] = [
             ("PLUGIN_OWNED", .pluginOwned),
             ("SOMETHING_NEW", .unknown("SOMETHING_NEW")),
         ]
-        for (code, expected) in cases {
+        for (code, expected) in failures {
             let receipt = ProviderRemoveReceiptParser.parse(stdout: "PI_HOST_FAILED {\"code\":\"\(code)\"}\n", exitCode: 1)
             XCTAssertEqual(receipt, .failure(expected), code)
         }

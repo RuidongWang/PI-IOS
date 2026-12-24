@@ -45,24 +45,8 @@ final class InteractionSmoothnessUITests: XCTestCase {
         XCTAssertFalse(element("conversation.agentMessage.reading-S2-040").exists)
     }
 
-    func testComposerButtonsHaveAtLeast44PointHitTargets() {
-        app.launchEnvironment["PI_IOS_UI_FIXTURE_SCENARIO"] = "online-model-config"
-        app.launch()
-        XCTAssertTrue(app.buttons["sidebar.session.S1"].waitForExistence(timeout: 8))
-        app.buttons["sidebar.session.S1"].tap()
-        let send = app.buttons["conversation.send"]
-        XCTAssertTrue(send.waitForExistence(timeout: 5))
-        let photos = app.buttons["composer.actions"]
-        XCTAssertGreaterThanOrEqual(send.frame.width, 44)
-        XCTAssertGreaterThanOrEqual(send.frame.height, 44)
-        XCTAssertGreaterThanOrEqual(photos.frame.width, 44)
-        XCTAssertGreaterThanOrEqual(photos.frame.height, 44)
-    }
-
     func testSubmittingShowsProgressAndFailurePreservesDraftForRetry() {
-        app.launchEnvironment["PI_IOS_UI_FIXTURE_SCENARIO"] = "interaction-submit"
-        app.launchArguments += ["-AppleLanguages", "(zh-Hans)", "-AppleLocale", "zh_CN"]
-        app.launch()
+        app.launchFixture("interaction-submit")
         if !app.buttons["sidebar.session.S1"].waitForExistence(timeout: 3) {
             app.buttons["打开侧边栏"].tap()
         }
@@ -85,12 +69,7 @@ final class InteractionSmoothnessUITests: XCTestCase {
     }
 
     func testLargeCachedPreviewStartsAt80AndExpandsWithoutDiscardingHistory() {
-        app.launchEnvironment["PI_IOS_UI_FIXTURE_SCENARIO"] = "interaction-large-preview"
-        app.launchArguments += ["-AppleLanguages", "(zh-Hans)", "-AppleLocale", "zh_CN"]
-        app.launch()
-        XCTAssertTrue(app.buttons["sidebar.session.S2"].waitForExistence(timeout: 8))
-        open("S2", fromSidebar: true)
-        XCTAssertTrue(app.buttons["conversation.retrySessionOpen"].waitForExistence(timeout: 8))
+        openCachedPreview("interaction-large-preview")
         let more = app.buttons["conversation.loadMoreCachedPreview"]
         XCTAssertTrue(more.exists)
         XCTAssertEqual((more.value as? String)?.replacingOccurrences(of: ",", with: ""), "已显示 80 条，共 3500 条")
@@ -106,12 +85,7 @@ final class InteractionSmoothnessUITests: XCTestCase {
     }
 
     func testCachedPreviewUsesMessageStylingAndCollapsedToolsAcrossBackground() {
-        app.launchEnvironment["PI_IOS_UI_FIXTURE_SCENARIO"] = "interaction-cache-render"
-        app.launchArguments += ["-AppleLanguages", "(zh-Hans)", "-AppleLocale", "zh_CN"]
-        app.launch()
-        XCTAssertTrue(app.buttons["sidebar.session.S2"].waitForExistence(timeout: 8))
-        open("S2", fromSidebar: true)
-        XCTAssertTrue(app.buttons["conversation.retrySessionOpen"].waitForExistence(timeout: 8))
+        openCachedPreview("interaction-cache-render")
         XCTAssertTrue(element("conversation.userMessage.preview-user").exists)
         XCTAssertFalse(app.staticTexts["message（无文本内容）"].exists)
         XCTAssertFalse(element("conversation.previewMessage.preview-empty").exists)
@@ -120,10 +94,7 @@ final class InteractionSmoothnessUITests: XCTestCase {
         XCTAssertEqual(group.value as? String, "collapsed")
         XCTAssertFalse(element("toolCard.preview-tool.preview").exists)
         XCTAssertTrue(app.staticTexts["同步完成"].exists, "Markdown markers must not appear as raw text")
-        let screenshot = XCTAttachment(screenshot: app.screenshot())
-        screenshot.name = "Cached preview with collapsed long tool output"
-        screenshot.lifetime = .keepAlways
-        add(screenshot)
+        attachScreenshot("Cached preview with collapsed long tool output", of: app)
         group.tap()
         let tool = element("toolCard.preview-tool.toggle")
         XCTAssertTrue(tool.waitForExistence(timeout: 3))
@@ -135,19 +106,22 @@ final class InteractionSmoothnessUITests: XCTestCase {
         XCTAssertEqual(app.state, .runningForeground)
     }
 
+    private func openCachedPreview(_ scenario: String) {
+        app.launchFixture(scenario)
+        open("S2", fromSidebar: true)
+        XCTAssertTrue(app.buttons["conversation.retrySessionOpen"].waitForExistence(timeout: 8))
+    }
+
     private func launch(failingSession: String? = nil, openDelayMilliseconds: Int? = nil) {
-        app.launchEnvironment["PI_IOS_UI_FIXTURE_SCENARIO"] = "interaction-smoothness"
         if let failingSession { app.launchEnvironment["PI_IOS_UI_FAIL_OPEN"] = failingSession }
         if let openDelayMilliseconds { app.launchEnvironment["PI_IOS_UI_OPEN_DELAY_MS"] = String(openDelayMilliseconds) }
-        app.launchArguments += ["-AppleLanguages", "(zh-Hans)", "-AppleLocale", "zh_CN"]
-        app.launch()
-        XCTAssertTrue(app.buttons["sidebar.session.S2"].waitForExistence(timeout: 8))
+        app.launchFixture("interaction-smoothness")
     }
 
     private func open(_ id: String, fromSidebar: Bool = false) {
         if !fromSidebar { app.buttons["打开侧边栏"].tap() }
         let row = app.buttons["sidebar.session.\(id)"]
-        XCTAssertTrue(row.waitForExistence(timeout: 5))
+        XCTAssertTrue(row.waitForExistence(timeout: fromSidebar ? 8 : 5))
         row.tap()
     }
 

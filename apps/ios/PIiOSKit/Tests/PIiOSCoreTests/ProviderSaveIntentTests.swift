@@ -27,7 +27,7 @@ final class ProviderSaveIntentTests: XCTestCase {
         )
     }
 
-    func testKeyChangeNormalizesOnceForRequestAndKeychain() {
+    func testSavingFreezesNormalizedCredentialsAndModelsAcrossDraftEdits() {
         // 相同的空值在更新时表示不改密钥，创建时则必须拒绝。
         for input in [nil, "", "  ", "   ", "\n\t"] as [String?] {
             let label = String(reflecting: input)
@@ -48,13 +48,11 @@ final class ProviderSaveIntentTests: XCTestCase {
         // 内部换行由后续校验拒绝，规范化时不能静默删除。
         XCTAssertEqual(ProviderAPIKeyChange(input: "sk-li\nve"), .replace("sk-li\nve"))
 
-        let intent = self.intent(apiKey: " sk-live-123 ")
-        XCTAssertEqual(intent.requestAPIKey, "sk-live-123")
-        XCTAssertEqual(intent.keychainAPIKey, intent.requestAPIKey)
-        XCTAssertEqual(intent.updateInput().apiKey, intent.requestAPIKey)
-    }
+        let normalized = intent(apiKey: " sk-live-123 ")
+        XCTAssertEqual(normalized.requestAPIKey, "sk-live-123")
+        XCTAssertEqual(normalized.keychainAPIKey, normalized.requestAPIKey)
+        XCTAssertEqual(normalized.updateInput().apiKey, normalized.requestAPIKey)
 
-    func testFrozenIntentSurvivesAndDetectsLaterDraftEdits() {
         var models = [model("alpha")]
         let intent = self.intent(apiKey: "sk-live-A", models: models)
         // 模拟保存期间界面继续编辑：改的是新的数组/字符串，不应影响已冻结的意图。
@@ -69,10 +67,8 @@ final class ProviderSaveIntentTests: XCTestCase {
             models: [model()], defaultModelID: "alpha"
         ))
 
-        do {
-            let intent = self.intent(apiKey: "A", apiKeyDraft: "A")
-            XCTAssertTrue(intent.apiKeyDraftIsUnchanged("A"))
-            XCTAssertFalse(intent.apiKeyDraftIsUnchanged("B"))
-        }
+        let submitted = self.intent(apiKey: "A", apiKeyDraft: "A")
+        XCTAssertTrue(submitted.apiKeyDraftIsUnchanged("A"))
+        XCTAssertFalse(submitted.apiKeyDraftIsUnchanged("B"))
     }
 }

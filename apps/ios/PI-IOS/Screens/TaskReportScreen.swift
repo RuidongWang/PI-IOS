@@ -30,18 +30,13 @@ extension RACPTurnRef {
         }
     }
 
-    private func timestamp(_ value: String?) -> Date? {
-        guard let value else { return nil }
-        return (try? Date.ISO8601FormatStyle(includingFractionalSeconds: true).parse(value)) ?? (try? Date.ISO8601FormatStyle().parse(value))
-    }
-
     var taskSubtitle: String {
-        let time = timestamp(settledAt ?? createdAt)?.formatted(.dateTime.month().day().hour().minute().second())
+        let time = Self.timestamp(settledAt ?? createdAt)?.formatted(.dateTime.month().day().hour().minute().second())
         return [compact == true ? "上下文压缩" : nil, time].compactMap { $0 }.joined(separator: " · ")
     }
 
     var elapsed: String? {
-        guard let start = timestamp(startedAt), let end = timestamp(settledAt), end >= start else { return nil }
+        guard let start = Self.timestamp(startedAt), let end = Self.timestamp(settledAt), end >= start else { return nil }
         return Duration.seconds(end.timeIntervalSince(start)).formatted(.units(allowed: [.hours, .minutes, .seconds]))
     }
 }

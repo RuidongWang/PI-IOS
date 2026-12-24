@@ -9,7 +9,7 @@ import XCTest
 final class ConnectionCodefixE2ETests: XCTestCase {
     private var app: XCUIApplication!
 
-    private let marker = "PI-E2E-\(UUID().uuidString.prefix(8))"
+    private let marker = "Meadow-\(UUID().uuidString.prefix(8))"
 
     /// 门禁必须在 `launch()` 之前：应用启动会读取真实状态并自动连接已配对 host，
     /// 放到测试方法里再跳过已经产生了真实网络访问。
@@ -137,7 +137,7 @@ final class ConnectionCodefixE2ETests: XCTestCase {
         let streaming = app.staticTexts["conversation.streamingCount"]
         let interrupt = app.buttons["conversation.interrupt"]
 
-        let prompt = "Reply with exactly this code and no punctuation: \(marker)"
+        let prompt = "For a UI display test, reply with only this fictional project name in plain text: \(marker)"
         send(prompt)
 
         // 流式进行中：空输入 + 运行中必须出现中止按钮，或至少出现流式计数
@@ -150,20 +150,12 @@ final class ConnectionCodefixE2ETests: XCTestCase {
         XCTAssertTrue(sawRunning, "发送后应出现中止按钮/流式指示")
         XCTAssertFalse(app.staticTexts["conversation.runningTurn"].exists)
 
-        let userMessage = app.descendants(matching: .any).matching(NSPredicate(
-            format: "identifier BEGINSWITH %@ AND (label == %@ OR value == %@)", "conversation.userMessage.", prompt, prompt
-        )).firstMatch
+        let userMessage = app.userMessage(matching: prompt)
         let latest = app.buttons["conversation.scrollToLatest"]
         if latest.exists { latest.tap() }
         XCTAssertTrue(userMessage.waitForExistence(timeout: 10), "应显示本次发送的请求")
         XCTAssertTrue(terminalTurn(status: "completed").waitForExistence(timeout: 180), "同一轮次须收到 Host 的 completed 终态")
-        let assistantMessages = app.descendants(matching: .any).matching(NSPredicate(
-            format: "identifier BEGINSWITH %@", "conversation.agentMessage."
-        ))
-        let label = NSPredicate(format: "label == %@", marker)
-        let reply = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in
-            assistantMessages.matching(label).firstMatch.exists || assistantMessages.containing(label).firstMatch.exists
-        }, object: nil)
+        let reply = app.assistantReply(matching: marker)
         XCTAssertEqual(XCTWaiter.wait(for: [reply], timeout: 10), .completed, "Agent 回复须显示本次请求独有的标记")
 
         let cleared = streaming.waitForNonExistence(timeout: 10)

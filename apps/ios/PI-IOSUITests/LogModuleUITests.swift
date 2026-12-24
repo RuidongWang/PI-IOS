@@ -9,7 +9,6 @@ final class LogModuleUITests: XCTestCase {
     override func setUpWithError() throws {
         continueAfterFailure = false
         app.launchEnvironment["PI_IOS_UI_CLIPBOARD_PROBE"] = "1"
-        app.launchArguments += ["-AppleLanguages", "(zh-Hans)", "-AppleLocale", "zh_CN"]
     }
 
     override func tearDownWithError() throws {
@@ -73,6 +72,7 @@ final class LogModuleUITests: XCTestCase {
     /// 导出必须真的弹出系统分享面板；清空必须二次确认且可取消（AC-L5/L7）。
     func testExportPresentsShareSheetAndClearRequiresConfirmation() {
         openLogsPage(scenario: "logs-export")
+        checkCopyAllLogsBeyondFiftyContainsFullExport()
 
         let export = app.buttons["logs.export"]
         scrollUntilHittable(export)
@@ -127,8 +127,8 @@ final class LogModuleUITests: XCTestCase {
             .firstMatch
         // 关闭日志。
         scrollUntilHittable(toggle)
-        tapSwitch(toggle)
-        XCTAssertTrue(waitForToggleValue(toggle, expected: "0"), "关闭后开关应为关")
+        toggle.tapSwitch()
+        XCTAssertTrue(waitForCondition(timeout: 5) { toggle.value as? String == "0" }, "关闭后开关应为关")
 
         // 提示出现；预览仍然存在（走非空分支），说明历史没有被内存覆盖掉。
         let notice = app.descendants(matching: .any)
@@ -142,22 +142,22 @@ final class LogModuleUITests: XCTestCase {
         XCTAssertNotNil(stableCount, "应读到记录条数")
         XCTAssertGreaterThan(stableCount ?? 0, 0, "关闭日志不能把已有记录清空")
 
-        goBack()
+        app.goBack()
         XCTAssertTrue(app.navigationBars["设置"].waitForExistence(timeout: 5), "关闭后回到设置")
         let closedEntry = app.buttons["settings.logs"]
         scrollUntilHittable(closedEntry)
-        XCTAssertTrue(waitUntilLabelContains(closedEntry, "已关闭"), "设置页副标题应显示已关闭")
+        XCTAssertTrue(waitForCondition(timeout: 6) { closedEntry.exists && closedEntry.label.contains("已关闭") }, "设置页副标题应显示已关闭")
         closedEntry.tap()
         XCTAssertTrue(app.navigationBars["运行日志"].waitForExistence(timeout: 8), "再次进入运行日志页")
-        XCTAssertTrue(waitForToggleValue(toggle, expected: "0"), "重新进入后开关仍为关")
+        XCTAssertTrue(waitForCondition(timeout: 5) { toggle.value as? String == "0" }, "重新进入后开关仍为关")
 
         // 重新开启：提示消失，且继续追加记录，历史仍在。
         scrollUntilHittable(toggle)
-        tapSwitch(toggle)
-        XCTAssertTrue(waitForToggleValue(toggle, expected: "1"), "重新开启后开关应为开")
+        toggle.tapSwitch()
+        XCTAssertTrue(waitForCondition(timeout: 5) { toggle.value as? String == "1" }, "重新开启后开关应为开")
         XCTAssertTrue(notice.waitForNonExistence(timeout: 8), "重新开启后关闭提示应消失")
         XCTAssertTrue(
-            waitUntilRecordCountGreaterThan(stableCount ?? 0, timeout: 10),
+            waitForCondition(timeout: 10) { (self.recordCount() ?? 0) > (stableCount ?? 0) },
             "重新开启后应继续记录（条数增加），而不是清空重来"
         )
         XCTAssertTrue(preview.exists, "重新开启后历史记录仍在预览中")
@@ -165,9 +165,8 @@ final class LogModuleUITests: XCTestCase {
     }
 
     /// 剪贴板必须与完整导出一致，不能用 toast 代替全文断言。
-    func testCopyAllLogsBeyondFiftyContainsFullExport() {
-        openLogsPage(scenario: "logs-export")
-        XCTAssertTrue(waitUntilRecordCount(54, timeout: 10), "预览应包含全部 54 条夹具日志")
+    private func checkCopyAllLogsBeyondFiftyContainsFullExport() {
+        XCTAssertTrue(waitForCondition(timeout: 10) { self.recordCount() == 54 }, "预览应包含全部 54 条夹具日志")
 
         UIPasteboard.general.string = nil
         let copyAll = app.descendants(matching: .any)
@@ -199,8 +198,7 @@ final class LogModuleUITests: XCTestCase {
     // MARK: - Helpers
 
     private func openLogsPage(scenario: String = "logs-empty", expectRecording: Bool = false) {
-        app.launchEnvironment["PI_IOS_UI_FIXTURE_SCENARIO"] = scenario
-        app.launch()
+        app.launchFixture(scenario)
         XCTAssertTrue(app.navigationBars["设置"].waitForExistence(timeout: 15), "空夹具首屏为设置")
         let entry = app.buttons["settings.logs"]
         scrollUntilHittable(entry)
@@ -252,62 +250,6 @@ final class LogModuleUITests: XCTestCase {
         return current
     }
 
-    private func waitUntilRecordCount(_ expected: Int, timeout: TimeInterval = 10) -> Bool {
-        let deadline = Date().addingTimeInterval(timeout)
-        while Date() < deadline {
-            if recordCount() == expected { return true }
-            Thread.sleep(forTimeInterval: 0.2)
-        }
-        return recordCount() == expected
-    }
-
-    private func waitUntilRecordCountGreaterThan(_ baseline: Int, timeout: TimeInterval = 10) -> Bool {
-        let deadline = Date().addingTimeInterval(timeout)
-        while Date() < deadline {
-            if let count = recordCount(), count > baseline { return true }
-            Thread.sleep(forTimeInterval: 0.2)
-        }
-        return (recordCount() ?? 0) > baseline
-    }
-
-    private func goBack() {
-        let back = app.navigationBars.buttons.element(boundBy: 0)
-        if back.exists {
-            back.tap()
-        } else {
-            app.swipeRight()
-        }
-    }
-
-    /// 开关值随系统版本可能是 "0"/"1" 或本地化文本，两种形态都接受。
-    private func waitForToggleValue(_ element: XCUIElement, expected: String, timeout: TimeInterval = 5) -> Bool {
-        let deadline = Date().addingTimeInterval(timeout)
-        while Date() < deadline {
-            let value = (element.value as? String) ?? ""
-            if value == expected { return true }
-            Thread.sleep(forTimeInterval: 0.1)
-        }
-        return ((element.value as? String) ?? "") == expected
-    }
-
-    /// 点开关本体。
-    ///
-    /// SwiftUI 的 `Toggle` 在无障碍树里是**整行一个元素**（标签 + 开关），
-    /// 元素中心落在标签与开关之间的空白处，点那里什么也不会发生。
-    /// 开关本体在行的最右端，所以要点行宽的 ~92% 处。
-    private func tapSwitch(_ element: XCUIElement) {
-        element.coordinate(withNormalizedOffset: CGVector(dx: 0.92, dy: 0.5)).tap()
-    }
-
-    private func waitUntilLabelContains(_ element: XCUIElement, _ needle: String, timeout: TimeInterval = 6) -> Bool {
-        let deadline = Date().addingTimeInterval(timeout)
-        while Date() < deadline {
-            if element.exists, element.label.contains(needle) { return true }
-            Thread.sleep(forTimeInterval: 0.1)
-        }
-        return element.exists && element.label.contains(needle)
-    }
-
     /// 行内单选控件：`PIOptionRow` 的可访问性标识落在内部按钮上。
     private func option(_ identifier: String) -> XCUIElement {
         app.buttons.matching(identifier: identifier).firstMatch
@@ -349,12 +291,7 @@ final class LogModuleUITests: XCTestCase {
     }
 
     /// 选中态由 SwiftUI 的 selected trait 提供，点击后等一个短暂的渲染窗口。
-    private func waitUntilSelected(_ element: XCUIElement, timeout: TimeInterval = 5) -> Bool {
-        let deadline = Date().addingTimeInterval(timeout)
-        while Date() < deadline {
-            if element.exists, element.isSelected { return true }
-            Thread.sleep(forTimeInterval: 0.1)
-        }
-        return element.exists && element.isSelected
+    private func waitUntilSelected(_ element: XCUIElement) -> Bool {
+        waitForCondition(timeout: 5) { element.exists && element.isSelected }
     }
 }
