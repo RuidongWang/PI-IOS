@@ -305,6 +305,28 @@ final class RACPTurnLifecycleTests: XCTestCase {
         await socket.close()
     }
 
+    func testSessionGetNilActiveTurnClearsStaleRunningTurnAndActiveItems() async throws {
+        let socket = DeferredTurnSocket(snapshotActiveTurnID: "turn_stale")
+        let client = RACPClient(testingSocket: socket, subscriptionId: "sub_1", subscribedSessionId: "session_1")
+        let pump = socket.forwardInbound(to: client)
+        defer { pump.cancel() }
+
+        _ = try await client.attach(sessionId: "session_1", subscribe: false)
+        var view = await client.sessionView()
+        XCTAssertEqual(view.runningTurnId, "turn_stale")
+
+        let read = Task { try await client.getSession(id: "session_1") }
+        await fulfillment(of: [socket.sessionReadReceived], timeout: 2)
+        socket.finishSessionRead()
+        let summary = try await read.value
+        XCTAssertNil(summary.activeTurnId)
+
+        view = await client.sessionView()
+        XCTAssertNil(view.runningTurnId, "session/get 返回 activeTurnId=nil 应清理残留的运行态")
+        XCTAssertTrue(view.activeItems.isEmpty)
+        await socket.close()
+    }
+
     private static func event(sequence: Int, kind: String, turn: String, turnID: String = "turn_fast") -> Data {
         Data("""
         {"jsonrpc":"2.0","method":"events/event","params":{"event":{"scope":"session","kind":"\(kind)","epoch":"epoch_1","sequence":\(sequence),"sessionId":"session_1","turnId":"\(turnID)","payload":{"turn":\(turn)}}}}

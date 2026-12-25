@@ -20,15 +20,13 @@ struct PreferencesScreen: View {
                     push(.cacheLimit)
                 }
                 .accessibilityIdentifier("preferences.cacheLimit")
-                SettingsLinkRow(title: "任务提醒", icon: "bell", subtitle: "锁屏通知与返回提醒") {
+                SettingsLinkRow(
+                    title: "任务提醒", icon: "bell", subtitle: "锁屏通知与返回提醒",
+                    showsDivider: false
+                ) {
                     push(.updateReminders)
                 }
                 .accessibilityIdentifier("preferences.updateReminders")
-                SettingsLinkRow(
-                    title: "会话默认设置", icon: "bubble.left.and.bubble.right",
-                    subtitle: "新会话的模型与权限", showsDivider: false
-                ) { push(.sessionDefaults) }
-                .accessibilityIdentifier("preferences.sessionDefaults")
             }
         }
     }

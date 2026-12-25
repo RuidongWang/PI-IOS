@@ -136,7 +136,20 @@ extension ConnectionModel {
     func fixtureAdaptorV2BindingStatusResult(sessionId: String) -> ProviderBindingStatus? {
 #if DEBUG
         guard fixtureState.isActive else { return nil }
-        return fixtureState.providerBindingStatuses[sessionId]
+        guard var status = fixtureState.providerBindingStatuses[sessionId] else { return nil }
+        if session.fixtureState.configuredSessions.contains(sessionId),
+           let summary = session.fixtureState.snapshots[sessionId]?.summary {
+            if let providerId = summary.providerId {
+                status.pinnedProviderId = providerId
+                if status.available == true { status.effectiveProviderId = providerId }
+            }
+            if let modelId = summary.modelId {
+                status.pinnedModelId = modelId
+                if status.available == true { status.effectiveModelId = modelId }
+            }
+            status.pinnedThinkingLevel = summary.thinkingLevel
+        }
+        return status
 #else
         nil
 #endif

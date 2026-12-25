@@ -9,6 +9,7 @@ struct SessionControllerFixtureState {
     var historyModel: SessionViewModel?
     var earlierHistoryPages: [UITestEarlierHistoryPage] = []
     var failedOpenSessions: Set<String> = []
+    var configuredSessions: Set<String> = []
 }
 #else
 struct SessionControllerFixtureState {}
@@ -162,6 +163,52 @@ extension SessionController {
         return true
 #else
         false
+#endif
+    }
+
+    func fixtureConfigureIfApplicable(
+        sessionId: String,
+        mode: RACPSessionMode?,
+        permissionMode: RACPPermissionMode?,
+        providerId: String?,
+        modelId: String?,
+        resolution: ThinkingLevelResolution,
+        nextSupport: ThinkingLevelSupport?,
+        currentThinkingLevel: RACPThinkingLevel?
+    ) -> Bool {
+#if DEBUG
+        guard client == nil, var snapshot = fixtureState.snapshots[sessionId] else { return false }
+        if let mode { sessionMode = mode }
+        if let permissionMode { self.permissionMode = permissionMode }
+        if var summary = snapshot.summary ?? attachedSummary {
+            if let mode { summary.mode = mode }
+            if let permissionMode { summary.permissionMode = permissionMode }
+            if let providerId { summary.providerId = providerId }
+            if let modelId { summary.modelId = modelId }
+            summary.thinkingLevel = resolution.level?.rawValue
+            attachedSummary = summary
+            snapshot.summary = summary
+            fixtureState.snapshots[sessionId] = snapshot
+            fixtureState.configuredSessions.insert(sessionId)
+        }
+        applyConfiguredBinding(
+            providerId: providerId,
+            modelId: modelId,
+            thinkingLevel: resolution.level?.rawValue
+        )
+        if let nextSupport { thinkingSupport = nextSupport }
+        thinkingFallbackNotice = resolution.didFallback
+            ? ThinkingLevelPolicy.fallbackExplanation(
+                from: currentThinkingLevel,
+                to: thinkingLevel,
+                fallbackSource: resolution.fallbackSource
+            )
+            : nil
+        notice = "会话配置已更新"
+        lastError = nil
+        return true
+#else
+        return false
 #endif
     }
 

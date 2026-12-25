@@ -144,8 +144,25 @@ struct ServerOnboardingWizard: View {
                     InstallAdaptorScreen(hostID: hostID, initialDirectEndpoint: nil)
                 }
             }
+            .navigationDestination(for: SettingsRoute.self) { route in
+                switch route {
+                case .modelsCatalog:
+                    ModelsCatalogScreen()
+                case .adaptorProviders:
+                    AdaptorProvidersScreen()
+                default:
+                    EmptyView()
+                }
+            }
+            .sheet(item: $connection.hostKeyPrompt) { prompt in
+                HostKeyConfirmSheet(prompt: prompt) { confirmation in
+                    connection.respondHostKey(confirmation, operationID: prompt.operationID)
+                }
+            }
             .onChange(of: connection.state.isOnline) { _, online in
-                if online, step == .deploy {
+                if online, step == .deploy,
+                   let createdHostID,
+                   connection.currentCatalogHostID == createdHostID {
                     showingInstall = false
                     PIHaptics.success()
                     withAnimation(PIMotion.standard) { step = .model }
@@ -346,7 +363,7 @@ struct ServerOnboardingWizard: View {
         }
 
         let message = await connection.testConnection(record: hostRecord, credential: credential)
-        let succeeded = message.contains("成功") || message.contains("通过") || message.contains("正常")
+        let succeeded = message.hasPrefix("SSH 连接成功")
         if succeeded {
             PIHaptics.success()
             await model.setCurrentHost(id: hostRecord.id)

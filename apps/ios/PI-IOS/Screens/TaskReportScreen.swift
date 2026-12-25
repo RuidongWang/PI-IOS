@@ -188,7 +188,7 @@ struct TaskReportScreen: View {
     private func changes(_ evidence: TurnReport.Evidence) -> some View {
         let visibleFiles = Array(evidence.files.prefix(expandedFiles ? evidence.files.count : 3))
         return PIGroup("文件变化 · 归属未确认") {
-            ForEach(Array(visibleFiles.enumerated()), id: \.element.path) { position, file in
+            ForEach(Array(visibleFiles.enumerated()), id: \.offset) { position, file in
                 let badgeText = file.kind == .added ? "新增" : file.kind == .modified ? "修改" : "删除"
                 let badgeTint: Color = file.kind == .added ? PIColor.success : file.kind == .modified ? PIColor.text2 : PIColor.danger
                 let badgeBg: Color = file.kind == .added ? PIColor.successSoft : file.kind == .modified ? PIColor.surface2 : PIColor.dangerSoft

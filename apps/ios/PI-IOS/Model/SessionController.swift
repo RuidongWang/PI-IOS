@@ -469,6 +469,11 @@ final class SessionController: ObservableObject {
             if attachedSummary != summary { attachedSummary = summary }
             if let mode = summary.mode, sessionMode != mode { sessionMode = mode }
             if let permission = summary.permissionMode, permissionMode != permission { permissionMode = permission }
+            if let providerId = summary.providerId, selectedProviderId != providerId { selectedProviderId = providerId }
+            if let modelId = summary.modelId, selectedModelId != modelId { selectedModelId = modelId }
+            if let level = summary.thinkingLevel.flatMap(RACPThinkingLevel.init(rawValue:)), thinkingLevel != level {
+                thinkingLevel = level
+            }
         }
     }
 
@@ -1017,8 +1022,20 @@ final class SessionController: ObservableObject {
     var canSteerDraft: Bool {
         isOnline && openingSessionID == nil && !isBusy && runningTurnId != nil
             && view.activeTurn?.compact != true
+            && view.activeTurn?.isFinished != true
             && view.summary?.readOnlyReason == nil && pendingAttachments.isEmpty
             && !trimmedDraft.isEmpty && trimmedDraft.utf8.count <= Self.composerActionMaxBytes
+    }
+
+    /// 主动向服务器核对当前附着会话的运行中 turn 状态，及时清理已结束但残留的运行态/引导提示。
+    func reconcileTurnStatusWithServer(source: String = "reconcile") async {
+        guard isOnline, openingSessionID == nil, let client, let sessionId = attachedSessionId else { return }
+        let generation = bindGeneration
+        let selection = sessionSelectionGeneration
+        _ = try? await client.getSession(id: sessionId)
+        guard isCurrent(client, generation: generation, selection: selection),
+              attachedSessionId == sessionId else { return }
+        await refreshView(source: source)
     }
 
     func steerDraft(expected intent: SendIntent, turnID: String) async {
@@ -1049,6 +1066,7 @@ final class SessionController: ObservableObject {
             guard isCurrent(client, generation: generation, selection: selection) else { return }
             if Self.serverCode(from: error) == .conflict || Self.serverCode(from: error) == .notFound {
                 lastError = "当前任务已结束或尚未准备好接收引导。草稿已保留。"
+                await reconcileTurnStatusWithServer(source: "steerConflict")
             } else {
                 lastError = "引导未确认，草稿已保留。\(ConnectionErrorText.describe(error))"
             }
@@ -1214,10 +1232,12 @@ final class SessionController: ObservableObject {
             guard isCurrent(client, generation: generation, selection: selection) else { return }
             if runningTurnId == turnId {
                 runningTurnId = nil
+                view.activeTurn = nil
                 view.activeItems = []
             }
             notice = "已中止"
             lastError = nil
+            await refreshView(source: "interrupt")
         } catch {
             guard isCurrent(client, generation: generation, selection: selection) else { return }
             lastError = ConnectionErrorText.describe(error)
@@ -1385,7 +1405,7 @@ final class SessionController: ObservableObject {
             lastError = "隧道未连接：配置未提交"
             return
         }
-        guard let client, let sessionId = attachedSessionId else {
+        guard let sessionId = attachedSessionId else {
             lastError = "还没有打开会话"
             return
         }
@@ -1403,14 +1423,38 @@ final class SessionController: ObservableObject {
         let nextSupport = support ?? thinkingSupport
         let currentThinkingLevel = thinkingLevel
         let resolution: ThinkingLevelResolution
-        if changesModel || requested != nil {
+        if changesModel || (requested != nil && !nextSupport.declared.isEmpty) {
             resolution = ThinkingLevelPolicy.resolve(current: requested ?? currentThinkingLevel, support: nextSupport)
+        } else if let requested {
+            // 仅切换思考档位且本地尚未水合 thinkingSupport 时，保留用户显式请求的档位交由服务端校验，
+            // 避免因 thinkingSupport 为空被静默清成 nil 导致切换无效。
+            resolution = ThinkingLevelResolution(
+                level: requested,
+                didFallback: false,
+                fallbackSource: nil
+            )
         } else {
             resolution = ThinkingLevelResolution(
                 level: thinkingLevel,
                 didFallback: false,
                 fallbackSource: nil
             )
+        }
+        if fixtureConfigureIfApplicable(
+            sessionId: sessionId,
+            mode: mode,
+            permissionMode: permissionMode,
+            providerId: providerId,
+            modelId: modelId,
+            resolution: resolution,
+            nextSupport: support != nil ? nextSupport : nil,
+            currentThinkingLevel: currentThinkingLevel
+        ) {
+            return
+        }
+        guard let client else {
+            lastError = "还没有打开会话"
+            return
         }
         configurationGeneration &+= 1
         let configGeneration = configurationGeneration

@@ -720,6 +720,11 @@ extension AppModel {
                let lastSession = lastSessionID(for: host.id),
                hostSwitchGeneration == generation, !openingTaskNotice {
                 await connection.session.attach(sessionId: lastSession, source: "connectionRestore")
+                if connection.session.attachedSessionId == lastSession,
+                   connection.session.trimmedDraft.isEmpty,
+                   let offline = takeOfflineDraftIfNeeded(hostID: host.id, sessionID: lastSession) {
+                    connection.session.draftText = offline
+                }
             }
         }
         if hostSwitchGeneration == generation {

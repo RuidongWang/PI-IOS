@@ -153,6 +153,9 @@ extension ConversationScreen {
                     }
                     .id("\(card.id):\(card.revision ?? -1)")
                     .frame(height: min(104, max(24, approvalPreviewHeight)))
+                    .onChange(of: card.id) { _, _ in
+                        approvalPreviewHeight = 24
+                    }
                     .scrollBounceBehavior(.basedOnSize)
                     .padding(.horizontal, PISpacing.s12)
                     .padding(.vertical, 10)

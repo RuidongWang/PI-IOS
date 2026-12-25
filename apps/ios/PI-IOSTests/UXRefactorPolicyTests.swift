@@ -1,5 +1,6 @@
 import XCTest
 import PIiOSCore
+import PIiOSNet
 @testable import PI_IOS
 
 final class UXRefactorPolicyTests: XCTestCase {
@@ -9,6 +10,7 @@ final class UXRefactorPolicyTests: XCTestCase {
 
         let readOnlyBash = ApprovalRiskClassifier.assess(toolName: "bash", commandOrPreview: "$ git status")
         XCTAssertEqual(readOnlyBash.level, .readOnly)
+        XCTAssertFalse(readOnlyBash.summaryLine.contains("只读"), "副标题不得与只读标签重复")
 
         let standardBash = ApprovalRiskClassifier.assess(toolName: "bash", commandOrPreview: "$ swift test")
         XCTAssertEqual(standardBash.level, .standard)
@@ -85,5 +87,86 @@ final class UXRefactorPolicyTests: XCTestCase {
         XCTAssertEqual(bareHostPort, ParsedSSHCommand(username: "admin", host: "10.0.0.5", port: 2022))
 
         XCTAssertNil(ParsedSSHCommand.parse("   "))
+    }
+
+    @MainActor
+    func testCanSteerIsFalseForFinishedTurnAndQuickThinkingConfigureAppliesLevel() async throws {
+        let session = SessionController(requestKeys: SessionRequestKeyStore(fileURL: nil))
+        let idleSummary = try RACPSessionSummary.decoded(from: .object([
+            "id": .string("S1"),
+            "title": .string("Test"),
+            "projectId": .string("P1"),
+            "status": .string("idle"),
+        ]))
+        let completedTurn = try RACPTurnRef.decoded(from: .object([
+            "id": .string("turn_done"),
+            "sessionId": .string("S1"),
+            "status": .string("completed"),
+        ]))
+        let finishedView = RACPSessionView(
+            sessionId: "S1",
+            summary: idleSummary,
+            items: [],
+            activeItems: [],
+            queuedTurns: [],
+            pendingApprovals: [],
+            expiredApprovalIds: [],
+            cursor: nil,
+            revision: 1,
+            replayComplete: true,
+            hasMoreHistory: false,
+            runningTurnId: "turn_done",
+            activeTurn: completedTurn
+        )
+        session.isOnline = true
+        session.installViewForTesting(finishedView, sessionId: "S1")
+        session.runningTurnId = "turn_done"
+        session.draftText = "补充一句"
+        XCTAssertFalse(session.canSteerDraft, "已结束的 turn 不可再提示引导")
+
+        // 快捷思考档位切换：即使尚未通过完整配置页水合 thinkingSupport，也应正确应用请求档位。
+        let boundSummary = try RACPSessionSummary.decoded(from: .object([
+            "id": .string("S1"),
+            "title": .string("Test"),
+            "projectId": .string("P1"),
+            "status": .string("idle"),
+            "providerId": .string("prv_alpha"),
+            "modelId": .string("alpha-pro"),
+            "thinkingLevel": .string("low"),
+        ]))
+        let idleView = RACPSessionView(
+            sessionId: "S1",
+            summary: boundSummary,
+            items: [],
+            activeItems: [],
+            queuedTurns: [],
+            pendingApprovals: [],
+            expiredApprovalIds: [],
+            cursor: nil,
+            revision: 1,
+            replayComplete: true,
+            hasMoreHistory: false,
+            runningTurnId: nil
+        )
+        session.configureUITestSnapshots(["S1": idleView])
+        session.installViewForTesting(idleView, sessionId: "S1")
+        session.runningTurnId = nil
+        session.selectedProviderId = "prv_alpha"
+        session.selectedModelId = "alpha-pro"
+        session.thinkingLevel = .low
+        XCTAssertTrue(session.thinkingSupport.declared.isEmpty)
+
+        await session.configure(thinkingLevel: .high)
+        XCTAssertEqual(session.thinkingLevel, .high)
+
+        let support = ThinkingLevelSupport(declared: [.low, .medium, .high], defaultLevel: .low)
+        await session.configure(
+            providerId: "prv_alpha",
+            modelId: "alpha-pro",
+            thinkingLevel: .medium,
+            thinkingSupport: support
+        )
+        XCTAssertEqual(session.thinkingLevel, .medium)
+        XCTAssertEqual(session.thinkingSupport, support)
     }
 }

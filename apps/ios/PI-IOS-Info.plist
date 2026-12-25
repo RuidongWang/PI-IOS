@@ -33,9 +33,5 @@
 	<true/>
 	<key>NSSupportsLiveActivities</key>
 	<true/>
-	<key>NSMicrophoneUsageDescription</key>
-	<string>用于通过系统端侧语音识别录入任务指令，音频仅在设备本地处理。</string>
-	<key>NSSpeechRecognitionUsageDescription</key>
-	<string>用于将口述内容实时转为任务文字，不经过第三方语音服务。</string>
 </dict>
 </plist>

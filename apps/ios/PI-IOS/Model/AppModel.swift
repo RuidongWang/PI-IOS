@@ -192,6 +192,10 @@ final class AppModel: ObservableObject {
         loadWarning = outcome.warning
         canPersistLoadedState = outcome.canSave
         logConfiguration = outcome.state.logConfiguration
+        if !usesUITestFixture,
+           let storedDrafts = UserDefaults.standard.dictionary(forKey: Self.offlineDraftsDefaultsKey) as? [String: String] {
+            offlineDrafts = storedDrafts
+        }
         applyLogConfiguration()
         installProviderAPIKeyResolver()
         if let warning = outcome.warning {
@@ -371,15 +375,7 @@ final class AppModel: ObservableObject {
     }
 
     func offlineDraft(hostID: UUID, sessionID: String) -> String {
-        let key = offlineDraftKey(hostID: hostID, sessionID: sessionID)
-        if let cached = offlineDrafts[key] { return cached }
-        if !usesUITestFixture,
-           let stored = UserDefaults.standard.dictionary(forKey: Self.offlineDraftsDefaultsKey) as? [String: String],
-           let value = stored[key] {
-            offlineDrafts[key] = value
-            return value
-        }
-        return ""
+        offlineDrafts[offlineDraftKey(hostID: hostID, sessionID: sessionID)] ?? ""
     }
 
     func setOfflineDraft(_ text: String, hostID: UUID, sessionID: String) {
@@ -470,9 +466,18 @@ final class AppModel: ObservableObject {
         if connection.session.openingSessionID == nil,
            let sessionID = connection.session.attachedSessionId ?? lastSessionID(for: hostID) {
             if connection.session.isAttachedCurrent(to: sessionID) {
-                await connection.session.refreshView(source: "foreground")
+                if connection.session.isTurnRunning {
+                    await connection.session.reconcileTurnStatusWithServer(source: "foreground")
+                } else {
+                    await connection.session.refreshView(source: "foreground")
+                }
             } else {
                 await connection.session.attach(sessionId: sessionID, source: "foreground")
+                if connection.session.attachedSessionId == sessionID,
+                   connection.session.trimmedDraft.isEmpty,
+                   let offline = takeOfflineDraftIfNeeded(hostID: hostID, sessionID: sessionID) {
+                    connection.session.draftText = offline
+                }
             }
         }
 

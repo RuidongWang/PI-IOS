@@ -97,7 +97,6 @@ struct ConversationScreen: View {
     @State var photoReadFailureCount = 0
     @State var photoReadSucceededCount = 0
     @State var photoReadAcknowledged = false
-    @StateObject var voiceInput = VoiceInputController()
     @State var quotedSnippet: String?
     @State var offlineDraftText = ""
     @State var offlineDraftSessionKey: String?
@@ -458,6 +457,11 @@ struct ConversationScreen: View {
             .task(id: connection.modelAvailabilityContextKey) {
                 await refreshModelAvailability(reuseRecent: true)
             }
+            .task(id: session.attachedSessionId) {
+                if session.isTurnRunning {
+                    await session.reconcileTurnStatusWithServer(source: "conversationAppear")
+                }
+            }
             // A frame snapshot only describes the session that produced it. Do
             // not let a previous visit's geometry confirm a restore in a newly
             // attached session.
@@ -472,7 +476,6 @@ struct ConversationScreen: View {
                 showingUsage = false
                 cancelPhotoRead()
                 cancelPromptEnhancement()
-                voiceInput.cancel()
                 quotedSnippet = nil
                 submissionID = nil
                 isDraggingThread = false
@@ -490,7 +493,6 @@ struct ConversationScreen: View {
             .onDisappear {
                 cancelPhotoRead()
                 cancelPromptEnhancement()
-                voiceInput.cancel()
                 submissionID = nil
                 recordReadingPosition()
                 automaticFollowTask?.cancel()

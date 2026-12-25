@@ -16,7 +16,7 @@ final class SessionExperienceUITests: XCTestCase {
         XCTAssertEqual(input.placeholderValue, "输入任务…")
         let originalHeight = input.frame.height
         XCTAssertLessThanOrEqual(originalHeight, 44)
-        XCTAssertTrue(app.buttons["conversation.voiceInput"].exists, "空草稿时发送键左侧显示语音输入按钮")
+        XCTAssertFalse(app.buttons["conversation.voiceInput"].exists, "已移除内置语音输入按钮")
         XCTAssertFalse(app.buttons["conversation.enhancePrompt"].exists, "空草稿时提示词增强按钮不占位")
         XCTAssertFalse(app.buttons["composer.thinkingChip"].exists)
         app.buttons["会话操作"].tap()
@@ -85,7 +85,7 @@ final class SessionExperienceUITests: XCTestCase {
     func testEnhancementPreviewsAndCanReplaceTheDraftWithoutSending() {
         let input = openComposer()
         let enhance = app.buttons["conversation.enhancePrompt"]
-        XCTAssertTrue(app.buttons["conversation.voiceInput"].waitForExistence(timeout: 5), "空草稿显示语音键")
+        XCTAssertFalse(app.buttons["conversation.voiceInput"].exists, "已移除内置语音输入按钮")
         XCTAssertFalse(enhance.exists)
         input.tap()
         input.typeText("Keep the API unchanged")

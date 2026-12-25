@@ -91,9 +91,9 @@ enum ApprovalRiskClassifier {
         if normalizedTool == "bash" || normalizedTool == "shell" || normalizedTool == "exec" || normalizedTool == "run_command" {
             let hasShellMutation = lowered.contains(" >") || lowered.contains(">>") || lowered.contains("&&") || lowered.contains(";") || lowered.contains("|")
             if !hasShellMutation, readOnlyCommandPrefixes.contains(where: { lowered == $0.trimmingCharacters(in: .whitespaces) || lowered.hasPrefix($0) }) {
-                return ApprovalRiskAssessment(level: .readOnly, summaryLine: "只读终端查询")
+                return ApprovalRiskAssessment(level: .readOnly, summaryLine: "终端查询")
             }
-            return ApprovalRiskAssessment(level: .standard, summaryLine: "执行终端命令")
+            return ApprovalRiskAssessment(level: .standard, summaryLine: "终端命令")
         }
 
         if normalizedTool.contains("write") || normalizedTool.contains("edit") || normalizedTool.contains("patch") {

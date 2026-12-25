@@ -25,8 +25,21 @@ final class ModelConfigChipUITests: XCTestCase {
         XCTAssertTrue(modelChip.label.contains("Alpha Pro"))
         let thinkingChip = app.buttons["composer.thinkingChip"]
         XCTAssertFalse(thinkingChip.exists)
-        XCTAssertTrue(modelChip.label.contains("low"))
-        XCTAssertTrue(app.buttons["composer.thinkingQuickMenu"].exists, "支持思考档位的模型提供单点快捷切换菜单")
+        XCTAssertFalse(modelChip.label.contains("low"), "左侧已有独立思考档位调节时，右侧模型胶囊不得重复显示思考档位")
+        let quickThinking = app.buttons["composer.thinkingQuickMenu"]
+        XCTAssertTrue(quickThinking.exists, "支持思考档位的模型提供单点快捷切换菜单")
+        XCTAssertTrue(quickThinking.label.contains("low"))
+
+        quickThinking.tap()
+        let highOption = app.buttons["high"].firstMatch
+        XCTAssertTrue(highOption.waitForExistence(timeout: 4))
+        highOption.tap()
+        let switched = XCTNSPredicateExpectation(
+            predicate: NSPredicate { _, _ in quickThinking.label.contains("high") },
+            object: nil
+        )
+        XCTAssertEqual(XCTWaiter.wait(for: [switched], timeout: 5), .completed, "点击快捷思考强度选项后应立即生效")
+        XCTAssertFalse(modelChip.label.contains("high"), "切换后右侧模型胶囊仍不得重复显示思考档位")
 
         modelChip.tap()
         XCTAssertTrue(app.navigationBars["会话配置"].waitForExistence(timeout: 5))

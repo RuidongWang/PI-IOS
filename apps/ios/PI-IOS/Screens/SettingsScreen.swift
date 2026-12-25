@@ -127,6 +127,8 @@ struct SettingsScreen: View {
                     UpdateRemindersScreen()
                 case .sessionDefaults:
                     SessionDefaultsPreferenceScreen()
+                case .tokenActivity(let hostID):
+                    TokenActivityScreen(hostID: hostID)
                 }
             }
             // DEF-R4-001：host 切换或隧道回到在线时都重查一次 systemd 状态，
@@ -249,18 +251,10 @@ struct SettingsScreen: View {
                 ) { path.append(.skills) }
                 .accessibilityIdentifier("settings.skills")
 
-                NavigationLink {
-                    TokenActivityScreen(hostID: host.id)
-                } label: {
-                    PIListRow(
-                        title: "Token 活动",
-                        icon: "chart.bar.xaxis",
-                        iconTint: PIColor.accent,
-                        showsChevron: true,
-                        showsDivider: false
-                    )
-                }
-                .buttonStyle(.plain)
+                SettingsLinkRow(
+                    title: "Token 活动", icon: "chart.bar.xaxis",
+                    showsDivider: false
+                ) { path.append(.tokenActivity(host.id)) }
                 .accessibilityIdentifier("settings.tokenActivity")
             }
         }

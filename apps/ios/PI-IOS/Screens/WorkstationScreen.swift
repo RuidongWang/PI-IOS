@@ -10,6 +10,7 @@ import PIiOSNet
 struct WorkstationScreen: View {
     @EnvironmentObject private var model: AppModel
     @EnvironmentObject private var connection: ConnectionModel
+    @ObservedObject var session: SessionController
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
 
     @State private var searchText = ""
@@ -82,7 +83,7 @@ struct WorkstationScreen: View {
                 }
             }
             .navigationDestination(isPresented: conversationPresented) {
-                ConversationScreen(session: connection.session)
+                ConversationScreen(session: session)
             }
             .piDestructiveConfirmation(request: $sessionPendingDeleteRequest) { request in
                 if let target = request.payload as? SessionDeletionTarget {
@@ -215,45 +216,34 @@ struct WorkstationScreen: View {
         .padding(.top, PISpacing.s24)
     }
 
-    // MARK: - 多主机聚合状态条
+    // MARK: - 多主机快捷切换条（仅展示非当前主机，避免与左上角当前主机胶囊重复）
 
+    @ViewBuilder
     private var multiHostStrip: some View {
         let currentID = model.currentHost?.id
-        let orderedHosts = model.hosts.sorted { lhs, rhs in
-            if lhs.id == currentID, rhs.id != currentID { return true }
-            if rhs.id == currentID, lhs.id != currentID { return false }
-            return false
-        }
-        return ScrollView(.horizontal, showsIndicators: false) {
-            HStack(spacing: PISpacing.s8) {
-                ForEach(orderedHosts) { host in
-                    multiHostChip(host)
+        let otherHosts = model.hosts.filter { $0.id != currentID }
+        if !otherHosts.isEmpty {
+            ScrollView(.horizontal, showsIndicators: false) {
+                HStack(spacing: PISpacing.s8) {
+                    ForEach(otherHosts) { host in
+                        multiHostChip(host)
+                    }
                 }
+                .padding(.vertical, 2)
             }
-            .padding(.vertical, 2)
+            .contentMargins(.horizontal, PIMetrics.pageMargin, for: .scrollContent)
+            .padding(.horizontal, -PIMetrics.pageMargin)
+            .accessibilityElement(children: .contain)
+            .accessibilityIdentifier("workstation.multiHostStrip")
         }
-        .contentMargins(.horizontal, PIMetrics.pageMargin, for: .scrollContent)
-        .padding(.horizontal, -PIMetrics.pageMargin)
-        .accessibilityElement(children: .contain)
-        .accessibilityIdentifier("workstation.multiHostStrip")
     }
 
     private func multiHostChip(_ host: HostRecord) -> some View {
-        let isCurrent = host.id == model.currentHost?.id
-        let pendingCount: Int = {
-            if isCurrent { return model.pendingTaskCount }
-            return connection.cachedPendingApprovalCount(for: host.id)
-        }()
-        let sessionCount: Int = {
-            if isCurrent && connection.state.isOnline {
-                return connection.sessions.filter { model.taskIsVisible($0, hostID: host.id) }.count
-            }
-            return connection.cachedSessionIDs(for: host.id).count
-        }()
-        let dotColor: Color = isCurrent ? connection.state.dotTint : (host.pairedAt != nil ? PIColor.text3 : PIColor.warning)
+        let pendingCount = connection.cachedPendingApprovalCount(for: host.id)
+        let sessionCount = connection.cachedSessionIDs(for: host.id).count
+        let dotColor: Color = host.pairedAt != nil ? PIColor.text3 : PIColor.warning
 
         return Button {
-            guard !isCurrent else { return }
             PIHaptics.selection()
             Task { await model.setCurrentHost(id: host.id) }
         } label: {
@@ -265,9 +255,9 @@ struct WorkstationScreen: View {
                 VStack(alignment: .leading, spacing: 1) {
                     Text(host.name)
                         .font(PIFont.captionStrong)
-                        .foregroundStyle(isCurrent ? PIColor.text : PIColor.text2)
+                        .foregroundStyle(PIColor.text2)
                         .lineLimit(1)
-                    Text(isCurrent ? connection.state.displayText : "\(sessionCount) 会话")
+                    Text("\(sessionCount) 会话")
                         .font(PIFont.metaSmall)
                         .monospacedDigit()
                         .foregroundStyle(PIColor.text3)
@@ -288,9 +278,8 @@ struct WorkstationScreen: View {
             .piGlassSurface(
                 cornerRadius: PIRadius.innerHighlight,
                 isInteractive: true,
-                tint: isCurrent ? PIColor.accentSoft.opacity(0.65) : nil,
-                fallback: AnyShapeStyle(isCurrent ? PIColor.surface : PIColor.surface2.opacity(0.8)),
-                hairline: isCurrent ? PIColor.accent.opacity(0.32) : PIColor.separator.opacity(0.6)
+                fallback: AnyShapeStyle(PIColor.surface2.opacity(0.8)),
+                hairline: PIColor.separator.opacity(0.6)
             )
         }
         .buttonStyle(PIPressableButtonStyle())
@@ -336,22 +325,21 @@ struct WorkstationScreen: View {
 
     private var actionableAttachedApprovals: [RACPApprovalRequest] {
         guard connection.state.isOnline,
-              connection.session.attachedSessionId != nil else { return [] }
-        return connection.session.pendingApprovals.filter {
-            connection.session.availability(for: $0.id).isActionable
+              session.attachedSessionId != nil else { return [] }
+        return session.pendingApprovals.filter {
+            session.availability(for: $0.id).isActionable
         }
     }
 
     private var pendingOtherSessions: [ActiveTaskRow] {
         guard let hostID = model.currentHost?.id else { return [] }
-        let attachedID = connection.session.attachedSessionId
+        let attachedID = session.attachedSessionId
         return model.activeTasks(hostID: hostID).filter {
             $0.status == .pending && ($0.session.id != attachedID || actionableAttachedApprovals.isEmpty)
         }
     }
 
     private func inlineApprovalCard(_ card: RACPApprovalRequest) -> some View {
-        let session = connection.session
         let isContract = SessionController.isContract(card)
         let preview = ApprovalInputPreview.text(from: card.payload)
             ?? card.payload.value(at: ["summary"])?.stringValue
@@ -451,7 +439,10 @@ struct WorkstationScreen: View {
         PIHaptics.medium()
         Task {
             defer { decidingApprovalIDs.remove(card.id) }
-            await connection.session.decide(approvalId: card.id, decision: decision, displayed: card)
+            await session.decide(approvalId: card.id, decision: decision, displayed: card)
+            if let error = session.lastError {
+                model.showToast(error)
+            }
         }
     }
 
@@ -460,7 +451,10 @@ struct WorkstationScreen: View {
         PIHaptics.medium()
         Task {
             defer { decidingApprovalIDs.remove(card.id) }
-            await connection.session.decideContract(approvalId: card.id, decision: decision, displayed: card)
+            await session.decideContract(approvalId: card.id, decision: decision, displayed: card)
+            if let error = session.lastError {
+                model.showToast(error)
+            }
         }
     }
 
@@ -777,7 +771,7 @@ struct WorkstationScreen: View {
         let isPinned = binding?.isPinned == true
         let status = connection.sessionListStatus(session)
         let isUnread = hostID.map { model.hasSessionUpdate(hostID: $0, sessionID: session.id) } ?? false
-        let isCurrent = connection.session.attachedSessionId == session.id || connection.session.openingSessionID == session.id
+        let isCurrent = self.session.attachedSessionId == session.id || self.session.openingSessionID == session.id
 
         let statusColor: Color? = switch status {
         case .running: PIColor.success

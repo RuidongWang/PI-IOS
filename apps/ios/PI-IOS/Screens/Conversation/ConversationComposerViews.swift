@@ -33,25 +33,6 @@ extension ConversationScreen {
             if let quoted = quotedSnippet {
                 quotedReplyStrip(quoted)
             }
-            if voiceInput.state.isListening {
-                voiceListeningStrip
-            } else if case .error(let message) = voiceInput.state {
-                HStack(spacing: PISpacing.s8) {
-                    Image(systemName: "mic.slash")
-                        .font(.system(size: 12, weight: .semibold))
-                        .foregroundStyle(PIColor.warning)
-                    Text(message)
-                        .font(PIFont.meta)
-                        .foregroundStyle(PIColor.text2)
-                    Spacer(minLength: 0)
-                    Button("知道了") { voiceInput.dismissError() }
-                        .font(PIFont.metaSmall.weight(.semibold))
-                        .foregroundStyle(PIColor.accent)
-                }
-                .padding(.horizontal, PISpacing.s12)
-                .padding(.vertical, 6)
-                .background(PIColor.warningSoft, in: RoundedRectangle(cornerRadius: PIRadius.control, style: .continuous))
-            }
             if canSteerCurrentDraft {
                 runningSteerStrip
             }
@@ -193,11 +174,8 @@ extension ConversationScreen {
                     .accessibilityLabel("输入任务")
                     .accessibilityHint(supportsProjectFiles ? "输入 @ 引用项目文件" : "")
                     .accessibilityIdentifier("conversation.composer")
-                if showsSmartEnhancementSlot {
+                if supportsPromptEnhancement && (!session.trimmedDraft.isEmpty || enhancementID != nil) {
                     promptEnhancementButton
-                        .transition(.opacity.combined(with: .scale(scale: 0.88)))
-                } else {
-                    voiceButton
                         .transition(.opacity.combined(with: .scale(scale: 0.88)))
                 }
                 Button {
@@ -215,7 +193,6 @@ extension ConversationScreen {
                         guard !isSubmitting, let intent = session.makeSendIntent() else { return }
                         PIHaptics.light()
                         cancelPromptEnhancement()
-                        voiceInput.cancel()
                         let submission = UUID()
                         submissionID = submission
                         scrollToBottomRequest &+= 1
@@ -395,18 +372,36 @@ extension ConversationScreen {
     }
 
     var composerConfiguration: some View {
-        let level = selectedModelDeclaresThinking ? session.thinkingLevel?.rawValue : nil
-        let label = [composerModelLabel, level, session.permissionMode == .auto ? "全自动" : nil].compactMap { $0 }.joined(separator: " · ")
-        let levels = selectedModelThinkingLevels
+        let record = selectedModelRecord
+        let levels = record?.thinkingLevels ?? []
+        let hasQuickThinking = !levels.isEmpty
+        let thinkingText = session.thinkingLevel?.rawValue ?? "思考"
+        // 左侧已有独立思考档位快捷调节时，右侧模型胶囊不再重复拼接思考档位。
+        let label = [composerModelLabel, session.permissionMode == .auto ? "全自动" : nil]
+            .compactMap { $0 }
+            .joined(separator: " · ")
+
         return HStack(spacing: PISpacing.s8) {
             Spacer(minLength: 0)
-            if !levels.isEmpty {
+            if hasQuickThinking, let record, let providerId = record.providerId {
+                let declaredLevels = levels.compactMap(RACPThinkingLevel.init(rawValue:))
+                let support = ThinkingLevelSupport(
+                    declared: declaredLevels,
+                    defaultLevel: record.defaultThinkingLevel.flatMap(RACPThinkingLevel.init(rawValue:))
+                )
                 Menu {
                     ForEach(levels, id: \.self) { raw in
                         Button {
                             guard let parsed = RACPThinkingLevel(rawValue: raw) else { return }
                             PIHaptics.selection()
-                            Task { await session.configure(thinkingLevel: parsed) }
+                            Task {
+                                await session.configure(
+                                    providerId: providerId,
+                                    modelId: record.modelId,
+                                    thinkingLevel: parsed,
+                                    thinkingSupport: support
+                                )
+                            }
                         } label: {
                             if session.thinkingLevel?.rawValue == raw {
                                 Label(raw, systemImage: "checkmark")
@@ -421,7 +416,7 @@ extension ConversationScreen {
                             .font(.system(size: 10, weight: .semibold))
                             .foregroundStyle(PIColor.accent)
                             .accessibilityHidden(true)
-                        Text(session.thinkingLevel?.rawValue ?? "思考")
+                        Text(thinkingText)
                             .font(PIFont.metaSmall.weight(.semibold))
                             .foregroundStyle(PIColor.text2)
                     }
@@ -433,7 +428,7 @@ extension ConversationScreen {
                 }
                 .disabled(session.isTurnRunning || session.isBusy || !session.isOnline)
                 .accessibilityIdentifier("composer.thinkingQuickMenu")
-                .accessibilityLabel("切换思考档位")
+                .accessibilityLabel("思考档位 · \(thinkingText)")
             }
 
             Button {
@@ -467,26 +462,19 @@ extension ConversationScreen {
         }
     }
 
-    var selectedModelThinkingLevels: [String] {
+    var selectedModelRecord: ModelRecord? {
         guard let providerID = session.selectedProviderId,
               let modelID = session.selectedModelId
-        else { return [] }
+        else { return nil }
         for group in model.currentModelGroups where group.providerId == providerID {
             if let record = group.models.first(where: { $0.modelId.utf8.elementsEqual(modelID.utf8) }) {
-                return record.thinkingLevels
+                return record
             }
         }
-        return []
+        return nil
     }
 
-    /// 方案 A：发送键左侧单槽智能切换——空草稿（或录音中）显示语音键，输入文字后切换为 ✦ 提示词强化。
-    var showsSmartEnhancementSlot: Bool {
-        supportsPromptEnhancement
-            && !voiceInput.state.isListening
-            && (!session.trimmedDraft.isEmpty || enhancementID != nil)
-    }
-
-    /// 提示词增强快捷按钮：有草稿时自动占据发送键左侧黄金位，零常驻拥挤感。
+    /// 提示词增强快捷按钮：有草稿时自动出现在发送键左侧，零常驻拥挤感。
     var promptEnhancementButton: some View {
         Button {
             PIHaptics.light()
@@ -514,73 +502,6 @@ extension ConversationScreen {
         .accessibilityLabel("优化提示词")
         .accessibilityHint("预览改写结果，不会直接发送")
         .accessibilityIdentifier("conversation.enhancePrompt")
-    }
-
-    /// 原生端侧语音输入按钮（零第三方接口）。
-    var voiceButton: some View {
-        let listening = voiceInput.state.isListening
-        return Button {
-            voiceInput.toggle { spoken in
-                let existing = session.draftText.trimmingCharacters(in: .whitespacesAndNewlines)
-                session.draftText = existing.isEmpty ? spoken : "\(session.draftText) \(spoken)"
-            }
-        } label: {
-            Image(systemName: listening ? "waveform.circle.fill" : "mic")
-                .font(.system(size: listening ? 18 : 15, weight: .semibold))
-                .foregroundStyle(listening ? PIColor.danger : PIColor.text2)
-                .frame(width: 32, height: 34)
-                .frame(minHeight: PIMetrics.minHitTarget)
-                .contentShape(Rectangle())
-        }
-        .buttonStyle(PIPressableButtonStyle())
-        .disabled(!session.sendAdmission.isAllowed || session.attachedSessionId == nil)
-        .accessibilityLabel(listening ? "完成语音输入" : "语音输入")
-        .accessibilityIdentifier("conversation.voiceInput")
-    }
-
-    var voiceListeningStrip: some View {
-        HStack(spacing: PISpacing.s8) {
-            HStack(spacing: 3) {
-                ForEach(Array(voiceInput.levels.enumerated()), id: \.offset) { _, level in
-                    Capsule()
-                        .fill(PIColor.danger)
-                        .frame(width: 3, height: max(6, level * 18))
-                }
-            }
-            .frame(height: 18)
-            .accessibilityHidden(true)
-
-            Text(voiceInput.transcript.isEmpty ? "请说出指令…" : voiceInput.transcript)
-                .font(PIFont.caption)
-                .foregroundStyle(PIColor.text)
-                .lineLimit(2)
-                .frame(maxWidth: .infinity, alignment: .leading)
-
-            Button("取消") {
-                PIHaptics.selection()
-                voiceInput.cancel()
-            }
-            .font(PIFont.metaSmall.weight(.semibold))
-            .foregroundStyle(PIColor.text2)
-
-            Button("填入") {
-                voiceInput.finish { spoken in
-                    let existing = session.draftText.trimmingCharacters(in: .whitespacesAndNewlines)
-                    session.draftText = existing.isEmpty ? spoken : "\(session.draftText) \(spoken)"
-                }
-            }
-            .font(PIFont.metaSmall.weight(.semibold))
-            .foregroundStyle(PIColor.accent)
-        }
-        .padding(.horizontal, PISpacing.s12)
-        .padding(.vertical, 8)
-        .piGlassSurface(
-            cornerRadius: PIRadius.control,
-            tint: PIColor.dangerSoft.opacity(0.6),
-            fallback: AnyShapeStyle(PIColor.surface),
-            hairline: PIColor.danger.opacity(0.25)
-        )
-        .accessibilityIdentifier("composer.voiceStrip")
     }
 
     func quotedReplyStrip(_ excerpt: String) -> some View {
@@ -711,15 +632,7 @@ extension ConversationScreen {
     }
 
     var selectedModelDeclaresThinking: Bool {
-        guard let providerID = session.selectedProviderId,
-              let modelID = session.selectedModelId
-        else { return false }
-        for group in model.currentModelGroups where group.providerId == providerID {
-            if let record = group.models.first(where: { $0.modelId.utf8.elementsEqual(modelID.utf8) }) {
-                return !record.thinkingLevels.isEmpty
-            }
-        }
-        return false
+        !(selectedModelRecord?.thinkingLevels.isEmpty ?? true)
     }
 
     /// 新建会话的首条指令发出后，让服务器用当前模型生成一个短标题。

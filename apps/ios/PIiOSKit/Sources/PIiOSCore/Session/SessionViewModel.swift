@@ -575,9 +575,16 @@ public final class SessionViewModel {
         }
         staleEpochs.remove(snapshotEpoch)
 
-        let snapshotTurnID = Self.validTurnId(snapshot.activeTurn?.id)
-            ?? Self.inferredActiveTurnId(from: snapshot.activeItems)
-        let settledSnapshotTurn = snapshotTurnID.map(isSettledTurn) ?? false
+        let finishedSnapshotTurnID: String? = (snapshot.activeTurn?.isFinished == true)
+            ? Self.validTurnId(snapshot.activeTurn?.id)
+            : nil
+        if let finishedSnapshotTurnID {
+            recordSettledTurn(id: finishedSnapshotTurnID, details: snapshot.activeTurn)
+        }
+        let snapshotTurnID: String? = finishedSnapshotTurnID != nil
+            ? nil
+            : (Self.validTurnId(snapshot.activeTurn?.id) ?? Self.inferredActiveTurnId(from: snapshot.activeItems))
+        let settledSnapshotTurn = finishedSnapshotTurnID != nil || (snapshotTurnID.map(isSettledTurn) ?? false)
         activeItems = snapshot.activeItems.filter { item in
             item.turnId.map { !isSettledTurn($0) } ?? !settledSnapshotTurn
         }
@@ -588,6 +595,8 @@ public final class SessionViewModel {
             if let lastTurn, lastTurn.status == "failed", activeTurnId == nil {
                 lastTurnFailure = Self.turnFailure(id: lastTurn.id, reason: lastTurn.settledReason)
             }
+        } else if lastTurn == nil, let snapshotLast = snapshot.lastTurn {
+            lastTurn = snapshotLast
         }
         items = Self.mergingActiveItems(activeItems, into: Self.deduplicatedByID(snapshot.items))
         itemIndexByID = Self.indexByID(items)
@@ -829,7 +838,7 @@ public final class SessionViewModel {
         case "agent.progress":
             guard equalUTF8(activeTurnId, turnId), !isSettledTurn(turnId), let turn = turnDetails() else { return }
             activeTurn = turn
-        case "turn.completed", "turn.interrupted", "turn.failed", "turn.canceled":
+        case "turn.completed", "turn.interrupted", "turn.failed", "turn.canceled", "turn.cancelled":
             let reason = event.payload.value(at: ["payload", "turn", "settledReason"])?.stringValue
             let failure: RACPTurnFailure? = kind == "turn.failed"
                 ? Self.turnFailure(id: turnId, reason: reason) : nil
@@ -890,6 +899,7 @@ public final class SessionViewModel {
         guard let id = Self.validTurnId(id) else {
             activeTurnId = nil
             activeTurn = nil
+            activeItems.removeAll()
             return
         }
         guard !isSettledTurn(id) else { return }

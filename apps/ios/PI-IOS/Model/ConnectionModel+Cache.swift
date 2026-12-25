@@ -1053,6 +1053,18 @@ extension ConnectionModel {
             if change.reason == .sessionActivityChanged {
                 applySessionActivity(change)
                 refreshTaskActivity(change)
+                if let sessionID = change.sessionId,
+                   session.attachedSessionId?.utf8.elementsEqual(sessionID.utf8) == true,
+                   session.isTurnRunning,
+                   let payload = change.payload.value(at: ["payload"]),
+                   let activity = try? RACPSessionActivity.decoded(from: payload),
+                   activity.status == .idle,
+                   activity.activeTurnId == nil {
+                    Task { @MainActor [weak self] in
+                        guard let self, self.client === client, self.connectionGeneration == generation else { return }
+                        await self.session.reconcileTurnStatusWithServer(source: "hostIdleActivity")
+                    }
+                }
                 return
             }
             scheduleTaskSync()

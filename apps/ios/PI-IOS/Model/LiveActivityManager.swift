@@ -38,13 +38,14 @@ final class LiveActivityManager {
 
         if isRunning || pendingApprovalTool != nil {
             let phase: PITaskActivityAttributes.Phase = pendingApprovalTool != nil ? .awaitingApproval : .running
-            let label = pendingApprovalTool.map { "待审批 · \($0)" }
+            let clampedTool = pendingApprovalTool.map { Self.clamped($0, limit: 48) }
+            let label = clampedTool.map { "待审批 · \($0)" }
                 ?? (toolCount > 0 ? "执行中 · \(toolCount) 步" : "执行中")
             let contentState = PITaskActivityAttributes.ContentState(
                 phase: phase,
                 statusLabel: label,
                 toolCount: toolCount,
-                approvalToolName: pendingApprovalTool,
+                approvalToolName: clampedTool,
                 updatedAt: Date()
             )
 
@@ -57,34 +58,38 @@ final class LiveActivityManager {
             } else {
                 startNew(
                     sessionID: sessionID,
-                    sessionTitle: sessionTitle,
-                    hostName: hostName,
-                    projectName: projectName,
+                    sessionTitle: Self.clamped(sessionTitle, limit: 80),
+                    hostName: Self.clamped(hostName, limit: 48),
+                    projectName: projectName.map { Self.clamped($0, limit: 48) },
                     state: contentState
                 )
             }
             return
         }
 
-        // 任务结束：若之前有对应会话的 Live Activity，展示终态后由系统自动收起。
-        if activeSessionID == sessionID, let activity = currentActivity, activity.activityState == .active {
-            let failed = lastTurnStatus == "failed" || lastTurnStatus == "interrupted" || lastTurnStatus == "cancelled"
-            let finalState = PITaskActivityAttributes.ContentState(
-                phase: failed ? .failed : .completed,
-                statusLabel: failed ? "任务已结束" : "已完成",
-                toolCount: toolCount,
-                approvalToolName: nil,
-                updatedAt: Date()
-            )
-            lastPublishedState = nil
-            currentActivity = nil
-            activeSessionID = nil
-            activeStartedAt = nil
-            Task {
-                await activity.end(
-                    ActivityContent(state: finalState, staleDate: nil),
-                    dismissalPolicy: .after(Date().addingTimeInterval(20))
+        // 任务结束：同会话展示终态后自动收起；若已切到另一条空闲会话，则立刻清理旧会话的活动避免泄漏。
+        if let activity = currentActivity, activity.activityState == .active {
+            if activeSessionID == sessionID {
+                let failed = lastTurnStatus == "failed" || lastTurnStatus == "interrupted" || lastTurnStatus == "cancelled" || lastTurnStatus == "canceled"
+                let finalState = PITaskActivityAttributes.ContentState(
+                    phase: failed ? .failed : .completed,
+                    statusLabel: failed ? "任务已结束" : "已完成",
+                    toolCount: toolCount,
+                    approvalToolName: nil,
+                    updatedAt: Date()
                 )
+                lastPublishedState = nil
+                currentActivity = nil
+                activeSessionID = nil
+                activeStartedAt = nil
+                Task {
+                    await activity.end(
+                        ActivityContent(state: finalState, staleDate: nil),
+                        dismissalPolicy: .after(Date().addingTimeInterval(20))
+                    )
+                }
+            } else {
+                endAll(immediate: true)
             }
         }
     }
@@ -95,14 +100,23 @@ final class LiveActivityManager {
         activeSessionID = nil
         activeStartedAt = nil
         lastPublishedState = nil
-        Task {
+        guard ActivityAuthorizationInfo().areActivitiesEnabled else { return }
+        let keepID: () -> String? = { [weak self] in self?.currentActivity?.id }
+        Task { @MainActor in
             if let existing {
                 await existing.end(nil, dismissalPolicy: immediate ? .immediate : .default)
             }
             for activity in Activity<PITaskActivityAttributes>.activities {
+                if let currentID = keepID(), activity.id == currentID { continue }
                 await activity.end(nil, dismissalPolicy: immediate ? .immediate : .default)
             }
         }
+    }
+
+    private static func clamped(_ text: String, limit: Int) -> String {
+        let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard trimmed.count > limit else { return trimmed }
+        return String(trimmed.prefix(limit)) + "…"
     }
 
     private func startNew(

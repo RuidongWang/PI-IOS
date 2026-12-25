@@ -63,8 +63,8 @@ extension RACPClient {
             self.attachedSession = result.session
             self.sessionId = sessionId
             self.subscribedSessionId = sessionId
-            if result.snapshot == nil, let activeTurnId = result.session.activeTurnId {
-                viewModel.recordActiveTurn(id: activeTurnId)
+            if result.snapshot == nil {
+                viewModel.recordActiveTurn(id: result.session.activeTurnId)
             }
             finishSnapshotInstallation(installation)
 
@@ -411,8 +411,8 @@ extension RACPClient {
             }
             attachedSession = attachResult.session
             self.sessionId = sessionId
-            if attachResult.snapshot == nil, let activeTurnId = attachResult.session.activeTurnId {
-                viewModel.recordActiveTurn(id: activeTurnId)
+            if attachResult.snapshot == nil {
+                viewModel.recordActiveTurn(id: attachResult.session.activeTurnId)
             }
             finishSnapshotInstallation(installation)
             await emit(.sessionChanged)

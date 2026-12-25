@@ -55,11 +55,13 @@ enum SettingsRoute: Hashable {
     case updateReminders
     /// 当前服务器上新会话使用的本机默认设置。
     case sessionDefaults
+    /// 当前服务器的 Token 活动统计。
+    case tokenActivity(UUID)
 
     /// 这个路由的直接父级。`nil` 表示它是设置根的一级目录。
     var parent: SettingsRoute? {
         switch self {
-        case .servers, .preferences, .logs:
+        case .servers, .preferences, .logs, .sessionDefaults, .tokenActivity:
             return nil
         case .addServer, .editServer, .installAdaptor:
             return .servers
@@ -67,7 +69,7 @@ enum SettingsRoute: Hashable {
             return .servers
         case .modelsCatalog, .adaptorProviders:
             return .models
-        case .appearance, .cacheLimit, .updateReminders, .sessionDefaults:
+        case .appearance, .cacheLimit, .updateReminders:
             return .preferences
         }
     }
@@ -101,6 +103,7 @@ enum SettingsRoute: Hashable {
         case .cacheLimit: return "cache-limit"
         case .updateReminders: return "update-reminders"
         case .sessionDefaults: return "session-defaults"
+        case .tokenActivity: return "token-activity"
         }
     }
 }

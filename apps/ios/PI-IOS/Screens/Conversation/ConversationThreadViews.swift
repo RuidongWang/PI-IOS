@@ -527,33 +527,48 @@ extension ConversationScreen {
 
     func archiveCurrentSession() {
         guard let sessionID = session.attachedSessionId,
-              let hostID = model.currentHost?.id
+              let hostID = model.currentHost?.id,
+              connection.currentCatalogHostID == hostID
         else { return }
+        guard connection.beginSessionAction() else {
+            model.showToast("正在处理上一个会话操作，请稍候")
+            return
+        }
         let projectID = session.attachedSummary?.projectId
             ?? model.sessionBinding(hostID: hostID, sessionID: sessionID)?.projectID
-        let next = connection.sessions
-            .filter {
-                $0.id != sessionID
-                    && $0.projectId == projectID
-                    && model.sessionBinding(hostID: hostID, sessionID: $0.id).map {
-                        !$0.isArchived && !$0.isDeleted
-                    } == true
+        Task {
+            defer { connection.endSessionAction() }
+            guard model.currentHost?.id == hostID, connection.currentCatalogHostID == hostID else { return }
+            do {
+                try await connection.archiveSession(sessionId: sessionID, archived: true)
+                model.setSessionArchived(hostID: hostID, sessionID: sessionID, archived: true)
+                let next = connection.sessions
+                    .filter {
+                        $0.id != sessionID
+                            && $0.projectId == projectID
+                            && model.sessionBinding(hostID: hostID, sessionID: $0.id).map {
+                                !$0.isArchived && !$0.isDeleted
+                            } == true
+                    }
+                    .sorted {
+                        (model.sessionBinding(hostID: hostID, sessionID: $0.id)?.lastActivityAt ?? .distantPast)
+                            > (model.sessionBinding(hostID: hostID, sessionID: $1.id)?.lastActivityAt ?? .distantPast)
+                    }
+                    .first
+                model.rememberSession(nil)
+                PIHaptics.success()
+                model.showToast("会话已归档")
+                if let next {
+                    await connection.session.attach(sessionId: next.id, source: "nextSession")
+                    model.rememberSession(next.id)
+                } else {
+                    session.detach()
+                    model.closeConversation()
+                }
+            } catch {
+                PIHaptics.error()
+                model.showToast(ConnectionErrorText.describeSessionAction(error))
             }
-            .sorted {
-                (model.sessionBinding(hostID: hostID, sessionID: $0.id)?.lastActivityAt ?? .distantPast)
-                    > (model.sessionBinding(hostID: hostID, sessionID: $1.id)?.lastActivityAt ?? .distantPast)
-            }
-            .first
-        model.setSessionArchived(hostID: hostID, sessionID: sessionID, archived: true)
-        model.rememberSession(nil)
-        if let next {
-            Task {
-                await connection.session.attach(sessionId: next.id, source: "nextSession")
-                model.rememberSession(next.id)
-            }
-        } else {
-            session.detach()
-            model.switchRoot(.projects)
         }
     }
 
@@ -1436,28 +1451,36 @@ private struct ToolRunCard: View {
     }
 }
 
-/// 轻量原生 Diff 着色视图：按行区分增/删/hunk，无第三方依赖与卡顿开销。
+/// 轻量原生 Diff 着色视图：单 Text + AttributedString 实现，避免在外部 LazyVStack 内再嵌套 LazyVStack，
+/// 同时完整保留跨行文本选择与原生性能。
 private struct DiffColoredOutputView: View {
     let text: String
 
     var body: some View {
-        let lines = text.split(separator: "\n", omittingEmptySubsequences: false).map(String.init)
-        LazyVStack(alignment: .leading, spacing: 1) {
-            ForEach(Array(lines.enumerated()), id: \.offset) { _, line in
-                let kind = ToolOutputDiffLineKind.classify(line)
-                Text(line.isEmpty ? " " : line)
-                    .font(PIFont.codeMono)
-                    .foregroundStyle(foreground(for: kind))
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                    .padding(.horizontal, 4)
-                    .padding(.vertical, 1)
-                    .background(background(for: kind), in: RoundedRectangle(cornerRadius: 3, style: .continuous))
-            }
-        }
-        .textSelection(.enabled)
+        Text(Self.attributedDiff(from: text))
+            .font(PIFont.codeMono)
+            .textSelection(.enabled)
+            .fixedSize(horizontal: false, vertical: true)
+            .frame(maxWidth: .infinity, alignment: .leading)
     }
 
-    private func foreground(for kind: ToolOutputDiffLineKind) -> Color {
+    private static func attributedDiff(from text: String) -> AttributedString {
+        var result = AttributedString()
+        let lines = text.split(separator: "\n", omittingEmptySubsequences: false)
+        for (index, rawLine) in lines.enumerated() {
+            let line = String(rawLine)
+            let kind = ToolOutputDiffLineKind.classify(line)
+            var chunk = AttributedString(index < lines.count - 1 ? line + "\n" : line)
+            chunk.foregroundColor = foreground(for: kind)
+            if let bg = background(for: kind) {
+                chunk.backgroundColor = bg
+            }
+            result.append(chunk)
+        }
+        return result
+    }
+
+    private static func foreground(for kind: ToolOutputDiffLineKind) -> Color {
         switch kind {
         case .addition: PIColor.success
         case .deletion: PIColor.danger
@@ -1467,12 +1490,12 @@ private struct DiffColoredOutputView: View {
         }
     }
 
-    private func background(for kind: ToolOutputDiffLineKind) -> Color {
+    private static func background(for kind: ToolOutputDiffLineKind) -> Color? {
         switch kind {
         case .addition: PIColor.successSoft.opacity(0.65)
         case .deletion: PIColor.dangerSoft.opacity(0.65)
         case .hunk: PIColor.accentSoft.opacity(0.55)
-        case .header, .context: .clear
+        case .header, .context: nil
         }
     }
 }

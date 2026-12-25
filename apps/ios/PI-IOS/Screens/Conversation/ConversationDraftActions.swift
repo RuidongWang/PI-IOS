@@ -36,7 +36,6 @@ extension ConversationScreen {
     func triggerSteerCurrentDraft() {
         guard canSteerCurrentDraft, let intent = session.makeSendIntent(), let turnID = session.runningTurnId else { return }
         cancelPromptEnhancement()
-        voiceInput.cancel()
         Task { await session.steerDraft(expected: intent, turnID: turnID) }
     }
 
@@ -45,15 +44,6 @@ extension ConversationScreen {
             Button("添加图片", systemImage: "photo") { showingPhotos = true }
                 .disabled(isReadingPhotos || session.pendingAttachments.count >= 10)
                 .accessibilityIdentifier("composer.addPhoto")
-            if !session.trimmedDraft.isEmpty {
-                Button("语音追加", systemImage: "mic") {
-                    voiceInput.toggle { spoken in
-                        let existing = session.draftText.trimmingCharacters(in: .whitespacesAndNewlines)
-                        session.draftText = existing.isEmpty ? spoken : "\(session.draftText) \(spoken)"
-                    }
-                }
-                .accessibilityIdentifier("composer.voiceAppend")
-            }
             if supportsProjectFiles {
                 Button("引用项目文件", systemImage: "at") { openFilePicker() }
                     .accessibilityIdentifier("composer.referenceFile")
@@ -78,23 +68,6 @@ extension ConversationScreen {
         .disabled(!session.sendAdmission.isAllowed || session.attachedSessionId == nil)
         .accessibilityLabel("添加与更多操作")
         .accessibilityIdentifier("composer.actions")
-    }
-
-    @ViewBuilder
-    var steeringAction: some View {
-        if connection.info?.capabilities?.value(at: ["turnSteering"])?.boolValue == true,
-           session.openingSessionID == nil, session.isOnline, session.runningTurnId != nil, session.view.activeTurn?.compact != true,
-           !session.trimmedDraft.isEmpty {
-            let canSteer = session.canSteerDraft && !isSubmitting && !isReadingPhotos && !photoReadNeedsConfirmation
-            Divider()
-            Button(session.pendingAttachments.isEmpty ? "补充当前任务" : "补充当前任务（仅文字）", systemImage: "arrow.turn.down.right") {
-                guard canSteer, let intent = session.makeSendIntent(), let turnID = session.runningTurnId else { return }
-                cancelPromptEnhancement()
-                Task { await session.steerDraft(expected: intent, turnID: turnID) }
-            }
-            .disabled(!canSteer)
-            .accessibilityIdentifier("conversation.steerTurn")
-        }
     }
 
     func requestPromptEnhancement() {

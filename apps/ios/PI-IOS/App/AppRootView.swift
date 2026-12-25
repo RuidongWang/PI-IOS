@@ -42,7 +42,7 @@ struct AppRootView: View {
 
     var body: some View {
         TabView(selection: selectedRoot) {
-            WorkstationScreen()
+            WorkstationScreen(session: connection.session)
                 .tabItem {
                     Label(AppModel.Root.conversation.title, systemImage: AppModel.Root.conversation.icon)
                 }
@@ -76,7 +76,10 @@ struct AppRootView: View {
             }
         }
 #endif
-        .sheet(item: $connection.hostKeyPrompt) { prompt in
+        .sheet(item: Binding(
+            get: { model.navigation.showingOnboarding ? nil : connection.hostKeyPrompt },
+            set: { if !model.navigation.showingOnboarding { connection.hostKeyPrompt = $0 } }
+        )) { prompt in
             HostKeyConfirmSheet(prompt: prompt) { confirmation in
                 connection.respondHostKey(confirmation, operationID: prompt.operationID)
             }
@@ -107,13 +110,11 @@ struct AppRootView: View {
             model.navigation.taskSheet = nil
             LiveActivityManager.shared.endAll(immediate: true)
         }
-        .onChange(of: notificationCoordinator.pendingRoute) { _, route in
+        .onChange(of: notificationCoordinator.pendingRoute, initial: true) { _, route in
             guard let route else { return }
             handleLocalNotificationRoute(route)
         }
-        .onChange(of: liveActivitySyncKey) { _, _ in
-            syncLiveActivity()
-        }
+        .modifier(LiveActivitySyncObserver(session: connection.session))
         .piMessageAlert(title: "本机设置读取异常", message: Binding(
             get: { model.loadWarning },
             set: { if $0 == nil { model.dismissLoadWarning() } }
@@ -185,49 +186,6 @@ struct AppRootView: View {
                 }
             }
         }
-    }
-
-    // MARK: - Live Activity 同步
-
-    private var liveActivitySyncKey: String {
-        let session = connection.session
-        let approvalTool = session.pendingApprovals.first(where: { session.availability(for: $0.id).isActionable })?.toolName ?? ""
-        let toolCount = session.activeItems.filter(\.isToolItem).count
-        return "\(session.attachedSessionId ?? "")|\(session.isTurnRunning)|\(approvalTool)|\(toolCount)|\(session.view.lastTurn?.status ?? "")"
-    }
-
-    private func syncLiveActivity() {
-        let session = connection.session
-        let sessionID = session.attachedSessionId
-        let hostName = model.currentHost?.name ?? "PI-adaptor"
-        let hostID = model.currentHost?.id
-        let sessionTitle: String = {
-            guard let sessionID, let hostID else { return "会话" }
-            let fallback = connection.catalog.title(for: sessionID)
-                ?? session.attachedSummary?.title
-                ?? "会话"
-            return model.sessionDisplayTitle(hostID: hostID, sessionID: sessionID, fallback: fallback)
-        }()
-        let projectName: String? = {
-            guard let sessionID, let hostID,
-                  let pid = session.attachedSummary?.projectId ?? model.sessionBinding(hostID: hostID, sessionID: sessionID)?.projectID
-            else { return nil }
-            return model.projectDisplayName(hostID: hostID, projectID: pid, fallback: pid)
-        }()
-        let pendingTool = session.pendingApprovals.first(where: { session.availability(for: $0.id).isActionable })?.toolName
-        let toolCount = session.activeItems.filter(\.isToolItem).count
-
-        LiveActivityManager.shared.sync(
-            isRunning: session.isTurnRunning,
-            pendingApprovalTool: pendingTool,
-            toolCount: toolCount,
-            lastTurnStatus: session.view.lastTurn?.status,
-            sessionID: sessionID,
-            sessionTitle: sessionTitle,
-            hostName: hostName,
-            projectName: projectName,
-            isUITestFixture: model.usesUITestFixture
-        )
     }
 
     // MARK: - 本地通知动作路由
@@ -338,6 +296,60 @@ struct AppRootView: View {
     private func deferNotificationPrompt() {
         notificationsExplained = true
         showingNotificationPrompt = false
+    }
+}
+
+/// 独立订阅 SessionController，确保任务运行/审批/完成状态变化实时驱动 Live Activity，
+/// 不必让根视图整体高频重绘。
+private struct LiveActivitySyncObserver: ViewModifier {
+    @EnvironmentObject private var model: AppModel
+    @EnvironmentObject private var connection: ConnectionModel
+    @ObservedObject var session: SessionController
+
+    private var syncKey: String {
+        let approvalTool = session.pendingApprovals.first(where: { session.availability(for: $0.id).isActionable })?.toolName ?? ""
+        let toolCount = session.activeItems.filter(\.isToolItem).count
+        return "\(session.attachedSessionId ?? "")|\(session.isTurnRunning)|\(approvalTool)|\(toolCount)|\(session.view.lastTurn?.status ?? "")"
+    }
+
+    func body(content: Content) -> some View {
+        content
+            .onChange(of: syncKey, initial: true) { _, _ in
+                sync()
+            }
+    }
+
+    private func sync() {
+        let sessionID = session.attachedSessionId
+        let hostName = model.currentHost?.name ?? "PI-adaptor"
+        let hostID = model.currentHost?.id
+        let sessionTitle: String = {
+            guard let sessionID, let hostID else { return "会话" }
+            let fallback = connection.catalog.title(for: sessionID)
+                ?? session.attachedSummary?.title
+                ?? "会话"
+            return model.sessionDisplayTitle(hostID: hostID, sessionID: sessionID, fallback: fallback)
+        }()
+        let projectName: String? = {
+            guard let sessionID, let hostID,
+                  let pid = session.attachedSummary?.projectId ?? model.sessionBinding(hostID: hostID, sessionID: sessionID)?.projectID
+            else { return nil }
+            return model.projectDisplayName(hostID: hostID, projectID: pid, fallback: pid)
+        }()
+        let pendingTool = session.pendingApprovals.first(where: { session.availability(for: $0.id).isActionable })?.toolName
+        let toolCount = session.activeItems.filter(\.isToolItem).count
+
+        LiveActivityManager.shared.sync(
+            isRunning: session.isTurnRunning,
+            pendingApprovalTool: pendingTool,
+            toolCount: toolCount,
+            lastTurnStatus: session.view.lastTurn?.status,
+            sessionID: sessionID,
+            sessionTitle: sessionTitle,
+            hostName: hostName,
+            projectName: projectName,
+            isUITestFixture: model.usesUITestFixture
+        )
     }
 }
 

@@ -9,8 +9,15 @@ struct TokenHeatmap: View {
 
     @ScaledMetric(relativeTo: .caption) private var unit: CGFloat = 16
     private var pitch: CGFloat { min(unit, 26) }
-    private var leading: Int { (calendar.component(.weekday, from: days[0].start) + 5) % 7 }
-    private var columns: Int { (leading + days.count + 6) / 7 }
+    private var leading: Int {
+        guard let first = days.first else { return 0 }
+        return (calendar.component(.weekday, from: first.start) + 5) % 7
+    }
+    private var columns: Int { days.isEmpty ? 0 : (leading + days.count + 6) / 7 }
+    private var safeSelection: Int {
+        guard !days.isEmpty else { return 0 }
+        return min(max(0, selection), days.count - 1)
+    }
 
     var body: some View {
         let peak = days.map(\.amount).max() ?? 0
@@ -41,14 +48,22 @@ struct TokenHeatmap: View {
                 }
                 .scrollIndicators(.hidden)
                 .defaultScrollAnchor(.trailing)
-                .onAppear { proxy.scrollTo((selection + leading) / 7) }
-                .onChange(of: selection) { _, position in proxy.scrollTo((position + leading) / 7) }
+                .onAppear { proxy.scrollTo((safeSelection + leading) / 7) }
+                .onChange(of: selection) { _, position in
+                    guard !days.isEmpty else { return }
+                    let clamped = min(max(0, position), days.count - 1)
+                    proxy.scrollTo((clamped + leading) / 7)
+                }
             }
         }
         .accessibilityElement(children: .ignore)
         .accessibilityIdentifier("tokens.heatmap")
         .accessibilityLabel("每日 Token 热力图")
-        .accessibilityValue(days[selection].start.formatted(date: .abbreviated, time: .omitted) + "，" + days[selection].usage.total.formatted())
+        .accessibilityValue(
+            days.indices.contains(safeSelection)
+                ? days[safeSelection].start.formatted(date: .abbreviated, time: .omitted) + "，" + days[safeSelection].usage.total.formatted()
+                : ""
+        )
         .accessibilityAdjustableAction { adjustment in
             let index = selection + (adjustment == .increment ? 1 : -1)
             if days.indices.contains(index) { select(index) }
@@ -87,14 +102,15 @@ struct TokenHeatmap: View {
     }
 
     private var trailingInset: CGFloat {
-        let lastDay = calendar.component(.day, from: days[days.count - 1].start)
+        guard let last = days.last else { return PISpacing.s4 }
+        let lastDay = calendar.component(.day, from: last.start)
         return lastDay < 14 ? 2 * pitch : PISpacing.s4
     }
 
     private func monthLabel(first: Int) -> some View {
         let start = max(first, 0)
         let end = min(first + 7, days.count)
-        let month = days[start..<end].first { calendar.component(.day, from: $0.start) == 1 }
+        let month = start < end ? days[start..<end].first { calendar.component(.day, from: $0.start) == 1 } : nil
         return Color.clear.frame(width: pitch, height: pitch)
             .overlay(alignment: .leading) {
                 if let month {

@@ -905,6 +905,90 @@ final class SessionViewModelTests: XCTestCase {
         XCTAssertEqual(viewModel.expiredApprovalIds, Set(["ap_1"]), "累计过期集合仍保留该卡，用于置灰")
     }
 
+    func testFinishedSnapshotTurnAndClearingActiveTurnClearActiveItems() {
+        let model = SessionViewModel()
+        let activeItem = RACPItem(
+            id: "msg_active",
+            payload: .object([
+                "id": .string("msg_active"),
+                "role": .string("assistant"),
+                "turnId": .string("turn_done"),
+                "text": .string("final reply"),
+            ])
+        )
+        let finishedTurn = RACPTurnRef(id: "turn_done", sessionId: "ses_1", status: "completed")
+        model.applySnapshot(
+            RACPSnapshot(
+                cursor: RACPCursor(epoch: "ep_1", sequence: 10),
+                revision: 2,
+                items: [activeItem],
+                activeItems: [activeItem],
+                activeTurn: finishedTurn
+            ),
+            replayComplete: true
+        )
+        XCTAssertNil(model.activeTurnId, "已终态的 activeTurn 不得残留为运行中")
+        XCTAssertNil(model.activeTurn)
+        XCTAssertTrue(model.activeItems.isEmpty, "已终态的 turn 不得保留 activeItems")
+        XCTAssertEqual(model.lastTurn?.id, "turn_done")
+
+        // 运行中快照在收到 recordActiveTurn(id: nil) 后应同步清空 activeItems。
+        let runningItem = RACPItem(
+            id: "msg_running",
+            payload: .object([
+                "id": .string("msg_running"),
+                "role": .string("assistant"),
+                "turnId": .string("turn_live"),
+                "text": .string("working"),
+            ])
+        )
+        model.applySnapshot(
+            RACPSnapshot(
+                cursor: RACPCursor(epoch: "ep_1", sequence: 11),
+                revision: 3,
+                items: [runningItem],
+                activeItems: [runningItem],
+                activeTurn: RACPTurnRef(id: "turn_live", sessionId: "ses_1", status: "running")
+            ),
+            replayComplete: true
+        )
+        XCTAssertEqual(model.activeTurnId, "turn_live")
+        XCTAssertEqual(model.activeItems.count, 1)
+
+        model.recordActiveTurn(id: nil)
+        XCTAssertNil(model.activeTurnId)
+        XCTAssertNil(model.activeTurn)
+        XCTAssertTrue(model.activeItems.isEmpty)
+
+        // turn.cancelled（双 l 拼写）同样应清掉运行态。
+        model.applyEvents([
+            RACPEvent(
+                sequence: 12,
+                epoch: "ep_1",
+                payload: .object([
+                    "kind": .string("turn.started"),
+                    "sequence": .number(12),
+                    "epoch": .string("ep_1"),
+                    "turnId": .string("turn_cancel_me"),
+                    "payload": .object(["turn": .object(["id": .string("turn_cancel_me"), "status": .string("running")])]),
+                ])
+            ),
+            RACPEvent(
+                sequence: 13,
+                epoch: "ep_1",
+                payload: .object([
+                    "kind": .string("turn.cancelled"),
+                    "sequence": .number(13),
+                    "epoch": .string("ep_1"),
+                    "turnId": .string("turn_cancel_me"),
+                    "payload": .object(["turn": .object(["id": .string("turn_cancel_me"), "status": .string("cancelled")])]),
+                ])
+            ),
+        ])
+        XCTAssertNil(model.activeTurnId)
+        XCTAssertTrue(model.activeItems.isEmpty)
+    }
+
     private func approval(_ id: String, revision: Int) -> RACPApprovalRequest {
         RACPApprovalRequest(
             id: id,
