@@ -27,8 +27,8 @@ final class ToolBatchGroupUITests: XCTestCase {
         XCTAssertEqual(app.staticTexts["toolGroup.batch_tool_1.title"].label, "6 次工具调用")
         XCTAssertEqual(app.staticTexts["toolGroup.batch_tool_1.status"].label, "已完成")
         XCTAssertTrue(
-            app.staticTexts.matching(NSPredicate(format: "label CONTAINS %@", "bash ×6")).firstMatch.exists,
-            "折叠行要给出工具名汇总"
+            app.staticTexts.matching(NSPredicate(format: "label CONTAINS %@", "6 条命令")).firstMatch.exists,
+            "折叠行要给出结构化产物摘要"
         )
 
         let child = app.descendants(matching: .any)["toolCard.batch_tool_1.toggle"]
