@@ -21,6 +21,7 @@ struct TaskIndex: Codable, Sendable {
         var draft: String = ""
         var attachments: [RACPV2Attachment] = []
         var sourceTurnID: String?
+        var persistent: RACPPersistentOptions?
         var id: String { attempt.idempotencyKey }
     }
 

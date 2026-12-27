@@ -156,6 +156,7 @@ final class SessionController: ObservableObject {
     @Published var isOnline = false
     @Published var runningTurnId: String?
     @Published var nextTurnBudget: RACPTurnBudget?
+    @Published var nextPersistent: RACPPersistentOptions?
 #if DEBUG
     static let observesUITestTurnOutcome = ProcessInfo.processInfo.environment["PI_IOS_UI_TEST_TURN_OUTCOME"] == "1"
     @Published var uiTestSubmittedTurnID: String?
@@ -270,6 +271,7 @@ final class SessionController: ObservableObject {
     private func prepareDraft(for sessionID: String) {
         guard draftSessionID?.utf8.elementsEqual(sessionID.utf8) != true else { return }
         nextTurnBudget = nil
+        nextPersistent = nil
         isReplacingDraft = true
         draftText = ""
         draftPreview = nil
@@ -300,6 +302,7 @@ final class SessionController: ObservableObject {
         draftText = submission.draft
         pendingAttachments = submission.attachments
         nextTurnBudget = submission.attempt.budget
+        nextPersistent = submission.persistent
         draftPreview = (trimmedDraft, submission.id)
         isReplacingDraft = false
         onDraftChanged?(submission.sessionID, draftText, submission.id)
@@ -311,6 +314,7 @@ final class SessionController: ObservableObject {
         guard let preview = draftPreview, keys.contains(preview.key), preview.text.utf8.elementsEqual(trimmedDraft.utf8),
               draftSessionID == attachedSessionId, !isBusy, pendingAttachments.isEmpty || pendingAttachments == submission?.attachments else { return }
         if let submission, nextTurnBudget == submission.attempt.budget { nextTurnBudget = nil }
+        if let submission, nextPersistent == submission.persistent { nextPersistent = nil }
         pendingAttachments = []
         draftPreview = nil
         draftText = ""
@@ -356,6 +360,7 @@ final class SessionController: ObservableObject {
         if !preserveView {
             attachedHostID = nil
             nextTurnBudget = nil
+            nextPersistent = nil
             draftSessionID = nil
             draftPreview = nil
             draftNeedsRestore = false
@@ -682,6 +687,7 @@ final class SessionController: ObservableObject {
         attachedSummary = nil
         draftSessionID = nil
         nextTurnBudget = nil
+        nextPersistent = nil
         draftNeedsRestore = false
         draftPreview = nil
         draftText = ""
@@ -761,7 +767,7 @@ final class SessionController: ObservableObject {
             draftText: trimmedDraft,
             attachmentIDs: pendingAttachments.map(\.id),
             selectionGeneration: sessionSelectionGeneration,
-            budget: nextTurnBudget
+            budget: nextTurnBudget, persistent: nextPersistent
         )
     }
 
@@ -786,6 +792,10 @@ final class SessionController: ObservableObject {
         }
         let text = trimmedDraft
         guard !text.isEmpty || !pendingAttachments.isEmpty else { return }
+        if let options = nextPersistent, options.resumeTurnId == nil, text.isEmpty || text.utf16.count > 16_384 {
+            lastError = text.isEmpty ? "请用文字说明持续任务的目标。" : "持续任务的目标过长，请缩短到 16384 个字符以内。"
+            return
+        }
         guard sendAdmission.isAllowed else {
             lastError = sendAdmission == .blockedReadOnly
                 ? RACPErrorCode.sessionReadOnly.userMessage
@@ -848,12 +858,23 @@ final class SessionController: ObservableObject {
                 : .turnAttachments(text: text, attachmentIds: attachmentIDs)
             let (attempt, isRetry) = try await requestKeys.prepareAsync(
                 SessionRequestIdentity(hostID: hostID, sessionID: sessionId, action: action),
-                admission: sendAdmission.turnAdmission, budget: frozen.budget
+                admission: sendAdmission.turnAdmission, budget: frozen.budget, persistent: frozen.persistent
             )
             guard !Task.isCancelled, isCurrent(client, generation: generation, selection: selection),
                   makeSendIntent() == frozen, sendAdmission.isAllowed, modelAvailability.allowsSending else { return }
             if let key = draftPreview?.key, confirmedSubmission?(key) == true || (key != attempt.idempotencyKey && pendingSubmission?(sessionId, key) != nil) {
                 lastError = "原提交状态已变化，请在任务中心核对回执。"
+                return
+            }
+            if isRetry, attempt.persistentDigest != (try frozen.persistent?.digest()) {
+                let original = pendingSubmission?(sessionId, attempt.idempotencyKey)?.persistent
+                guard attempt.persistentDigest == (try original?.digest()) else {
+                    lastError = "无法还原上次的持续设置，请先在任务中心核对回执。"
+                    return
+                }
+                nextPersistent = original
+                nextTurnBudget = attempt.budget
+                lastError = "上次提交尚未确认，已恢复当时的持续设置和预算。请核对后重试。"
                 return
             }
             if isRetry, attempt.budget != frozen.budget {
@@ -886,6 +907,7 @@ final class SessionController: ObservableObject {
                 admission: attempt.admission,
                 idempotencyKey: attempt.idempotencyKey,
                 budget: attempt.budget,
+                persistent: frozen.persistent,
                 apiKey: apiKey,
                 providerBinding: providerBinding,
                 isRetry: isRetry
@@ -951,6 +973,7 @@ final class SessionController: ObservableObject {
                 notice = confirmedQueued ? "已加入队列" : nil
             }
             if status != "uncertain", nextTurnBudget == frozen.budget { nextTurnBudget = nil }
+            if status != "uncertain", nextPersistent == frozen.persistent { nextPersistent = nil }
             if status == "failed", lastError == nil { lastError = Self.failureMessage(result.turn.settledReason) }
             await refreshView()
         } catch let conflict as RACPSubmissionConflict {
@@ -1011,7 +1034,7 @@ final class SessionController: ObservableObject {
             draftText: state.draftText,
             attachmentIDs: state.attachmentIDs,
             selectionGeneration: state.selectionGeneration,
-            budget: state.budget
+            budget: state.budget, persistent: state.persistent
         )
     }
 
@@ -1079,6 +1102,14 @@ final class SessionController: ObservableObject {
 
     static func failureMessage(_ reason: String?) -> String {
         switch reason {
+        case "persistent_needs_input": return "任务正在等待补充信息。"
+        case "persistent_paused": return "持续任务已暂停。"
+        case "persistent_planning_failed": return "规划失败，请检查规划模型配置。"
+        case "persistent_review_failed", "persistent_unverified": return "未能完成验收，已保存任务进度。"
+        case "persistent_no_progress": return "连续多次未取得进展，已保存任务进度。"
+        case "budget_native_deadline": return "已达到原生持续推理的时间上限，进度已保存。"
+        case "persistent_native_history_changed": return "原生推理上下文已变化，请核对任务进度。"
+        case "persistent_blocked": return "任务遇到阻碍，请查看下一步提示。"
         case "budget_requests": return "已达到本轮模型请求次数上限，任务已停止。"
         case "budget_tokens": return "已达到本轮 Token 上限，任务已停止。"
         case "budget_time": return "已达到本轮执行时间上限，任务已停止。"
@@ -1189,7 +1220,7 @@ final class SessionController: ObservableObject {
 
     // MARK: 中止 / 取消排队（AC-09.1 / AC-13.2）
 
-    func interrupt() async {
+    func interrupt(pausing expectedTurnID: String? = nil) async {
         guard isOnline else {
             lastError = "隧道未连接：无法中止当前 turn"
             return
@@ -1228,14 +1259,18 @@ final class SessionController: ObservableObject {
                 lastError = "没有正在运行的 turn"
                 return
             }
-            try await client.interruptTurn(turnId: turnId)
+            if let expectedTurnID, expectedTurnID != turnId {
+                notice = "任务已变化，本次暂停已取消。"
+                return
+            }
+            try await client.interruptTurn(turnId: turnId, pause: expectedTurnID != nil)
             guard isCurrent(client, generation: generation, selection: selection) else { return }
             if runningTurnId == turnId {
                 runningTurnId = nil
                 view.activeTurn = nil
                 view.activeItems = []
             }
-            notice = "已中止"
+            notice = expectedTurnID == nil ? "已中止" : "持续任务已暂停"
             lastError = nil
             await refreshView(source: "interrupt")
         } catch {

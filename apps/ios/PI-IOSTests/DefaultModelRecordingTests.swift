@@ -38,6 +38,17 @@ final class DefaultModelRecordingTests: XCTestCase {
         try? FileManager.default.removeItem(at: root)
     }
 
+    func testNativePersistentReasoningForImportedAndEditedResponsesProviders() {
+        let id = "gpt-6.3-astra"
+        var record = provider("prv_alpha", defaultModel: id, models: [id, "other"])
+        XCTAssertFalse(record.supportsNativePersistentReasoning(modelID: id))
+        for style in ["responses", "openai-responses"] {
+            record.apiStyle = style
+            XCTAssertTrue(record.supportsNativePersistentReasoning(modelID: id))
+            XCTAssertFalse(record.supportsNativePersistentReasoning(modelID: "other"))
+        }
+    }
+
     // MARK: - 用户明确选择
 
     func testProviderEditsApplyOnlyValidExplicitDefaultsAndRetainOrReplacePriorSelection() throws {

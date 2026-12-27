@@ -293,7 +293,7 @@ final class UIRegressionSuiteTests: XCTestCase {
         // 契约 §5.5：无主机时「服务器」目录行不出现（避免同一件事两个入口），
         // 添加入口只在服务器页内。
         expect("SRV-01", !app.buttons["settings.servers"].exists, "无主机时不出现服务器目录行")
-        expect("SRV-01", text("还没有服务器"), "空态说明")
+        expect("SRV-01", text("未连接服务器"), "设置页空态说明")
         openListRow("本机偏好", requireExact: false)
         app.goBack()
         openListRow("运行日志", requireExact: false)
@@ -305,6 +305,7 @@ final class UIRegressionSuiteTests: XCTestCase {
         // 契约 §5.1：设置根的「添加服务器」先进服务器列表页，
         // 列表页里的「添加服务器」才进新增表单。
         expect("SRV-01", app.navigationBars["服务器"].waitForExistence(timeout: 5), "进入服务器列表页")
+        expect("SRV-01", text("还没有服务器"), "服务器列表空态说明")
         let addServerInList = app.buttons["servers.addServer"].firstMatch
         expect("SRV-01", addServerInList.waitForExistence(timeout: 5), "服务器列表页添加入口")
         addServerInList.tap()

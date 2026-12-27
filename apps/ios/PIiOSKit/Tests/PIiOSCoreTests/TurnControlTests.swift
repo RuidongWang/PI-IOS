@@ -69,6 +69,72 @@ final class TurnControlTests: XCTestCase {
         XCTAssertNil(ProjectFileMention(draft: mention.inserting("src/新 文件.swift")))
     }
 
+    func testPersistentCheckpointRestoresAfterDisconnectAndOnlyOffersSafeResume() throws {
+        func event(_ sequence: Int, _ kind: String, _ status: String, _ phase: String) throws -> RACPEvent {
+            let json = """
+            {"sequence":\(sequence),"epoch":"ep","kind":"\(kind)","turnId":"a","payload":{"turn":{
+              "id":"a","sessionId":"s","status":"\(status)","persistent":{
+                "phase":"\(phase)","goal":"修复并验证","options":{"enabled":true,"requiredText":["证据"]},
+                "constraints":[],"criteria":[],"completed":["已定位"],"remaining":["待验证"],
+                "failedApproaches":[],"evidence":[],"nextAction":"核对结果","verification":"unconfirmed",
+                "checks":2,"continuations":1,"replans":0,"stalled":0,"lastProgressAt":"2026-01-01T00:00:00Z"
+              }
+            }}}
+            """
+            return try JSONDecoder().decode(RACPEvent.self, from: Data(json.utf8))
+        }
+        for (phase, status, resumable) in [("paused", "interrupted", true), ("uncertain", "uncertain", true),
+                                           ("stopped", "interrupted", false), ("completed", "completed", false)] {
+            let reducer = SessionViewModel()
+            let waiting = try event(2, "agent.progress", "running", "waiting_event")
+            reducer.applyEvents([try event(1, "turn.started", "running", "working"), waiting])
+            XCTAssertEqual(reducer.activeTurn?.persistent?.phase, "waiting_event")
+            let end = try event(3, status == "completed" ? "turn.completed" : "turn.interrupted", status, phase)
+            reducer.applyEvents([end])
+            let snapshot = try XCTUnwrap(reducer.recoverySnapshot)
+            let restored = SessionViewModel()
+            restored.applySnapshot(try JSONDecoder().decode(RACPSnapshot.self, from: JSONEncoder().encode(snapshot)), replayComplete: true)
+            restored.applyEvents([try event(4, "agent.progress", "running", "working")])
+            XCTAssertNil(restored.activeTurn)
+            let state = try XCTUnwrap(restored.lastTurn?.persistent)
+            XCTAssertEqual(state.phase, phase)
+            XCTAssertEqual(state.canResume, resumable)
+            XCTAssertEqual(state.completed, ["已定位"])
+            XCTAssertEqual(state.options.requiredText, ["证据"])
+        }
+    }
+
+    func testPersistentNamedEventIsDistinctFromUserSteering() throws {
+        for name in [nil, "ci-finished"] {
+            let params = RACPTurnSteerParams(sessionId: "s", turnId: "t", text: "result", context: .init(requestId: "r"), event: name)
+            let json = try JSONDecoder().decode(JSONValue.self, from: JSONEncoder().encode(params))
+            XCTAssertEqual(json.value(at: ["event"]), name.map(JSONValue.string))
+        }
+    }
+
+    func testPersistentOptionsAndConfirmedResumeRemainBoundToSubmission() throws {
+        let file = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: file) }
+        let keys = SessionRequestKeyStore(fileURL: file)
+        var options = RACPPersistentOptions()
+        options.plannerModelId = "planner"
+        options.requiredText = ["private criterion"]
+        let identity = SessionRequestIdentity(hostID: "h", sessionID: "s", action: .turn(text: "draft"))
+        let first = try keys.prepareSubmission(identity, persistent: options)
+        let resume = RACPPersistentOptions.resume(confirmedTurnID: "paused")
+        let retry = try SessionRequestKeyStore(fileURL: file).prepareSubmission(identity, persistent: resume)
+        XCTAssertTrue(retry.isRetry)
+        XCTAssertEqual(retry.attempt, first.attempt)
+        XCTAssertEqual(retry.attempt.persistentDigest, try options.digest())
+        XCTAssertNotEqual(retry.attempt.persistentDigest, try resume.digest())
+        XCTAssertFalse(try String(contentsOf: file, encoding: .utf8).contains("private criterion"))
+        let params = RACPTurnStartParams(sessionId: "s", input: .init(text: "核对后继续"), context: .init(requestId: "r"), persistent: resume)
+        let json = try JSONDecoder().decode(JSONValue.self, from: JSONEncoder().encode(params))
+        XCTAssertEqual(json.value(at: ["persistent", "confirmResume"])?.boolValue, true)
+        XCTAssertEqual(json.value(at: ["persistent", "resumeTurnId"])?.stringValue, "paused")
+        XCTAssertNil(json.value(at: ["persistent", "plannerModelId"]))
+    }
+
     func testBudgetRetriesPreserveLimitsAndMutationKeysDoNotCollide() throws {
         let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)

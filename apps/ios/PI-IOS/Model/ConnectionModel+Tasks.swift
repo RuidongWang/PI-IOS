@@ -116,14 +116,15 @@ extension ConnectionModel {
         let generation = tasks.generation
         let draft = session.draftText
         let attachments = session.pendingAttachments
-        let source = tasks.continuation?.sessionId == sessionID ? tasks.continuation?.id : nil
+        let persistent = session.nextPersistent
+        let source = persistent?.resumeTurnId ?? (tasks.continuation?.sessionId == sessionID ? tasks.continuation?.id : nil)
         let updated = try await cacheStore.worker.taskIndex(binding) { index in
             guard !index.confirmedKeys.contains(attempt.idempotencyKey) else { throw RACPClientError.protocolMismatch("原提交已有回执，请在任务中心核对。") }
             guard !index.submissions.contains(where: { $0.id == attempt.idempotencyKey }) else { return }
             guard !index.submissions.contains(where: { $0.attempt.fingerprint == attempt.fingerprint }) else { throw RACPClientError.protocolMismatch("原提交仍待确认，请在任务中心核对。") }
             guard index.submissions.count < 32 else { throw RACPClientError.protocolMismatch("待确认提交过多，请先到任务中心核对。") }
             index.submissions.append(.init(sessionID: sessionID, attempt: attempt, created: Date(), draft: draft,
-                                          attachments: attachments, sourceTurnID: source))
+                                          attachments: attachments, sourceTurnID: source, persistent: persistent))
         }
         guard binding == onlineTaskBinding, generation == tasks.generation else { throw ConnectionLifecycleError.connectionChanged }
         tasks.publish(updated)

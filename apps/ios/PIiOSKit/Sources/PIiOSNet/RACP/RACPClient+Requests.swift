@@ -710,6 +710,7 @@ extension RACPClient {
         admission: RACPTurnAdmission?,
         idempotencyKey: String,
         budget: RACPTurnBudget? = nil,
+        persistent: RACPPersistentOptions? = nil,
         apiKey: String? = nil,
         providerBinding: RACPProviderKeyBinding? = nil,
         isRetry: Bool = false,
@@ -719,12 +720,14 @@ extension RACPClient {
             try requireCapability("turnBudget", sessionID: sessionId)
             guard budget.isValid else { throw RACPClientError.server(code: .invalidArgument, message: "任务预算超出范围") }
         }
+        if persistent != nil { try requireCapability("persistentMode", sessionID: sessionId) }
         let params = RACPTurnStartParams(
             sessionId: sessionId,
             admission: admission,
             input: RACPTurnInput(text: text, attachments: attachments.map(JSONValue.string)),
             context: makeContext(idempotencyKey: idempotencyKey),
             budget: budget,
+            persistent: persistent,
             apiKey: apiKey,
             providerBinding: providerBinding
         )
@@ -835,13 +838,15 @@ extension RACPClient {
     }
 
     /// Redirect only the specified running turn; never falls back to a new turn.
-    public func steerTurn(sessionId: String, turnId: String, text: String, idempotencyKey: String) async throws {
+    /// A named event supplies data to a waiting tool without adding a user instruction.
+    public func steerTurn(sessionId: String, turnId: String, text: String, idempotencyKey: String, event: String? = nil) async throws {
+        if event != nil { try requireCapability("persistentMode", sessionID: sessionId) }
         guard serverInfo?.capabilities?.value(at: ["turnSteering"])?.boolValue == true else {
             throw RACPClientError.server(code: .capabilityUnavailable, message: nil)
         }
         let result: RACPTurnSteerResult = try await request(.turnSteer, params: RACPTurnSteerParams(
             sessionId: sessionId, turnId: turnId, text: text,
-            context: makeContext(idempotencyKey: idempotencyKey)
+            context: makeContext(idempotencyKey: idempotencyKey), event: event
         ))
         guard result.accepted, result.turnId.utf8.elementsEqual(turnId.utf8) else {
             throw RACPClientError.malformedFrame("引导回执与提交的轮次不一致")
@@ -980,11 +985,12 @@ extension RACPClient {
     }
 
     /// 中止正在运行的 turn（AC-09.1）。
-    public func interruptTurn(turnId: String) async throws {
+    public func interruptTurn(turnId: String, pause: Bool = false) async throws {
+        if pause { try requireCapability("persistentMode", sessionID: sessionId ?? "") }
         let attachGeneration = sessionAttachGeneration
         let result: RACPTurnResult = try await request(
             .turnInterrupt,
-            params: RACPTurnIDParams(turnId: turnId, context: makeContext())
+            params: RACPTurnIDParams(turnId: turnId, context: makeContext(), pause: pause ? true : nil)
         )
         if attachGeneration == sessionAttachGeneration {
             let failure = result.turn.status == "failed" ? SessionViewModel.turnFailure(id: turnId, reason: result.turn.settledReason) : nil

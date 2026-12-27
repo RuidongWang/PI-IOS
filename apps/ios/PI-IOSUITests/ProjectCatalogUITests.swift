@@ -43,10 +43,9 @@ final class ProjectCatalogUITests: XCTestCase {
     }
 
     func testCatalogProgressKeepsExistingProjectsAndRetriesAfterTimeout() {
-        let app = XCUIApplication()
-        app.launchFixture("online-project-catalog-retry")
+        // Start on Projects so tab navigation cannot outlast either loading stage.
+        let app = XCUIApplication.launchProjectsFixture("online-project-catalog-retry")
         defer { app.terminate() }
-        app.showRoot("项目")
 
         let projectsStage = app.descendants(matching: .any)["projects.catalog.projects"].firstMatch
         let sessionsStage = app.descendants(matching: .any)["projects.catalog.sessions"].firstMatch

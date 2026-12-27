@@ -1,5 +1,33 @@
 import XCTest
 
+final class PersistentRecoveryUITests: XCTestCase {
+    func testRecoveryRequiresConfirmationAndKeepsDraft() {
+        continueAfterFailure = false
+        let app = XCUIApplication()
+        app.launchFixture("online-persistent-recovery")
+        defer { app.terminate() }
+        XCTAssertTrue(app.buttons["workstation.session.S1"].waitForExistence(timeout: 8))
+        app.openSession("S1", fromConversation: false)
+        let resume = app.buttons["persistent.resume"]
+        XCTAssertTrue(resume.waitForExistence(timeout: 8))
+        let input = app.textFields["conversation.composer"]
+        input.tap()
+        input.typeText("Already checked")
+        resume.tap()
+        let confirm = app.buttons["已核对，准备恢复"]
+        XCTAssertTrue(confirm.waitForExistence(timeout: 3))
+        XCTAssertEqual(app.buttons["composer.persistent"].value as? String, "关")
+        confirm.tap()
+        let cancel = app.buttons["取消恢复"]
+        XCTAssertTrue(cancel.waitForExistence(timeout: 4))
+        XCTAssertEqual(input.value as? String, "Already checked")
+        cancel.tap()
+        XCTAssertTrue(resume.waitForExistence(timeout: 4))
+        XCTAssertEqual(app.buttons["composer.persistent"].value as? String, "关")
+        XCTAssertEqual(input.value as? String, "Already checked")
+    }
+}
+
 final class SessionExperienceUITests: XCTestCase {
     private let app = XCUIApplication()
 
@@ -10,6 +38,29 @@ final class SessionExperienceUITests: XCTestCase {
     }
 
     override func tearDownWithError() throws { app.terminate() }
+
+    func testPersistentToggleAndSettingsPreserveDraft() {
+        let input = openComposer()
+        let toggle = app.buttons["composer.persistent"]
+        XCTAssertTrue(toggle.waitForExistence(timeout: 4))
+        XCTAssertEqual(toggle.value as? String, "关")
+        input.tap()
+        input.typeText("Check results")
+        toggle.tap()
+        let options = app.buttons["persistent.options"]
+        XCTAssertTrue(options.waitForExistence(timeout: 3))
+        options.tap()
+        let settings = app.navigationBars["持续执行"]
+        XCTAssertTrue(settings.waitForExistence(timeout: 4))
+        XCTAssertTrue(app.switches["独立审查结果"].firstMatch.exists)
+        settings.buttons["启用"].tap()
+        XCTAssertTrue(settings.waitForNonExistence(timeout: 4))
+        XCTAssertEqual(toggle.value as? String, "开")
+        XCTAssertEqual(input.value as? String, "Check results")
+        toggle.tap()
+        XCTAssertTrue(options.waitForNonExistence(timeout: 3))
+        XCTAssertEqual(input.value as? String, "Check results")
+    }
 
     func testCompactComposerExpandsAndPreservesDraftThroughUsageAndBudgetChanges() {
         let input = openComposer()

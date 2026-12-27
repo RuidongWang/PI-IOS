@@ -113,8 +113,8 @@ final class StabilityPagingUITests: XCTestCase {
 
         let scrollView = app.scrollViews.firstMatch
         for _ in 0..<5 {
-            // Keep the drag short: overshooting to the newest message would make
-            // the bottom-follow assertions ambiguous.
+            // Drag only until the reader leaves the original group. Five full
+            // drags can reach the 96 pt bottom-follow zone on a short page.
             let start = scrollView.coordinate(
                 withNormalizedOffset: CGVector(dx: 0.5, dy: 0.65)
             )
@@ -123,6 +123,7 @@ final class StabilityPagingUITests: XCTestCase {
             )
             start.press(forDuration: 0.05, thenDragTo: end)
             RunLoop.current.run(until: Date().addingTimeInterval(0.15))
+            if topVisibleItem.hasPrefix("paging-newer-") { break }
         }
         let scrolledTop = stableTop(prefix: "paging-newer-", timeout: 6)
         XCTAssertFalse(scrolledTop.isEmpty, "user drag must move toward newer messages")

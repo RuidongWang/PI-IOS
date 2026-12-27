@@ -77,12 +77,15 @@ public struct SessionRequestAttempt: Codable, Equatable, Sendable {
     // Admission is part of the wire payload: a timeout must not turn a start into a queue.
     public let admission: RACPTurnAdmission?
     public private(set) var budget: RACPTurnBudget?
+    public private(set) var persistentDigest: String?
 
-    init(fingerprint: String, idempotencyKey: String, admission: RACPTurnAdmission?, budget: RACPTurnBudget? = nil) {
+    init(fingerprint: String, idempotencyKey: String, admission: RACPTurnAdmission?, budget: RACPTurnBudget? = nil,
+         persistentDigest: String? = nil) {
         self.fingerprint = fingerprint
         self.idempotencyKey = idempotencyKey
         self.admission = admission
         self.budget = budget
+        self.persistentDigest = persistentDigest
     }
 }
 
@@ -117,11 +120,12 @@ public final class SessionRequestKeyStore: Sendable {
     }
 
     public func prepareAsync(
-        _ identity: SessionRequestIdentity, admission: RACPTurnAdmission? = nil, budget: RACPTurnBudget? = nil
+        _ identity: SessionRequestIdentity, admission: RACPTurnAdmission? = nil, budget: RACPTurnBudget? = nil,
+        persistent: RACPPersistentOptions? = nil
     ) async throws -> (attempt: SessionRequestAttempt, isRetry: Bool) {
         try await withCheckedThrowingContinuation { continuation in
             Self.io.async { [self] in
-                continuation.resume(with: Result { try prepareSubmission(identity, admission: admission, budget: budget) })
+                continuation.resume(with: Result { try prepareSubmission(identity, admission: admission, budget: budget, persistent: persistent) })
             }
         }
     }
@@ -145,7 +149,8 @@ public final class SessionRequestKeyStore: Sendable {
     public func prepareSubmission(
         _ identity: SessionRequestIdentity,
         admission: RACPTurnAdmission? = nil,
-        budget: RACPTurnBudget? = nil
+        budget: RACPTurnBudget? = nil,
+        persistent: RACPPersistentOptions? = nil
     ) throws -> (attempt: SessionRequestAttempt, isRetry: Bool) {
         Self.lock.lock()
         defer { Self.lock.unlock() }
@@ -162,7 +167,8 @@ public final class SessionRequestKeyStore: Sendable {
             fingerprint: fingerprint,
             idempotencyKey: "request_\(UUID().uuidString)",
             admission: admission,
-            budget: budget
+            budget: budget,
+            persistentDigest: try persistent?.digest()
         )
         payload.pending[fingerprint] = attempt
         try save(payload, requireResourceValues: true)
@@ -857,7 +863,7 @@ public final class SessionViewModel {
     }
 
     public static func turnFailure(id: String, reason: String?) -> RACPTurnFailure {
-        if let reason, reason.hasPrefix("budget_") || ["nothing_to_compact", "compaction_failed"].contains(reason) {
+        if let reason, reason.hasPrefix("budget_") || reason.hasPrefix("persistent_") || ["nothing_to_compact", "compaction_failed"].contains(reason) {
             return .controlled(turnID: id, reason: reason)
         }
         return reason == "queue_start_failed" ? .queuedStart(turnID: id) : .execution(turnID: id)

@@ -294,18 +294,6 @@ struct ModelProviderDetailSheet: View {
         }
     }
 
-    /// 本机记录里两种写法并存：导入时写入的是 legacy `apiStyle`
-    /// （`chat_completions` 等），详情页保存后写入的是线路协议 id。
-    /// 重新获取模型需要后者，统一在这里折算。
-    private var wireProtocol: String {
-        switch snapshot.apiStyle {
-        case "openai-responses", "responses": return "openai-responses"
-        case "anthropic-messages", "anthropic_messages": return "anthropic-messages"
-        case "google-generative-ai", "google_generative_ai": return "google-generative-ai"
-        default: return "openai-completions"
-        }
-    }
-
     private func refetchModels() async {
         guard canUpdate, !isSaving else { return }
         guard let operation = model.providerOperationContext(for: host) else {
@@ -329,7 +317,7 @@ struct ModelProviderDetailSheet: View {
                 record: host,
                 baseURL: snapshot.baseURL,
                 apiKey: credential.value,
-                protocol: wireProtocol
+                protocol: snapshot.wireProtocol
             )
             let resolved = catalogStore.resolve(discovered)
             guard model.canApplyProviderOperation(operation) else {

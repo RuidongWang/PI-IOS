@@ -66,15 +66,21 @@ final class InteractionSmoothnessUITests: XCTestCase {
     func testLargeCachedPreviewStartsAt80AndExpandsWithoutDiscardingHistory() {
         openCachedPreview("interaction-large-preview")
         let more = app.buttons["conversation.loadMoreCachedPreview"]
-        XCTAssertTrue(more.exists)
-        XCTAssertEqual((more.value as? String)?.replacingOccurrences(of: ",", with: ""), "已显示 80 条，共 3500 条")
-        for _ in 0..<12 {
-            if more.isHittable { break }
-            app.scrollViews.firstMatch.swipeDown(velocity: .fast)
+        // Expansion keeps the previous first message in view. Scroll back to the
+        // lazy header before reading its value, both before and after expansion.
+        func checkCount(_ count: Int) {
+            for _ in 0..<12 {
+                if more.exists && more.isHittable { break }
+                app.scrollViews.firstMatch.swipeDown(velocity: .fast)
+            }
+            XCTAssertTrue(more.exists && more.isHittable)
+            XCTAssertTrue(waitForCondition {
+                more.exists && (more.value as? String)?.replacingOccurrences(of: ",", with: "") == "已显示 \(count) 条，共 3500 条"
+            })
         }
-        XCTAssertTrue(more.isHittable)
+        checkCount(80)
         more.tap()
-        XCTAssertTrue(waitForCondition { (more.value as? String)?.replacingOccurrences(of: ",", with: "") == "已显示 160 条，共 3500 条" })
+        checkCount(160)
         XCTAssertTrue(app.navigationBars["Fixture S2 Beta"].exists)
         XCTAssertFalse(element("conversation.composer").exists)
     }

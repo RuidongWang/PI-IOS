@@ -53,7 +53,7 @@ extension ConversationScreen {
     @ViewBuilder var referenceAndBudgetBar: some View {
         if let source = connection.tasks.continuation, source.sessionId == session.attachedSessionId, session.openingSessionID == nil {
             HStack {
-                Text("继续修改 · 接在最新消息后")
+                Text(source.persistent?.canResume == true ? "已关联原任务" : "继续修改 · 接在最新消息后")
                     .font(PIFont.caption).foregroundStyle(PIColor.text2)
                 if let branchAction, let entryID = session.view.items.last(where: { $0.turnId == source.id && $0.branchEntryID != nil })?.branchEntryID {
                     Button("创建分支") { branchAction(entryID) }

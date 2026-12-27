@@ -204,6 +204,15 @@ struct UITestFixture {
         case "online-markdown-row-height": return onlineMarkdownRowHeight()
         case "online-markdown-truncated": return onlineTruncatedMarkdown()
         case "online-session-experience": return onlineSessionExperience()
+        case "online-persistent-recovery":
+            var fixture = onlineSessionExperience()
+            fixture.sessionSnapshots["S1"]?.lastTurn = try? JSONDecoder().decode(RACPTurnRef.self, from: Data("""
+            {"id":"checkpoint","sessionId":"S1","status":"uncertain","settledReason":"agent_restarted_unconfirmed",
+             "persistent":{"options":{"enabled":true},"goal":"核对构建结果","phase":"uncertain","constraints":[],
+               "criteria":[],"completed":[],"remaining":["核对日志"],"failedApproaches":[],"evidence":[],"nextAction":"",
+               "verification":"unconfirmed","checks":0,"continuations":0,"replans":0,"stalled":0,"lastProgressAt":"2026-01-01T00:00:00Z"}}
+            """.utf8))
+            return fixture
         case "online-long-history-pending-approval": return onlineLongHistoryPendingApproval()
         case "online-project-lifecycle":
             var fixture = onlineProjectLifecycle()
@@ -873,7 +882,8 @@ struct UITestFixture {
             var info = catalog.info
             info.allowedPermissionModes = [.ask, .auto]
             info.capabilities = .object(["promptEnhancement": .bool(true), "turnProgress": .bool(true),
-                                         "turnBudget": .bool(true), "projectFiles": .bool(true),
+                                         "turnBudget": .bool(true), "persistentMode": .bool(true),
+                                         "projectFiles": .bool(true),
                                          "manualCompaction": .bool(true), "sessionBranches": .bool(true)])
             fixture.catalog = Catalog(projects: catalog.projects, sessions: catalog.sessions, info: info)
         }

@@ -16,6 +16,10 @@ final class SidebarSessionDeleteUITests: XCTestCase {
         XCTAssertTrue(row.waitForExistence(timeout: 8))
         row.swipeLeft()
         XCTAssertFalse(app.navigationBars["会话操作"].exists)
+        XCTAssertFalse(alert.exists)
+        // A horizontal swipe on the row button can open its conversation on iOS 27.
+        if app.navigationBars["Fixture S1 Alpha"].exists { app.goBack() }
+        XCTAssertTrue(row.waitForExistence(timeout: 5))
 
         checkCancellingDeletionKeepsSession()
         openSessionActions()

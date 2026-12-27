@@ -6,7 +6,8 @@ extension RACPTurnRef {
     var needsDecision: Bool { status == "waiting_approval" || status == "waiting_input" }
 
     var taskStatusText: String {
-        switch status {
+        if let state = persistent, !needsDecision, status != "queued" { return state.phaseLabel }
+        return switch status {
         case "waiting_approval": "待审批"
         case "waiting_input": "等待输入"
         case "running": "执行中"
@@ -109,9 +110,10 @@ struct TaskReportScreen: View {
                     Text(title).font(PIFont.display).foregroundStyle(PIColor.text).lineLimit(2)
                     if !turn.taskSubtitle.isEmpty { Text(turn.taskSubtitle).font(PIFont.caption).foregroundStyle(PIColor.text2) }
                 }
-                if turn.status == "failed" { PIInlineMessage(kind: .danger, text: SessionController.failureMessage(turn.settledReason)) }
+                if let state = turn.persistent { PersistentDetails(state: state) }
+                if turn.status == "failed" && turn.persistent?.phase != "needs_input" { PIInlineMessage(kind: .danger, text: SessionController.failureMessage(turn.settledReason)) }
                 if turn.status == "canceled" { PIInlineMessage(kind: .info, text: "本轮在队列中被取消，未进入执行。") }
-                if turn.status == "interrupted" { PIInlineMessage(kind: .warning, text: "执行已中止，之前的文件操作未自动撤回。") }
+                if turn.status == "interrupted" && turn.persistent?.phase != "paused" { PIInlineMessage(kind: .warning, text: "执行已中止，之前的文件操作未自动撤回。") }
                 if turn.status == "uncertain" { PIInlineMessage(kind: .warning, text: "服务器无法确认执行结果。请先核对会话，避免重复提交。") }
                 if let error { PIInlineMessage(kind: .warning, text: error) }
                 PICard {
@@ -234,8 +236,9 @@ struct TaskReportScreen: View {
         let layout = dynamicTypeSize.isAccessibilitySize ? AnyLayout(VStackLayout(spacing: PISpacing.s8)) : AnyLayout(HStackLayout(spacing: PISpacing.s12))
         layout {
             if let summary {
-                let continuing = turn.isFinished && turn.status != "uncertain"
-                PIPrimaryButton(title: continuing ? "继续修改" : turn.needsDecision ? "处理请求" : "核对会话",
+                let resumable = turn.persistent?.canResume == true && index?.turns.contains { $0.persistent?.previousTurnId == turn.id } != true
+                let continuing = turn.isFinished && (turn.status != "uncertain" || resumable)
+                PIPrimaryButton(title: resumable ? "核对并恢复" : continuing ? "继续修改" : turn.needsDecision ? "处理请求" : "核对会话",
                                 isEnabled: !connection.sessionActionInFlight && !saving, identifier: "tasks.continue") {
                     open(summary, continuing: continuing ? turn : nil)
                 }

@@ -60,6 +60,21 @@ struct StoredModelProvider: Codable, Equatable, Identifiable {
 
     var id: String { "\(hostID.uuidString):\(providerId)" }
 
+    /// 本机记录里两种写法并存：导入时写入的是 legacy `apiStyle`
+    /// （`chat_completions` 等），详情页保存后写入的是线路协议 id。
+    var wireProtocol: String {
+        switch apiStyle {
+        case "openai-responses", "responses": return "openai-responses"
+        case "anthropic-messages", "anthropic_messages": return "anthropic-messages"
+        case "google-generative-ai", "google_generative_ai": return "google-generative-ai"
+        default: return "openai-completions"
+        }
+    }
+
+    func supportsNativePersistentReasoning(modelID: String?) -> Bool {
+        wireProtocol == "openai-responses" && modelID == "gpt-6.3-astra"
+    }
+
     func records(defaultModelId: String?) -> [ModelRecord] {
         models.map { binding in
             ModelRecord(

@@ -27,6 +27,7 @@ struct ConversationScreen: View {
     @State var showingConfig = false
     @State var showingUsage = false
     @State var showingBudget = false
+    @State var showingPersistent = false
     @State var compactionIntent: SendIntent?
     @State var filePicker: ProjectFilePickerTarget?
     @State var showingRename = false
@@ -317,6 +318,9 @@ struct ConversationScreen: View {
             .sheet(isPresented: $showingUsage) {
                 TurnUsageSheet(session: session)
             }
+            .sheet(isPresented: $showingPersistent) {
+                PersistentSettingsSheet(session: session, model: model)
+            }
             .sheet(isPresented: $showingBudget) {
                 TurnBudgetSheet(session: session)
             }
@@ -473,6 +477,7 @@ struct ConversationScreen: View {
                 reviewedApprovalDigests.removeAll()
                 compactionIntent = nil
                 showingBudget = false
+                showingPersistent = false
                 showingUsage = false
                 cancelPhotoRead()
                 cancelPromptEnhancement()

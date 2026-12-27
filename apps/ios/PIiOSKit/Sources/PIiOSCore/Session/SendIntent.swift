@@ -19,6 +19,7 @@ public struct SendIntent: Equatable, Sendable {
     /// 附件所属会话代次：切换会话后递增，防止旧意图匹配到新会话的同名附件。
     public let selectionGeneration: Int
     public let budget: RACPTurnBudget?
+    public let persistent: RACPPersistentOptions?
 
     public init(
         hostID: String,
@@ -27,7 +28,8 @@ public struct SendIntent: Equatable, Sendable {
         draftText: String,
         attachmentIDs: [String],
         selectionGeneration: Int,
-        budget: RACPTurnBudget? = nil
+        budget: RACPTurnBudget? = nil,
+        persistent: RACPPersistentOptions? = nil
     ) {
         self.hostID = hostID
         self.sessionID = sessionID
@@ -36,6 +38,7 @@ public struct SendIntent: Equatable, Sendable {
         self.attachmentIDs = attachmentIDs
         self.selectionGeneration = selectionGeneration
         self.budget = budget
+        self.persistent = persistent
     }
 
     /// 当前状态是否仍与冻结意图一致。附件 id 顺序不参与比较。
@@ -46,14 +49,15 @@ public struct SendIntent: Equatable, Sendable {
         draftText: String,
         attachmentIDs: [String],
         selectionGeneration: Int,
-        budget: RACPTurnBudget? = nil
+        budget: RACPTurnBudget? = nil,
+        persistent: RACPPersistentOptions? = nil
     ) -> Bool {
         isSameSession(hostID: hostID, sessionID: sessionID)
             && equalUTF8(self.bindingKey, bindingKey)
             && equalUTF8(self.draftText, draftText)
             && Self.attachmentCounts(self.attachmentIDs) == Self.attachmentCounts(attachmentIDs)
             && self.selectionGeneration == selectionGeneration
-            && self.budget == budget
+            && self.budget == budget && self.persistent == persistent
     }
 
     /// 是否仍指向同一台服务器上的同一个会话（与草稿内容无关）。
@@ -67,7 +71,7 @@ public struct SendIntent: Equatable, Sendable {
             && equalUTF8(lhs.draftText, rhs.draftText)
             && equalOrderedUTF8(lhs.attachmentIDs, rhs.attachmentIDs)
             && lhs.selectionGeneration == rhs.selectionGeneration
-            && lhs.budget == rhs.budget
+            && lhs.budget == rhs.budget && lhs.persistent == rhs.persistent
     }
 
     private static func attachmentCounts(_ values: [String]) -> [Data: Int] {

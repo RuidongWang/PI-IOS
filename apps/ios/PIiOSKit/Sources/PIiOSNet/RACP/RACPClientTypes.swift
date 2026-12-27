@@ -828,6 +828,7 @@ final class PendingRequest: @unchecked Sendable {
 struct RACPTurnIDParams: Encodable, Sendable {
     var turnId: String
     var context: RACPContext
+    var pause: Bool? = nil
 }
 
 // MARK: - 有界关闭

@@ -36,6 +36,10 @@ extension ConversationScreen {
             if canSteerCurrentDraft {
                 runningSteerStrip
             }
+            if supports("persistentMode") {
+                PersistentStatus(session: session, isSubmitting: isSubmitting, showingPersistent: $showingPersistent)
+                    .id(session.attachmentSelectionGeneration)
+            }
             referenceAndBudgetBar
             if isReadingPhotos {
                 ProgressView("正在处理图片 \(photoReadCompletedCount)/\(photoReadTotalCount)",
@@ -382,6 +386,7 @@ extension ConversationScreen {
             .joined(separator: " · ")
 
         return HStack(spacing: PISpacing.s8) {
+            if supports("persistentMode") { PersistentToggle(session: session, isSubmitting: isSubmitting) }
             Spacer(minLength: 0)
             if hasQuickThinking, let record, let providerId = record.providerId {
                 let declaredLevels = levels.compactMap(RACPThinkingLevel.init(rawValue:))

@@ -661,6 +661,7 @@ public struct RACPProviderKeyBinding: Codable, Equatable, Sendable {
 public struct RACPTurnStartParams: Codable, Equatable, Sendable {
     public var sessionId: String
     public var budget: RACPTurnBudget?
+    public var persistent: RACPPersistentOptions?
     /// 只放在 `context.idempotencyKey`，顶层不再传（契约 §3.1 要点）。
     public var admission: RACPTurnAdmission?
     public var input: RACPTurnInput
@@ -678,12 +679,14 @@ public struct RACPTurnStartParams: Codable, Equatable, Sendable {
         input: RACPTurnInput,
         context: RACPContext,
         budget: RACPTurnBudget? = nil,
+        persistent: RACPPersistentOptions? = nil,
         apiKey: String? = nil,
         providerBinding: RACPProviderKeyBinding? = nil
     ) {
         self.sessionId = sessionId
         self.admission = admission
         self.budget = budget
+        self.persistent = persistent
         self.input = input
         self.context = context
         self.apiKey = apiKey
@@ -698,6 +701,7 @@ public struct RACPTurnRef: Codable, Equatable, Sendable {
     public var settledReason: String? = nil
     public var progress: RACPTurnProgress? = nil
     public var budget: RACPTurnBudget? = nil
+    public var persistent: RACPPersistentState? = nil
     public var compact: Bool? = nil
     public var createdAt: String? = nil
     public var startedAt: String? = nil
@@ -737,10 +741,13 @@ public struct RACPTurnSteerParams: Codable, Equatable, Sendable {
     public let text: String
     public let context: RACPContext
 
-    public init(sessionId: String, turnId: String, text: String, context: RACPContext) {
+    public let event: String?
+
+    public init(sessionId: String, turnId: String, text: String, context: RACPContext, event: String? = nil) {
         self.sessionId = sessionId
         self.turnId = turnId
         self.text = text
+        self.event = event
         self.context = context
     }
 }
