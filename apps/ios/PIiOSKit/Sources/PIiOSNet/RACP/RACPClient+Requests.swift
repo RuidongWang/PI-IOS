@@ -370,7 +370,7 @@ extension RACPClient {
         }
         subscriptionId = result.subscriptionId
         subscribedSessionId = sessionId
-        if let replayAck {
+        if result.replayComplete == true, let replayAck {
             await queueSessionAck(
                 RACPEventsAckParams(subscriptionId: result.subscriptionId, sequence: replayAck),
                 from: socket
@@ -395,26 +395,29 @@ extension RACPClient {
                 .sessionAttach,
                 params: RACPSessionAttachParams(sessionId: sessionId)
             )
-            guard attachGeneration == sessionAttachGeneration, self.sessionId == sessionId else {
-                return
+            guard attachGeneration == sessionAttachGeneration, self.sessionId == sessionId,
+                  self.socket === socket, subscriptionId == result.subscriptionId else { return }
+            guard attachResult.session.id == sessionId, let snapshot = attachResult.snapshot,
+                  snapshot.cursor.epoch != viewModel.cursor?.epoch ||
+                    (snapshot.revision >= viewModel.revision && snapshot.cursor.sequence >= (viewModel.cursor?.sequence ?? 0)) else {
+                await socket.abort(.transportAborted)
+                throw RACPClientError.malformedFrame("重建快照缺失或早于本机游标")
             }
-            if let snapshot = attachResult.snapshot,
-               snapshot.revision >= viewModel.revision {
-                _ = viewModel.applySnapshot(snapshot, replayComplete: true)
-                let snapshotSeq = snapshot.cursor.sequence
-                let newerBuffered = bufferedSessionEventsDuringAttach.filter {
-                    ($0.durableSequence ?? 0) > snapshotSeq
-                }
-                if !newerBuffered.isEmpty {
-                    _ = viewModel.applyEvents(newerBuffered)
-                }
+            _ = viewModel.applySnapshot(snapshot, replayComplete: true)
+            guard case .applied = viewModel.applyEvents(bufferedSessionEventsDuringAttach) else {
+                await socket.abort(.transportAborted)
+                throw RACPClientError.notConnected
             }
             attachedSession = attachResult.session
-            self.sessionId = sessionId
-            if attachResult.snapshot == nil {
-                viewModel.recordActiveTurn(id: attachResult.session.activeTurnId)
-            }
+            let sequence = bufferedSessionEventsDuringAttach.compactMap(\.durableSequence).max()
+            bufferedSessionEventsDuringAttach.removeAll()
+            isRebuildingSnapshot = false
             finishSnapshotInstallation(installation)
+            // Release the buffer before yielding: arriving frames now reduce normally.
+            if let ack = [replayAck, sequence].compactMap({ $0 }).max(),
+               ack <= (viewModel.cursor?.sequence ?? 0) {
+                await queueSessionAck(.init(subscriptionId: result.subscriptionId, sequence: ack), from: socket)
+            }
             await emit(.sessionChanged)
         }
     }
@@ -508,7 +511,7 @@ extension RACPClient {
     }
 
     public func listSessions(timeout: TimeInterval = 20) async throws -> [RACPSessionSummary] {
-        let paginated = serverInfo?.capabilities?.value(at: ["sessionPagination"])?.boolValue == true
+        let paginated = serverInfo?.supports(.sessionPagination) == true
         let deadline = ContinuousClock.now + .seconds(timeout)
         let source = socket
         var params: [String: JSONValue] = paginated ? ["limit": .number(200)] : [:]
@@ -717,10 +720,13 @@ extension RACPClient {
         timeout: TimeInterval = 30
     ) async throws -> RACPTurnStartResult {
         if let budget {
-            try requireCapability("turnBudget", sessionID: sessionId)
-            guard budget.isValid else { throw RACPClientError.server(code: .invalidArgument, message: "任务预算超出范围") }
+            try requireCapability(.turnBudget, sessionID: sessionId)
+            guard budget.isValid(persistent: persistent != nil) else {
+                throw RACPClientError.server(code: .invalidArgument, message: "任务预算超出范围")
+            }
+            if budget.hasUnlimitedLimit { try requireCapability(.persistentUnlimitedBudget, sessionID: sessionId) }
         }
-        if persistent != nil { try requireCapability("persistentMode", sessionID: sessionId) }
+        if persistent != nil { try requireCapability(.persistentMode, sessionID: sessionId) }
         let params = RACPTurnStartParams(
             sessionId: sessionId,
             admission: admission,
@@ -818,6 +824,7 @@ extension RACPClient {
         switch status {
         case "queued":
             viewModel.recordQueuedTurn(id: result.turn.id, text: text)
+            viewModel.recordPersistentUpdate(result.turn)
         case "running", "waiting_approval", "waiting_input", "in_progress":
             viewModel.removeQueuedTurn(id: result.turn.id)
             viewModel.recordActiveTurn(id: result.turn.id, details: result.turn)
@@ -840,8 +847,8 @@ extension RACPClient {
     /// Redirect only the specified running turn; never falls back to a new turn.
     /// A named event supplies data to a waiting tool without adding a user instruction.
     public func steerTurn(sessionId: String, turnId: String, text: String, idempotencyKey: String, event: String? = nil) async throws {
-        if event != nil { try requireCapability("persistentMode", sessionID: sessionId) }
-        guard serverInfo?.capabilities?.value(at: ["turnSteering"])?.boolValue == true else {
+        if event != nil { try requireCapability(.persistentMode, sessionID: sessionId) }
+        guard serverInfo?.supports(.turnSteering) == true else {
             throw RACPClientError.server(code: .capabilityUnavailable, message: nil)
         }
         let result: RACPTurnSteerResult = try await request(.turnSteer, params: RACPTurnSteerParams(
@@ -855,7 +862,7 @@ extension RACPClient {
 
     /// Rewrite one draft with the bound model, without sending it to the session.
     public func enhancePrompt(_ params: RACPPromptEnhanceParams) async throws -> String {
-        guard serverInfo?.capabilities?.value(at: ["promptEnhancement"])?.boolValue == true else {
+        guard serverInfo?.supports(.promptEnhancement) == true else {
             throw RACPClientError.server(code: .capabilityUnavailable, message: nil)
         }
         let result: RACPPromptEnhanceResult = try await request(.sessionEnhancePrompt, params: params, timeout: 30)
@@ -986,7 +993,7 @@ extension RACPClient {
 
     /// 中止正在运行的 turn（AC-09.1）。
     public func interruptTurn(turnId: String, pause: Bool = false) async throws {
-        if pause { try requireCapability("persistentMode", sessionID: sessionId ?? "") }
+        if pause { try requireCapability(.persistentMode, sessionID: sessionId ?? "") }
         let attachGeneration = sessionAttachGeneration
         let result: RACPTurnResult = try await request(
             .turnInterrupt,
@@ -1015,10 +1022,28 @@ extension RACPClient {
         await emit(.sessionChanged)
     }
 
-    public func removeResolvedApproval(id: String, sessionID: String) async {
-        guard attachedSession?.id == sessionID else { return }
-        viewModel.removeResolvedApproval(id: id)
-        await emit(.sessionChanged)
+    /// The reply and approval.resolved may arrive in either order, or the event may be lost on reconnect.
+    public func respondToApproval(
+        _ params: RACPApprovalRespondParams, sessionID: String, displayed: RACPApprovalRequest
+    ) async throws -> Bool {
+        let id = params.approvalId
+        guard sessionId?.utf8.elementsEqual(sessionID.utf8) == true,
+              id == displayed.id, let revision = displayed.revision, revision == params.context.expectedRevision,
+              viewModel.approval(id: id) == displayed, !viewModel.expiredApprovalIds.contains(id) else {
+            throw RACPClientError.protocolMismatch("审批已变化或失效，请重新核对。")
+        }
+        let generation = sessionAttachGeneration
+        let result: JSONValue = try await request(.approvalRespond, params: params)
+        guard let alreadyResolved = result.value(at: ["alreadyResolved"])?.boolValue,
+              alreadyResolved || result.value(at: ["resolved"])?.boolValue == true || result.value(at: ["status"])?.stringValue == "resolved" else {
+            throw RACPClientError.malformedFrame("服务器未确认审批结果，请刷新后重试。")
+        }
+        if generation == sessionAttachGeneration, sessionId?.utf8.elementsEqual(sessionID.utf8) == true,
+           viewModel.approval(id: id) == displayed {
+            viewModel.removeResolvedApproval(id: id)
+            await emit(.sessionChanged)
+        }
+        return alreadyResolved
     }
 
     // MARK: - 配置 / 项目 / 设备
@@ -1114,6 +1139,11 @@ extension RACPClient {
         )
         let result = try RACPSessionRevokeResult.decoded(from: value)
         return result.revoked
+    }
+
+    /// Capture the host identity and reducer in the same actor turn.
+    public func sessionProjection() -> (view: RACPSessionView, hostID: String?) {
+        (sessionView(), serverInfo?.hostId)
     }
 
     public func sessionView() -> RACPSessionView {
@@ -1260,7 +1290,7 @@ extension RACPClient {
             return value
         } catch {
             pending.removeValue(forKey: id)
-            let mappedError: Error = error is CancellationError || error is RACPClientError || error is RACPProviderDiscoveryError
+            let mappedError: Error = error is CancellationError || error is RACPClientError || error is RACPProviderDiscoveryError || error is RACPSubmissionConflict
                 ? error
                 : RACPClientError.notConnected
             box.resolve(.failure(mappedError))

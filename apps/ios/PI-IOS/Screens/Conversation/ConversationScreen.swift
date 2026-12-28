@@ -20,6 +20,11 @@ final class ConversationFrameSnapshot {
 /// 线程、审批、提问、排队与中止都走真实的 RACP 调用；离线时只显示本机缓存并标注可能不是最新。
 /// 没有向量（vector）能力：不渲染示例对话，也不在缺数据时假装有内容。
 struct ConversationScreen: View {
+    private struct ComposerRegion<Content: View>: View {
+        @ViewBuilder let content: () -> Content
+        var body: some View { content() }
+    }
+
     @EnvironmentObject var model: AppModel
     @EnvironmentObject var connection: ConnectionModel
     @ObservedObject var session: SessionController
@@ -28,6 +33,7 @@ struct ConversationScreen: View {
     @State var showingUsage = false
     @State var showingBudget = false
     @State var showingPersistent = false
+    @State var persistentTarget: PersistentEditTarget?
     @State var compactionIntent: SendIntent?
     @State var filePicker: ProjectFilePickerTarget?
     @State var showingRename = false
@@ -304,7 +310,7 @@ struct ConversationScreen: View {
                     }
                 }
                 if showsComposer {
-                    composer
+                    ComposerRegion { composer }
                 } else if !connection.state.isOnline, let sessionId = cachedSessionId, let hostID = currentHost?.id {
                     offlineDraftComposer(hostID: hostID, sessionID: sessionId)
                 }
@@ -320,6 +326,9 @@ struct ConversationScreen: View {
             }
             .sheet(isPresented: $showingPersistent) {
                 PersistentSettingsSheet(session: session, model: model)
+            }
+            .sheet(item: $persistentTarget) { target in
+                PersistentSettingsSheet(session: session, model: model, target: target)
             }
             .sheet(isPresented: $showingBudget) {
                 TurnBudgetSheet(session: session)
@@ -415,11 +424,11 @@ struct ConversationScreen: View {
                             .accessibilityIdentifier("conversation.fixture.appendMessage")
                     }
 #endif
-                    if supports("turnProgress"), displayedTurn?.progress != nil {
+                    if supports(.turnProgress), displayedTurn?.progress != nil {
                         Button("任务用量", systemImage: "chart.bar") { showingUsage = true }
                             .accessibilityIdentifier("conversation.usage")
                     }
-                    if supports("manualCompaction") {
+                    if supports(.manualCompaction) {
                         Button("压缩上下文", systemImage: "rectangle.compress.vertical") { compactionIntent = session.makeSendIntent() }
                             .disabled(!session.canCompact || isSubmitting)
                     }
@@ -478,6 +487,7 @@ struct ConversationScreen: View {
                 compactionIntent = nil
                 showingBudget = false
                 showingPersistent = false
+                persistentTarget = nil
                 showingUsage = false
                 cancelPhotoRead()
                 cancelPromptEnhancement()

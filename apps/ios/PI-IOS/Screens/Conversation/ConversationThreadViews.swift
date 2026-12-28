@@ -36,7 +36,7 @@ extension ConversationScreen {
                         )
                     }
                     .buttonStyle(PIPressableButtonStyle())
-                    .disabled(!session.isOnline || session.isBusy || session.isLoadingEarlierHistory || historyPagingID != nil || isRestoringReadingPosition)
+                    .disabled(!session.isOnline || session.isAttaching || session.isLoadingEarlierHistory || historyPagingID != nil || isRestoringReadingPosition)
                     .accessibilityIdentifier("conversation.loadEarlierHistory")
                     if let error = session.historyError {
                         // 状态由图标表达，说明文字走中性色——避免整段红字压在消息流上。

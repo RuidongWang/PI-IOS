@@ -584,9 +584,8 @@ private final class WebSocketClientHandler: ChannelDuplexHandler, @unchecked Sen
                 context.close(promise: nil)
                 return
             }
-            if let negotiated = response.headers["sec-websocket-protocol"],
-               negotiated != expectedSubprotocol {
-                upgradeFailure = RACPWebSocketError.protocolViolation("子协议协商为 \(negotiated)")
+            guard response.headers["sec-websocket-protocol"] == expectedSubprotocol else {
+                upgradeFailure = RACPWebSocketError.protocolViolation("WebSocket 子协议缺失或不匹配")
                 ready.fail(upgradeFailure!)
                 context.close(promise: nil)
                 return

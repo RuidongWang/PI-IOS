@@ -1,5 +1,6 @@
 import Foundation
 import CryptoKit
+import Observation
 import PIiOSCore
 import PIiOSNet
 
@@ -60,6 +61,12 @@ enum SessionModelAvailability: Equatable {
             return "无法确认当前模型是否可用：\(reason)"
         }
     }
+}
+
+/// Keystrokes should invalidate readers of the draft, not the whole timeline.
+@MainActor @Observable
+private final class ComposerDraftStore {
+    var text = ""
 }
 
 /// 会话内的全部写操作（发送 / 中止 / 排队 / 审批 / 提问 / 配置）都经过这里。
@@ -150,13 +157,24 @@ final class SessionController: ObservableObject {
         let conflict: RACPSubmissionConflict
         var binding: TaskBinding? = nil
     }
-    @Published var isBusy = false
+    // Only composer/session mutations share this gate. Control operations have their own leases.
+    @Published private(set) var isBusy = false
+    @Published private(set) var isInterrupting = false
+    @Published private(set) var cancellingTurnIDs: Set<String> = []
+    @Published private(set) var configurationError: String?
+    @Published private(set) var decidingApprovalIDs: Set<String> = []
     @Published var isLoadingEarlierHistory = false
     @Published var historyError: String?
     @Published var isOnline = false
     @Published var runningTurnId: String?
     @Published var nextTurnBudget: RACPTurnBudget?
-    @Published var nextPersistent: RACPPersistentOptions?
+    @Published var nextPersistent: RACPPersistentOptions? {
+        didSet {
+            if nextPersistent == nil, let budget = nextTurnBudget, budget.hasUnlimitedLimit {
+                nextTurnBudget = budget.ordinaryLimits
+            }
+        }
+    }
 #if DEBUG
     static let observesUITestTurnOutcome = ProcessInfo.processInfo.environment["PI_IOS_UI_TEST_TURN_OUTCOME"] == "1"
     @Published var uiTestSubmittedTurnID: String?
@@ -171,8 +189,13 @@ final class SessionController: ObservableObject {
     @Published var thinkingFallbackNotice: String?
     @Published var modelAvailability: SessionModelAvailability = .unknown(reason: "尚未检查")
     @Published private(set) var pendingAttachments: [RACPV2Attachment] = []
-    @Published var draftText = "" {
-        didSet { persistDraftIfNeeded() }
+    private let composerDraft = ComposerDraftStore()
+    var draftText: String {
+        get { composerDraft.text }
+        set {
+            composerDraft.text = newValue
+            persistDraftIfNeeded()
+        }
     }
 
     /// 由 `ConnectionModel` 注入：按 PI-adaptor/连接代次门控后写入离线缓存。
@@ -197,6 +220,14 @@ final class SessionController: ObservableObject {
     var attachedBindGeneration: Int?
     var sessionSelectionGeneration = 0
     var attachmentSelectionGeneration: Int { sessionSelectionGeneration }
+
+    private func invalidateSelection() {
+        sessionSelectionGeneration &+= 1
+        isInterrupting = false
+        cancellingTurnIDs.removeAll()
+        decidingApprovalIDs.removeAll()
+        configurationError = nil
+    }
     private var configurationGeneration = 0
     private var attachTask: Task<Void, Never>?
     private var refreshTask: (id: UUID, bind: Int, selection: Int, task: Task<Void, Never>)?
@@ -244,7 +275,7 @@ final class SessionController: ObservableObject {
     }
 
     var canInterrupt: Bool {
-        TurnQueuePolicy.canInterrupt(
+        !isInterrupting && !isAttaching && TurnQueuePolicy.canInterrupt(
             online: isOnline && openingSessionID == nil,
             activeItemCount: view.activeItems.count,
             runningTurnId: runningTurnId
@@ -322,7 +353,7 @@ final class SessionController: ObservableObject {
     }
 
     private func persistDraftIfNeeded() {
-        submissionReview = nil
+        if submissionReview != nil { submissionReview = nil }
         guard !isReplacingDraft,
               let sessionID = attachedSessionId,
               draftSessionID?.utf8.elementsEqual(sessionID.utf8) == true
@@ -346,7 +377,7 @@ final class SessionController: ObservableObject {
     func bind(client: RACPClient?, online: Bool, preserveView: Bool = false) {
         submissionReview = nil
         bindGeneration &+= 1
-        sessionSelectionGeneration &+= 1
+        invalidateSelection()
         pendingUserEchoes.removeAll()
         cancelRefresh()
         resetHistoryLoad()
@@ -420,8 +451,7 @@ final class SessionController: ObservableObject {
                 await self.beforeRefreshReadForTesting?()
 #endif
                 guard self.isCurrent(client, generation: generation, selection: selection) else { return }
-                let latest = await client.sessionView()
-                let hostID = await client.info()?.hostId
+                let (latest, hostID) = await client.sessionProjection()
                 guard self.isCurrent(client, generation: generation, selection: selection) else {
                     outcome = Task.isCancelled ? "cancelled" : "superseded"
                     return
@@ -443,7 +473,7 @@ final class SessionController: ObservableObject {
     private func applyRefreshedView(_ latest: RACPSessionView, hostID: String?) {
         if attachedHostID != hostID {
             if attachedHostID != nil {
-                sessionSelectionGeneration &+= 1
+                invalidateSelection()
                 resetHistoryLoad()
             }
             attachedHostID = hostID
@@ -468,7 +498,14 @@ final class SessionController: ObservableObject {
                 lastError = Self.failureMessage(reason)
             }
         }
-        if view != next { view = next }
+        // Compare the potentially large history once, then share its backing
+        // buffer for the snapshot and timeline equality checks.
+        if next.items == view.items {
+            next.items = view.items
+            if next != view { view = next }
+        } else {
+            view = next
+        }
         if runningTurnId != latest.runningTurnId { runningTurnId = latest.runningTurnId }
         if let summary = latest.summary {
             if attachedSummary != summary { attachedSummary = summary }
@@ -614,7 +651,7 @@ final class SessionController: ObservableObject {
         if let fixtureResult = await fixtureLoadEarlierHistoryIfApplicable() {
             return fixtureResult
         }
-        guard isOnline, !isBusy, !isLoadingEarlierHistory, view.hasMoreHistory,
+        guard isOnline, !isAttaching, openingSessionID == nil, !isLoadingEarlierHistory, view.hasMoreHistory,
               let sessionID = attachedSessionId, view.sessionId == sessionID,
               let client else { return false }
         let generation = bindGeneration
@@ -658,7 +695,7 @@ final class SessionController: ObservableObject {
     func cancelPendingAttach(for sessionID: String? = nil) {
         if let sessionID, pendingAttachSessionId != sessionID, openingSessionID != sessionID { return }
         submissionReview = nil
-        sessionSelectionGeneration &+= 1
+        invalidateSelection()
         cancelRefresh()
         attachTask?.cancel()
         attachTask = nil
@@ -670,7 +707,7 @@ final class SessionController: ObservableObject {
     func detach() {
         // 日志：关闭会话（只记会话短 ID 与消息数）。
         PILog.info("Session", "detach session=\(attachedSessionId.map { String($0.prefix(8)) } ?? "-") items=\(view.items.count)")
-        sessionSelectionGeneration &+= 1
+        invalidateSelection()
         pendingUserEchoes.removeAll()
         cancelRefresh()
         resetHistoryLoad()
@@ -985,7 +1022,7 @@ final class SessionController: ObservableObject {
             // 保留草稿与幂等键：重试必须复用同一个键，否则服务器会当成第二条指令。
             if let binding, let submitted, let code = Self.serverCode(from: error),
                [.invalidArgument, .agentBusy, .sessionReadOnly, .capabilityUnavailable, .forbidden, .unauthorized, .notFound, .agentUnavailable,
-                .unknown("PROVIDER_SECRET_MISSING"), .unknown("PROVIDER_NOT_CONFIGURED"), .unknown("QUEUE_FULL"), .unknown("SESSION_BUSY")].contains(code) {
+                .providerSecretMissing, .providerNotConfigured, .queueFull, .sessionBusy].contains(code) {
                 try? await recordReceipt?(binding, submitted, nil)
             }
             guard isCurrent(client, generation: generation, selection: selection) else { return }
@@ -1061,6 +1098,42 @@ final class SessionController: ObservableObject {
         await refreshView(source: source)
     }
 
+    func updatePersistent(_ target: RACPTurnRef, changes: [String: JSONValue]) async throws -> RACPTurnRef {
+        guard !isBusy, openingSessionID == nil, view.summary?.readOnlyReason == nil,
+              let sessionID = attachedSessionId, target.sessionId?.utf8.elementsEqual(sessionID.utf8) == true,
+              let state = target.persistent, let client, let hostID = currentRequestHostID() else {
+            throw RACPClientError.notConnected
+        }
+        let generation = bindGeneration
+        let selection = sessionSelectionGeneration
+        let busy = beginBusy()
+        defer { endBusy(busy) }
+        let revision = state.revision ?? 0
+        let (attempt, _) = try await requestKeys.prepareAsync(SessionRequestIdentity(
+            hostID: hostID, sessionID: sessionID, itemID: target.id,
+            action: .updatePersistent(revision: revision, changes: changes)
+        ))
+        guard isCurrent(client, generation: generation, selection: selection) else { throw RACPClientError.notConnected }
+        do {
+            let turn = try await client.updatePersistent(sessionID: sessionID, turnID: target.id, revision: revision,
+                                                         changes: changes, idempotencyKey: attempt.idempotencyKey)
+            try? await requestKeys.acknowledgeAsync(attempt)
+            guard isCurrent(client, generation: generation, selection: selection) else { throw RACPClientError.notConnected }
+            await refreshView(source: "persistentEdit")
+            guard isCurrent(client, generation: generation, selection: selection) else { throw RACPClientError.notConnected }
+            notice = turn.persistent?.canResume == true ? "检查点已更新，恢复时生效" : "持续任务已更新"
+            return turn
+        } catch {
+            if let code = Self.serverCode(from: error), [.conflict, .notFound, .invalidArgument].contains(code) {
+                try? await requestKeys.acknowledgeAsync(attempt)
+                if code != .invalidArgument, isCurrent(client, generation: generation, selection: selection) {
+                    await reconcileTurnStatusWithServer(source: "persistentEditConflict")
+                }
+            }
+            throw error
+        }
+    }
+
     func steerDraft(expected intent: SendIntent, turnID: String) async {
         guard canSteerDraft, intentIsCurrent(intent),
               runningTurnId?.utf8.elementsEqual(turnID.utf8) == true,
@@ -1072,14 +1145,16 @@ final class SessionController: ObservableObject {
         defer { endBusy(busy) }
         lastError = nil
         do {
-            let attempt = try requestKeys.prepare(SessionRequestIdentity(
+            let (attempt, _) = try await requestKeys.prepareAsync(SessionRequestIdentity(
                 hostID: hostID, sessionID: intent.sessionID, itemID: turnID,
                 action: .steer(text: intent.draftText)
             ))
+            guard isCurrent(client, generation: generation, selection: selection),
+                  intentIsCurrent(intent), runningTurnId == turnID, draftText.utf8.elementsEqual(original.utf8) else { return }
             try await client.steerTurn(sessionId: intent.sessionID, turnId: turnID,
                                        text: intent.draftText, idempotencyKey: attempt.idempotencyKey)
             // The Host has accepted it even if retiring the local retry key fails.
-            try? requestKeys.acknowledge(attempt)
+            try? await requestKeys.acknowledgeAsync(attempt)
             guard isCurrent(client, generation: generation, selection: selection) else { return }
             if intentIsCurrent(intent), draftText.utf8.elementsEqual(original.utf8) {
                 draftText = ""
@@ -1225,6 +1300,11 @@ final class SessionController: ObservableObject {
             lastError = "隧道未连接：无法中止当前 turn"
             return
         }
+        guard !isInterrupting, !isAttaching, openingSessionID == nil else { return }
+        let selection = sessionSelectionGeneration
+        let target = expectedTurnID ?? runningTurnId
+        isInterrupting = true
+        defer { if sessionSelectionGeneration == selection { isInterrupting = false } }
         if await fixtureInterruptIfApplicable() {
             return
         }
@@ -1233,9 +1313,6 @@ final class SessionController: ObservableObject {
             return
         }
         let generation = bindGeneration
-        let selection = sessionSelectionGeneration
-        let busy = beginBusy()
-        defer { endBusy(busy) }
         do {
             var turnId = runningTurnId
             do {
@@ -1246,6 +1323,7 @@ final class SessionController: ObservableObject {
                       attachedSessionId == sessionId
                 else { return }
                 turnId = await client.sessionView().runningTurnId
+                guard isCurrent(client, generation: generation, selection: selection) else { return }
                 runningTurnId = turnId
             } catch {
                 // Preserve the last known id only when it exists; the interrupt
@@ -1259,8 +1337,8 @@ final class SessionController: ObservableObject {
                 lastError = "没有正在运行的 turn"
                 return
             }
-            if let expectedTurnID, expectedTurnID != turnId {
-                notice = "任务已变化，本次暂停已取消。"
+            if let target, target != turnId {
+                notice = "任务已变化，本次操作已取消。"
                 return
             }
             try await client.interruptTurn(turnId: turnId, pause: expectedTurnID != nil)
@@ -1294,8 +1372,8 @@ final class SessionController: ObservableObject {
         }
         let generation = bindGeneration
         let selection = sessionSelectionGeneration
-        let busy = beginBusy()
-        defer { endBusy(busy) }
+        guard !isAttaching, openingSessionID == nil, cancellingTurnIDs.insert(turnId).inserted else { return }
+        defer { if sessionSelectionGeneration == selection { cancellingTurnIDs.remove(turnId) } }
         do {
             try await client.cancelTurn(turnId: turnId)
             guard isCurrent(client, generation: generation, selection: selection) else { return }
@@ -1372,16 +1450,20 @@ final class SessionController: ObservableObject {
             lastError = "隧道未连接：审批现在提交会失败，已阻止"
             return
         }
-        guard !isBusy, let displayed = pendingApprovals.first(where: { $0.id == approvalId }) else { return }
-        let busy = beginBusy()
-        defer { endBusy(busy) }
+        guard openingSessionID == nil, let sessionId = attachedSessionId,
+              let displayed = pendingApprovals.first(where: { $0.id == approvalId }) else {
+            lastError = "审批已变化或失效，请重新核对。"
+            return
+        }
+        // A pending send, queue edit or another tool's decision must not block this approval.
+        guard decidingApprovalIDs.insert(approvalId).inserted else { return }
         let generation = bindGeneration
         let selection = sessionSelectionGeneration
+        defer { if sessionSelectionGeneration == selection { decidingApprovalIDs.remove(approvalId) } }
         await refreshView()
         guard isCurrent(client, generation: generation, selection: selection),
-              let sessionId = attachedSessionId,
-              let hostID = currentRequestHostID()
-        else { return }
+              openingSessionID == nil, attachedSessionId == sessionId, view.sessionId == sessionId,
+              let hostID = currentRequestHostID() else { return }
         let availability = availability(for: approvalId)
         guard case let .actionable(cardRevision) = availability, let revision = cardRevision else {
             lastError = availability.statusText ?? "未取得审批版本：请刷新后重试"
@@ -1393,22 +1475,20 @@ final class SessionController: ObservableObject {
                 return
             }
             let action = try makeAction(card)
-            let attempt = try requestKeys.prepare(
+            let (attempt, _) = try await requestKeys.prepareAsync(
                 SessionRequestIdentity(hostID: hostID, sessionID: sessionId, itemID: approvalId, action: action)
             )
+            guard isCurrent(client, generation: generation, selection: selection),
+                  attachedSessionId == sessionId, pendingApprovals.contains(card),
+                  self.availability(for: approvalId).isActionable else { return }
             var params = try RACPApprovalRespondParams(
                 approvalId: approvalId, action: action,
                 context: RACPContext(requestId: "req_\(UUID().uuidString)", idempotencyKey: attempt.idempotencyKey, expectedRevision: revision)
             )
             params.inputDigest = reviewedInputDigest
-            let result: JSONValue = try await client.request(.approvalRespond, params: params)
-            try requestKeys.acknowledge(attempt)
+            let alreadyResolved = try await client.respondToApproval(params, sessionID: sessionId, displayed: card)
+            try? await requestKeys.acknowledgeAsync(attempt)
             guard isCurrent(client, generation: generation, selection: selection) else { return }
-            let alreadyResolved = result.value(at: ["alreadyResolved"])?.boolValue ?? false
-            if alreadyResolved {
-                await client.removeResolvedApproval(id: approvalId, sessionID: sessionId)
-                guard isCurrent(client, generation: generation, selection: selection) else { return }
-            }
             notice = alreadyResolved ? "该审批已被处理过，未重复执行" : "已提交审批结果"
             lastError = nil
             await refreshView()
@@ -1427,6 +1507,11 @@ final class SessionController: ObservableObject {
 
     // MARK: 配置（AC-07）
 
+    private func setConfigurationError(_ message: String?) {
+        configurationError = message
+        lastError = message
+    }
+
     /// 切换会话模式/权限模式/档位；运行中的 turn 不允许改模型（AC-07.2）。
     func configure(
         mode: RACPSessionMode? = nil,
@@ -1437,21 +1522,21 @@ final class SessionController: ObservableObject {
         thinkingSupport support: ThinkingLevelSupport? = nil
     ) async {
         guard isOnline else {
-            lastError = "隧道未连接：配置未提交"
+            setConfigurationError("隧道未连接：配置未提交")
             return
         }
         guard let sessionId = attachedSessionId else {
-            lastError = "还没有打开会话"
+            setConfigurationError("还没有打开会话")
             return
         }
         guard !isBusy else {
-            lastError = "上一项操作仍在进行：请稍候再提交配置"
+            setConfigurationError("上一项操作仍在进行：请稍候再提交配置")
             return
         }
         let generation = bindGeneration
         let selection = sessionSelectionGeneration
         guard !TurnQueuePolicy.isRunning(activeItemCount: view.activeItems.count, runningTurnId: runningTurnId) else {
-            lastError = "当前轮次仍在运行：等它结束再切换模型或档位"
+            setConfigurationError("当前轮次仍在运行：等它结束再切换模型或档位")
             return
         }
         let changesModel = providerId != nil || modelId != nil
@@ -1488,7 +1573,7 @@ final class SessionController: ObservableObject {
             return
         }
         guard let client else {
-            lastError = "还没有打开会话"
+            setConfigurationError("还没有打开会话")
             return
         }
         configurationGeneration &+= 1
@@ -1511,7 +1596,7 @@ final class SessionController: ObservableObject {
             if let newMode = summary.mode { sessionMode = newMode }
             if let newPermission = summary.permissionMode { self.permissionMode = newPermission }
             if (permissionMode != nil && permissionMode != summary.permissionMode) || (mode != nil && mode != summary.mode) {
-                lastError = "服务器未应用所选模式，请检查当前会话配置。"
+                setConfigurationError("服务器未应用所选模式，请检查当前会话配置。")
                 notice = nil
                 return
             }
@@ -1525,12 +1610,12 @@ final class SessionController: ObservableObject {
                 )
                 : nil
             notice = "会话配置已更新"
-            lastError = nil
+            setConfigurationError(nil)
         } catch {
             guard configGeneration == configurationGeneration,
                   isCurrent(client, generation: generation, selection: selection)
             else { return }
-            lastError = ConnectionErrorText.describe(error)
+            setConfigurationError(ConnectionErrorText.describe(error))
         }
     }
 

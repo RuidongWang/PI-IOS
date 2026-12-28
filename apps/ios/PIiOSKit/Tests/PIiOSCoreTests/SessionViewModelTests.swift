@@ -300,6 +300,44 @@ final class SessionViewModelTests: XCTestCase {
         XCTAssertEqual(viewModel.cursor?.epoch, "ep_7f", "游标只在快照重建后更新")
     }
 
+    func testPersistentEditsSurviveOlderSnapshotsAndReceiptsWithoutRestoringDrainedTurns() throws {
+        let view = SessionViewModel()
+        func row(_ id: String, _ status: String, _ edit: Int) throws -> JSONValue {
+            let payload = """
+            {"id":"\(id)","sessionId":"s","status":"\(status)","text":"goal \(edit)","persistent":{
+                "revision":\(edit),"options":{"enabled":true},"goal":"goal \(edit)","phase":"\(status == "interrupted" ? "paused" : "working")",
+                "constraints":[],"criteria":[],"completed":[],"remaining":[],"failedApproaches":[],"evidence":[],
+                "nextAction":"","lastProgressAt":"now","verification":"unconfirmed","checks":0,"continuations":0,"replans":0,"stalled":0}}
+            """
+            return try JSONDecoder().decode(JSONValue.self, from: Data(payload.utf8))
+        }
+        func snapshot(_ edit: Int) throws -> RACPSnapshot {
+            try RACPSnapshot(cursor: .init(epoch: "ep_turn", sequence: 1), revision: 1,
+                activeTurn: .decoded(from: row("a", "running", edit)), lastTurn: .decoded(from: row("p", "interrupted", edit)),
+                queuedTurns: [row("q", "queued", edit)])
+        }
+        view.applySnapshot(try snapshot(0), replayComplete: true)
+        for edit in [2, 1] {
+            for (id, status) in [("a", "running"), ("p", "interrupted"), ("q", "queued")] {
+                view.recordPersistentUpdate(try .decoded(from: row(id, status, edit)))
+            }
+        }
+        view.applySnapshot(try snapshot(1), replayComplete: true)
+        XCTAssertEqual(view.activeTurn?.persistent?.goal, "goal 2")
+        XCTAssertEqual(view.lastTurn?.persistent?.goal, "goal 2")
+        let queued = try XCTUnwrap(QueuedTurn.parse(view.queuedTurns).first)
+        XCTAssertEqual(queued.displayText, "goal 2")
+        XCTAssertEqual(queued.persistentTurn?.persistent?.revision, 2)
+        view.applySnapshot(try snapshot(3), replayComplete: true)
+        XCTAssertEqual(view.activeTurn?.persistent?.goal, "goal 3")
+        view.recordSettledTurn(id: "a")
+        view.removeQueuedTurn(id: "q")
+        view.recordPersistentUpdate(try .decoded(from: row("a", "running", 4)))
+        view.recordPersistentUpdate(try .decoded(from: row("q", "queued", 4)))
+        XCTAssertNil(view.activeTurn)
+        XCTAssertTrue(view.queuedTurns.isEmpty)
+    }
+
     func testActiveTurnFollowsStartAndPromotionNotQueuedReceipts() {
         checkSnapshotActiveTurnSurvivesEmptyActiveItems()
         checkTurnLifecyclePromotesQueuedTurnAndIgnoresLateOldCompletion()

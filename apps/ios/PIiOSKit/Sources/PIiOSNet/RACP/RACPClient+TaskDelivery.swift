@@ -3,10 +3,10 @@ import PIiOSCore
 
 extension RACPClient {
     private func deliveryRequest<Result: Decodable & Sendable>(
-        _ method: RACPMethod, capability: String?, params: [String: JSONValue]
+        _ method: RACPMethod, capability: RACPServerCapability?, params: [String: JSONValue]
     ) async throws -> Result {
         guard state.isOnline, let source = socket else { throw RACPClientError.notConnected }
-        if let capability, serverInfo?.capabilities?.value(at: [capability])?.boolValue != true {
+        if let capability, serverInfo?.supports(capability) != true {
             throw RACPClientError.server(code: .capabilityUnavailable, message: nil)
         }
         let result: Result = try await request(method, params: .object(params), timeout: 12)
@@ -20,7 +20,7 @@ extension RACPClient {
             params["epoch"] = .string(cursor.epoch.uuidString.lowercased())
             params["after"] = .integer(Int64(cursor.after))
         }
-        let page: TokenUsagePage = try await deliveryRequest(.usageTokens, capability: "tokenUsage", params: params)
+        let page: TokenUsagePage = try await deliveryRequest(.usageTokens, capability: .tokenUsage, params: params)
         guard page.after == 0 || (page.epoch == cursor?.epoch && page.after == cursor?.after),
               page.after >= 0, page.after <= 9_007_199_254_740_991 - page.entries.count,
               page.entries.count <= 250, !page.hasMore || !page.entries.isEmpty,
@@ -40,7 +40,7 @@ extension RACPClient {
         var expected: Int?, retention: Int?
         while true {
             try Task.checkCancellation()
-            let page: TurnHistoryPage = try await deliveryRequest(.turnList, capability: "taskHistory", params: params)
+            let page: TurnHistoryPage = try await deliveryRequest(.turnList, capability: .taskHistory, params: params)
             guard socket === source, (0...10_000).contains(page.total), page.retention > 0,
                   expected == nil || expected == page.total, retention == nil || retention == page.retention, page.turns.count <= 100,
                   page.turns.allSatisfy({ !$0.id.isEmpty && $0.sessionId?.isEmpty == false && $0.hasKnownStatus && seen.insert(Data($0.id.utf8)).inserted })
@@ -67,7 +67,7 @@ extension RACPClient {
 
     public func lookupSubmission(sessionID: String, key: String) async throws -> RACPTurnRef? {
         struct Receipt: Decodable, Sendable { let turn: RACPTurnRef? }
-        let result: Receipt = try await deliveryRequest(.turnLookup, capability: "taskHistory", params: [
+        let result: Receipt = try await deliveryRequest(.turnLookup, capability: .taskHistory, params: [
             "sessionId": .string(sessionID), "idempotencyKey": .string(key)
         ])
         if let turn = result.turn, !turn.hasKnownStatus || !turn.matches(sessionID: sessionID, turnID: turn.id) {
@@ -77,7 +77,7 @@ extension RACPClient {
     }
 
     public func taskReport(sessionID: String, turnID: String) async throws -> TurnReport {
-        let report: TurnReport = try await deliveryRequest(.turnReport, capability: "taskReports", params: [
+        let report: TurnReport = try await deliveryRequest(.turnReport, capability: .taskReports, params: [
             "sessionId": .string(sessionID), "turnId": .string(turnID)
         ])
         guard report.valid(sessionID: sessionID, turnID: turnID) else { throw RACPClientError.protocolMismatch("任务报告不匹配") }
@@ -85,11 +85,11 @@ extension RACPClient {
     }
 
     public func taskReminders(enabled: Bool? = nil) async throws -> TaskNotificationPreference {
-        try await deliveryRequest(.taskNotifications, capability: "taskNotifications", params: enabled.map { ["enabled": .bool($0)] } ?? [:])
+        try await deliveryRequest(.taskNotifications, capability: .taskNotifications, params: enabled.map { ["enabled": .bool($0)] } ?? [:])
     }
 
     public func resolveTaskNotice(_ route: TaskNotificationRoute) async throws -> ResolvedTaskNotice {
-        let result: ResolvedTaskNotice = try await deliveryRequest(.taskResolve, capability: "taskNotifications", params: [
+        let result: ResolvedTaskNotice = try await deliveryRequest(.taskResolve, capability: .taskNotifications, params: [
             "locator": .string(route.id.uuidString.lowercased())
         ])
         guard result.turn.matches(sessionID: result.notice.sessionId, turnID: result.notice.turnId), result.turn.hasKnownStatus,

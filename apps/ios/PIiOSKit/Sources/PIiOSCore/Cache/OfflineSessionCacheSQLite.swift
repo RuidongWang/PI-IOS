@@ -371,6 +371,7 @@ public final class OfflineSessionCacheSQLite {
                 sequence INTEGER,
                 created_at REAL NOT NULL,
                 turn_id TEXT,
+                payload_json TEXT,
                 PRIMARY KEY (host_id, session_id, id)
             )
             """)
@@ -413,6 +414,10 @@ public final class OfflineSessionCacheSQLite {
         if !itemColumns.contains("turn_id") {
             try execute("ALTER TABLE items ADD COLUMN turn_id TEXT")
         }
+        // Optional, additive column: a legacy v2 reader can still read the text projection.
+        if !itemColumns.contains("payload_json") {
+            try execute("ALTER TABLE items ADD COLUMN payload_json TEXT")
+        }
         // Publish the new schema version only after every CREATE/ALTER succeeds.
         try execute("PRAGMA user_version=2")
     }
@@ -454,12 +459,18 @@ public final class OfflineSessionCacheSQLite {
     private func loadItems() throws -> [OfflineSessionCacheEntry] {
         try query("""
             SELECT host_id, id, session_id, kind, role, text, tool_name,
-                   status, epoch, sequence, created_at, turn_id
+                   status, epoch, sequence, created_at, turn_id, payload_json
             FROM items
             """) { statement in
             let rawText = text(statement, 5) ?? ""
             guard let itemText = OfflineCacheCipher.openOrNil(rawText) else {
                 throw OfflineSessionCacheSQLiteError.decryptionFailed
+            }
+            let payload = try text(statement, 12).map { ciphertext -> JSONValue in
+                guard let json = OfflineCacheCipher.openOrNil(ciphertext) else {
+                    throw OfflineSessionCacheSQLiteError.decryptionFailed
+                }
+                return try JSONDecoder().decode(JSONValue.self, from: Data(json.utf8))
             }
             return OfflineSessionCacheEntry(
                 id: text(statement, 1) ?? "",
@@ -473,7 +484,7 @@ public final class OfflineSessionCacheSQLite {
                 status: text(statement, 7),
                 epoch: text(statement, 8),
                 sequence: integer(statement, 9),
-                turnId: text(statement, 11)
+                turnId: text(statement, 11), payload: payload
             )
         }
     }
@@ -567,8 +578,8 @@ public final class OfflineSessionCacheSQLite {
             try execute("""
                 INSERT INTO items
                     (host_id, id, session_id, kind, role, text, tool_name,
-                     status, epoch, sequence, created_at, turn_id)
-                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                     status, epoch, sequence, created_at, turn_id, payload_json)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                 """, bindings: [
                     .text(Self.hostID(entry.hostID)),
                     .text(entry.id),
@@ -582,6 +593,10 @@ public final class OfflineSessionCacheSQLite {
                     .optionalInt(entry.sequence),
                     .real(entry.createdAt.timeIntervalSince1970),
                     .optionalText(entry.turnId),
+                    .optionalText(try entry.payload.map { value in
+                        let json = try JSONEncoder().encode(CacheFieldPolicy.redactedForCache(value))
+                        return try seal(String(decoding: json, as: UTF8.self))
+                    }),
                 ])
         }
     }

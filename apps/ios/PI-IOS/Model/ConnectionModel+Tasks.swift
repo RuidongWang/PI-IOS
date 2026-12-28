@@ -21,6 +21,19 @@ final class TaskInbox {
     @ObservationIgnored var needsSync = false
     @ObservationIgnored var activityJobs: [Data: Task<Void, Never>] = [:]
 
+    func persistentTurn(for session: SessionController) -> RACPTurnRef? {
+        let displayedTurn = session.isTurnRunning ? session.view.activeTurn : session.view.lastTurn
+        let linked = continuation
+        let source = !session.isTurnRunning && linked?.sessionId == session.attachedSessionId ? linked ?? displayedTurn : displayedTurn
+        guard var turn = source, turn.sessionId == session.attachedSessionId else { return nil }
+        if let displayedTurn, displayedTurn.hasNewerPersistentRevision(than: turn) { turn = displayedTurn }
+        if let indexed = index?.turn(turn.id), indexed.hasNewerPersistentRevision(than: turn) { turn = indexed }
+        guard let state = turn.persistent,
+              session.isTurnRunning || (state.canResume && index?.turns.contains(where: { $0.persistent?.previousTurnId == turn.id }) != true)
+        else { return nil }
+        return turn
+    }
+
     func cancelSync() {
         generation = UUID()
         syncJob?.cancel()
@@ -39,10 +52,10 @@ final class TaskInbox {
 }
 
 extension ConnectionModel {
-    var supportsTaskHistory: Bool { info?.capabilities?.value(at: ["taskHistory"])?.boolValue == true }
-    var supportsTokenUsage: Bool { info?.capabilities?.value(at: ["tokenUsage"])?.boolValue == true }
-    var supportsTaskReports: Bool { info?.capabilities?.value(at: ["taskReports"])?.boolValue == true }
-    var supportsTaskReminders: Bool { info?.capabilities?.value(at: ["taskNotifications"])?.boolValue == true }
+    var supportsTaskHistory: Bool { info?.supports(.taskHistory) == true }
+    var supportsTokenUsage: Bool { info?.supports(.tokenUsage) == true }
+    var supportsTaskReports: Bool { info?.supports(.taskReports) == true }
+    var supportsTaskReminders: Bool { info?.supports(.taskNotifications) == true }
 
     var onlineTaskBinding: TaskBinding? {
         guard state.isOnline, let binding = tasks.binding, binding.hostID == currentHostID,

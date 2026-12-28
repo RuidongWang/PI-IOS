@@ -110,7 +110,7 @@ struct TaskReportScreen: View {
                     Text(title).font(PIFont.display).foregroundStyle(PIColor.text).lineLimit(2)
                     if !turn.taskSubtitle.isEmpty { Text(turn.taskSubtitle).font(PIFont.caption).foregroundStyle(PIColor.text2) }
                 }
-                if let state = turn.persistent { PersistentDetails(state: state) }
+                if let state = turn.persistent { PersistentDetails(state: state, budget: turn.budget) }
                 if turn.status == "failed" && turn.persistent?.phase != "needs_input" { PIInlineMessage(kind: .danger, text: SessionController.failureMessage(turn.settledReason)) }
                 if turn.status == "canceled" { PIInlineMessage(kind: .info, text: "本轮在队列中被取消，未进入执行。") }
                 if turn.status == "interrupted" && turn.persistent?.phase != "paused" { PIInlineMessage(kind: .warning, text: "执行已中止，之前的文件操作未自动撤回。") }

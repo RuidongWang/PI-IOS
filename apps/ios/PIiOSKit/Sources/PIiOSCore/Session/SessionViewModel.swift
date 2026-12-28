@@ -10,12 +10,15 @@ public enum SessionRequestAction: Codable, Equatable, Sendable {
     case turn(text: String)
     case turnAttachments(text: String, attachmentIds: [String])
     case steer(text: String)
+    case updatePersistent(revision: Int, changes: [String: JSONValue])
     case approval(decision: RACPApprovalDecision, permissionMode: RACPPermissionMode?)
     case contract(decision: RACPContractDecision, permissionMode: RACPPermissionMode? = nil)
 
     public static func == (lhs: SessionRequestAction, rhs: SessionRequestAction) -> Bool {
         switch (lhs, rhs) {
         case (.branch, .branch): return true
+        case let (.updatePersistent(lr, lc), .updatePersistent(rr, rc)):
+            return lr == rr && lc == rc
         case let (.compact(leftProvider, leftModel), .compact(rightProvider, rightModel)):
             return equalUTF8(leftProvider, rightProvider) && equalUTF8(leftModel, rightModel)
         case let (.sessionCreate(left), .sessionCreate(right)):
@@ -154,7 +157,8 @@ public final class SessionRequestKeyStore: Sendable {
     ) throws -> (attempt: SessionRequestAttempt, isRetry: Bool) {
         Self.lock.lock()
         defer { Self.lock.unlock() }
-        guard !identity.hostID.isEmpty, !identity.sessionID.isEmpty, budget?.isValid != false else {
+        guard !identity.hostID.isEmpty, !identity.sessionID.isEmpty,
+              budget?.isValid(persistent: persistent != nil) != false else {
             throw StoreError.invalidIdentity
         }
         let fingerprint = try identity.fingerprint()
@@ -201,7 +205,7 @@ public final class SessionRequestKeyStore: Sendable {
             guard fingerprint.utf8.count == 64,
                   fingerprint.utf8.allSatisfy({ (48...57).contains($0) || (97...102).contains($0) }),
                   attempt.fingerprint == fingerprint,
-                  attempt.budget?.isValid != false,
+                  attempt.budget?.isValid(persistent: attempt.persistentDigest != nil) != false,
                   !attempt.idempotencyKey.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
                   keys.insert(attempt.idempotencyKey).inserted
             else { throw StoreError.corrupt }
@@ -595,9 +599,13 @@ public final class SessionViewModel {
             item.turnId.map { !isSettledTurn($0) } ?? !settledSnapshotTurn
         }
         activeTurnId = settledSnapshotTurn ? Self.inferredActiveTurnId(from: activeItems) : snapshotTurnID
-        activeTurn = equalUTF8(activeTurnId, snapshot.activeTurn?.id) ? snapshot.activeTurn : nil
+        if let incoming = snapshot.activeTurn, equalUTF8(activeTurnId, incoming.id) {
+            if activeTurn?.hasNewerPersistentRevision(than: incoming) != true { activeTurn = incoming }
+        } else { activeTurn = nil }
         if !settledSnapshotTurn {
-            lastTurn = snapshot.lastTurn
+            if let incoming = snapshot.lastTurn {
+                if lastTurn?.hasNewerPersistentRevision(than: incoming) != true { lastTurn = incoming }
+            } else { lastTurn = nil }
             if let lastTurn, lastTurn.status == "failed", activeTurnId == nil {
                 lastTurnFailure = Self.turnFailure(id: lastTurn.id, reason: lastTurn.settledReason)
             }
@@ -836,14 +844,23 @@ public final class SessionViewModel {
         switch kind {
         case "turn.queued":
             recordQueuedTurn(id: turnId, text: nil)
+            if let turn = turnDetails() { recordPersistentUpdate(turn) }
         case "turn.started":
             guard !isSettledTurn(turnId) else { return }
             activeTurnId = turnId
-            activeTurn = turnDetails()
+            let incoming = turnDetails()
+            if !equalUTF8(activeTurn?.id, turnId) || (incoming.map { activeTurn?.hasNewerPersistentRevision(than: $0) != true } ?? false) {
+                activeTurn = incoming
+            }
             removeQueuedTurn(id: turnId)
         case "agent.progress":
-            guard equalUTF8(activeTurnId, turnId), !isSettledTurn(turnId), let turn = turnDetails() else { return }
-            activeTurn = turn
+            guard let turn = turnDetails() else { return }
+            if equalUTF8(activeTurnId, turnId), !isSettledTurn(turnId) {
+                guard (turn.persistent?.revision ?? 0) >= (activeTurn?.persistent?.revision ?? 0) else { return }
+                activeTurn = turn
+            } else {
+                recordPersistentUpdate(turn)
+            }
         case "turn.completed", "turn.interrupted", "turn.failed", "turn.canceled", "turn.cancelled":
             let reason = event.payload.value(at: ["payload", "turn", "settledReason"])?.stringValue
             let failure: RACPTurnFailure? = kind == "turn.failed"
@@ -910,7 +927,8 @@ public final class SessionViewModel {
         }
         guard !isSettledTurn(id) else { return }
         if !equalUTF8(activeTurn?.id, id) { activeTurn = nil }
-        if let details, equalUTF8(details.id, id), activeTurn?.progress == nil { activeTurn = details }
+        if let details, equalUTF8(details.id, id), activeTurn?.progress == nil,
+           activeTurn?.hasNewerPersistentRevision(than: details) != true { activeTurn = details }
         activeTurnId = id
     }
 
@@ -944,6 +962,29 @@ public final class SessionViewModel {
         }
     }
 
+    /// An edit receipt may follow a newer progress or terminal event. Only update
+    /// an existing row and never restart a turn or reinsert a drained queue item.
+    public func recordPersistentUpdate(_ turn: RACPTurnRef) {
+        guard let state = turn.persistent else { return }
+        let revision = state.revision ?? 0
+        if turn.status == "queued" {
+            guard let index = queuedTurns.firstIndex(where: { equalUTF8($0.value(at: ["id"])?.stringValue, turn.id) }),
+                  var row = queuedTurns[index].objectValue,
+                  revision > (queuedTurns[index].value(at: ["persistent", "revision"])?.intValue ?? -1),
+                  let data = try? JSONEncoder().encode(turn),
+                  let fields = try? JSONDecoder().decode([String: JSONValue].self, from: data) else { return }
+            row.merge(fields) { _, new in new }
+            row["text"] = .string(state.goal)
+            queuedTurns[index] = .object(row)
+        } else if turn.isFinished, equalUTF8(lastTurn?.id, turn.id),
+                  revision > (lastTurn?.persistent?.revision ?? 0) {
+            lastTurn = turn
+        } else if !turn.isFinished, equalUTF8(activeTurnId, turn.id), !isSettledTurn(turn.id),
+                  revision > (activeTurn?.persistent?.revision ?? 0) {
+            activeTurn = turn
+        }
+    }
+
     public func recordQueuedTurn(id: String, text: String?, attachmentCount: Int? = nil) {
         guard !id.isEmpty, !equalUTF8(activeTurnId, id), !isSettledTurn(id),
               queuedTurnIDs.insert(Data(id.utf8)).inserted else { return }
@@ -974,6 +1015,13 @@ public final class SessionViewModel {
                   let id = object["id"]?.stringValue,
                   let known = localByID[Data(id.utf8)]
             else { return payload }
+            if let persistent = known.value(at: ["persistent"]),
+               object["persistent"] == nil || (persistent.value(at: ["revision"])?.intValue ?? 0) > (payload.value(at: ["persistent", "revision"])?.intValue ?? 0) {
+                // Membership and attachment counts still come from the snapshot.
+                for key in ["persistent", "budget", "text", "sessionId", "status"] {
+                    object[key] = known.value(at: [key])
+                }
+            }
             let snapshotText = object["text"]?.stringValue?
                 .trimmingCharacters(in: .whitespacesAndNewlines)
             if snapshotText?.isEmpty != false,

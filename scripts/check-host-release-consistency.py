@@ -60,7 +60,8 @@ def validate_archive(
     version: str,
     expected_installer: bytes,
 ) -> None:
-    required_native = (
+    # The two already-pinned legacy bundles included this optional helper.
+    legacy_native = (
         f"{bundle}/node_modules/@earendil-works/pi-tui/native/"
         f"linux/prebuilds/linux-{'x64' if target == 'linux-x64' else 'arm64'}/"
         "linux-platform-x11.node"
@@ -105,14 +106,12 @@ def validate_archive(
             if roots != {bundle}:
                 fail(f"{os.path.basename(path)} top-level roots({sorted(roots)}) != [{bundle}]")
                 return
-            if required_native not in names:
-                fail(f"{os.path.basename(path)} is missing target native dependency {required_native}")
             foreign = [
                 name
                 for name in names
                 if "/@earendil-works/pi-tui/native/" in name
                 and name.endswith(".node")
-                and name != required_native
+                and (version != "0.1.8" or name != legacy_native)
             ]
             if foreign:
                 fail(f"{os.path.basename(path)} contains foreign native dependencies: {foreign[:3]}")
@@ -460,8 +459,8 @@ def main(argv: list[str] | None = None) -> int:
         '--cpu="$cpu"',
         "--os=linux",
         "SHA256SUMS",
-        "prune_target_native_dependencies",
-        "linux-platform-x11.node",
+        "prune_desktop_helpers",
+        "headless archive contains desktop native helpers",
     ):
         if build_token not in build_script:
             fail(f"build-release.sh is missing {build_token}")

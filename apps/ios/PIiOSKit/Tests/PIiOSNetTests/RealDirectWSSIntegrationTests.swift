@@ -7,7 +7,19 @@ import XCTest
 
 final class RealDirectWSSIntegrationTests: XCTestCase {
     func testRealDirectWSSAuthenticatesAndListsProjectsWithoutSSH() async throws {
-        let environment = ProcessInfo.processInfo.environment
+        try await withLocalServer(scenario: "reply", verify: Self.verifyModelTurns)
+    }
+
+    func testPersistentEditSupersedesPendingApprovalOverDirectWSS() async throws {
+        try await withLocalServer(scenario: "persistent", verify: Self.verifyPersistentEdit)
+    }
+
+    private func withLocalServer(
+        scenario: String,
+        verify: (RACPClient, AsyncStream<RACPClientUpdate>, DirectIOSServerProcess.Payload) async throws -> Void
+    ) async throws {
+        var environment = ProcessInfo.processInfo.environment
+        environment["DIRECT_IOS_SCENARIO"] = scenario
         for tool in ["node", "pnpm", "openssl"] {
             guard DirectIOSServerProcess.executable(named: tool, environment: environment) != nil else {
                 throw XCTSkip("缺少 \(tool)，无法执行本地真实 iOS↔adaptor WSS 集成测试")
@@ -64,7 +76,7 @@ final class RealDirectWSSIntegrationTests: XCTestCase {
             try await client.ping()
             let projects = try await client.listProjects(timeout: 10)
             XCTAssertTrue(projects.isEmpty, "临时 adaptor 数据目录不应包含预存项目")
-            try await Self.verifyModelTurns(client: client, updates: updates, fixture: fixture)
+            try await verify(client, updates, fixture)
             await client.stop()
         } catch {
             await client.stopBestEffort()
@@ -112,6 +124,76 @@ final class RealDirectWSSIntegrationTests: XCTestCase {
         XCTAssertTrue(view.items.contains { $0.role == "assistant" && $0.text == reply })
         XCTAssertEqual(view.lastTurnFailure, .execution(turnID: failed.turn.id))
         XCTAssertNil(view.runningTurnId)
+    }
+
+    private static func verifyPersistentEdit(
+        client: RACPClient, updates: AsyncStream<RACPClientUpdate>, fixture: DirectIOSServerProcess.Payload
+    ) async throws {
+        let project = try await client.registerProject(path: fixture.projectPath)
+        let session = try await client.createSession(
+            projectId: project.id, providerId: fixture.providerID, modelId: fixture.modelID, permissionMode: .ask
+        )
+        let id = session.id
+        try await client.attach(sessionId: id)
+        var options = RACPPersistentOptions()
+        options.acceptanceCriteria = ["include B"]
+        let started = try await client.startTurn(sessionId: id, text: "Write B", admission: nil,
+                                                 idempotencyKey: "direct-persistent", persistent: options)
+        let turnID = started.turn.id
+        try await withNetworkDeadline(seconds: 20, timeoutError: {
+            DirectIOSServerError(description: "等待审批撤销或持续任务结束超时")
+        }) { () async throws -> Void in
+            var approvalID: String?
+            var resolved = false
+            for await update in updates {
+                guard case .event(let event) = update,
+                      event.payload.value(at: ["turnId"])?.stringValue == turnID else { continue }
+                switch event.kind {
+                case "approval.requested":
+                    XCTAssertNil(approvalID)
+                    let requestID = try XCTUnwrap(event.payload.value(at: ["payload", "approval", "id"])?.stringValue)
+                    approvalID = requestID
+                    let budget = try await client.updatePersistent(
+                        sessionID: id, turnID: turnID, revision: 0, changes: ["budget": .object(["maxRequests": .number(8)])],
+                        idempotencyKey: "direct-budget"
+                    )
+                    XCTAssertEqual(budget.persistent?.budgetOverrides?.maxRequests, 8)
+                    let pending = await client.sessionView().pendingApprovals
+                    XCTAssertEqual(pending.map(\.id), [requestID])
+                    do {
+                        _ = try await client.updatePersistent(sessionID: id, turnID: turnID, revision: 0,
+                            changes: ["goal": .string("Stale edit")], idempotencyKey: "direct-stale")
+                        XCTFail("过期版本不应覆盖已确认的预算")
+                    } catch RACPClientError.server(code: .conflict, message: _) {}
+                    let edited = try await client.updatePersistent(sessionID: id, turnID: turnID, revision: 1,
+                        changes: ["goal": .string("Write C"), "acceptanceCriteria": .array([.string("include C")])],
+                        idempotencyKey: "direct-edit")
+                    XCTAssertEqual(edited.persistent?.revision, 2)
+                case "approval.resolved":
+                    XCTAssertNotNil(approvalID)
+                    XCTAssertEqual(event.payload.value(at: ["payload", "approvalId"])?.stringValue, approvalID)
+                    XCTAssertEqual(event.payload.value(at: ["payload", "status"])?.stringValue, "superseded")
+                    resolved = true
+                case "turn.completed":
+                    XCTAssertTrue(resolved)
+                    return
+                case "turn.failed", "turn.interrupted", "turn.canceled":
+                    throw DirectIOSServerError(description: "旧审批不应终止修改后的任务：\(event.kind ?? "")")
+                default: continue
+                }
+            }
+            throw DirectIOSServerError(description: "任务结束前连接已关闭")
+        }
+        let final = try await client.taskStatus(sessionID: id, turnID: turnID)
+        XCTAssertEqual(final.status, "completed")
+        let state = try XCTUnwrap(final.persistent)
+        XCTAssertEqual(state.original?.goal, "Write B")
+        XCTAssertEqual(state.goal, "Write C")
+        XCTAssertEqual(state.criteria, ["include C"])
+        XCTAssertEqual(state.budgetOverrides?.maxRequests, 8)
+        let view = await client.sessionView()
+        XCTAssertTrue(view.pendingApprovals.isEmpty)
+        XCTAssertTrue(view.items.contains { $0.role == "assistant" && $0.text == "C" })
     }
 
     private static func collectTurnEvents(

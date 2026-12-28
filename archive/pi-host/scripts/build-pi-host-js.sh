@@ -2,8 +2,7 @@
 set -euo pipefail
 
 SCRIPT_DIR=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd -P)
-REPO_ROOT=$(CDPATH= cd -- "$SCRIPT_DIR/../.." && pwd -P)
-PATCH_FILE="$REPO_ROOT/server/patches/pi-host-provider-remove.patch"
+PATCH_FILE="$SCRIPT_DIR/../patches/pi-host-provider-remove.patch"
 BASE_COMMIT=d2c9fc44087f24260521c66530c4f92c04790105
 
 usage() {

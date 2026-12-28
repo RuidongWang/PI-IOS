@@ -135,6 +135,28 @@ step() {
   printf '%s\n' "PI_HOST_BOOTSTRAP $1"
 }
 
+# Node may not be installed yet. Read bytes via stdin (not awk -v, which
+# interprets backslash escapes). The sentinel preserves trailing newlines.
+json_escape() {
+  printf '%s.' "$1" | LC_ALL=C awk '
+    BEGIN { for (i = 1; i < 32; i++) ctrl[sprintf("%c", i)] = i }
+    NR > 1 { printf "\\n" }
+    {
+      last = length($0)
+      for (i = 1; i <= last; i++) {
+        c = substr($0, i, 1)
+        if (c == "\\" || c == "\"") printf "\\%s", c
+        else if (c in ctrl) printf "\\u%04x", ctrl[c]
+        else printf "%s", c
+      }
+    }' | cut_sentinel
+}
+
+cut_sentinel() {
+  IFS= read -r escaped || [ -n "$escaped" ] || return 1
+  printf '%s' "${escaped%.}"
+}
+
 write_state() {
   next_step=$1
   status=$2
@@ -147,10 +169,10 @@ write_state() {
   [ -d "$ATTEMPT" ] || return 1
   error_json='null'
   if [ -n "$error_code" ]; then
-    details_reason=${FAILURE_REASON:-$error_code}
+    details_reason=$(json_escape "${FAILURE_REASON:-$error_code}") || return 1
     actual_version_json=null
-    [ -z "$ACTUAL_VERSION" ] || actual_version_json="\"$ACTUAL_VERSION\""
-    error_json="{\"code\":\"$error_code\",\"details\":{\"reason\":\"$details_reason\",\"phase\":\"$next_step\",\"expectedName\":\"$SERVER_NAME\",\"expectedVersion\":\"$VERSION\",\"actualVersion\":$actual_version_json,\"installDirectory\":\"$INSTALL_DIR\",\"unitName\":\"$UNIT_NAME\",\"port\":$PORT,\"legacyUnits\":$LEGACY_UNITS_JSON,\"rollback\":\"$ROLLBACK_RESULT\",\"rollbackStep\":\"$ROLLBACK_STEP\",\"serverArch\":\"$SERVER_ARCH\",\"nodeVersion\":\"$NODE_VERSION\"}}"
+    [ -z "$ACTUAL_VERSION" ] || actual_version_json="\"$(json_escape "$ACTUAL_VERSION")\"" || return 1
+    error_json="{\"code\":\"$error_code\",\"details\":{\"reason\":\"$details_reason\",\"phase\":\"$next_step\",\"expectedName\":\"$SERVER_NAME\",\"expectedVersion\":\"$VERSION\",\"actualVersion\":$actual_version_json,\"installDirectory\":\"$(json_escape "$INSTALL_DIR")\",\"unitName\":\"$UNIT_NAME\",\"port\":$PORT,\"legacyUnits\":$LEGACY_UNITS_JSON,\"rollback\":\"$ROLLBACK_RESULT\",\"rollbackStep\":\"$(json_escape "$ROLLBACK_STEP")\",\"serverArch\":\"$(json_escape "$SERVER_ARCH")\",\"nodeVersion\":\"$(json_escape "$NODE_VERSION")\"}}"
   fi
   tmp="$output_state.tmp.$$"
   {
@@ -158,7 +180,7 @@ write_state() {
     printf '"host":{"platform":"%s","arch":"%s"},' "$HOST_PLATFORM" "$HOST_ARCH"
     printf '"artifact":{"name":"%s","sha256":"%s","bytes":%s,"downloadedBytes":%s},' \
       "$ARTIFACT_NAME" "$EXPECTED_SHA256" "$ARTIFACT_BYTES" "$DOWNLOADED_BYTES"
-    printf '"service":{"unitPath":"%s","state":"%s"},' "$HOME/.config/systemd/user/$UNIT_NAME" "$service_value"
+    printf '"service":{"unitPath":"%s","state":"%s"},' "$(json_escape "$HOME/.config/systemd/user/$UNIT_NAME")" "$service_value"
     printf '"error":%s,"updatedAt":"%s"}\n' "$error_json" "$(date -u '+%Y-%m-%dT%H:%M:%SZ')"
   } >"$tmp" || { rm -f "$tmp"; return 1; }
   chmod 600 "$tmp" || { rm -f "$tmp"; return 1; }

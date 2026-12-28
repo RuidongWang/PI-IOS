@@ -2,11 +2,11 @@
 set -euo pipefail
 
 SCRIPT_DIR=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd -P)
-REPO_ROOT=$(CDPATH= cd -- "$SCRIPT_DIR/../.." && pwd -P)
+ARCHIVE_ROOT=$(CDPATH= cd -- "$SCRIPT_DIR/.." && pwd -P)
 
-# 版本与上游 pin 一律来自 apps/pi-adaptor/host-release.json（PI-adaptor 仓库的权威源）。
-# 不在这里写死版本号：写死就会出现「App 期望新版本、脚本仍产出旧包」这类漂移。
-RELEASE_MANIFEST="$REPO_ROOT/apps/pi-adaptor/host-release.json"
+# Legacy bundles must never target the active pi-adaptor manifest.
+RELEASE_MANIFEST="$ARCHIVE_ROOT/host-release.json"
+[ ! -L "$RELEASE_MANIFEST" ] || { echo "legacy manifest must not be a symlink" >&2; exit 1; }
 [ -f "$RELEASE_MANIFEST" ] || { echo "missing $RELEASE_MANIFEST" >&2; exit 1; }
 # This script belongs to the archived pi-host 0.21.0 release line. It must be
 # pointed at a legacy manifest; the current pi-adaptor schema v2 intentionally
@@ -39,11 +39,8 @@ RELEASE_TAG="v$VERSION"
 SOURCE_DATE_EPOCH=${SOURCE_DATE_EPOCH:-1792848890}
 X64_SHA256=$(manifest_field upstreamAssets.linux-x64.sha256)
 ARM64_SHA256=$(manifest_field upstreamAssets.linux-arm64.sha256)
-PATCH_FILE="$REPO_ROOT/server/patches/pi-host-provider-remove.patch"
-OUT_DIR="$REPO_ROOT/server/dist"
-# Build into a staging directory and publish only after all validation passes,
-# so a failed run cannot leave apparently-valid archives behind.
-STAGE_DIR="$WORK/out"
+PATCH_FILE="$ARCHIVE_ROOT/patches/pi-host-provider-remove.patch"
+OUT_DIR="$ARCHIVE_ROOT/dist"
 CACHE_DIR="${TMPDIR:-/tmp}/pi-host-v$VERSION-release-assets"
 PI_HOST_JS=
 X64_ARCHIVE=
@@ -59,7 +56,7 @@ replacing only pi-host.js and regenerating SHA256SUMS.
 
 Options:
   --pi-host-js <path>       patched architecture-neutral JS bundle
-  --out-dir <dir>           output directory (default: server/dist)
+  --out-dir <dir>           output directory (default: archive/pi-host/dist)
   --cache-dir <dir>         official archive cache/download directory
   --x64-archive <path>      existing official linux-x64 archive
   --arm64-archive <path>    existing official linux-arm64 archive
@@ -186,6 +183,7 @@ X64_ARCHIVE=$(ensure_archive x64 "$X64_ARCHIVE" "$X64_SHA256")
 ARM64_ARCHIVE=$(ensure_archive arm64 "$ARM64_ARCHIVE" "$ARM64_SHA256")
 
 WORK=$(mktemp -d "${TMPDIR:-/tmp}/pi-host-bundles.XXXXXX")
+STAGE_DIR="$WORK/out"
 cleanup() {
   rm -rf "$WORK"
 }
@@ -397,7 +395,7 @@ manifest = {
     "releaseTag": os.environ["RELEASE_TAG"],
     "baseCommit": os.environ["BASE_COMMIT"],
     "patch": {
-        "path": "server/patches/pi-host-provider-remove.patch",
+        "path": "archive/pi-host/patches/pi-host-provider-remove.patch",
         "sha256": os.environ["PATCH_SHA256"],
     },
     "piHostJs": {

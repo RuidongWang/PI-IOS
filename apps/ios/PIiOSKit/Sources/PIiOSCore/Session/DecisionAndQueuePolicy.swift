@@ -69,14 +69,17 @@ public enum DecisionPolicy {
 
 // MARK: - 排队补充指令（AC-13.1 / AC-13.2）
 
-/// 一条排队中的 turn。`queuedTurns` 元素内部形状未冻结，只读 `id`、可选的文本摘要与附件数。
+/// 一条排队中的 turn。旧服务器可能只提供标识与摘要。
 public struct QueuedTurn: Equatable, Sendable, Identifiable {
     public let id: String
     public let text: String?
     /// 服务端快照新增的可选 `attachmentCount`：没有正文时用它说明这条排队指令带图。
     public let attachmentCount: Int?
 
-    public init(id: String, text: String? = nil, attachmentCount: Int? = nil) {
+    public let persistentTurn: RACPTurnRef?
+
+    public init(id: String, text: String? = nil, attachmentCount: Int? = nil, persistentTurn: RACPTurnRef? = nil) {
+        self.persistentTurn = persistentTurn
         self.id = id
         self.text = text
         self.attachmentCount = attachmentCount
@@ -105,10 +108,11 @@ public struct QueuedTurn: Equatable, Sendable, Identifiable {
             let text = rawText?.trimmingCharacters(in: .whitespacesAndNewlines)
             let attachmentCount = payload.value(at: ["attachmentCount"])?.intValue
                 ?? payload.value(at: ["input", "attachmentCount"])?.intValue
+            let turn = payload.value(at: ["persistent"]) == nil ? nil : try? RACPTurnRef.decoded(from: payload)
             result.append(QueuedTurn(
                 id: id,
                 text: text?.isEmpty == false ? text : nil,
-                attachmentCount: attachmentCount
+                attachmentCount: attachmentCount, persistentTurn: turn
             ))
         }
         return result

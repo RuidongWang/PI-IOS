@@ -47,6 +47,9 @@ extension RACPErrorCode {
         case .methodNotFound: return "这台服务器不支持该操作"
         case .agentUnavailable: return "PI-adaptor 暂不可用：稍后重试"
         case .agentBusy: return "PI-adaptor 正忙"
+        case .sessionBusy, .queueFull, .agentRestarted, .providerNotConfigured, .providerSecretMissing,
+             .providerInUse, .skillSourceUnavailable, .skillConflict, .attachmentInvalid, .attachmentIncomplete, .deviceNotFound:
+            return ConnectionFailureClassifier.userMessage(forRACPCode: self)
         case .sessionReadOnly: return "会话暂时只读，请检查 Host 上的会话文件后重新打开"
         case .conflict: return "状态已变化：重新加载后再试"
         case .idempotencyConflict: return "这次提交与上次不同：确认后再发"

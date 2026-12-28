@@ -312,6 +312,7 @@ final class DirectRACPSessionDelegate: NSObject, URLSessionWebSocketDelegate, @u
 // MARK: - 原生 WSS socket
 
 public final class DirectRACPWebSocket: RACPSocket, @unchecked Sendable {
+    let receiveProgress: RACPReceiveProgress? = RACPReceiveProgress()
     private let messages = RACPInboundBuffer()
     public var inbound: AsyncStream<Data> { messages.stream }
     private let terminationState = RACPSocketTerminationState()
@@ -514,7 +515,9 @@ public final class DirectRACPWebSocket: RACPSocket, @unchecked Sendable {
                 let message = try await task.receive()
                 switch message {
                 case .string(let text):
-                    guard messages.enqueue(Data(text.utf8)) else {
+                    let bytes = Data(text.utf8)
+                    receiveProgress?.record(bytes: bytes.count)
+                    guard messages.enqueue(bytes) else {
                         await abort(RACPInboundBuffer.overflow)
                         return
                     }

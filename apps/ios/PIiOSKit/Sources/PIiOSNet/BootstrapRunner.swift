@@ -308,6 +308,7 @@ public final class BootstrapRunner {
         _ = try await exec(BootstrapRemoteCommand.launch, stdin: nil, attemptId: attemptId)
 
         var previousState: BootstrapStateFile?
+        var pollDelay = configuration.pollInterval
         var stallDetector = BootstrapStallDetector(threshold: configuration.stallThreshold)
         var announcedStall: String?
         var pairAttempted = false
@@ -324,7 +325,10 @@ public final class BootstrapRunner {
 
             let stateData = try await exec(BootstrapRemoteCommand.readState, stdin: nil, attemptId: attemptId).stdout
             if let state = try decodeState(stateData), state.attemptId == scriptConfiguration.attemptId {
-                if state != previousState {
+                if state == previousState {
+                    pollDelay = min(max(5, configuration.pollInterval), pollDelay * 1.5)
+                } else {
+                    pollDelay = configuration.pollInterval
                     let issues = BootstrapStateValidator.issues(previous: previousState, current: state)
                     if !issues.isEmpty {
                         await emit(.transitionIssues(issues))
@@ -455,7 +459,7 @@ public final class BootstrapRunner {
                 }
             }
 
-            try await sleeper(configuration.pollInterval)
+            try await sleeper(pollDelay)
         }
     }
 

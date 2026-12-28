@@ -16,7 +16,7 @@ extension ConversationScreen {
         if let card = cards.first(where: { $0.id == connection.tasks.focusApprovalID }) ?? cards.first {
             let availability = session.availability(for: card.id)
             let isContract = SessionController.isContract(card)
-            let canDecide = !(session.isBusy || !connection.state.isOnline)
+            let canDecide = connection.state.isOnline && !session.decidingApprovalIDs.contains(card.id)
             let reviewedDigest = reviewedApprovalDigests[card.id].flatMap { $0.revision == card.revision ? $0.digest : nil }
             let canAllow = canDecide && (card.inputByteLength == nil || reviewedDigest != nil)
             let full = ApprovalInputPreview.fullText(from: card.payload)
@@ -257,6 +257,15 @@ extension ConversationScreen {
                                 .lineLimit(2)
                                 .accessibilityIdentifier("conversation.queuedTurnText.\(turn.id)")
                             Spacer(minLength: PISpacing.s8)
+                            if let task = turn.persistentTurn, task.sessionId == session.attachedSessionId {
+                                Button(supports(.persistentEditing) && session.view.summary?.readOnlyReason == nil ? "编辑" : "查看") {
+                                    persistentTarget = PersistentEditTarget(task)
+                                }
+                                .font(PIFont.captionStrong)
+                                .frame(minWidth: PIMetrics.minHitTarget, minHeight: PIMetrics.minHitTarget)
+                                .disabled(session.isBusy || isSubmitting || !session.isOnline)
+                                .accessibilityIdentifier("persistent.queued.\(task.id)")
+                            }
                             // 取消是危险动作：danger 文字，不加装饰底色；热区补足 44pt。
                             Button(role: .destructive) {
                                 Task { await session.cancelQueued(turnId: turn.id) }
@@ -265,7 +274,7 @@ extension ConversationScreen {
                                     .font(PIFont.captionStrong)
                                     // 禁用态用中性 token（quiet-v2），不让 danger 继续吆喝。
                                     .foregroundStyle(
-                                        session.isBusy || !connection.state.isOnline
+                                        session.cancellingTurnIDs.contains(turn.id) || !connection.state.isOnline
                                             ? PIColor.text3
                                             : PIColor.danger
                                     )
@@ -273,7 +282,7 @@ extension ConversationScreen {
                                     .contentShape(Rectangle())
                             }
                             .buttonStyle(PIPressableButtonStyle())
-                            .disabled(session.isBusy || !connection.state.isOnline)
+                            .disabled(session.cancellingTurnIDs.contains(turn.id) || session.isAttaching || !connection.state.isOnline)
                             .accessibilityIdentifier("conversation.cancelQueued.\(turn.id)")
                         }
                     }

@@ -23,7 +23,7 @@ struct ProjectFilePickerTarget: Identifiable {
 
 extension ConversationScreen {
     var supportsProjectFiles: Bool {
-        supports("projectFiles") && session.isOnline && session.attachedSummary?.projectId != nil
+        supports(.projectFiles) && session.isOnline && session.attachedSummary?.projectId != nil
             && session.openingSessionID == nil && session.sendAdmission.isAllowed && !isSubmitting
     }
 

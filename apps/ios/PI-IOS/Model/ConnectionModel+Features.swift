@@ -19,7 +19,7 @@ extension ConnectionModel {
         guard cacheHostID == record.id, state.isOnline, let client else {
             throw RACPV2Error.notConnected
         }
-        guard info?.capabilities?.value(at: ["providerDiscovery"])?.boolValue == true else {
+        guard info?.supports(.providerDiscovery) == true else {
             throw RACPV2Error.server(
                 code: RACPErrorCode.capabilityUnavailable.rawValue,
                 message: "PI-adaptor 未声明 providerDiscovery 能力"
@@ -241,7 +241,7 @@ extension ConnectionModel {
                     "name": .string(name),
                     "vendorKey": .string("v2-\(UUID().uuidString)"),
                     "type": .string("openai_compatible"),
-                    "protocol": .string("openai_completions"),
+                    "protocol": .string("openai-completions"),
                     "baseUrl": .string(baseURL),
                     "authKind": .string("api_key"),
                     "apiKey": .string(apiKey),

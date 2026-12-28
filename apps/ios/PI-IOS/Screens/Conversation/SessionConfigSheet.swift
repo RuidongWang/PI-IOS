@@ -149,7 +149,7 @@ struct SessionConfigSheet: View {
                     if let notice = session.thinkingFallbackNotice {
                         PIInlineMessage(kind: .info, text: "档位已调整：\(notice)")
                     }
-                    if let error = session.lastError {
+                    if let error = session.configurationError {
                         PIInlineMessage(kind: .danger, text: "配置未生效：\(error)")
                     }
                 }

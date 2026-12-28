@@ -81,9 +81,9 @@ public enum RemoteProviderOperations {
             DiscoveredModel(
                 modelId: model.id,
                 displayName: model.displayName,
-                // FROZEN §10.4: 128000/8192 are generic wire defaults, not measured capacity.
-                contextWindow: model.contextWindow == 128_000 ? nil : model.contextWindow,
-                maxTokens: model.maxTokens == 8_192 ? nil : model.maxTokens,
+                // Older hosts do not distinguish the wire defaults from measured values.
+                contextWindow: model.contextWindow == 128_000 && model.contextWindowMeasured != true ? nil : model.contextWindow,
+                maxTokens: model.maxTokens == 8_192 && model.maxTokensMeasured != true ? nil : model.maxTokens,
                 thinkingLevels: model.thinkingLevels.isEmpty ? nil : model.thinkingLevels,
                 defaultThinkingLevel: model.defaultThinkingLevel.flatMap {
                     model.thinkingLevels.contains($0) ? $0 : nil

@@ -8,6 +8,124 @@ import XCTest
 /// 断言走解码后的结构，而不是原始字符串：`JSONEncoder` 会把 `/` 转义成 `\/`，
 /// 拿字符串比对会把「编码器行为」当成契约失败。
 final class RACPCommandWireTests: XCTestCase {
+    func testApprovalReceiptRetiresOnlyTheReviewedCardWithoutAnEvent() async throws {
+        let socket = RevokeRecordingSocket()
+        let client = RACPClient(testingSocket: socket, subscriptionId: nil, subscribedSessionId: "s")
+        let pump = socket.forwardInbound(to: client)
+        defer { pump.cancel() }
+        func card(_ id: String, revision: Int) throws -> RACPApprovalRequest {
+            try .init(payload: .object(["id": .string(id), "toolName": .string("bash"), "revision": .number(Double(revision))]))
+        }
+        let first = try card("first", revision: 3)
+        let second = try card("second", revision: 4)
+        await client.installApprovals([first, second])
+        var params = RACPApprovalRespondParams(approvalId: first.id, decision: .allowOnce,
+            context: .init(requestId: "r", idempotencyKey: "k", expectedRevision: 3))
+        params.inputDigest = "reviewed"
+        let alreadyResolved = try await client.respondToApproval(params, sessionID: "s", displayed: first)
+        XCTAssertFalse(alreadyResolved)
+        let wire = try XCTUnwrap(socket.request())
+        XCTAssertEqual(wire.method, "approval/respond")
+        XCTAssertEqual(wire.params["context"]?.value(at: ["expectedRevision"])?.intValue, 3)
+        XCTAssertEqual(wire.params["inputDigest"], .string("reviewed"))
+        XCTAssertEqual(wire.params["decision"], .string("allow-once"))
+        let after = await client.sessionView()
+        XCTAssertEqual(after.pendingApprovals, [second])
+        params.approvalId = second.id
+        do {
+            _ = try await client.respondToApproval(params, sessionID: "s", displayed: try card("second", revision: 3))
+            XCTFail("Must not approve a newer card with the previous revision")
+        } catch RACPClientError.protocolMismatch { }
+        XCTAssertEqual(socket.request()?.params["approvalId"], .string("first"))
+        params.decision = "deny"
+        params.inputDigest = nil
+        params.context = .init(requestId: "r2", idempotencyKey: "k2", expectedRevision: 4)
+        let duplicate = try await client.respondToApproval(params, sessionID: "s", displayed: second)
+        XCTAssertTrue(duplicate)
+        let final = await client.sessionView()
+        XCTAssertTrue(final.pendingApprovals.isEmpty)
+        await socket.close()
+    }
+
+    func testPersistentEditSendsOnlyChangedFieldsAndChecksReceipt() async throws {
+        let socket = RevokeRecordingSocket()
+        let client = RACPClient(testingSocket: socket, subscriptionId: nil, subscribedSessionId: "s")
+        let pump = socket.forwardInbound(to: client)
+        defer { pump.cancel() }
+        var base = RACPPersistentConfiguration(goal: "first", options: .init(), budget: .init(maxRequests: 12))
+        base.options.acceptanceCriteria = ["review"]
+        base.options.plannerModelId = "p"
+        var edit = base
+        edit.options.plannerModelId = nil
+        edit.options.acceptanceCriteria = []
+        edit.goal = "next"
+        edit.budget = .init()
+        let changes = edit.changes(from: base)
+        XCTAssertTrue(base.changes(from: base).isEmpty)
+        XCTAssertEqual(changes, ["plannerModelId": .null, "goal": .string("next"), "acceptanceCriteria": .array([]), "budget": .null])
+        func submit(_ revision: Int) async throws -> RACPTurnRef {
+            try await client.updatePersistent(sessionID: "s", turnID: "task", revision: revision,
+                                              changes: changes, idempotencyKey: "edit")
+        }
+        do {
+            _ = try await submit(0)
+            XCTFail("Missing capability")
+        } catch let error as RACPClientError { XCTAssertEqual(error, .server(code: .capabilityUnavailable, message: nil)) }
+        XCTAssertNil(socket.request())
+        await client.enableTurnFeatures()
+        let updated = try await submit(0)
+        XCTAssertEqual(updated.persistent?.original?.goal, "first")
+        XCTAssertEqual(updated.persistent?.goal, "next")
+        let request = try XCTUnwrap(socket.request())
+        XCTAssertEqual(request.method, "turn/update-persistent")
+        XCTAssertEqual(request.idempotencyKey, "edit")
+        XCTAssertEqual(request.params["context"]?.value(at: ["expectedRevision"])?.intValue, 0)
+        XCTAssertEqual(request.params["changes"], .object(changes))
+        do {
+            _ = try await submit(1)
+            XCTFail("Stale receipt")
+        } catch RACPClientError.malformedFrame { }
+        await socket.close()
+    }
+
+    func testUnknownSubmissionOutcomeDoesNotBecomeATransportRetry() async throws {
+        let socket = RevokeRecordingSocket()
+        let client = RACPClient(testingSocket: socket, subscriptionId: nil, subscribedSessionId: "s")
+        let pump = socket.forwardInbound(to: client)
+        defer { pump.cancel() }
+        do {
+            _ = try await client.startTurn(sessionId: "s", text: "goal", admission: nil, idempotencyKey: "uncertain")
+            XCTFail("An uncertain submission must not be repeated automatically")
+        } catch let conflict as RACPSubmissionConflict {
+            XCTAssertEqual(conflict, .unknown)
+        }
+        await socket.close()
+    }
+
+    func testUnlimitedBudgetRequiresPersistentCapabilityAndPreservesZeroOnWire() async throws {
+        let socket = RevokeRecordingSocket()
+        let client = RACPClient(testingSocket: socket, subscriptionId: nil, subscribedSessionId: "s")
+        let pump = socket.forwardInbound(to: client)
+        defer { pump.cancel() }
+        let budget = RACPTurnBudget(maxTokens: 0, maxSeconds: 0)
+        await client.enableTurnFeatures()
+        do {
+            _ = try await client.startTurn(sessionId: "s", text: "goal", admission: nil, idempotencyKey: "k",
+                                           budget: budget, persistent: .init())
+            XCTFail("Legacy Host must not receive zero limits")
+        } catch let error as RACPClientError { XCTAssertEqual(error, .server(code: .capabilityUnavailable, message: nil)) }
+        await client.enableTurnFeatures(unlimited: true)
+        do {
+            _ = try await client.startTurn(sessionId: "s", text: "goal", admission: nil, idempotencyKey: "k", budget: budget)
+            XCTFail("Ordinary turns require positive limits")
+        } catch let error as RACPClientError { XCTAssertEqual(error, .server(code: .invalidArgument, message: "任务预算超出范围")) }
+        XCTAssertNil(socket.request())
+        _ = try await client.startTurn(sessionId: "s", text: "goal", admission: nil, idempotencyKey: "k",
+                                       budget: budget, persistent: .init())
+        XCTAssertEqual(socket.request()?.params["budget"], .object(["maxSeconds": .number(0), "maxTokens": .number(0)]))
+        await socket.close()
+    }
+
     func testTurnControlsRequireCapabilitiesAndBindOperationsToTheAttachedSession() async throws {
         let socket = RevokeRecordingSocket(sessionReply: #"{"id":"child","projectId":"p"}"#)
         let client = RACPClient(testingSocket: socket, subscriptionId: nil, subscribedSessionId: "s")
@@ -221,10 +339,16 @@ final class RACPCommandWireTests: XCTestCase {
 }
 
 private extension RACPClient {
-    func enableTurnFeatures() {
+    func installApprovals(_ cards: [RACPApprovalRequest]) {
+        viewModel.applySnapshot(.init(cursor: .init(epoch: "epoch", sequence: 1), revision: 123,
+                                      pendingApprovals: cards), replayComplete: true)
+    }
+
+    func enableTurnFeatures(unlimited: Bool = false) {
         serverInfo = RACPServerInfo(protocolVersion: "2.0.0", serverName: "pi-adaptor", serverVersion: "fixture",
             hostId: "host", connectionId: "connection", roles: ["owner"], capabilities: .object([
-                "sessionBranches": .bool(true), "manualCompaction": .bool(true), "projectFiles": .bool(true)
+                "sessionBranches": .bool(true), "manualCompaction": .bool(true), "projectFiles": .bool(true),
+                "turnBudget": .bool(true), "persistentMode": .bool(true), "persistentEditing": .bool(true), "persistentUnlimitedBudget": .bool(unlimited)
             ]))
     }
 }
@@ -269,9 +393,30 @@ private final class RevokeRecordingSocket: RACPSocket, @unchecked Sendable {
                 idempotencyKey: context?["idempotencyKey"] as? String
             )
         }
+        if context?["idempotencyKey"] as? String == "uncertain" {
+            continuation.yield(try JSONSerialization.data(withJSONObject: [
+                "jsonrpc": "2.0", "id": id,
+                "error": ["code": -32006, "data": ["code": "CONFLICT", "reason": "idempotency_outcome_unknown"]]
+            ]))
+            return
+        }
         var result: [String: Any] = ["revoked": true]
         if let sessionReply { result = ["session": try JSONSerialization.jsonObject(with: Data(sessionReply.utf8))] }
         if method == "session/compact" { result = ["turn": ["id": "compact", "sessionId": "s", "status": "running", "compact": true]] }
+        if method == "turn/start" { result = ["turn": ["id": "task", "sessionId": "s", "status": "running"]] }
+        if method == "approval/respond" {
+            result = ["resolved": true, "alreadyResolved": (params["approvalId"] as? String) == "second", "effectivePermissionMode": "ask"]
+        }
+        if method == "turn/update-persistent" {
+            let state: [String: Any] = [
+                "revision": 1, "options": ["enabled": true], "goal": "next", "phase": "working",
+                "original": ["goal": "first", "options": ["enabled": true], "budget": ["maxRequests": 12]],
+                "constraints": [], "criteria": [], "completed": [], "remaining": [], "failedApproaches": [], "evidence": [],
+                "nextAction": "", "verification": "unconfirmed", "checks": 0, "continuations": 0, "replans": 0,
+                "stalled": 0, "lastProgressAt": "2026-01-01T00:00:00Z"
+            ]
+            result = ["turn": ["id": "task", "sessionId": "s", "status": "running", "persistent": state]]
+        }
         if method == "project/files" { result = ["paths": ["src/main.ts"], "truncated": false] }
         if method == "project/preview" { result = ["path": "src/main.ts", "text": "hello", "truncated": false] }
         let response = try JSONSerialization.data(withJSONObject: [

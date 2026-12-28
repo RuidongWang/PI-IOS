@@ -40,6 +40,7 @@ public enum EndpointPolicy {
             return isLoopback ? nil : "PI-adaptor 默认要求远程地址使用 HTTPS。使用 HTTP 时，请在服务器配置的 allowedHttpProviderOrigins 中登记此地址的协议、主机和端口。"
         }
         if let octets, octets[0] == 10
+            || (octets[0] == 100 && (64...127).contains(octets[1]))
             || (octets[0] == 172 && (16...31).contains(octets[1]))
             || (octets[0] == 192 && octets[1] == 168) {
             return "该地址是私网 IP。PI-adaptor 默认限制访问私网端点。"
@@ -114,18 +115,19 @@ public enum EndpointPolicy {
         if let groups = ipv6Groups(host) {
             return ipv6Rejection(groups: groups, host: host)
         }
-        // 本机网关（localhost / 127.0.0.0/8 / ::1）是产品默认的模型服务地址：
+        // 本机网关（localhost / 127.0.0.1 / ::1）是产品默认的模型服务地址：
         // 请求由服务器上的 PI-adaptor 发出，回环地址只可能落在服务器自身。
         // 链路本地与云元数据地址仍然拒绝。
         if host == "localhost" || host.hasSuffix(".localhost") {
             return nil
         }
-        if host.hasSuffix(".local") {
+        if host == "local" || host.hasSuffix(".local") {
             return .localHostname(host)
         }
         if let octets = ipv4Octets(host) {
+            if octets == [100, 100, 100, 200] { return .linkLocalHost(host) }
             if octets[0] == 127 {
-                return nil
+                return octets == [127, 0, 0, 1] ? nil : .loopbackHost(host)
             }
             if octets[0] == 0 {
                 return .wildcardHost(host)
@@ -142,13 +144,12 @@ public enum EndpointPolicy {
         if groups.allSatisfy({ $0 == 0 }) {
             return .ipv6Unspecified(host)
         }
-        // 回环地址与回环的 IPv4 映射形式按产品默认放行，其它映射形式保持拒绝。
+        // 与 PI-adaptor 保持一致：仅允许原生 ::1，拒绝 IPv4 映射和保留的 ::/64。
         if groups.prefix(7).allSatisfy({ $0 == 0 }), groups[7] == 1 {
             return nil
         }
-        if groups.prefix(5).allSatisfy({ $0 == 0 }), groups[5] == 0xFFFF {
-            let mappedLoopback = (groups[6] >> 8) == 127
-            return mappedLoopback ? nil : .ipv4MappedIPv6(host)
+        if groups.prefix(4).allSatisfy({ $0 == 0 }) {
+            return .ipv4MappedIPv6(host)
         }
         return nil
     }

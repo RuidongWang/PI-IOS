@@ -84,7 +84,7 @@ extension AppModel {
         if archived, lastProjectID(for: hostID) == projectID {
             navigation.lastProjectByHost.removeValue(forKey: hostID.uuidString)
         }
-        persist()
+        scheduleAutomaticPersist()
     }
 
     func deleteProjectLocally(hostID: UUID, projectID: String, name: String) -> Bool {
@@ -448,7 +448,7 @@ extension AppModel {
         }
         binding.updatedAt = Date()
         bindings.sessions[index] = binding
-        persist()
+        scheduleAutomaticPersist()
     }
 
     /// Host 已明确删除目标后的本机收尾；不得把本方法当成另一个删除入口。
@@ -499,7 +499,7 @@ extension AppModel {
         binding.pinOrder = maxOrder + 1
         binding.updatedAt = Date()
         bindings.sessions[index] = binding
-        persist()
+        scheduleAutomaticPersist()
     }
 
     func unpinSession(hostID: UUID, sessionID: String) {
@@ -510,7 +510,7 @@ extension AppModel {
         binding.updatedAt = Date()
         bindings.sessions[index] = binding
         normalizePinOrders(hostID: hostID, projectID: binding.projectID)
-        persist()
+        scheduleAutomaticPersist()
     }
 
     func movePinnedSession(
@@ -543,7 +543,7 @@ extension AppModel {
             updated[index].pinOrder = order
         }
         bindings.sessions = updated
-        persist()
+        scheduleAutomaticPersist()
     }
 
     func normalizePinOrders(hostID: UUID, projectID: String?) {

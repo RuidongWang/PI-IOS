@@ -147,26 +147,33 @@ final class SessionCacheStore: @unchecked Sendable {
         }
         let resolvedDates = resolvingDates(knownDates, now: now)
         var turnKeyer = ConversationTurnKeyer()
-        let projected = view.items.enumerated().map { index, item -> (Entry, Bool) in
+        let projected = view.items.enumerated().map { index, item -> Entry in
             let turnId = turnKeyer.key(itemID: item.id, role: item.role, turnID: item.turnId)
             let previous = existingByID[Data(item.id.utf8)]
             let unchanged = previous?.text.utf8.elementsEqual((item.text ?? "").utf8) == true && previous?.kind == item.kind
                 && previous?.role == item.role && previous?.toolName == item.toolName
                 && previous?.status == item.status && previous?.turnId == turnId
                 && previous?.epoch == view.cursor?.epoch
-            return (Entry(id: item.id, sessionId: sessionID, hostID: hostID,
+            // Keep the wire fields omitted by the text projection without storing the body twice.
+            var metadata = item.payload.objectValue ?? [:]
+            metadata.removeValue(forKey: "text")
+            return Entry(id: item.id, sessionId: sessionID, hostID: hostID,
                           text: item.text ?? "", createdAt: resolvedDates[index],
                           kind: item.kind, role: item.role, toolName: item.toolName, status: item.status,
                           epoch: view.cursor?.epoch,
                           sequence: item.payload.value(at: ["sequence"])?.intValue
                             ?? (unchanged ? previous?.sequence : nil) ?? view.cursor?.sequence,
-                          turnId: turnId), originalDates[index] != nil)
+                          turnId: turnId, payload: metadata.isEmpty ? nil : .object(metadata))
         }
-        let entriesToMerge = view.hasMoreHistory ? existingEntries : []
-        let merged = OfflineSessionCachePolicy.merged(entriesToMerge, with: projected.map { $0.0 })
-        let originalIDs = Set(projected.filter { $0.1 }.map { Data($0.0.id.utf8) })
-        let retained = merged.filter { !originalIDs.contains(Data($0.id.utf8)) }
-        let entries = OfflineSessionCachePolicy.merged(retained, with: projected.map { $0.0 })
+        // The live window is authoritative, including deletions. Cached rows run newest first;
+        // only an overlapping anchor proves a row belongs to the older, unrequested prefix.
+        let currentIDs = Set(projected.map { Data($0.id.utf8) })
+        var older: [Entry] = []
+        if view.hasMoreHistory, existing?.cursor?.epoch == view.cursor?.epoch,
+           let anchor = existingEntries.lastIndex(where: { currentIDs.contains(Data($0.id.utf8)) }) {
+            older = Array(existingEntries.dropFirst(anchor + 1))
+        }
+        let entries = OfflineSessionCachePolicy.merged(older, with: projected)
         let previousMetadata = snapshot.cachedSessionMetadata(hostID: hostID, sessionID: sessionID)
         let approvals = view.pendingApprovals.map { card in
             Approval(id: card.id, sessionId: sessionID, hostID: hostID,

@@ -32,6 +32,25 @@ final class BootstrapScriptTests: XCTestCase {
         )
     }
 
+    #if os(macOS)
+    func testStateEscapesQuotesBackslashesAndControlBytesBeforeNodeIsAvailable() throws {
+        let script = BootstrapScriptBuilder.build(try configuration())
+        let start = try XCTUnwrap(script.range(of: "json_escape() {")?.lowerBound)
+        let end = try XCTUnwrap(script.range(of: "write_state() {")?.lowerBound)
+        let sample = "测试\"\\dir\t\r\u{01}\n\n"
+        let process = Process()
+        process.executableURL = URL(fileURLWithPath: "/bin/sh")
+        process.arguments = ["-ec", String(script[start..<end]) + #"json_escape "$1""#, "sh", sample]
+        let pipe = Pipe()
+        process.standardOutput = pipe
+        try process.run()
+        let body = pipe.fileHandleForReading.readDataToEndOfFile()
+        process.waitUntilExit()
+        XCTAssertEqual(process.terminationStatus, 0)
+        XCTAssertEqual(try JSONDecoder().decode(String.self, from: Data([34]) + body + Data([34])), sample)
+    }
+    #endif
+
     func testGeneratedInstallerEncodesWorkflowStateAndResumableArtifacts() throws {
         let script = BootstrapScriptBuilder.build(try configuration())
         do {
@@ -143,9 +162,9 @@ final class BootstrapScriptTests: XCTestCase {
             XCTAssertTrue(script.contains(#"die "missing-node""#))
             XCTAssertTrue(script.contains(#"die "node-too-old""#))
 
-            XCTAssertTrue(script.contains(#"\"rollbackStep\":\"$ROLLBACK_STEP\""#))
-            XCTAssertTrue(script.contains(#"\"serverArch\":\"$SERVER_ARCH\""#))
-            XCTAssertTrue(script.contains(#"\"nodeVersion\":\"$NODE_VERSION\""#))
+            XCTAssertTrue(script.contains(#"\"rollbackStep\":\"$(json_escape "$ROLLBACK_STEP")\""#))
+            XCTAssertTrue(script.contains(#"\"serverArch\":\"$(json_escape "$SERVER_ARCH")\""#))
+            XCTAssertTrue(script.contains(#"\"nodeVersion\":\"$(json_escape "$NODE_VERSION")\""#))
 
             // 悬空的 current 指向已删除的版本目录时按 none 回滚，避免回滚脚本
             // 因为“previous 不存在”而失败。

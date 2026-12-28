@@ -17,7 +17,6 @@ struct WorkstationScreen: View {
     @State private var sessionPendingDeleteRequest: PIDestructiveRequest?
     @State private var sessionActionSheet: SessionDeletionTarget?
     @State private var pendingDeleteAfterSheet: SessionDeletionTarget?
-    @State private var decidingApprovalIDs: Set<String> = []
     @State private var showingNewSessionPicker = false
 
     private var searchQuery: String {
@@ -351,7 +350,7 @@ struct WorkstationScreen: View {
             isContract: isContract
         )
         let requiresFullReview = card.inputByteLength != nil
-        let isBusy = session.isBusy || decidingApprovalIDs.contains(card.id)
+        let isBusy = session.openingSessionID != nil || session.decidingApprovalIDs.contains(card.id)
         let sessionTitle = session.attachedSessionId.flatMap { sid in
             model.currentHost.map { host in
                 model.sessionDisplayTitle(
@@ -398,6 +397,11 @@ struct WorkstationScreen: View {
                     .padding(.horizontal, PISpacing.s12)
                     .padding(.vertical, 8)
                     .background(PIColor.surface2, in: RoundedRectangle(cornerRadius: PIRadius.control, style: .continuous))
+                    .contentShape(Rectangle())
+                    .onTapGesture {
+                        connection.tasks.focusApprovalID = card.id
+                        model.openConversation()
+                    }
 
                 if requiresFullReview {
                     PIApprovalPrimaryButton(title: "进入会话审阅参数") {
@@ -426,19 +430,12 @@ struct WorkstationScreen: View {
                 }
             }
         }
-        .contentShape(Rectangle())
-        .onTapGesture {
-            connection.tasks.focusApprovalID = card.id
-            model.openConversation()
-        }
         .accessibilityIdentifier("workstation.approval.\(card.id)")
     }
 
     private func decideInlineTool(_ card: RACPApprovalRequest, decision: RACPApprovalDecision) {
-        decidingApprovalIDs.insert(card.id)
         PIHaptics.medium()
         Task {
-            defer { decidingApprovalIDs.remove(card.id) }
             await session.decide(approvalId: card.id, decision: decision, displayed: card)
             if let error = session.lastError {
                 model.showToast(error)
@@ -447,10 +444,8 @@ struct WorkstationScreen: View {
     }
 
     private func decideInlineContract(_ card: RACPApprovalRequest, decision: RACPContractDecision) {
-        decidingApprovalIDs.insert(card.id)
         PIHaptics.medium()
         Task {
-            defer { decidingApprovalIDs.remove(card.id) }
             await session.decideContract(approvalId: card.id, decision: decision, displayed: card)
             if let error = session.lastError {
                 model.showToast(error)

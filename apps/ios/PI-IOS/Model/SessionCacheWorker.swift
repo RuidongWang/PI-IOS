@@ -121,6 +121,7 @@ final class SessionCacheWorker: @unchecked Sendable {
     /// without entering the worker queue.
     private var failureState: Error?
 
+#if DEBUG
     /// Tests pause the real adapter immediately before its commit fence.
     private var commitHook: (@Sendable () -> Void)?
     var beforeCommitForTesting: (@Sendable () -> Void)? {
@@ -144,7 +145,6 @@ final class SessionCacheWorker: @unchecked Sendable {
             lock.lock(); writeHook = newValue; lock.unlock()
         }
     }
-#if DEBUG
     enum TestStage: Sendable, Equatable { case afterRead, beforeCommit, beforeWrite, beforePublish, finished }
     private var stageHook: (@Sendable (TestStage) -> Void)?
     var stageHookForTesting: (@Sendable (TestStage) -> Void)? {
@@ -152,10 +152,10 @@ final class SessionCacheWorker: @unchecked Sendable {
         set { lock.lock(); stageHook = newValue; lock.unlock() }
     }
     private func visitTestStage(_ stage: TestStage) { stageHookForTesting?(stage) }
-#endif
 
     /// Tests accept a deletion while hydrate is paused before publishing.
     private var hydrateHook: (@Sendable () -> Void)?
+#endif
 
     private init(
         fileURL: URL?,
@@ -165,7 +165,9 @@ final class SessionCacheWorker: @unchecked Sendable {
     ) {
         self.fileURL = fileURL
         self.limit = limit
+#if DEBUG
         self.hydrateHook = hydrateHook
+#endif
         if let memory {
             snapshot = OfflineSessionCachePolicy.prunedSnapshot(memory, offlineCacheLimit: limit)
             durableSnapshot = snapshot
@@ -563,7 +565,9 @@ final class SessionCacheWorker: @unchecked Sendable {
     private func hydrate() {
         do {
             try loadFromDisk()
+#if DEBUG
             hydrateHook?()
+#endif
             setFailure(nil)
             lock.lock(); hydrated = true; lock.unlock()
             // A deletion/mutation accepted during hydrate is already queued after
@@ -629,8 +633,8 @@ final class SessionCacheWorker: @unchecked Sendable {
             } else {
                 next = pruned(next)
             }
-            beforeCommitForTesting?()
 #if DEBUG
+            beforeCommitForTesting?()
             visitTestStage(.beforeCommit)
 #endif
             guard valid() else {
@@ -638,9 +642,8 @@ final class SessionCacheWorker: @unchecked Sendable {
                 return
             }
             do {
-                let writeHook = beforeWriteForTesting
-                try writeHook?()
 #if DEBUG
+                try beforeWriteForTesting?()
                 visitTestStage(.beforeWrite)
 #endif
                 // Admission may change while the adapter is waiting for IO. Recheck

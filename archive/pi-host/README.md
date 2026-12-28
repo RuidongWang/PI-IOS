@@ -1,4 +1,4 @@
-# server/ — 模型服务删除（服务端增量）交付说明
+# 存档：pi-host 模型服务删除补丁
 
 本目录是「模型服务删除」增量的服务端交付物：
 
@@ -12,24 +12,10 @@
 | `dist/` | 两个最终 tarball、`.sha256`、构建 manifest 与架构/QEMU 验证记录 |
 
 唯一依据：`docs/api/ios-client-provider-remove-draft.md`（FROZEN 2026-11-03）。基础契约 `docs/api/ios-client.md`、`docs/specs/**` 均未改动（`docs/` 下没有任何文件被修改）。
-## 版本坐标的唯一权威源：`apps/pi-adaptor/host-release.json`
+## 仅用于查阅旧版实现
 
-> 本目录是 v0.21.0 `pi-host` 的存档交付，不参与 PI-adaptor 2.x 发布。PI-adaptor 已抽离为
-> 独立仓库并以 submodule 引入，发布坐标随 submodule 固定。
-
-版本号、发布标签、上游 pin 与各目标摘要都只在 [`apps/pi-adaptor/host-release.json`](../apps/pi-adaptor/host-release.json) 里定义一次：
-
-- iOS 侧 `PiHostRelease`（`patchedReleaseVersion` / `patchedRepository` / `patchedChecksums`）必须与它一致——
-  `HostReleaseManifestTests` 在漂移时直接失败；下载地址由「仓库 + `v<version>`」派生，不再手写标签。
-- 本目录的 `scripts/assemble-pi-host-bundles.sh` **从该 JSON 读** `version` / `upstreamVersion` /
-  `upstreamCommit` / 上游摘要，脚本里不再出现字面量版本号；产出 tarball 后会把实际摘要与该 JSON 比对，
-  不一致就失败（确认是有意升级后，用 `UPDATE_RELEASE_MANIFEST=1` 重跑把摘要写回 JSON）。
-- 发布前必须通过 `python3 scripts/check-host-release-consistency.py`：它交叉校验 JSON、iOS 常量、
-  发布脚本与本地 `dist/` 产物摘要。
-
-发版顺序：改 `host-release.json` 的 `version` → 跑 assemble（`UPDATE_RELEASE_MANIFEST=1` 写回摘要）→
-一致性脚本通过 → 打 tag `v<version>` 并上传资产。少了任何一步，App 会按旧摘要下载旧字节，
-表现为「重新安装还是旧版本」。
+现行服务端位于 [apps/pi-adaptor](../../apps/pi-adaptor)，发布坐标由该子模块维护。本目录不参与构建、安装或发布 PI-adaptor。
+如需复现旧交付，须另行提供该历史版本的 `archive/pi-host/host-release.json`，不得使用当前服务端的清单。下列命令及记录仅适用于旧版。
 
 ---
 
@@ -40,7 +26,7 @@
 git clone https://github.com/vastsa/PI-Desktop.git pi-desktop-fork
 cd pi-desktop-fork
 git checkout d2c9fc44087f24260521c66530c4f92c04790105   # = tag v0.21.0（package.json version 0.21.0）
-git apply -p1 /path/to/server/patches/pi-host-provider-remove.patch
+git apply -p1 /path/to/archive/pi-host/patches/pi-host-provider-remove.patch
 ```
 
 已实测：`git apply --check` 与 `git apply` 在 `git archive` 导出的干净 0.21.0 树上均成功（见 §5 验证记录）。补丁头部 4 行 `#` 注释只是元信息，`git apply` 会忽略。
@@ -176,7 +162,7 @@ if (!['linux','darwin'].includes(platform) || !['x64','arm64'].includes(arch)
 在 macOS/Linux 上从固定 commit 重建 JS：
 
 ```bash
-server/scripts/build-pi-host-js.sh \
+archive/pi-host/scripts/build-pi-host-js.sh \
   --source /path/to/PI-Desktop \
   --out /tmp/pi-host.js
 ```
@@ -184,18 +170,18 @@ server/scripts/build-pi-host-js.sh \
 在 Linux 上从官方双架构包组装（脚本会固定官方包 SHA-256、替换 JS、重算全部内部清单，并生成 manifest）：
 
 ```bash
-server/scripts/assemble-pi-host-bundles.sh \
+archive/pi-host/scripts/assemble-pi-host-bundles.sh \
   --pi-host-js /tmp/pi-host.js \
   --x64-archive /path/to/pi-host-0.21.0-linux-x64.tar.gz \
   --arm64-archive /path/to/pi-host-0.21.0-linux-arm64.tar.gz \
-  --out-dir server/dist
+  --out-dir archive/pi-host/dist
 ```
 
 在对应原生架构（或已配置 binfmt/qemu 的容器）验证完整 Host 生命周期：
 
 ```bash
-server/scripts/verify-pi-host-bundle.sh \
-  --archive server/dist/pi-host-0.21.0+remove.1-linux-arm64.tar.gz
+archive/pi-host/scripts/verify-pi-host-bundle.sh \
+  --archive archive/pi-host/dist/pi-host-0.21.0+remove.1-linux-arm64.tar.gz
 ```
 
 脚本不会读取或修改 `~/.pi-desktop/current`；安装与测试数据均使用临时目录。
@@ -235,7 +221,7 @@ jobs:
     runs-on: ${{ matrix.runner }}
     steps:
       - uses: actions/checkout@v7
-      - run: git apply -p1 server/patches/pi-host-provider-remove.patch
+      - run: git apply -p1 archive/pi-host/patches/pi-host-provider-remove.patch
       - uses: pnpm/action-setup@v6
       - uses: actions/setup-node@v7
         with: { node-version: 24, cache: pnpm }
@@ -321,9 +307,9 @@ PI_HOST_FAILED {"code":"INVALID_REQUEST"} ; exit=1
 
 $ # 补丁可应用性（干净 0.21.0 树）
 $ git archive HEAD | tar -x -C /tmp/pi-verify && cd /tmp/pi-verify
-$ git apply --check /path/server/patches/pi-host-provider-remove.patch && echo APPLY_CHECK_OK
+$ git apply --check /path/archive/pi-host/patches/pi-host-provider-remove.patch && echo APPLY_CHECK_OK
 APPLY_CHECK_OK
-$ git apply /path/server/patches/pi-host-provider-remove.patch && echo APPLIED
+$ git apply /path/archive/pi-host/patches/pi-host-provider-remove.patch && echo APPLIED
 APPLIED
 ```
 

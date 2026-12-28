@@ -492,7 +492,7 @@ extension RACPClient {
             throw RACPConnectionError(category: .canceled)
         }
         if route == .direct,
-           serverInfo?.capabilities?.value(at: ["directTransport"])?.boolValue != true {
+           serverInfo?.supports(.directTransport) != true {
             throw RACPConnectionError(category: .protocol)
         }
         await emitPhase(.authenticating(route))
@@ -502,8 +502,9 @@ extension RACPClient {
             params: RACPEmptyParams(),
             timeout: 20
         )
-        if ["taskHistory", "taskReports", "taskNotifications", "tokenUsage"].contains(where: {
-            serverInfo?.capabilities?.value(at: [$0])?.boolValue == true
+        let delivery: [RACPServerCapability] = [.taskHistory, .taskReports, .taskNotifications, .tokenUsage]
+        if configuration.pairedHostID != nil || delivery.contains(where: {
+            serverInfo?.supports($0) == true
         }) {
             guard result.ok == true, result.pong == true, let identity = result.hostId, !identity.isEmpty,
                   configuration.pairedHostID?.utf8.elementsEqual(identity.utf8) != false,

@@ -192,10 +192,7 @@ final class AppModel: ObservableObject {
         loadWarning = outcome.warning
         canPersistLoadedState = outcome.canSave
         logConfiguration = outcome.state.logConfiguration
-        if !usesUITestFixture,
-           let storedDrafts = UserDefaults.standard.dictionary(forKey: Self.offlineDraftsDefaultsKey) as? [String: String] {
-            offlineDrafts = storedDrafts
-        }
+        if !usesUITestFixture { restoreOfflineDrafts() }
         applyLogConfiguration()
         installProviderAPIKeyResolver()
         if let warning = outcome.warning {
@@ -368,7 +365,24 @@ final class AppModel: ObservableObject {
         navigation.lastSessionByHost[hostID.uuidString]
     }
 
-    private static let offlineDraftsDefaultsKey = "piios.offlineDrafts.v1"
+    private static let offlineDraftsDefaultsKey = "piios.offlineDrafts.v2"
+    private static let legacyDraftsKey = "piios.offlineDrafts.v1"
+
+    private func restoreOfflineDrafts() {
+        let defaults = UserDefaults.standard
+        var sealed = defaults.dictionary(forKey: Self.offlineDraftsDefaultsKey) as? [String: String] ?? [:]
+        offlineDrafts = sealed.compactMapValues { OfflineCacheCipher.openOrNil($0) }
+        guard var legacy = defaults.dictionary(forKey: Self.legacyDraftsKey) as? [String: String] else { return }
+        for (key, value) in legacy where sealed[key] == nil {
+            offlineDrafts[key] = value
+            if let encrypted = try? OfflineCacheCipher.seal(value), OfflineCacheCipher.openOrNil(encrypted) == value {
+                sealed[key] = encrypted
+            }
+        }
+        defaults.set(sealed, forKey: Self.offlineDraftsDefaultsKey)
+        legacy = legacy.filter { sealed[$0.key] == nil }
+        defaults.set(legacy.isEmpty ? nil : legacy, forKey: Self.legacyDraftsKey)
+    }
 
     private func offlineDraftKey(hostID: UUID, sessionID: String) -> String {
         "\(hostID.uuidString):\(sessionID)"
@@ -391,9 +405,16 @@ final class AppModel: ObservableObject {
         if trimmed.isEmpty {
             stored.removeValue(forKey: key)
         } else {
-            stored[key] = text
+            guard let encrypted = try? OfflineCacheCipher.seal(text) else {
+                loadWarning = "无法加密草稿，本次修改仅保留在内存中。"
+                return
+            }
+            stored[key] = encrypted
         }
         UserDefaults.standard.set(stored, forKey: Self.offlineDraftsDefaultsKey)
+        if var legacy = UserDefaults.standard.dictionary(forKey: Self.legacyDraftsKey), legacy.removeValue(forKey: key) != nil {
+            UserDefaults.standard.set(legacy.isEmpty ? nil : legacy, forKey: Self.legacyDraftsKey)
+        }
     }
 
     @discardableResult
@@ -473,8 +494,9 @@ final class AppModel: ObservableObject {
                 }
             } else {
                 await connection.session.attach(sessionId: sessionID, source: "foreground")
-                if connection.session.attachedSessionId == sessionID,
-                   connection.session.trimmedDraft.isEmpty,
+                if !Task.isCancelled, hostSwitchGeneration == generation, currentHost?.id == hostID,
+                   connection.currentConnectionGeneration == connectionGeneration,
+                   connection.session.isAttachedCurrent(to: sessionID), connection.session.trimmedDraft.isEmpty,
                    let offline = takeOfflineDraftIfNeeded(hostID: hostID, sessionID: sessionID) {
                     connection.session.draftText = offline
                 }

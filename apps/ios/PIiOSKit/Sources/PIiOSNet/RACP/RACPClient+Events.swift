@@ -123,9 +123,7 @@ extension RACPClient {
                     await socket.abort(.transportAborted)
                     return
                 }
-                if let sessionLease, let durableSequence = event.durableSequence {
-                    scheduleLiveAck(.session, subscription: sessionLease, sequence: durableSequence, from: socket)
-                }
+                // ACK only after installing the snapshot and reducing the buffered events.
                 return
             }
             switch viewModel.applyEvents([event]) {

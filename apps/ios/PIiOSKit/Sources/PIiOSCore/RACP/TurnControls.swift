@@ -62,11 +62,23 @@ public struct RACPTurnBudget: Codable, Equatable, Sendable {
         self.maxSeconds = maxSeconds
     }
 
-    public var isValid: Bool {
-        (maxRequests != nil || maxTokens != nil || maxSeconds != nil)
-            && (maxRequests.map { (1...1000).contains($0) } ?? true)
-            && (maxTokens.map { (1...100_000_000).contains($0) } ?? true)
-            && (maxSeconds.map { (1...86_400).contains($0) } ?? true)
+    // Persistent turns distinguish absent (Host default) from zero (explicitly unlimited).
+    public var hasUnlimitedLimit: Bool { maxSeconds == 0 || maxTokens == 0 || maxRequests == 0 }
+    public var isValid: Bool { isValid(persistent: false) }
+
+    public func isValid(persistent: Bool) -> Bool {
+        let minimum = persistent ? 0 : 1
+        return (maxRequests != nil || maxTokens != nil || maxSeconds != nil)
+            && (maxRequests.map { (minimum...1000).contains($0) } ?? true)
+            && (maxTokens.map { (minimum...100_000_000).contains($0) } ?? true)
+            && (maxSeconds.map { (minimum...86_400).contains($0) } ?? true)
+    }
+
+    public var ordinaryLimits: RACPTurnBudget? {
+        let budget = RACPTurnBudget(maxRequests: maxRequests == 0 ? nil : maxRequests,
+                                    maxTokens: maxTokens == 0 ? nil : maxTokens,
+                                    maxSeconds: maxSeconds == 0 ? nil : maxSeconds)
+        return budget.isValid ? budget : nil
     }
 }
 

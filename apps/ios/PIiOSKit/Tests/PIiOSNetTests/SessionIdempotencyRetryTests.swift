@@ -138,7 +138,7 @@ final class SessionIdempotencyRetryTests: XCTestCase {
         let revision = model.expectedRevisionForApproval(id: "approval")
         let context = RACPContext(requestId: requestID, idempotencyKey: attempt.idempotencyKey, expectedRevision: revision)
         switch action {
-        case .branch, .compact:
+        case .branch, .compact, .updatePersistent:
             throw RACPClientError.malformedFrame("not a submission fixture")
         case .sessionCreate(var params):
             params.context = context

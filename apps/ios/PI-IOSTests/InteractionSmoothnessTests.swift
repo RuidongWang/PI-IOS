@@ -1,4 +1,5 @@
 import Foundation
+import Combine
 import XCTest
 import PIiOSCore
 import PIiOSNet
@@ -6,6 +7,28 @@ import PIiOSNet
 
 @MainActor
 final class InteractionSmoothnessTests: XCTestCase {
+    func testKeystrokesDoNotRepublishTheConversation() {
+        let session = SessionController()
+        var changes = 0
+        let subscription = session.objectWillChange.sink { changes += 1 }
+        session.draftText = "继续"
+        session.draftText += "提交"
+        XCTAssertEqual(session.trimmedDraft, "继续提交")
+        XCTAssertEqual(changes, 0)
+        subscription.cancel()
+    }
+
+    func testComposerOperationDoesNotBlockInterruptAndSwitchInvalidatesTarget() {
+        let session = availableSession()
+        session.runningTurnId = "running"
+        let token = session.beginBusy()
+        XCTAssertTrue(session.isBusy)
+        XCTAssertTrue(session.canInterrupt)
+        session.prepareToOpen(sessionId: "another")
+        XCTAssertFalse(session.canInterrupt)
+        session.endBusy(token)
+    }
+
     func testOpenFeedbackTracksDestinationFailureAndMatchingCancellation() async {
         checkOpeningFeedbackIsSynchronousAndBlocksOldSessionWrites()
         await checkFailedOpenRetainsDestinationAndStopsSpinner()

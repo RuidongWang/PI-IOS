@@ -14,8 +14,8 @@ extension EnvironmentValues {
 }
 
 extension ConversationScreen {
-    func supports(_ capability: String) -> Bool {
-        connection.info?.capabilities?.value(at: [capability])?.boolValue == true
+    func supports(_ capability: RACPServerCapability) -> Bool {
+        connection.info?.supports(capability) == true
     }
 
     var displayedTurn: RACPTurnRef? {
@@ -27,7 +27,7 @@ extension ConversationScreen {
     }
 
     var branchAction: (@MainActor (String) -> Void)? {
-        guard supports("sessionBranches"), session.isOnline, session.openingSessionID == nil,
+        guard supports(.sessionBranches), session.isOnline, session.openingSessionID == nil,
               session.view.summary?.readOnlyReason == nil, let hostID = currentHost?.id,
               connection.currentCatalogHostID == hostID else { return nil }
         let selection = session.attachmentSelectionGeneration
@@ -63,7 +63,7 @@ extension ConversationScreen {
         }
         if let budget = session.nextTurnBudget {
             Button { showingBudget = true } label: {
-                Label("预算 · " + budget.label, systemImage: "gauge.with.dots.needle.50percent")
+                Label("预算 · " + budget.label(persistent: session.nextPersistent != nil), systemImage: "gauge.with.dots.needle.50percent")
                     .font(PIFont.meta).foregroundStyle(PIColor.accent)
                     .frame(maxWidth: .infinity, alignment: .leading)
             }
@@ -103,9 +103,13 @@ extension ConversationScreen {
 }
 
 private extension RACPTurnBudget {
-    var label: String {
-        [maxRequests.map { "\($0) 次请求" }, maxTokens.map { "\(PIFormat.compactTokens($0)) Token" },
-         maxSeconds.map { "\($0) 秒" }].compactMap { $0 }.joined(separator: " · ")
+    func label(persistent: Bool) -> String {
+        let seconds = maxSeconds ?? (persistent ? 7200 : nil)
+        let tokens = maxTokens ?? (persistent ? 1_000_000 : nil)
+        let requests = maxRequests ?? (persistent ? (seconds == 0 && tokens == 0 ? 0 : 100) : nil)
+        return [seconds.map { $0 == 0 ? "时间不限" : $0 % 3600 == 0 ? "\($0 / 3600) 小时" : "\($0) 秒" },
+                tokens.map { $0 == 0 ? "Token 不限" : "\(PIFormat.compactTokens($0)) Token" },
+                requests.map { $0 == 0 ? "请求不限" : "\($0) 次请求" }].compactMap { $0 }.joined(separator: " · ")
     }
 }
 
@@ -131,7 +135,7 @@ struct TurnUsageSheet: View {
                             .accessibilityLabel("本轮总计")
                             .accessibilityValue(progress.reportedTokens)
                             .accessibilityIdentifier("usage.turnTotal")
-                        if let budget = turn.budget { LabeledContent("执行预算", value: budget.label) }
+                        if let budget = turn.budget { LabeledContent("执行预算", value: budget.label(persistent: turn.persistent != nil)) }
                     }
                     Section {
                         if let total = progress.sessionTokens {
@@ -173,40 +177,26 @@ struct TurnUsageSheet: View {
 struct TurnBudgetSheet: View {
     @ObservedObject var session: SessionController
     @Environment(\.dismiss) private var dismiss
-    @State private var requests: String
-    @State private var tokens: String
-    @State private var seconds: String
+    @EnvironmentObject private var connection: ConnectionModel
+    @State private var draft: TurnBudgetDraft
     private let selection: Int
 
     init(session: SessionController) {
         self.session = session
         selection = session.attachmentSelectionGeneration
-        _requests = State(initialValue: session.nextTurnBudget?.maxRequests.map(String.init) ?? "")
-        _tokens = State(initialValue: session.nextTurnBudget?.maxTokens.map(String.init) ?? "")
-        _seconds = State(initialValue: session.nextTurnBudget?.maxSeconds.map(String.init) ?? "")
+        _draft = State(initialValue: TurnBudgetDraft(session.nextTurnBudget))
     }
 
-    private var budget: RACPTurnBudget {
-        func limit(_ text: String) -> Int? { text.isEmpty ? nil : Int(text) ?? 0 }
-        return RACPTurnBudget(maxRequests: limit(requests), maxTokens: limit(tokens), maxSeconds: limit(seconds))
-    }
+    private var persistent: Bool { session.nextPersistent != nil }
+    private var budget: RACPTurnBudget? { draft.budget(persistent: persistent) }
+    private var allowsUnlimited: Bool { connection.info?.supports(.persistentUnlimitedBudget) == true }
 
     var body: some View {
         NavigationStack {
             Form {
-                Section {
-                    LabeledContent("模型请求次数") { TextField("1–1000", text: $requests).accessibilityIdentifier("budget.requests") }
-                    LabeledContent("总 Token") { TextField("1–100000000", text: $tokens) }
-                    LabeledContent("执行秒数") { TextField("1–86400", text: $seconds) }
-                } header: {
-                    Text("仅下一次发送 · 留空表示不限")
-                } footer: {
-                    Text("任一项超限即停止本轮，不撤回已完成的操作。时间含审批和重试，不含排队。Token 在模型返回后核算，单次请求可能超额；未上报用量时停止。")
-                }
-                .keyboardType(.numberPad)
-                .multilineTextAlignment(.trailing)
+                TurnBudgetFields(draft: $draft, persistent: persistent, allowsUnlimited: allowsUnlimited)
                 if session.nextTurnBudget != nil {
-                    Button("移除预算", role: .destructive) { save(nil) }
+                    Button(persistent ? "恢复服务器默认预算" : "移除预算", role: .destructive) { save(nil) }
                 }
             }
             .scrollContentBackground(.hidden)
@@ -216,7 +206,10 @@ struct TurnBudgetSheet: View {
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) { Button("取消") { dismiss() } }
                 ToolbarItem(placement: .confirmationAction) {
-                    Button("应用") { save(budget) }.disabled(!budget.isValid || session.isBusy)
+                    Button("应用") { save(budget) }
+                        .disabled(session.isBusy || budget?.isValid(persistent: persistent) == false ||
+                                  (budget == nil && session.nextTurnBudget == nil) ||
+                                  (budget?.hasUnlimitedLimit == true && !allowsUnlimited))
                 }
             }
         }

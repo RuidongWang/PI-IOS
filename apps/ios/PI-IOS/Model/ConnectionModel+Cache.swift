@@ -1182,6 +1182,11 @@ extension ConnectionModel {
 
     // MARK: - 撤销本机配对（AC-03.1）
 
+    enum DeviceRevocation {
+        case confirmed
+        case unconfirmed(String)
+    }
+
     /// 用 `connection/pair` 保存下来的 `deviceId` 调 v2 `connection/revoke`。
     ///
     /// 只有服务器确认 `revoked == true` 才算撤销成功；离线、缺设备 ID、服务器拒绝都要如实报告，
@@ -1190,15 +1195,15 @@ extension ConnectionModel {
     /// DEF-R4-003：撤销动作与隧道状态更新存在竞态——界面显示在线时，`state`/`client`
     /// 可能正处于断开重建的中间快照。这里先等待一次稳定在线再重判，
     /// 并把「正在重连的竞态」与「真离线」两种文案区分开。
-    func revokeThisDevice(host: HostRecord) async -> String {
+    func revokeThisDevice(host: HostRecord) async -> DeviceRevocation {
         guard cacheHostID == host.id else {
-            return "目标服务器不是当前连接：未发送撤销请求"
+            return .unconfirmed("目标服务器不是当前连接：未发送撤销请求")
         }
-        if let message = fixtureRevokeDeviceMessageIfApplicable() {
-            return message
+        if fixtureRevokeDeviceMessageIfApplicable() != nil {
+            return .confirmed
         }
         guard let deviceId = KeychainStore.loadDeviceId(hostID: host.id) else {
-            return "本机没有保存的 deviceId：无法向服务器撤销，只清除了本地凭证"
+            return .unconfirmed("本机没有保存的 deviceId：无法向服务器撤销，本机凭证尚未改动")
         }
         var activeClient = client
         if activeClient == nil || !state.isOnline {
@@ -1206,25 +1211,26 @@ extension ConnectionModel {
             _ = await waitUntilOnline(timeout: 3)
             activeClient = client
         }
-        guard let activeClient, state.isOnline else {
+        guard cacheHostID == host.id, let activeClient, state.isOnline,
+              KeychainStore.loadDeviceId(hostID: host.id) == deviceId else {
             if isTransientDisconnect {
-                return "正在重新连接服务器：请稍后重试撤销，本机凭证尚未改动"
+                return .unconfirmed("正在重新连接服务器：请稍后重试撤销，本机凭证尚未改动")
             }
-            return "当前处于离线状态：恢复手机网络或 VPN 后再试。"
+            return .unconfirmed("当前处于离线状态：恢复手机网络或 VPN 后再试。")
         }
         do {
             let revoked = try await activeClient.revokeDevice(deviceId: deviceId)
             return revoked
-                ? Self.deviceRevokedMessage
-                : "服务器返回未撤销（设备可能早已被撤销）"
+                ? .confirmed
+                : .unconfirmed("服务器返回未撤销（设备可能早已被撤销）")
         } catch {
             // 连接在响应到达前断开时，离线文案会误导用户：请求可能已经生效
             // （host 撤销成功会主动关闭设备连接），此时再「恢复网络后重试」只会
             // 得到 revoked=false。如实报告「未确认」，保留本机凭证。
             if Self.isUnconfirmedRevokeError(error) {
-                return Self.deviceRevokeUnconfirmedMessage
+                return .unconfirmed(Self.deviceRevokeUnconfirmedMessage)
             }
-            return "撤销失败：\(ConnectionErrorText.describe(error))"
+            return .unconfirmed("撤销失败：\(ConnectionErrorText.describe(error))")
         }
     }
 

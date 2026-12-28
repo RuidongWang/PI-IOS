@@ -135,6 +135,26 @@ final class TurnControlTests: XCTestCase {
         XCTAssertNil(json.value(at: ["persistent", "plannerModelId"]))
     }
 
+    func testPersistentUnlimitedBudgetSurvivesRetryAndStaysOutOfNormalTurns() throws {
+        let file = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: file) }
+        let identity = SessionRequestIdentity(hostID: "host", sessionID: "s", action: .turn(text: "draft"))
+        let keys = SessionRequestKeyStore(fileURL: file)
+        let budget = RACPTurnBudget(maxRequests: 0, maxTokens: 7500, maxSeconds: 0)
+        XCTAssertFalse(budget.isValid)
+        XCTAssertTrue(budget.isValid(persistent: true))
+        XCTAssertEqual(budget.ordinaryLimits, RACPTurnBudget(maxTokens: 7500))
+        XCTAssertNil(RACPTurnBudget(maxTokens: 0, maxSeconds: 0).ordinaryLimits)
+        XCTAssertFalse(RACPTurnBudget(maxTokens: -1).isValid(persistent: true))
+        XCTAssertFalse(RACPTurnBudget(maxSeconds: 86_401).isValid(persistent: true))
+        XCTAssertThrowsError(try keys.prepareSubmission(identity, budget: budget))
+        let initial = try keys.prepareSubmission(identity, budget: budget, persistent: .init())
+        let retry = try SessionRequestKeyStore(fileURL: file).prepareSubmission(identity)
+        XCTAssertTrue(retry.isRetry)
+        XCTAssertEqual(retry.attempt.budget, budget)
+        XCTAssertEqual(retry.attempt, initial.attempt)
+    }
+
     func testBudgetRetriesPreserveLimitsAndMutationKeysDoNotCollide() throws {
         let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)

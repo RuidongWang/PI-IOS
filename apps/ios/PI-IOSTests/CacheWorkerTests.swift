@@ -1182,6 +1182,29 @@ final class CacheWorkerTests: XCTestCase {
         }
     }
 
+    func testPartialHistoryDropsRemovedRowsAndKeepsRedactedMetadata() async throws {
+        let (store, lease, fileURL) = await leasedCache("partial.sqlite", sessionID: "partial")
+        let old = makeCacheItem(id: "older", role: "user", sequence: 1)
+        let anchor = makeCacheItem(id: "anchor", role: "user", sequence: 2)
+        let removed = makeCacheItem(id: "removed", role: "assistant", sequence: 3)
+        let latest = RACPItem(id: "latest", payload: .object([
+            "role": .string("assistant"), "text": .string("done"), "durationMs": .integer(100),
+            "attachments": .array([.object(["id": .string("photo"), "apiKey": .string("not-for-disk")])])
+        ]))
+        for (offset, items) in [[old, anchor, removed, latest], [anchor, latest]].enumerated() {
+            let permit = try XCTUnwrap(store.permit(for: lease, draft: false))
+            assertCommitted(await store.saveSession(makeInput(hostID: lease.hostID, sessionID: lease.sessionID,
+                items: items, hasMoreHistory: offset == 1, revision: 4 + offset), permit: permit))
+        }
+        let disk = try OfflineSessionCacheSQLite(url: fileURL).loadSnapshot()
+        XCTAssertEqual(Set(disk.entries.map(\.id)), ["older", "anchor", "latest"])
+        let payload = try XCTUnwrap(disk.entries.first { $0.id == "latest" }?.conversationItem.payload)
+        XCTAssertEqual(payload.value(at: ["durationMs"])?.intValue, 100)
+        XCTAssertEqual(payload.value(at: ["attachments"]), .array([.object([
+            "id": .string("photo"), "apiKey": .string("[redacted]")
+        ])]))
+    }
+
     private func checkPrependingWithoutDatesKeepsCurrentTurnAndDatesAtLimitOne() async throws {
         let (store, lease, fileURL) = await leasedCache("prepend-date-anchors.sqlite", sessionID: "prepend-date-anchors", limit: 1)
         let hostID = lease.hostID

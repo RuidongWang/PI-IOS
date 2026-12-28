@@ -52,7 +52,7 @@ jobs:
           version: 12.8.1
       - run: python3 scripts/check-host-release-consistency.py --metadata-only
       - run: pnpm --dir apps/pi-adaptor install --frozen-lockfile --ignore-scripts
+      - run: python3 scripts/generate-racp.py --check
       - run: pnpm --dir apps/pi-adaptor typecheck
-      - run: python3 scripts/pi-one.py test/contract.test.ts -t 'covers each method exactly once with validated golden fixtures'
-      - run: python3 scripts/pi-one.py test/session-experience.test.ts -t 'pages one stable catalog without rescanning or mixing devices'
-      - run: python3 scripts/pi-one.py test/host-hardening.test.ts -t 'scopes and expires idempotency records without persisting token secrets'
+      - run: node apps/pi-adaptor/scripts/generate-validators.mjs --check
+      - run: pnpm --dir apps/pi-adaptor test

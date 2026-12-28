@@ -36,8 +36,9 @@ extension ConversationScreen {
             if canSteerCurrentDraft {
                 runningSteerStrip
             }
-            if supports("persistentMode") {
-                PersistentStatus(session: session, isSubmitting: isSubmitting, showingPersistent: $showingPersistent)
+            if supports(.persistentMode) {
+                PersistentStatus(session: session, isSubmitting: isSubmitting, showingPersistent: $showingPersistent,
+                                 persistentTarget: $persistentTarget)
                     .id(session.attachmentSelectionGeneration)
             }
             referenceAndBudgetBar
@@ -182,6 +183,15 @@ extension ConversationScreen {
                     promptEnhancementButton
                         .transition(.opacity.combined(with: .scale(scale: 0.88)))
                 }
+                if showsQueueButton {
+                    Button { Task { await session.interrupt() } } label: {
+                        Image(systemName: "stop.fill").foregroundStyle(PIColor.danger)
+                            .frame(width: PIMetrics.minHitTarget, height: PIMetrics.minHitTarget)
+                    }
+                    .disabled(!session.canInterrupt)
+                    .accessibilityIdentifier("conversation.interrupt")
+                    .accessibilityLabel("中止")
+                }
                 Button {
                     if showsAbortButton {
                         PIHaptics.medium()
@@ -231,7 +241,7 @@ extension ConversationScreen {
                     }
                 } label: {
                     Group {
-                        if isSubmitting {
+                        if isSubmitting && !showsAbortButton {
                             ProgressView().tint(PIColor.onAccent)
                         } else if showsQueueButton {
                             Text("排队").font(PIFont.captionStrong).lineLimit(1)
@@ -255,7 +265,7 @@ extension ConversationScreen {
                 .disabled(!sendButtonEnabled)
                 .keyboardShortcut(.return, modifiers: .command)
                 .accessibilityIdentifier(showsAbortButton ? "conversation.interrupt" : "conversation.send")
-                .accessibilityLabel(isSubmitting ? "正在提交" : showsAbortButton ? "中止" : showsQueueButton ? "排入下一轮" : "发送")
+                .accessibilityLabel(showsAbortButton ? "中止" : isSubmitting ? "正在提交" : showsQueueButton ? "排入下一轮" : "发送")
                 .accessibilityHint(!showsAbortButton && session.isTurnRunning ? "排入下一轮，不会修改当前任务" : "")
             }
             .padding(.leading, 5)
@@ -341,9 +351,7 @@ extension ConversationScreen {
     }
 
     var sendButtonEnabled: Bool {
-        !isSubmitting && (showsAbortButton
-            ? session.canInterrupt && !session.isBusy
-            : canTapSend)
+        showsAbortButton ? session.canInterrupt : canTapSend
     }
 
     var showsQueueButton: Bool { session.isTurnRunning && !showsAbortButton }
@@ -386,7 +394,7 @@ extension ConversationScreen {
             .joined(separator: " · ")
 
         return HStack(spacing: PISpacing.s8) {
-            if supports("persistentMode") { PersistentToggle(session: session, isSubmitting: isSubmitting) }
+            if supports(.persistentMode) { PersistentToggle(session: session, isSubmitting: isSubmitting) }
             Spacer(minLength: 0)
             if hasQuickThinking, let record, let providerId = record.providerId {
                 let declaredLevels = levels.compactMap(RACPThinkingLevel.init(rawValue:))

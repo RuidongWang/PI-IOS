@@ -29,7 +29,7 @@ public enum CacheRecordKind: String, CaseIterable, Sendable {
         case .items:
             return [
                 "id", "session_id", "kind", "role", "text", "tool_name", "status",
-                "epoch", "sequence", "created_at", "turn_id",
+                "epoch", "sequence", "created_at", "turn_id", "payload_json",
             ]
         case .cursors:
             return ["session_id", "epoch", "sequence", "updated_at"]

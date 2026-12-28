@@ -67,7 +67,8 @@ extension AppModel {
             guard currentHost?.id == hostID, session.attachmentSelectionGeneration == selection,
                   session.openingSessionID == summary.id, !connection.sessionActionInFlight else { return }
             await session.attach(sessionId: summary.id, source: source)
-            if session.attachedSessionId == summary.id,
+            if !Task.isCancelled, currentHost?.id == hostID, connection.currentCatalogHostID == hostID,
+               session.attachmentSelectionGeneration == selection, session.isAttachedCurrent(to: summary.id),
                session.trimmedDraft.isEmpty,
                let offline = takeOfflineDraftIfNeeded(hostID: hostID, sessionID: summary.id) {
                 session.draftText = offline

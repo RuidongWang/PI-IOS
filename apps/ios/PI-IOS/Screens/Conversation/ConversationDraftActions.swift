@@ -10,7 +10,7 @@ struct EnhancedComposerDraft: Identifiable {
 
 extension ConversationScreen {
     var supportsPromptEnhancement: Bool {
-        connection.info?.capabilities?.value(at: ["promptEnhancement"])?.boolValue == true
+        connection.info?.supports(.promptEnhancement) == true
     }
 
     var canRequestEnhancement: Bool {
@@ -21,7 +21,7 @@ extension ConversationScreen {
     }
 
     var canSteerCurrentDraft: Bool {
-        connection.info?.capabilities?.value(at: ["turnSteering"])?.boolValue == true
+        connection.info?.supports(.turnSteering) == true
             && session.openingSessionID == nil
             && session.isOnline
             && session.runningTurnId != nil
@@ -48,7 +48,7 @@ extension ConversationScreen {
                 Button("引用项目文件", systemImage: "at") { openFilePicker() }
                     .accessibilityIdentifier("composer.referenceFile")
             }
-            if supports("persistentMode") {
+            if supports(.persistentMode) {
                 Button("持续执行设置", systemImage: "infinity") {
                     dismissKeyboard()
                     showingPersistent = true
@@ -56,7 +56,7 @@ extension ConversationScreen {
                 .disabled(session.isBusy || isSubmitting || session.nextPersistent?.resumeTurnId != nil)
                 .accessibilityIdentifier("conversation.persistentSettings")
             }
-            if supports("turnBudget") {
+            if supports(.turnBudget) {
                 Button("设置任务预算", systemImage: "gauge.with.dots.needle.50percent") {
                     dismissKeyboard()
                     showingBudget = true

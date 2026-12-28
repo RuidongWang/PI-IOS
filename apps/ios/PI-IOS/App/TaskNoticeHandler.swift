@@ -73,7 +73,7 @@ extension AppModel {
     }
 
     func openTaskNotice(_ route: TaskNotificationRoute, hostID: UUID, allowSwitch: Bool) async -> Bool {
-        guard !openingTaskNotice, noticeHost(route)?.id == hostID, !connection.sessionActionInFlight, !connection.session.isBusy else {
+        guard !openingTaskNotice, noticeHost(route)?.id == hostID, !connection.sessionActionInFlight else {
             showToast("当前有操作尚未完成，请稍后打开任务中心。")
             return false
         }
@@ -129,10 +129,13 @@ extension AppModel {
                 try check()
             }
             guard session.attachmentSelectionGeneration == startingSelection else { throw CancellationError() }
-            guard !session.isBusy, !session.isAttaching, !connection.sessionActionInFlight else { throw RACPClientError.notConnected }
+            guard !session.isAttaching, !connection.sessionActionInFlight else { throw RACPClientError.notConnected }
             if session.isAttachedCurrent(to: summary.id) {
-                _ = try await client.attach(sessionId: summary.id)
-                try check()
+                if !session.pendingApprovals.contains(where: { $0.id == target.approvalId && $0.revision == target.revision }) {
+                    _ = try await client.attach(sessionId: summary.id)
+                    try check()
+                    guard session.attachmentSelectionGeneration == startingSelection else { throw CancellationError() }
+                }
                 await session.refreshView(source: "taskNotification")
             } else {
                 await session.attach(sessionId: summary.id, source: "taskNotification")

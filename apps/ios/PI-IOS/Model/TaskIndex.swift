@@ -74,7 +74,8 @@ struct TaskIndex: Codable, Sendable {
     mutating func merge(_ turn: RACPTurnRef) {
         if let offset = turns.firstIndex(where: { $0.id.utf8.elementsEqual(turn.id.utf8) }) {
             let previous = turns[offset]
-            guard previous.sessionId == turn.sessionId, !previous.isFinished || previous.status == turn.status else { return }
+            guard previous.sessionId == turn.sessionId, !previous.isFinished || previous.status == turn.status,
+                  !previous.hasNewerPersistentRevision(than: turn) else { return }
             turns[offset] = turn
         } else {
             turns.insert(turn, at: 0)
@@ -87,7 +88,8 @@ struct TaskIndex: Codable, Sendable {
         backfillUsage()
         turns = page.map { incoming in
             let prior = previous[Data(incoming.id.utf8)]
-            if let prior, prior.sessionId == incoming.sessionId, prior.isFinished, !incoming.isFinished { return prior }
+            if let prior, prior.sessionId == incoming.sessionId,
+               (prior.isFinished && !incoming.isFinished) || prior.hasNewerPersistentRevision(than: incoming) { return prior }
             if prior != incoming { recordUsage(incoming) }
             return incoming
         }

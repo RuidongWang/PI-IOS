@@ -25,74 +25,6 @@ public enum RACPIdentifier: Hashable, Codable, Sendable {
     }
 }
 
-/// RACP 2.0.0 操作集合。
-public enum RACPMethod: String, CaseIterable, Sendable {
-    case initialize = "connection/initialize"
-    case ping = "connection/ping"
-    case pair = "connection/pair"
-    case revoke = "connection/revoke"
-    case rotateToken = "connection/rotate-token"
-    case confirmRotation = "connection/confirm-rotation"
-    case pairingToken = "device/pairing-token"
-    case deviceList = "device/list"
-    case projectList = "project/list"
-    case projectBrowse = "project/browse"
-    case projectFiles = "project/files"
-    case projectPreview = "project/preview"
-    case projectRegister = "project/register"
-    case projectUpdate = "project/update"
-    case projectDelete = "project/delete"
-    case sessionList = "session/list"
-    case sessionSearch = "session/search"
-    case sessionGet = "session/get"
-    case sessionCreate = "session/create"
-    case sessionAttach = "session/attach"
-    case sessionHistory = "session/history"
-    case sessionConfigure = "session/configure"
-    case sessionRename = "session/rename"
-    case sessionSuggestTitle = "session/suggest-title"
-    case sessionEnhancePrompt = "session/enhance-prompt"
-    case sessionArchive = "session/archive"
-    case sessionBranch = "session/branch"
-    case sessionCompact = "session/compact"
-    case sessionDelete = "session/delete"
-    case eventsSubscribe = "events/subscribe"
-    case eventsUnsubscribe = "events/unsubscribe"
-    case eventsAck = "events/ack"
-    case turnStart = "turn/start"
-    case turnSteer = "turn/steer"
-    case turnGet = "turn/get"
-    case turnList = "turn/list"
-    case usageTokens = "usage/tokens"
-    case turnLookup = "turn/lookup"
-    case turnReport = "turn/report"
-    case taskNotifications = "task/notifications"
-    case taskResolve = "task/resolve"
-    case turnInterrupt = "turn/interrupt"
-    case turnCancel = "turn/cancel"
-    case approvalRespond = "approval/respond"
-    case approvalRead = "approval/read"
-    case providerList = "provider/list"
-    case providerCreate = "provider/create"
-    case providerUpdate = "provider/update"
-    case providerDelete = "provider/delete"
-    case providerTest = "provider/test"
-    case providerDiscover = "provider/discover"
-    case skillList = "skill/list"
-    case skillGet = "skill/get"
-    case skillInstall = "skill/install"
-    case skillUpdate = "skill/update"
-    case skillDelete = "skill/delete"
-    case attachmentCreate = "attachment/create"
-    case attachmentChunk = "attachment/chunk"
-    case attachmentComplete = "attachment/complete"
-    case attachmentRead = "attachment/read"
-    case extensionList = "extension/list"
-    case sessionExtensions = "session/extensions"
-    /// 通知，无 `id`、无响应。
-    case initializedNotification = "notifications/initialized"
-}
-
 /// 出站请求。`params` 用泛型保证每个方法只能携带自己的参数类型。
 public struct RACPRequest<Params: Encodable & Sendable>: Encodable, Sendable {
     public let jsonrpc: String = "2.0"
@@ -161,70 +93,7 @@ public struct RACPErrorBody: Decodable, Equatable, Sendable {
     }
 }
 
-/// 契约 §7 的错误码集合。
-public enum RACPErrorCode: Equatable, Sendable {
-    case unauthorized
-    case forbidden
-    case protocolMismatch
-    case invalidArgument
-    case notFound
-    case methodNotFound
-    case agentUnavailable
-    case agentBusy
-    case sessionReadOnly
-    case conflict
-    case idempotencyConflict
-    case cursorExpired
-    case clientTooSlow
-    case approvalExpired
-    case approvalStale
-    case payloadTooLarge
-    case rateLimited
-    case pairingFailed
-    case pairingTokenExpired
-    case capabilityUnavailable
-    case serverInternal
-    /// 契约未列出的码，原样展示，不得静默归类为成功。
-    case unknown(String)
-
-    private static let known: [Self] = [
-        .unauthorized, .forbidden, .protocolMismatch, .invalidArgument, .notFound, .methodNotFound,
-        .agentUnavailable, .agentBusy, .sessionReadOnly, .conflict, .idempotencyConflict,
-        .cursorExpired, .clientTooSlow, .approvalExpired, .approvalStale, .payloadTooLarge,
-        .rateLimited, .pairingFailed, .pairingTokenExpired, .capabilityUnavailable, .serverInternal,
-    ]
-
-    public init(raw: String) {
-        self = Self.known.first { $0.rawValue == raw } ?? .unknown(raw)
-    }
-
-    /// 线缆上的错误码字符串。
-    public var rawValue: String {
-        switch self {
-        case .unauthorized: return "UNAUTHORIZED"
-        case .forbidden: return "FORBIDDEN"
-        case .protocolMismatch: return "PROTOCOL_MISMATCH"
-        case .invalidArgument: return "INVALID_ARGUMENT"
-        case .notFound: return "NOT_FOUND"
-        case .methodNotFound: return "METHOD_NOT_FOUND"
-        case .agentUnavailable: return "AGENT_UNAVAILABLE"
-        case .agentBusy: return "AGENT_BUSY"
-        case .sessionReadOnly: return "SESSION_READ_ONLY"
-        case .conflict: return "CONFLICT"
-        case .idempotencyConflict: return "IDEMPOTENCY_CONFLICT"
-        case .cursorExpired: return "CURSOR_EXPIRED"
-        case .clientTooSlow: return "CLIENT_TOO_SLOW"
-        case .approvalExpired: return "APPROVAL_EXPIRED"
-        case .approvalStale: return "APPROVAL_STALE"
-        case .payloadTooLarge: return "PAYLOAD_TOO_LARGE"
-        case .rateLimited: return "RATE_LIMITED"
-        case .pairingFailed: return "PAIRING_FAILED"
-        case .pairingTokenExpired: return "PAIRING_TOKEN_EXPIRED"
-        case .capabilityUnavailable: return "CAPABILITY_UNAVAILABLE"
-        case .serverInternal: return "INTERNAL"
-        case .unknown(let raw): return raw
-        }
-    }
+extension RACPErrorCode {
 
     /// 契约 §7「可重试」列。
     public var isRetryable: Bool {

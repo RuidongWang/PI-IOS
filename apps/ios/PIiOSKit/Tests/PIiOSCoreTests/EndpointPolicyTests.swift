@@ -27,9 +27,7 @@ final class EndpointPolicyTests: XCTestCase {
             "http://localhost:11434/v1",
             "https://api.localhost/v1",
             "http://127.0.0.1:8080/v1",
-            "https://127.3.2.1/v1",
             "https://[::1]:8443/v1",
-            "https://[::ffff:127.0.0.1]/v1",
             // WHATWG IPv4：十进制整体值、0x 十六进制、省略段、以 0 开头的八进制。
             "http://2130706433/v1",
             "http://0x7f000001/v1",
@@ -37,10 +35,15 @@ final class EndpointPolicyTests: XCTestCase {
             "http://0177.0.0.1/v1",
             // IPv6：先展开再判定 ::1 / ::ffff: 变体。
             "http://[0:0:0:0:0:0:0:1]/v1",
-            "http://[0:0:0:0:0:ffff:127.0.0.1]/v1",
-            "http://[::FFFF:7f00:1]/v1",
         ]
 
+        for denied in ["https://127.3.2.1/v1", "https://[::ffff:127.0.0.1]/v1",
+                       "http://[0:0:0:0:0:ffff:127.0.0.1]/v1", "http://[::FFFF:7f00:1]/v1",
+                       "https://100.100.100.200/v1"] {
+            XCTAssertFalse(EndpointPolicy.validate(baseUrl: denied, vendorKey: "custom").isValid, denied)
+        }
+        XCTAssertNotNil(EndpointPolicy.hostCompatibilityWarning(baseUrl: "https://100.64.0.1/v1"))
+        XCTAssertNil(EndpointPolicy.hostCompatibilityWarning(baseUrl: "https://100.128.0.1/v1"))
         for baseUrl in accepted {
             let result = EndpointPolicy.validate(baseUrl: baseUrl, vendorKey: "custom")
             XCTAssertTrue(result.isValid, "\(baseUrl) 应被放行，实际：\(String(describing: result.rejection))")

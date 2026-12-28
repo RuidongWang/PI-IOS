@@ -36,6 +36,8 @@ public struct RACPV2ProviderModel: Codable, Equatable, Sendable {
     public var displayName: String
     public var contextWindow: Int
     public var maxTokens: Int
+    public var contextWindowMeasured: Bool?
+    public var maxTokensMeasured: Bool?
     public var thinkingLevels: [String]
     public var defaultThinkingLevel: String?
     public var supportsImages: Bool

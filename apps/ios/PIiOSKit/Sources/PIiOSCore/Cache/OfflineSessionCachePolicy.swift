@@ -16,6 +16,8 @@ public struct OfflineSessionCacheEntry: Codable, Equatable, Sendable {
     public var sequence: Int?
     /// Stable turn key projected from ordered history; nil for legacy caches.
     public var turnId: String?
+    /// Redacted wire metadata for rich messages. Older rows have only the typed columns.
+    public var payload: JSONValue?
 
     public init(
         id: String,
@@ -29,7 +31,8 @@ public struct OfflineSessionCacheEntry: Codable, Equatable, Sendable {
         status: String? = nil,
         epoch: String? = nil,
         sequence: Int? = nil,
-        turnId: String? = nil
+        turnId: String? = nil,
+        payload: JSONValue? = nil
     ) {
         self.id = id
         self.sessionId = sessionId
@@ -43,6 +46,7 @@ public struct OfflineSessionCacheEntry: Codable, Equatable, Sendable {
         self.epoch = epoch
         self.sequence = sequence
         self.turnId = turnId
+        self.payload = payload.map(CacheFieldPolicy.redactedForCache)
     }
 
     public static func == (lhs: Self, rhs: Self) -> Bool {
@@ -51,13 +55,15 @@ public struct OfflineSessionCacheEntry: Codable, Equatable, Sendable {
             && equalUTF8(lhs.kind, rhs.kind) && equalUTF8(lhs.role, rhs.role)
             && equalUTF8(lhs.toolName, rhs.toolName) && equalUTF8(lhs.status, rhs.status)
             && equalUTF8(lhs.epoch, rhs.epoch) && equalUTF8(lhs.turnId, rhs.turnId)
-            && equalUTF8(lhs.text, rhs.text)
+            && equalUTF8(lhs.text, rhs.text) && lhs.payload == rhs.payload
     }
 
     /// Reuse the live message renderer without inventing text for empty messages.
     /// Cache metadata is sufficient for role styling and collapsed tool results.
     public var conversationItem: RACPItem {
-        var fields: [String: JSONValue] = ["id": .string(id), "text": .string(text)]
+        var fields = payload?.objectValue ?? [:]
+        fields["id"] = .string(id)
+        fields["text"] = .string(text)
         if let kind { fields["kind"] = .string(kind) }
         if let role { fields["role"] = .string(role) }
         if let toolName { fields["toolName"] = .string(toolName) }

@@ -720,7 +720,8 @@ extension AppModel {
                let lastSession = lastSessionID(for: host.id),
                hostSwitchGeneration == generation, !openingTaskNotice {
                 await connection.session.attach(sessionId: lastSession, source: "connectionRestore")
-                if connection.session.attachedSessionId == lastSession,
+                if hostSwitchGeneration == generation, currentHost?.id == host.id,
+                   connection.currentCatalogHostID == host.id, connection.session.isAttachedCurrent(to: lastSession),
                    connection.session.trimmedDraft.isEmpty,
                    let offline = takeOfflineDraftIfNeeded(hostID: host.id, sessionID: lastSession) {
                     connection.session.draftText = offline
@@ -743,11 +744,11 @@ extension AppModel {
         }
         let host = hosts[index]
         let revokedDeviceId = KeychainStore.loadDeviceId(hostID: hostID)
-        let outcome = await connection.revokeThisDevice(host: host)
-        guard outcome == ConnectionModel.deviceRevokedMessage else {
-            showToast(outcome)
-            return outcome
+        if case let .unconfirmed(message) = await connection.revokeThisDevice(host: host) {
+            showToast(message)
+            return message
         }
+        let outcome = ConnectionModel.deviceRevokedMessage
         guard let index = hosts.firstIndex(where: {
             $0.id == hostID
                 && $0.username == host.username
@@ -817,7 +818,7 @@ extension AppModel {
             applyLogConfiguration()
             logStore.flush()
         }
-        persist()
+        scheduleAutomaticPersist()
     }
 
     func setLogLevel(_ level: PILogLevel) {
@@ -825,7 +826,7 @@ extension AppModel {
         logConfiguration.level = level
         applyLogConfiguration()
         logStore.log(level: level, category: "Settings", message: "日志等级=\(level.label)")
-        persist()
+        scheduleAutomaticPersist()
     }
 
     func setLogTimeFormat(_ format: PILogTimeFormat) {
@@ -833,7 +834,7 @@ extension AppModel {
         logConfiguration.timeFormat = format
         applyLogConfiguration()
         logStore.log(level: .info, category: "Settings", message: "日志时间格式=\(format.rawValue)")
-        persist()
+        scheduleAutomaticPersist()
     }
 
     /// 设置页日志记录（只读内存，不读盘）；默认全部，显式 limit 可用于局部投影。

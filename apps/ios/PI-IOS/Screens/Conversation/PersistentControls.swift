@@ -59,18 +59,11 @@ struct PersistentStatus: View {
     @ObservedObject var session: SessionController
     let isSubmitting: Bool
     @Binding var showingPersistent: Bool
+    @Binding var persistentTarget: PersistentEditTarget?
     @EnvironmentObject private var connection: ConnectionModel
     @State private var checkpointToResume: RACPTurnRef?
 
-    private var persistentTurn: RACPTurnRef? {
-        let displayedTurn = session.isTurnRunning ? session.view.activeTurn : session.view.lastTurn
-        let linked = connection.tasks.continuation
-        let source = !session.isTurnRunning && linked?.sessionId == session.attachedSessionId ? linked ?? displayedTurn : displayedTurn
-        guard let turn = source, turn.sessionId == session.attachedSessionId, let state = turn.persistent,
-              session.isTurnRunning || (state.canResume && connection.tasks.index?.turns.contains(where: { $0.persistent?.previousTurnId == turn.id }) != true)
-        else { return nil }
-        return turn
-    }
+    private var persistentTurn: RACPTurnRef? { connection.tasks.persistentTurn(for: session) }
 
     var body: some View {
         if let turn = persistentTurn, let state = turn.persistent, session.openingSessionID == nil {
@@ -82,8 +75,14 @@ struct PersistentStatus: View {
                             .monospacedDigit().lineLimit(1).foregroundStyle(PIColor.text2)
                     }
                     Spacer(minLength: 0)
+                    let editable = connection.info?.supports(.persistentEditing) == true
+                        && session.view.summary?.readOnlyReason == nil
+                    Button(editable ? "编辑" : "查看") { persistentTarget = PersistentEditTarget(turn) }
+                        .disabled(session.isBusy || isSubmitting)
+                        .accessibilityIdentifier("persistent.edit")
                     if session.isTurnRunning {
                         Button("暂停") { Task { await session.interrupt(pausing: turn.id) } }
+                            .disabled(!session.canInterrupt)
                             .accessibilityIdentifier("persistent.pause")
                     } else if session.nextPersistent?.resumeTurnId == turn.id {
                         Button("取消恢复") { session.nextPersistent = nil }
@@ -92,7 +91,7 @@ struct PersistentStatus: View {
                             .accessibilityIdentifier("persistent.resume")
                     }
                 }
-                .disabled(session.isBusy || isSubmitting || !session.isOnline)
+                .disabled(!session.isOnline || (!session.isTurnRunning && (session.isBusy || isSubmitting)))
                 Text(state.detail).lineLimit(2).foregroundStyle(PIColor.text).textSelection(.enabled)
             }
             .font(PIFont.meta).padding(10)
@@ -131,12 +130,20 @@ struct PersistentStatus: View {
 
 struct PersistentDetails: View {
     let state: RACPPersistentState
+    let budget: RACPTurnBudget?
     var body: some View {
         PICard {
             Label("持续执行 · " + state.phaseLabel, systemImage: "infinity").font(PIFont.body.weight(.semibold))
             Text(state.goal).font(PIFont.body).textSelection(.enabled)
+            DisclosureGroup("查看原始内容") {
+                PersistentConfigurationSummary(value: state.originalConfiguration(budget: budget))
+            }
+            DisclosureGroup("当前要求与配置") {
+                PersistentConfigurationSummary(value: state.configuration(budget: budget))
+            }
             Text("验收 \(state.checks) 次 · 续跑 \(state.continuations) 次 · 重新规划 \(state.replans) 次")
             Text(state.verification == "reviewed" ? "已通过模型审查" : state.verification == "checked" ? "已通过文本检查" : "尚未验证")
+            if state.stalled > 0 { Text("连续 \(state.stalled) 次无进展") }
             if let level = state.thinkingLevel { Text("思考档位 · " + level) }
             if state.phase != "completed" { Text(state.detail).textSelection(.enabled) }
             steps("补充要求", state.constraints)

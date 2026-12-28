@@ -109,7 +109,7 @@ extension ConnectionModel {
 
     func updateLegacySessionActivity() {
         let next: LegacySessionListActivity?
-        if info?.capabilities?.value(at: ["sessionActivity"])?.boolValue != true,
+        if info?.supports(.sessionActivity) != true,
            state.isOnline, let id = session.attachedSessionId,
            session.view.sessionId?.utf8.elementsEqual(id.utf8) == true {
             let status: SessionStatusDisplay = !session.pendingApprovals.isEmpty ? .pending

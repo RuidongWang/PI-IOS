@@ -1,6 +1,55 @@
 import XCTest
 
 final class PersistentRecoveryUITests: XCTestCase {
+    func testPersistentEditComparesOriginalAndKeepsDraftOnCancel() {
+        continueAfterFailure = false
+        let app = XCUIApplication()
+        app.launchFixture("online-persistent-recovery")
+        defer { app.terminate() }
+        XCTAssertTrue(app.buttons["workstation.session.S1"].waitForExistence(timeout: 8))
+        app.openSession("S1", fromConversation: false)
+        let edit = app.buttons["persistent.edit"]
+        XCTAssertTrue(edit.waitForExistence(timeout: 8))
+        let input = app.textFields["conversation.composer"]
+        input.tap()
+        input.typeText("Unchecked draft")
+        edit.tap()
+        let preview = app.buttons["persistent.preview"]
+        XCTAssertTrue(preview.waitForExistence(timeout: 4))
+        XCTAssertFalse(preview.isEnabled)
+        app.buttons["persistent.original"].tap()
+        XCTAssertTrue(app.staticTexts["首次构建要求"].waitForExistence(timeout: 4))
+        XCTAssertTrue(app.staticTexts["构建成功"].exists)
+        app.navigationBars["原始内容"].buttons.element(boundBy: 0).tap()
+        let goal = app.textFields["persistent.goal"]
+        XCTAssertTrue(goal.waitForExistence(timeout: 4))
+        XCTAssertEqual(goal.value as? String, "核对构建结果")
+        goal.tap()
+        goal.typeText("123")
+        let editedGoal = goal.value as? String ?? ""
+        XCTAssertTrue(editedGoal.contains("123"), editedGoal)
+        let criteria = app.textFields["persistent.criteria"]
+        XCTAssertEqual(criteria.value as? String, "核对测试记录")
+        criteria.tap()
+        criteria.typeText("456")
+        let editedCriteria = criteria.value as? String ?? ""
+        XCTAssertTrue(editedCriteria.contains("456"), editedCriteria)
+        preview.tap()
+        XCTAssertTrue(app.buttons["persistent.apply"].waitForExistence(timeout: 4))
+        XCTAssertTrue(app.staticTexts["核对构建结果"].exists)
+        XCTAssertTrue(app.staticTexts[editedGoal].exists, app.staticTexts.debugDescription)
+        XCTAssertTrue(app.staticTexts["核对测试记录"].exists)
+        XCTAssertTrue(app.staticTexts[editedCriteria].exists, app.staticTexts.debugDescription)
+        XCTAssertFalse(app.staticTexts["规划模型"].exists)
+        app.navigationBars["核对变更"].buttons.element(boundBy: 0).tap()
+        XCTAssertTrue(goal.waitForExistence(timeout: 4))
+        XCTAssertEqual(goal.value as? String, editedGoal)
+        app.navigationBars["编辑持续任务"].buttons["取消"].tap()
+        XCTAssertTrue(preview.waitForNonExistence(timeout: 4))
+        XCTAssertEqual(input.value as? String, "Unchecked draft")
+        XCTAssertTrue(app.buttons["persistent.resume"].exists)
+    }
+
     func testRecoveryRequiresConfirmationAndKeepsDraft() {
         continueAfterFailure = false
         let app = XCUIApplication()
@@ -25,6 +74,29 @@ final class PersistentRecoveryUITests: XCTestCase {
         XCTAssertTrue(resume.waitForExistence(timeout: 4))
         XCTAssertEqual(app.buttons["composer.persistent"].value as? String, "关")
         XCTAssertEqual(input.value as? String, "Already checked")
+    }
+}
+
+final class PersistentBudgetCompatibilityUITests: XCTestCase {
+    func testLegacyHostExplainsDisabledUnlimitedBudget() {
+        continueAfterFailure = false
+        let app = XCUIApplication()
+        app.launchFixture("online-persistent-legacy")
+        defer { app.terminate() }
+        XCTAssertTrue(app.buttons["workstation.session.S1"].waitForExistence(timeout: 8))
+        app.openSession("S1", fromConversation: false)
+        let actions = app.buttons["composer.actions"]
+        XCTAssertTrue(actions.waitForExistence(timeout: 8))
+        actions.tap()
+        let settings = app.buttons["持续执行设置"]
+        XCTAssertTrue(settings.waitForExistence(timeout: 3))
+        settings.tap()
+        let shortcut = app.buttons["budget.toggleAll"]
+        XCTAssertTrue(shortcut.waitForExistence(timeout: 4))
+        XCTAssertFalse(shortcut.isEnabled)
+        XCTAssertTrue(app.staticTexts.containing(NSPredicate(format: "label CONTAINS %@", "请更新 PI-adaptor 后重新连接")).firstMatch.exists)
+        XCTAssertTrue(app.buttons["budget.seconds.mode"].isEnabled)
+        XCTAssertTrue(app.navigationBars["持续执行"].buttons["启用"].isEnabled)
     }
 }
 
@@ -60,6 +132,57 @@ final class SessionExperienceUITests: XCTestCase {
         toggle.tap()
         XCTAssertTrue(options.waitForNonExistence(timeout: 3))
         XCTAssertEqual(input.value as? String, "Check results")
+    }
+
+    func testPersistentUnlimitedAndCustomBudgetsStayBoundToNextMessage() {
+        let input = openComposer()
+        input.tap()
+        input.typeText("Plan and verify")
+        let toggle = app.buttons["composer.persistent"]
+        toggle.tap()
+        app.buttons["persistent.options"].tap()
+        let settings = app.navigationBars["持续执行"]
+        XCTAssertTrue(settings.waitForExistence(timeout: 4))
+        let shortcut = app.buttons["budget.toggleAll"]
+        XCTAssertTrue(shortcut.waitForExistence(timeout: 3))
+        XCTAssertTrue(shortcut.isHittable && shortcut.isEnabled)
+        attachScreenshot("PersistentBudgetSettings", of: app)
+        shortcut.tap()
+        XCTAssertTrue(app.buttons["恢复默认预算"].waitForExistence(timeout: 3))
+        attachScreenshot("PersistentBudgetUnlimited", of: app)
+        settings.buttons["启用"].tap()
+        let chip = app.buttons["composer.pendingBudget"]
+        XCTAssertTrue(waitForLabel(chip, containing: "时间不限 · Token 不限 · 请求不限"))
+        chip.tap()
+        let apply = app.navigationBars["下次发送预算"].buttons["应用"]
+        let time = app.buttons["budget.seconds.mode"]
+        XCTAssertTrue(time.waitForExistence(timeout: 3))
+        time.tap()
+        app.buttons["自定义"].firstMatch.tap()
+        let seconds = app.textFields["budget.seconds"]
+        XCTAssertTrue(seconds.waitForExistence(timeout: 3))
+        XCTAssertFalse(apply.isEnabled)
+        seconds.tap()
+        seconds.typeText("600")
+        apply.tap()
+        XCTAssertTrue(waitForLabel(chip, containing: "600 秒 · Token 不限 · 请求不限"))
+        chip.tap()
+        let tokenMode = app.buttons["budget.tokens.mode"]
+        XCTAssertTrue(tokenMode.waitForExistence(timeout: 3))
+        tokenMode.tap()
+        app.buttons["自定义"].firstMatch.tap()
+        let tokens = app.textFields["budget.tokens"]
+        XCTAssertTrue(tokens.waitForExistence(timeout: 3))
+        tokens.tap()
+        tokens.typeText("0")
+        XCTAssertFalse(apply.isEnabled)
+        tokens.typeText(XCUIKeyboardKey.delete.rawValue + "25000")
+        apply.tap()
+        XCTAssertTrue(waitForLabel(chip, containing: "600 秒 · 25K Token · 请求不限"))
+        toggle.tap()
+        XCTAssertTrue(waitForLabel(chip, containing: "600 秒 · 25K Token"))
+        XCTAssertFalse(chip.label.contains("不限"))
+        XCTAssertEqual(input.value as? String, "Plan and verify")
     }
 
     func testCompactComposerExpandsAndPreservesDraftThroughUsageAndBudgetChanges() {

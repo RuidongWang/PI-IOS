@@ -45,6 +45,11 @@ public struct RACPServerInfo: Equatable, Sendable {
     public var applyCeilingToPairedDevices: Bool?
     /// `capabilities` 原始值：入口可用性按它裁剪（契约 §2.2 / §8）。
     public var capabilities: JSONValue?
+
+    public func supports(_ capability: RACPServerCapability) -> Bool {
+        capabilities?.value(at: [capability.rawValue])?.boolValue == true
+    }
+
     /// `server.piVersion`：PI-adaptor 自带并返回的 Pi 版本。
     public var piVersion: String?
     public var allowedPermissionModes: [RACPPermissionMode] = [.ask]

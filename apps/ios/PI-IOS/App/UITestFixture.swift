@@ -204,12 +204,14 @@ struct UITestFixture {
         case "online-markdown-row-height": return onlineMarkdownRowHeight()
         case "online-markdown-truncated": return onlineTruncatedMarkdown()
         case "online-session-experience": return onlineSessionExperience()
+        case "online-persistent-legacy": return onlineSessionExperience(unlimited: false)
         case "online-persistent-recovery":
             var fixture = onlineSessionExperience()
             fixture.sessionSnapshots["S1"]?.lastTurn = try? JSONDecoder().decode(RACPTurnRef.self, from: Data("""
             {"id":"checkpoint","sessionId":"S1","status":"uncertain","settledReason":"agent_restarted_unconfirmed",
              "persistent":{"options":{"enabled":true},"goal":"核对构建结果","phase":"uncertain","constraints":[],
-               "criteria":[],"completed":[],"remaining":["核对日志"],"failedApproaches":[],"evidence":[],"nextAction":"",
+               "revision":1,"original":{"goal":"首次构建要求","options":{"enabled":true,"acceptanceCriteria":["构建成功"]},"budget":{}},
+               "criteria":["核对测试记录"],"completed":[],"remaining":["核对日志"],"failedApproaches":[],"evidence":[],"nextAction":"",
                "verification":"unconfirmed","checks":0,"continuations":0,"replans":0,"stalled":0,"lastProgressAt":"2026-01-01T00:00:00Z"}}
             """.utf8))
             return fixture
@@ -876,13 +878,15 @@ struct UITestFixture {
         return fixture
     }
 
-    private static func onlineSessionExperience() -> Self {
+    private static func onlineSessionExperience(unlimited: Bool = true) -> Self {
         var fixture = onlineModelConfig()
         if let catalog = fixture.catalog {
             var info = catalog.info
             info.allowedPermissionModes = [.ask, .auto]
             info.capabilities = .object(["promptEnhancement": .bool(true), "turnProgress": .bool(true),
                                          "turnBudget": .bool(true), "persistentMode": .bool(true),
+                                         "persistentAutoPlan": .bool(unlimited), "persistentUnlimitedBudget": .bool(unlimited),
+                                         "persistentEditing": .bool(unlimited),
                                          "projectFiles": .bool(true),
                                          "manualCompaction": .bool(true), "sessionBranches": .bool(true)])
             fixture.catalog = Catalog(projects: catalog.projects, sessions: catalog.sessions, info: info)
