@@ -23,8 +23,8 @@ public struct PIAdaptorRelease: Equatable, Sendable {
         "https://github.com/\(patchedRepository)/releases/download/\(patchedReleaseTag)"
     }
     public static let patchedChecksums: [BootstrapArtifactTarget: String] = [
-        .linuxX64: "fea92038b2d03e7cb1834d8be44ee5fe47d23e2da60654204c328bcc0a0ed542",
-        .linuxArm64: "01917e3e62ecdf240304a39c3472d75dbe343ee6a0a71c564abcab2c7c1f1886",
+        .linuxX64: "7f861d180807764b03c0328dddced7b59daf3572662cafd8b3a6e28703b5de04",
+        .linuxArm64: "dedf152641aa8e3b743fb422b4299f3be51a76ced3187ca893485a19d5eca393",
     ]
 
     public let repository: String
