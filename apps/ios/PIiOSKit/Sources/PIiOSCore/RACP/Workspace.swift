@@ -16,6 +16,23 @@ public struct WorkspaceInboxSnapshot: Codable, Equatable, Sendable {
     public let items: [Item]
     public let truncated: Bool
 
+    public func filteringProjects(_ includes: (String) -> Bool) -> Self {
+        Self(items: items.filter { includes($0.projectId) }, truncated: truncated)
+    }
+
+    public func counts(in projectID: String? = nil) -> (pending: Int, active: Int) {
+        var pending = 0
+        var active = 0
+        for item in items where projectID == nil || item.projectId == projectID {
+            switch item.status {
+            case "running", "planning": active += 1
+            case "completed", "accepted", "failed", "canceled": break
+            default: pending += 1
+            }
+        }
+        return (pending, active)
+    }
+
     public struct Item: Codable, Identifiable, Equatable, Sendable {
         public let id, projectId, status: String
         public let taskRevision, attempt, createdAt, requests, tokens: Int
@@ -108,11 +125,11 @@ public struct WorkspaceBoard: Decodable, Sendable {
         public let nextAt, intervalMinutes: Int
         public let plan: Plan
     }
-    public struct Delegation: Decodable, Sendable, Identifiable {
+    public struct Delegation: Decodable, Equatable, Sendable, Identifiable {
         public let id: String
         public let until, remaining: Int
     }
-    public struct IdleReview: Decodable, Sendable {
+    public struct IdleReview: Decodable, Equatable, Sendable {
         public let id: String
         public let providerId, modelId, baseUrl: String
         public let until, remaining, maxTokens, intervalMinutes: Int
@@ -220,6 +237,13 @@ public struct WorkspaceCommand: Encodable, Sendable {
 }
 
 extension WorkspaceBoard {
+    public func shouldReplace(_ previous: WorkspaceBoard?) -> Bool {
+        guard let previous else { return true }
+        guard projectId == previous.projectId else { return false }
+        if revision != previous.revision { return revision > previous.revision }
+        return idleReview != previous.idleReview || delegations != previous.delegations
+    }
+
     /// Only these bindings may receive credentials for this command. Failed or incomplete references fail closed.
     public func requestedModels(for command: WorkspaceCommand) -> [WorkspaceModelBinding] {
         func resolve(_ members: [Bot], _ provider: String, _ base: String, _ model: String) -> [WorkspaceModelBinding] {

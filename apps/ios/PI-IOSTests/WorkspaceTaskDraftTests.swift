@@ -3,6 +3,38 @@ import PIiOSCore
 @testable import PI_IOS
 
 final class WorkspaceTaskDraftTests: XCTestCase {
+    @MainActor
+    func testWorkspaceBadgeAndOfflineSummaryRespectHostDeviceAndHiddenProjects() throws {
+        let binding = TaskBinding(hostID: UUID(), serverID: "server", deviceID: "phone")
+        let states = [("open", "approval"), ("open", "planning"), ("remote-archived", "planned"),
+                      ("local-archived", "budget"), ("deleted", "running"), ("done", "accepted")]
+        let items: [[String: Any]] = states.enumerated().map { index, state in
+            ["id": String(index), "projectId": state.0, "status": state.1, "taskRevision": 0, "attempt": 1,
+             "tokens": 0, "requests": 0, "routine": false, "createdAt": 1]
+        }
+        let data = try JSONSerialization.data(withJSONObject: ["items": items, "truncated": true])
+        let source = WorkspaceSummary(binding: binding, date: Date(), snapshot: try JSONDecoder().decode(WorkspaceInboxSnapshot.self, from: data))
+        let hidden: Set<String> = ["local-archived", "deleted"]
+        let catalog = HostCatalog()
+        catalog.projects = try JSONDecoder().decode([RACPProjectSummary].self, from: Data(#"[{"id":"open"},{"id":"local-archived"},{"id":"deleted"},{"id":"done"},{"id":"remote-archived","archived":true}]"#.utf8))
+        let online = try XCTUnwrap(source.visible(to: binding, on: binding.hostID, projects: catalog.activeProjectIDs,
+                                                  locallyHidden: hidden.contains))
+        XCTAssertEqual(online.snapshot.items.map(\.status), ["approval", "planning", "accepted"])
+        XCTAssertEqual(online.snapshot.counts().pending, 1)
+        XCTAssertEqual(online.snapshot.counts(in: "open").active, 1)
+        XCTAssertEqual(online.snapshot.counts(in: "done").pending, 0)
+        XCTAssertTrue(online.snapshot.truncated)
+        catalog.projects.removeAll()
+        XCTAssertTrue(catalog.activeProjectIDs.isEmpty)
+        let offline = try XCTUnwrap(source.visible(to: binding, on: binding.hostID, projects: nil, locallyHidden: hidden.contains))
+        XCTAssertEqual(offline.snapshot.items.count, 4)
+        XCTAssertEqual(offline.date, source.date)
+        XCTAssertNil(source.visible(to: binding, on: UUID(), projects: nil, locallyHidden: hidden.contains))
+        let paired = TaskBinding(hostID: binding.hostID, serverID: binding.serverID, deviceID: "tablet")
+        XCTAssertNil(source.visible(to: paired, on: binding.hostID, projects: nil, locallyHidden: hidden.contains))
+        XCTAssertEqual(source.snapshot.items.count, 6)
+    }
+
     func testSummaryNeverReplaysApprovalOrAlertsAnotherDevice() throws {
         let host = UUID()
         func sample(_ status: String, _ device: String = "one", _ revision: Int = 0) throws -> WorkspaceSummary {

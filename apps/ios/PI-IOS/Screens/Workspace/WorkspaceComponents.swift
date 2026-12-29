@@ -727,6 +727,7 @@ struct WorkspaceModelPickerGroup: View {
                     selection: Binding(get: { store.providerID }, set: store.select),
                     showsDivider: true
                 ) {
+                    if store.providerID.isEmpty { Text("请重新选择服务").tag("") }
                     ForEach(store.providers) { Text($0.name).tag($0.id) }
                 }
                 WorkspacePickerRow(
@@ -734,6 +735,7 @@ struct WorkspaceModelPickerGroup: View {
                     selection: $store.modelID,
                     showsDivider: false
                 ) {
+                    if store.modelID.isEmpty { Text("请选择模型").tag("") }
                     ForEach(store.provider?.models ?? [], id: \.id) { Text($0.displayName).tag($0.id) }
                 }
             }

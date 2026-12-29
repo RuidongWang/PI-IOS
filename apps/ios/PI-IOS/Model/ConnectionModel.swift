@@ -21,6 +21,7 @@ final class ConnectionModel: ObservableObject {
         }
     }
     private(set) var onlineGeneration = 0
+    @Published var providerCatalogGeneration = 0
     var onlineWaiters: [UUID: CheckedContinuation<Bool, Never>] = [:]
     @Published var connectionStatus = ConnectionStatus() {
         didSet {
@@ -33,7 +34,7 @@ final class ConnectionModel: ObservableObject {
     let catalog = HostCatalog()
     let tasks = TaskInbox()
     let workspaceInbox = WorkspaceInbox()
-    let workspaceChanges = PassthroughSubject<Void, Never>()
+    let workspaceChanges = PassthroughSubject<WorkspaceRefreshQueue.Scope, Never>()
     var taskBindingProvider: ((UUID, String?) -> TaskBinding?)?
     var onCatalogChange: (() -> Void)?
     var projects: [RACPProjectSummary] {

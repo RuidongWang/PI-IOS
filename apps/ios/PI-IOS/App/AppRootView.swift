@@ -45,13 +45,7 @@ struct AppRootView: View {
     }
 
     private var pendingWorkspaceCount: Int {
-        guard let hostID = model.currentHost?.id,
-              let last = connection.workspaceInbox.last,
-              last.binding == connection.tasks.binding,
-              last.binding.hostID == hostID else { return 0 }
-        return last.snapshot.items.filter {
-            !["running", "planning", "completed", "accepted", "failed", "canceled"].contains($0.status)
-        }.count
+        connection.workspaceInbox.visible?.snapshot.counts().pending ?? 0
     }
 
     var body: some View {

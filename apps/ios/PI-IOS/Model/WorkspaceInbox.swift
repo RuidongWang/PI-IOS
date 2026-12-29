@@ -8,6 +8,14 @@ struct WorkspaceSummary: Codable, Sendable {
     let date: Date
     let snapshot: WorkspaceInboxSnapshot
 
+    func visible(to binding: TaskBinding?, on hostID: UUID?, projects: Set<String>?, locallyHidden: (String) -> Bool) -> Self? {
+        guard self.binding == binding, self.binding.hostID == hostID else { return nil }
+        let filtered = snapshot.filteringProjects { id in
+            (projects?.contains(id) ?? true) && !locallyHidden(id)
+        }
+        return Self(binding: self.binding, date: date, snapshot: filtered)
+    }
+
     /// No alert on first connection, progress updates, budget changes or replay.
     func notice(comparedTo previous: Self?) -> WorkspaceInboxSnapshot.Item? {
         guard let previous, binding == previous.binding else { return nil }
@@ -53,7 +61,9 @@ private enum WorkspaceSummaryCache {
 
 @Observable @MainActor
 final class WorkspaceInbox {
-    private(set) var last: WorkspaceSummary?
+    private var last: WorkspaceSummary?
+    @ObservationIgnored var filterForDisplay: (WorkspaceSummary) -> WorkspaceSummary? = { _ in nil }
+    var visible: WorkspaceSummary? { last.flatMap(filterForDisplay) }
     @ObservationIgnored private var load: Task<Void, Never>?
     @ObservationIgnored private var sync: Task<Void, Never>?
     @ObservationIgnored private var binding: TaskBinding?
@@ -98,12 +108,12 @@ final class WorkspaceInbox {
                     let items = try await client.workspaceInbox()
                     guard !Task.isCancelled, generation == stamp, current == connection.currentConnectionGeneration,
                           connection.onlineTaskBinding == binding, connection.activeClient === client else { continue }
+                    let changed = last?.snapshot != items
+                    guard changed || (last?.date.timeIntervalSinceNow ?? 0) < -60 else { continue }
                     let snapshot = WorkspaceSummary(binding: binding, date: Date(), snapshot: items)
-                    let change = snapshot.notice(comparedTo: last)
-                    if last?.snapshot != items || (last?.date.timeIntervalSinceNow ?? 0) < -60 {
-                        last = snapshot
-                        WorkspaceSummaryCache.write(snapshot)
-                    }
+                    let change = changed ? filterForDisplay(snapshot)?.notice(comparedTo: last) : nil
+                    last = snapshot
+                    WorkspaceSummaryCache.write(snapshot)
                     if let change {
                         await LocalNotificationCoordinator.shared.notifyWorkspace(change, binding: binding)
                     }

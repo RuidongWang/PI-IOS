@@ -1,3 +1,4 @@
+import Combine
 import Foundation
 import PIHistoryTestSupport
 import XCTest
@@ -8,6 +9,41 @@ import PIiOSNet
 
 @MainActor
 final class ConnectionLifecycleTests: XCTestCase {
+    func testWorkspaceInvalidationSeparatesCatalogModelAndBoardRefreshes() async {
+        let connection = ConnectionModel()
+        let client = makeDisconnectedClient()
+        connection.installConnectionPiecesForTesting(oldClient: client, hostID: UUID())
+        let generation = connection.currentConnectionGeneration
+        var requests: [WorkspaceRefreshQueue.Scope] = []
+        let subscription = connection.workspaceChanges.sink { requests.append($0) }
+        defer {
+            subscription.cancel()
+            connection.cancelHostCatalogRefresh()
+        }
+        func change(_ entities: [String], reason: RACPHostChangeReason = .catalogChanged) -> RACPClientUpdate {
+            .hostChanged(.init(reason: reason, kind: "host.changed", sessionId: nil, revision: nil, cursor: nil,
+                               payload: .object(["payload": .object(["entities": .array(entities.map(JSONValue.string))])])))
+        }
+        await connection.apply(change(["workspace"]), client: client, generation: generation)
+        XCTAssertEqual(connection.providerCatalogGeneration, 0)
+        connection.session.modelAvailabilityCheck = (Date(), "old", 1, 1)
+        await connection.apply(change(["providers"]), client: client, generation: generation)
+        XCTAssertEqual(connection.providerCatalogGeneration, 1)
+        XCTAssertNil(connection.session.modelAvailabilityCheck)
+        await connection.apply(change(["workspace", "providers"]), client: client, generation: generation)
+        XCTAssertEqual(requests, [.board, .boardAndModels, .boardAndModels])
+        XCTAssertFalse(connection.hostCatalogRefreshPending)
+        await connection.apply(change(["projects"]), client: client, generation: generation)
+        XCTAssertTrue(connection.hostCatalogRefreshPending)
+        connection.cancelHostCatalogRefresh()
+        await connection.apply(change([], reason: .resyncRequired), client: client, generation: generation)
+        XCTAssertTrue(connection.hostCatalogRefreshPending)
+        XCTAssertEqual(requests.count, 4)
+        XCTAssertEqual(requests.last, .boardAndModels)
+        await connection.apply(change(["workspace"]), client: client, generation: generation - 1)
+        XCTAssertEqual(requests.count, 4)
+    }
+
     func testOnlyCurrentValidationMayCommitOrRestoreRouteTrust() async {
         await checkLatePortFailureCannotDisconnectReplacementHost()
         await checkForegroundCatalogReusesFreshRestoreSnapshotAndRejectsStaleGenerations()

@@ -10,21 +10,6 @@ struct WorkspaceRootScreen: View {
     @EnvironmentObject private var connection: ConnectionModel
     @State private var selectedProjectID: String?
 
-    private var offlineSummary: WorkspaceSummary? {
-        guard let last = connection.workspaceInbox.last,
-              last.binding == connection.tasks.binding,
-              last.binding.hostID == model.currentHost?.id else { return nil }
-        return last
-    }
-
-    private func usableProjects(hostID: UUID) -> [RACPProjectSummary] {
-        connection.projects.filter { project in
-            project.archived != true &&
-            !model.isProjectDeleted(hostID: hostID, projectID: project.id) &&
-            !model.isProjectArchived(hostID: hostID, projectID: project.id)
-        }
-    }
-
     private func projectName(_ project: RACPProjectSummary, hostID: UUID) -> String {
         model.projectDisplayName(hostID: hostID, projectID: project.id, fallback: project.label ?? project.id)
     }
@@ -46,7 +31,7 @@ struct WorkspaceRootScreen: View {
                connection.currentHostID == hostID,
                connection.state.isOnline,
                connection.info?.supports(.workspace) == true {
-                let projects = usableProjects(hostID: hostID)
+                let projects = model.workspaceProjects(hostID: hostID)
                 if let active = resolvedProject(in: projects, hostID: hostID) {
                     let projectOptions = projects.map { (id: $0.id, name: projectName($0, hostID: hostID)) }
                     WorkspaceHome(
@@ -117,7 +102,7 @@ struct WorkspaceRootScreen: View {
                     .padding(.top, PISpacing.s24)
                 } else if !connection.state.isOnline {
                     TaskRecoveryRow()
-                    if let summary = offlineSummary, !summary.snapshot.items.isEmpty {
+                    if let summary = connection.workspaceInbox.visible, !summary.snapshot.items.isEmpty {
                         WorkspaceOfflineContent(summary: summary)
                     } else {
                         PIEmptyState(
@@ -160,17 +145,8 @@ struct WorkspaceEntry: View {
     var destination: WorkspaceRoute?
     @State private var showing = false
 
-    private var summary: WorkspaceSummary? {
-        guard let last = connection.workspaceInbox.last, last.binding == connection.tasks.binding,
-              last.binding.hostID == model.currentHost?.id else { return nil }
-        return last
-    }
-
     private var counts: (pending: Int, active: Int) {
-        let items = summary?.snapshot.items.filter { projectID == nil || $0.projectId == projectID } ?? []
-        let pending = items.filter { !["running", "planning", "completed", "accepted", "failed", "canceled"].contains($0.status) }.count
-        let active = items.filter { ["running", "planning"].contains($0.status) }.count
-        return (pending, active)
+        connection.workspaceInbox.visible?.snapshot.counts(in: projectID) ?? (0, 0)
     }
 
     private var budgetEntry: some View {
@@ -255,7 +231,8 @@ struct WorkspaceEntry: View {
             .sheet(isPresented: $showing) {
                 WorkspacePicker(hostID: hostID, preferred: projectID, destination: destination)
             }
-        } else if !connection.state.isOnline, projectID == nil, destination == nil, let summary, !summary.snapshot.items.isEmpty {
+        } else if !connection.state.isOnline, projectID == nil, destination == nil,
+                  let summary = connection.workspaceInbox.visible, !summary.snapshot.items.isEmpty {
             PIGroup {
                 PIListRow(
                     title: "团队任务 · 离线只读",
@@ -359,10 +336,7 @@ struct WorkspacePicker: View {
     @State private var selected: String?
 
     private var projects: [RACPProjectSummary] {
-        connection.projects.filter { project in
-            (preferred == nil || project.id == preferred) && project.archived != true &&
-            !model.isProjectDeleted(hostID: hostID, projectID: project.id) && !model.isProjectArchived(hostID: hostID, projectID: project.id)
-        }
+        model.workspaceProjects(hostID: hostID).filter { preferred == nil || $0.id == preferred }
     }
 
     private func label(_ project: RACPProjectSummary) -> String {
@@ -566,6 +540,7 @@ struct WorkspaceHome: View {
         .task(id: "\(scenePhase)-\(isTabVisible)") {
             guard scenePhase == .active, isTabVisible else { return }
             await store.refresh(models: true)
+            guard !Task.isCancelled, store.current else { return }
             if !store.isLibrary, !isBudgetSettings, !presented, let destination, store.board != nil {
                 presented = true
                 store.open(destination)
@@ -575,8 +550,11 @@ struct WorkspaceHome: View {
                 await store.refresh()
             }
         }
-        .onReceive(connection.workspaceChanges.debounce(for: .milliseconds(180), scheduler: RunLoop.main)) {
+        .onReceive(connection.workspaceChanges.filter { $0 == .board }.debounce(for: .milliseconds(180), scheduler: RunLoop.main)) { _ in
             if scenePhase == .active && isTabVisible { Task { await store.refresh() } }
+        }
+        .onReceive(connection.workspaceChanges.filter { $0 == .boardAndModels }) { _ in
+            if scenePhase == .active && isTabVisible { Task { await store.refresh(models: true) } }
         }
     }
 

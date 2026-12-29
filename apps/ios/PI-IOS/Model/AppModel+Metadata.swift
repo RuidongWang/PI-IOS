@@ -75,6 +75,16 @@ extension AppModel {
         projectBinding(hostID: hostID, projectID: projectID)?.isDeleted ?? false
     }
 
+    func isProjectHidden(hostID: UUID, projectID: String) -> Bool {
+        guard let binding = projectBinding(hostID: hostID, projectID: projectID) else { return false }
+        return binding.isArchived || binding.isDeleted
+    }
+
+    func workspaceProjects(hostID: UUID) -> [RACPProjectSummary] {
+        guard connection.currentCatalogHostID == hostID else { return [] }
+        return connection.projects.filter { $0.archived != true && !isProjectHidden(hostID: hostID, projectID: $0.id) }
+    }
+
     func setProjectArchived(hostID: UUID, projectID: String, archived: Bool) {
         guard let index = bindings.projects.index(hostID: hostID, id: projectID) else { return }
         var binding = bindings.projects[index]

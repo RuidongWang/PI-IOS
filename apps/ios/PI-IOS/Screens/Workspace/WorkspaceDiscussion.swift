@@ -328,7 +328,7 @@ struct WorkspaceDiscussion: View {
     private func requestDesign(_ topic: WorkspaceBoard.Topic, board: WorkspaceBoard, automatic: Bool) {
         guard store.canSend(to: topic.members.first), var command = topic.botDesignCommand(in: board, automatic: automatic) else { return }
         focused = false
-        store.configure(&command)
+        store.configure(&command, for: topic.members.first)
         Task { await store.apply(command, snapshot: board) }
     }
 
@@ -678,12 +678,13 @@ struct WorkspaceDiscussion: View {
                 Button {
                     PIHaptics.light()
                     let sent = text
+                    guard let snapshot = store.board, let actor else { return }
                     var c = WorkspaceCommand(.send)
                     c.topicId = id
                     c.botId = mention.isEmpty ? topic.coordinator : mention
                     c.text = sent.workspaceTrimmed
-                    store.configure(&c)
-                    Task { if await store.apply(c) != nil && text == sent { text = "" } }
+                    store.configure(&c, for: actor)
+                    Task { if await store.apply(c, snapshot: snapshot) != nil && text == sent { text = "" } }
                 } label: {
                     Image(systemName: "arrow.up")
                         .font(.system(size: 15, weight: .bold))
@@ -931,11 +932,12 @@ struct WorkspaceForward: View {
         .safeAreaInset(edge: .bottom, spacing: 0) {
             PIBottomActionBar {
                 PIPrimaryButton(title: "确认发送到群聊", isEnabled: canForward) {
+                    guard let snapshot = store.board, let responder else { return }
                     var c = WorkspaceCommand(.send)
                     c.topicId = target
                     c.text = text.workspaceTrimmed
-                    store.configure(&c)
-                    Task { if await store.apply(c) != nil { store.back(replacing: .topic(target)) } }
+                    store.configure(&c, for: responder)
+                    Task { if await store.apply(c, snapshot: snapshot) != nil { store.back(replacing: .topic(target)) } }
                 }
             }
         }

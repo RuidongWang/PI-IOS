@@ -7,6 +7,113 @@ import PIiOSCore
 
 @MainActor
 final class WorkspaceInteractionTests: XCTestCase {
+    func testProviderRefreshDoesNotSilentlyRerouteDraftOrBreakPinnedBots() throws {
+        let local = try previewProvider()
+        var dedicated = local
+        dedicated.id = "dedicated"
+        dedicated.isDefault = false
+        dedicated.baseUrl = "https://dedicated.invalid"
+        dedicated.models[0].id = "writer-pro"
+        dedicated.models[0].thinkingLevels = ["high"]
+        let board = try fixture(authorized: false, dedicated: dedicated)
+        let store = WorkspaceStore(preview: board, providers: [dedicated, local])
+        let writer = try XCTUnwrap(board.bots.first { $0.id == "writer" })
+        let assistant = try XCTUnwrap(board.bots.first { $0.id == "fact" })
+        XCTAssertEqual(store.providerID, local.id)
+        XCTAssertTrue(store.canSend(to: assistant))
+        store.installProviders([dedicated])
+        XCTAssertTrue(store.providerID.isEmpty)
+        XCTAssertFalse(store.canSend(to: assistant))
+        XCTAssertTrue(store.canSend(to: writer))
+        var send = WorkspaceCommand(.send)
+        send.topicId = "group"
+        send.botId = writer.id
+        store.configure(&send, for: writer)
+        XCTAssertEqual(board.requestedModels(for: send), [store.chatModel(writer).binding])
+        store.installProviders([local, dedicated])
+        XCTAssertFalse(store.canSend)
+        store.select(local.id)
+        var changed = local
+        changed.models[0].id = "replacement"
+        store.installProviders([changed, dedicated])
+        XCTAssertEqual(store.providerID, local.id)
+        XCTAssertTrue(store.modelID.isEmpty)
+        XCTAssertFalse(store.canSend)
+        store.modelID = "replacement"
+        XCTAssertTrue(store.canSend)
+        changed.baseUrl = "https://changed.invalid"
+        store.installProviders([changed, dedicated])
+        XCTAssertTrue(store.providerID.isEmpty)
+        XCTAssertFalse(store.canSend)
+        store.select(changed.id)
+        XCTAssertTrue(store.canSend)
+        changed.protocolName = "different"
+        store.installProviders([changed, dedicated])
+        XCTAssertFalse(store.canSend)
+    }
+
+    func testOverlappingWorkspaceRefreshesKeepModelRequestsAndLateEvents() async throws {
+        let (started, markStarted) = AsyncStream<Int>.makeStream()
+        let (permits, resume) = AsyncStream<Void>.makeStream()
+        var starts = started.makeAsyncIterator()
+        var steps = permits.makeAsyncIterator()
+        var calls: [WorkspaceRefreshQueue.Scope] = []
+        var completed = 0
+        let queue = WorkspaceRefreshQueue { scope in
+            calls.append(scope)
+            markStarted.yield(calls.count)
+            _ = await steps.next()
+            completed += 1
+        }
+        let first = queue.enqueue(.board)
+        _ = await starts.next()
+        let pull = queue.enqueue(.boardAndModels)
+        XCTAssertEqual(pull, queue.enqueue(.board))
+        XCTAssertNotEqual(first, pull)
+        resume.yield(())
+        await first.value
+        _ = await starts.next()
+        XCTAssertEqual(completed, 1)
+        XCTAssertEqual(calls, [.board, .boardAndModels])
+        let event = queue.enqueue(.board)
+        XCTAssertNotEqual(pull, event)
+        XCTAssertEqual(event, queue.enqueue(.board))
+        resume.yield(())
+        await pull.value
+        _ = await starts.next()
+        XCTAssertEqual(completed, 2)
+        XCTAssertEqual(calls, [.board, .boardAndModels, .board])
+        resume.finish()
+        await event.value
+        let final = queue.enqueue(.board)
+        XCTAssertEqual(final, queue.enqueue(.boardAndModels))
+        await final.value
+        markStarted.finish()
+        XCTAssertEqual(calls, [.board, .boardAndModels, .board, .boardAndModels])
+        XCTAssertEqual(completed, 4)
+    }
+
+    func testWorkspacePollingSkipsIdenticalBoardsButKeepsExpiringGrants() throws {
+        func board(_ revision: Int = 3, project: String = "project", grant: Bool = false, review: Bool = false) throws -> WorkspaceBoard {
+            var body: [String: Any] = ["projectId": project, "revision": revision, "bots": [], "teams": [],
+                                       "runs": [], "topics": [], "memories": [], "routines": [], "delegations": []]
+            if grant { body["delegations"] = [["id": "day", "until": 25000, "remaining": 2]] }
+            if review {
+                body["idleReview"] = ["id": "review", "providerId": "provider", "baseUrl": "https://local.invalid", "modelId": "local",
+                                      "until": 50000, "remaining": 1, "maxTokens": 8192, "intervalMinutes": 15]
+            }
+            return try JSONDecoder().decode(WorkspaceBoard.self, from: JSONSerialization.data(withJSONObject: body))
+        }
+        let current = try board()
+        XCTAssertTrue(current.shouldReplace(nil))
+        XCTAssertFalse(try board().shouldReplace(current))
+        XCTAssertFalse(try board(2, grant: true).shouldReplace(current))
+        XCTAssertFalse(try board(4, project: "other").shouldReplace(current))
+        XCTAssertTrue(try board(4).shouldReplace(current))
+        XCTAssertTrue(try current.shouldReplace(board(grant: true)))
+        XCTAssertTrue(try current.shouldReplace(board(review: true)))
+    }
+
     private func previewProvider() throws -> RACPV2Provider {
         try JSONDecoder().decode(RACPV2Provider.self, from: Data(#"""
         {"id":"local","name":"本地模型","vendorKey":"local","type":"local","protocol":"local","baseUrl":"https://local.invalid",

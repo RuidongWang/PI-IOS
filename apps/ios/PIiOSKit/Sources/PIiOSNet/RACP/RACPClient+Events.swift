@@ -33,7 +33,8 @@ extension RACPClient {
                     waiter.resolve(.failure(RACPClientError.server(code: code, message: error.message)))
                 }
                 // 历史读取的 NOT_FOUND/页预算错误由分页入口展示，不能冒充隧道故障。
-                if ![RACPMethod.sessionHistory, .projectFiles, .projectPreview].contains(where: { $0.rawValue == waiter.method }) {
+                let expiredPage = code == .cursorExpired && [RACPMethod.sessionList, .turnList].contains { $0.rawValue == waiter.method }
+                if !expiredPage && ![RACPMethod.sessionHistory, .projectFiles, .projectPreview].contains(where: { $0.rawValue == waiter.method }) {
                     await emit(.error(code: code, message: error.message))
                 }
             } else {

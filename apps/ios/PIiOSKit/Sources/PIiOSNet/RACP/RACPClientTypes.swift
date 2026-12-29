@@ -156,6 +156,11 @@ public struct RACPHostChange: Equatable, Sendable {
     public var cursor: RACPCursor?
     public var payload: JSONValue
 
+    public var changedEntities: Set<String> {
+        guard kind == "host.changed", let entities = payload.value(at: ["payload", "entities"])?.arrayValue else { return [] }
+        return Set(entities.compactMap(\.stringValue))
+    }
+
     public init(
         reason: RACPHostChangeReason,
         kind: String?,
@@ -255,19 +260,11 @@ struct RACPHostSubscriptionTracker: Equatable, Sendable {
 
     mutating func install(subscriptionID: String, starting: RACPCursor?) {
         self.subscriptionID = subscriptionID
-        guard let starting else { return }
-        let baseline = RACPCursor(
+        guard let starting, cursor?.epoch != starting.epoch else { return }
+        cursor = RACPCursor(
             epoch: starting.epoch,
             sequence: max(0, starting.sequence - 1)
         )
-        guard let cursor else {
-            self.cursor = baseline
-            return
-        }
-        // 重放事件可能先于 subscribe 响应到达；不要把已经推进的游标回拨。
-        if cursor.epoch != baseline.epoch || cursor.sequence < baseline.sequence {
-            self.cursor = baseline
-        }
     }
 
     mutating func observe(_ event: RACPEvent) -> RACPHostEventObservation? {

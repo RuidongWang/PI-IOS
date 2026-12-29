@@ -21,6 +21,37 @@ struct WorkspaceSeed: Hashable {
 }
 
 @MainActor
+final class WorkspaceRefreshQueue {
+    enum Scope { case board, boardAndModels }
+
+    private let load: @MainActor (Scope) async -> Void
+    private var pending: Scope?
+    private var tail: Task<Void, Never>?
+
+    init(load: @escaping @MainActor (Scope) async -> Void) {
+        self.load = load
+    }
+
+    func enqueue(_ scope: Scope) -> Task<Void, Never> {
+        if let tail, pending != nil {
+            if scope == .boardAndModels { pending = scope }
+            return tail
+        }
+        pending = scope
+        let previous = tail
+        let job = Task {
+            await previous?.value
+            guard let next = pending else { return }
+            pending = nil
+            await load(next)
+            if pending == nil { tail = nil }
+        }
+        tail = job
+        return job
+    }
+}
+
+@MainActor
 final class WorkspaceStore: ObservableObject {
     @Published private(set) var board: WorkspaceBoard?
     @Published private(set) var providers: [RACPV2Provider] = []
@@ -28,7 +59,7 @@ final class WorkspaceStore: ObservableObject {
     @Published var routes: [WorkspaceRoute] = []
     @Published var error: String?
     @Published private(set) var readError: String?
-    @Published var providerID = ""
+    @Published private(set) var providerID = ""
     @Published var modelID = ""
     let hostID: UUID
     let projectID: String
@@ -37,8 +68,10 @@ final class WorkspaceStore: ObservableObject {
     private let connection: ConnectionModel
     private let client: RACPClient?
     private let loadsModels: Bool
-    private var refreshing = false
-    private var reloadRequested = false
+    private var didSelectProvider = false
+    private lazy var refreshQueue = WorkspaceRefreshQueue { [weak self] scope in
+        await self?.loadSnapshot(models: scope == .boardAndModels)
+    }
     private var pending: (command: WorkspaceCommand, snapshot: WorkspaceBoard)?
 
     init(connection: ConnectionModel, hostID: UUID, projectID: String, loadsModels: Bool = true) {
@@ -55,8 +88,7 @@ final class WorkspaceStore: ObservableObject {
         let cache = SessionCacheStore(offlineCacheLimit: 200, inMemory: .init())
         self.init(connection: ConnectionModel(cacheStoreOverride: cache), hostID: UUID(), projectID: board.projectId)
         self.board = board
-        self.providers = providers
-        select(providers.first?.id ?? "")
+        installProviders(providers)
     }
     var previewConnection: ConnectionModel { connection }
 #endif
@@ -77,11 +109,28 @@ final class WorkspaceStore: ObservableObject {
     func select(_ providerID: String) {
         self.providerID = providerID
         modelID = provider?.models.first?.id ?? ""
+        if !providerID.isEmpty { didSelectProvider = true }
     }
-    func configure(_ command: inout WorkspaceCommand) {
-        command.providerId = providerID
-        command.modelId = modelID
-        command.baseUrl = provider?.baseUrl
+
+    func installProviders(_ choices: [RACPV2Provider]) {
+        guard providers != choices else { return }
+        let previous = provider
+        providers = choices
+        if !didSelectProvider {
+            select(choices.first(where: \.isDefault)?.id ?? choices.first?.id ?? "")
+        } else if previous?.baseUrl != provider?.baseUrl || previous?.authKind != provider?.authKind ||
+                    previous?.protocolName != provider?.protocolName {
+            select("")
+        } else if provider?.models.contains(where: { $0.id == modelID }) != true {
+            modelID = ""
+        }
+    }
+
+    func configure(_ command: inout WorkspaceCommand, for bot: WorkspaceBoard.Bot? = nil) {
+        let route = bot.map { chatModel($0).binding }
+        command.providerId = route?.providerId ?? providerID
+        command.modelId = route?.modelId ?? modelID
+        command.baseUrl = route?.baseUrl ?? provider?.baseUrl
     }
     func chatModel(_ bot: WorkspaceBoard.Bot) -> WorkspaceTaskModel {
         WorkspaceTaskModel(bot, providerId: providerID, baseUrl: provider?.baseUrl ?? "", modelId: modelID)
@@ -109,34 +158,28 @@ final class WorkspaceStore: ObservableObject {
         if let route { routes.append(route) }
     }
     func refresh(models: Bool = false) async {
-        guard let client, current else { return }
-        if refreshing { reloadRequested = true; return }
-        refreshing = true
-        defer { refreshing = false }
+        guard current, !Task.isCancelled else { return }
+        await refreshQueue.enqueue(models ? .boardAndModels : .board).value
+    }
+
+    private func loadSnapshot(models: Bool) async {
+        guard let client, current, !Task.isCancelled else { return }
         do {
-            repeat {
-                reloadRequested = false
-                let result = try await client.workspace(projectID: projectID)
-                guard current, !Task.isCancelled else { return }
-                install(result)
-                readError = nil
-            } while reloadRequested
+            let result = try await client.workspace(projectID: projectID)
+            guard current, !Task.isCancelled else { return }
+            install(result)
             if loadsModels && (models || providers.isEmpty) {
                 let choices = try await connection.listAdaptorProviders().filter { !$0.models.isEmpty }
                 guard current, !Task.isCancelled else { return }
-                providers = choices
-                if provider == nil {
-                    select(choices.first(where: \.isDefault)?.id ?? choices.first?.id ?? "")
-                } else if provider?.models.contains(where: { $0.id == modelID }) != true {
-                    select(providerID)
-                }
+                installProviders(choices)
             }
+            if readError != nil { readError = nil }
         } catch {
             if current && !Task.isCancelled { readError = "未能刷新，当前显示上次读取的内容。请下拉重试。" }
         }
     }
     private func install(_ result: WorkspaceBoard) {
-        guard current, result.projectId == projectID, result.revision >= (board?.revision ?? 0) else { return }
+        guard current, result.projectId == projectID, result.shouldReplace(board) else { return }
         board = result
     }
 
@@ -161,7 +204,7 @@ final class WorkspaceStore: ObservableObject {
     /// Retry transport ambiguity only with the original key AND the original expected revision.
     @discardableResult
     func apply(_ command: WorkspaceCommand, snapshot: WorkspaceBoard? = nil) async -> WorkspaceBoard? {
-        guard let client, current, let original = snapshot ?? board, !saving,
+        guard let client, current, let original = snapshot ?? board, original.projectId == projectID, !saving,
               pending == nil || pending?.command.key == command.key else { return nil }
         saving = true
         defer { saving = false }

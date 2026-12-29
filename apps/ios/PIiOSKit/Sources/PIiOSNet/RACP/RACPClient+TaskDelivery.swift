@@ -33,30 +33,17 @@ extension RACPClient {
     }
 
     public func taskHistory() async throws -> (turns: [RACPTurnRef], retention: Int) {
-        let source = socket
-        var seen = Set<Data>(), cursors = Set<String>()
-        var turns: [RACPTurnRef] = []
-        var params: [String: JSONValue] = ["limit": .number(100)]
-        var expected: Int?, retention: Int?
-        while true {
-            try Task.checkCancellation()
+        var retention = 0
+        let turns = try await readSnapshot("任务目录", limit: 100, id: \RACPTurnRef.id) { params in
             let page: TurnHistoryPage = try await deliveryRequest(.turnList, capability: .taskHistory, params: params)
-            guard socket === source, (0...10_000).contains(page.total), page.retention > 0,
-                  expected == nil || expected == page.total, retention == nil || retention == page.retention, page.turns.count <= 100,
-                  page.turns.allSatisfy({ !$0.id.isEmpty && $0.sessionId?.isEmpty == false && $0.hasKnownStatus && seen.insert(Data($0.id.utf8)).inserted })
+            guard (0...10_000).contains(page.total), page.retention > 0,
+                  params["cursor"] == nil || retention == page.retention,
+                  page.turns.allSatisfy({ $0.sessionId?.isEmpty == false && $0.hasKnownStatus })
             else { throw RACPClientError.protocolMismatch("任务目录分页不一致") }
-            expected = page.total
             retention = page.retention
-            turns += page.turns
-            guard let cursor = page.nextCursor else {
-                guard turns.count == page.total else { throw RACPClientError.protocolMismatch("任务目录不完整") }
-                return (turns, page.retention)
-            }
-            guard !page.turns.isEmpty, turns.count < page.total, !cursor.isEmpty, cursors.insert(cursor).inserted else {
-                throw RACPClientError.protocolMismatch("任务游标无效")
-            }
-            params["cursor"] = .string(cursor)
+            return (page.turns, page.total, page.nextCursor)
         }
+        return (turns, retention)
     }
 
     public func taskStatus(sessionID: String, turnID: String) async throws -> RACPTurnRef {

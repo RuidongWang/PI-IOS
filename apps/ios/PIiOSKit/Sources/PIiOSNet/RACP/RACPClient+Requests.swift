@@ -511,35 +511,24 @@ extension RACPClient {
     }
 
     public func listSessions(timeout: TimeInterval = 20) async throws -> [RACPSessionSummary] {
-        let paginated = serverInfo?.supports(.sessionPagination) == true
-        let deadline = ContinuousClock.now + .seconds(timeout)
-        let source = socket
-        var params: [String: JSONValue] = paginated ? ["limit": .number(200)] : [:]
-        var seen = Set<Data>()
-        var cursors = Set<String>()
-        var sessions: [RACPSessionSummary] = []
-        var expected: Int?
-        while true {
+        guard serverInfo?.supports(.sessionPagination) == true else {
             try Task.checkCancellation()
+            guard timeout > 0 else { throw RACPClientError.timedOut("session/list") }
+            let source = socket
+            let page: RACPSessionListResult = try await request(.sessionList, params: .object([:]), timeout: timeout)
+            try Task.checkCancellation()
+            guard socket === source else { throw RACPClientError.notConnected }
+            guard page.nextCursor == nil, page.total == nil else { throw RACPClientError.protocolMismatch("会话目录分页不一致") }
+            return page.sessions
+        }
+        let deadline = ContinuousClock.now + .seconds(timeout)
+        return try await readSnapshot("会话目录", limit: 200, id: \RACPSessionSummary.id) { params in
             let duration = ContinuousClock.now.duration(to: deadline).components
             let remaining = Double(duration.seconds) + Double(duration.attoseconds) / 1e18
             guard remaining > 0 else { throw RACPClientError.timedOut("session/list") }
             let page: RACPSessionListResult = try await request(.sessionList, params: .object(params), timeout: remaining)
-            guard socket === source else { throw RACPClientError.notConnected }
-            if !paginated && page.nextCursor == nil && page.total == nil { return page.sessions }
-            guard paginated, let total = page.total, total >= 0, expected == nil || total == expected,
-                  page.sessions.count <= 200, page.sessions.allSatisfy({ seen.insert(Data($0.id.utf8)).inserted })
-            else { throw RACPClientError.protocolMismatch("会话目录分页不一致") }
-            expected = total
-            sessions.append(contentsOf: page.sessions)
-            guard let cursor = page.nextCursor else {
-                guard sessions.count == total else { throw RACPClientError.protocolMismatch("会话目录不完整") }
-                return sessions
-            }
-            guard !cursor.isEmpty, !page.sessions.isEmpty, sessions.count < total, cursors.insert(cursor).inserted else {
-                throw RACPClientError.protocolMismatch("会话目录游标无效")
-            }
-            params["cursor"] = .string(cursor)
+            guard let total = page.total else { throw RACPClientError.protocolMismatch("会话目录分页不一致") }
+            return (page.sessions, total, page.nextCursor)
         }
     }
 

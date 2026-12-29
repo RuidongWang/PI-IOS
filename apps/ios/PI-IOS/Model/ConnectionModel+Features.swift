@@ -101,6 +101,7 @@ extension ConnectionModel {
         return [
             String(connectionGeneration),
             String(onlineGeneration),
+            String(providerCatalogGeneration),
             String(session.attachmentSelectionGeneration),
             sessionID,
             session.selectedBindingKey,

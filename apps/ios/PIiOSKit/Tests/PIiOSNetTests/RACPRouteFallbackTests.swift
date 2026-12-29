@@ -6,6 +6,36 @@ import XCTest
 @testable import PIiOSNet
 
 final class RACPRouteFallbackTests: XCTestCase {
+    func testExpiredPageRestartsOnceWithoutMixingSnapshots() async throws {
+        let socket = ScriptedSocket()
+        socket.incompleteCatalog = false
+        socket.duplicateTask = false
+        socket.expiredPages = ["session/list": 1, "turn/list": 2]
+        let client = makeClient(factory: ScriptedFactory(results: [.success(RACPConnection(socket: socket, route: .direct))]))
+        await client.start()
+        do {
+            _ = try await waitForStatus(client) { $0.phase == .online(.direct) }
+            let sessions = try await client.listSessions()
+            XCTAssertEqual(sessions.map(\.id), ["one", "two"])
+            XCTAssertEqual(socket.methods.filter { $0 == "session/list" }.count, 4)
+            do {
+                _ = try await client.taskHistory()
+                XCTFail("A second expiration must be surfaced to the caller")
+            } catch RACPClientError.server(.cursorExpired, _) {}
+            XCTAssertEqual(socket.methods.filter { $0 == "turn/list" }.count, 4)
+            socket.expiredPages = ["turn/list": 1]
+            let tasks = try await client.taskHistory()
+            XCTAssertEqual(tasks.turns.map(\.id), ["first", "second"])
+            XCTAssertEqual(tasks.retention, 1000)
+            XCTAssertEqual(socket.methods.filter { $0 == "turn/list" }.count, 8)
+            XCTAssertFalse(socket.methods.contains("turn/start"))
+        } catch {
+            await client.stop()
+            throw error
+        }
+        await client.stop()
+    }
+
     func testPagedCatalogOnlyReturnsCompleteDistinctSessions() async {
         for duplicate in [false, true] {
             let sessions = ScriptedSocket()
@@ -823,6 +853,7 @@ private final class ScriptedSocket: RACPSocket, @unchecked Sendable {
     var hostReplayComplete = true
     var incompleteCatalog: Bool?
     var duplicateTask: Bool?
+    var expiredPages: [String: Int] = [:]
     var historyText: Data?
     var discoveryUpstreamStatus: Int?
     var directTransportCapability: Bool? = true
@@ -933,6 +964,18 @@ private final class ScriptedSocket: RACPSocket, @unchecked Sendable {
         }
         if method == "project/list" {
             yieldResult(id: id, result: ["projects": []])
+            return
+        }
+        if let remaining = expiredPages[method], remaining > 0, let params = object["params"] as? [String: Any] {
+            if params["cursor"] != nil {
+                expiredPages[method] = remaining - 1
+                yieldError(id: id, code: "CURSOR_EXPIRED")
+            } else if method == "session/list" {
+                yieldResult(id: id, result: ["sessions": [["id": "obsolete"]], "total": 7, "nextCursor": "second"])
+            } else {
+                yieldResult(id: id, result: ["turns": [["id": "obsolete", "sessionId": "one", "status": "completed"]],
+                                              "total": 8, "retention": 50, "nextCursor": "next"])
+            }
             return
         }
         if method == "turn/list", let duplicateTask, let params = object["params"] as? [String: Any] {

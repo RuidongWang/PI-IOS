@@ -215,6 +215,17 @@ final class AppModel: ObservableObject {
         } ?? false
         navigation.root = LandingRule.initialRoot(hosts: hosts, resumableSession: resumable)
         connection.updateOfflineCacheLimit(offlineCacheLimit)
+        connection.workspaceInbox.filterForDisplay = { [weak self] summary in
+            guard let self else { return nil }
+            let hostID = summary.binding.hostID
+            let connection = self.connection
+            let hasCatalog = connection.currentCatalogHostID == hostID && connection.state.isOnline &&
+                connection.hasLoadedCatalog && connection.catalogError == nil
+            let projects = hasCatalog ? connection.catalog.activeProjectIDs : nil
+            return summary.visible(to: connection.tasks.binding, on: self.currentHost?.id, projects: projects) { projectID in
+                self.isProjectHidden(hostID: hostID, projectID: projectID)
+            }
+        }
         connection.taskBindingProvider = { [weak self] hostID, verifiedID in
             guard let self, !self.usesUITestFixture, let index = self.hosts.firstIndex(where: { $0.id == hostID }),
                   self.hosts[index].pairedAt != nil, let deviceID = KeychainStore.loadDeviceId(hostID: hostID),

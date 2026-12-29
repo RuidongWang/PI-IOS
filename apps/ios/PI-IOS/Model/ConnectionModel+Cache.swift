@@ -1050,12 +1050,6 @@ extension ConnectionModel {
             }
             reconcileOfflineCache(with: remoteSessions)
         case .hostChanged(let change):
-            if change.reason == .catalogChanged, change.kind == "host.changed",
-               change.payload.value(at: ["payload", "entities"]) == .array([.string("workspace")]) {
-                workspaceChanges.send()
-                workspaceInbox.refresh(self)
-                return
-            }
             if change.reason == .sessionActivityChanged {
                 applySessionActivity(change)
                 refreshTaskActivity(change)
@@ -1073,6 +1067,19 @@ extension ConnectionModel {
                 }
                 return
             }
+            let entities = change.changedEntities
+            let resync = change.reason != .catalogChanged
+            if resync || entities.contains("providers") {
+                session.modelAvailabilityCheck = nil
+                providerCatalogGeneration &+= 1
+                workspaceChanges.send(.boardAndModels)
+            } else if entities.contains("workspace") {
+                workspaceChanges.send(.board)
+            }
+            if resync || entities.contains("workspace") || entities.contains("projects") {
+                workspaceInbox.refresh(self)
+            }
+            if !resync, !entities.isEmpty, entities.isSubset(of: ["workspace", "providers"]) { return }
             scheduleTaskSync()
             if state.isOnline {
                 catalogRefreshedAt = nil

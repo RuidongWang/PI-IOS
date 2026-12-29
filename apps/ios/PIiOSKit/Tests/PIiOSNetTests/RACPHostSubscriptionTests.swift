@@ -3,6 +3,26 @@ import XCTest
 @testable import PIiOSNet
 
 final class RACPHostSubscriptionTests: XCTestCase {
+    func testReconnectConsumesEveryReplayedHostEventBeforeTheSubscriptionHead() throws {
+        var tracker = installedTracker("old", startingAt: 10)
+        _ = tracker.observe(event(sequence: 10, kind: "session.created", sessionId: "first"))
+        tracker.prepareForReconnect()
+        tracker.install(subscriptionID: "resumed", starting: RACPCursor(epoch: "ep_host", sequence: 30))
+        XCTAssertEqual(tracker.cursor?.sequence, 10)
+        let replay = [event(sequence: 12, kind: "host.changed", sessionId: nil),
+                      event(sequence: 21, kind: "session.deleted", sessionId: "first"),
+                      event(sequence: 30, kind: "session.activity.changed", sessionId: "second")]
+        XCTAssertEqual(replay.compactMap { tracker.observe($0)?.change.cursor?.sequence }, [12, 21, 30])
+        XCTAssertNil(tracker.observe(replay[0]))
+        tracker.prepareForReconnect()
+        _ = tracker.observe(event(sequence: 33, kind: "session.changed", sessionId: "second"))
+        tracker.install(subscriptionID: "early", starting: RACPCursor(epoch: "ep_host", sequence: 40))
+        XCTAssertEqual(tracker.cursor?.sequence, 33)
+        tracker.resetAfterCursorExpired()
+        tracker.install(subscriptionID: "fresh", starting: RACPCursor(epoch: "ep_new", sequence: 4))
+        XCTAssertEqual(tracker.cursor, RACPCursor(epoch: "ep_new", sequence: 3))
+    }
+
     func testHostAndExtensionSubscriptionsResumeAndAcknowledgeScopedEvents() async {
         XCTAssertNoThrow(try checkHostSubscribeWireCarriesHostScopeAndResumeCursorWithoutSessionId())
         XCTAssertNoThrow(try checkReconnectClearsSubscriptionIDButKeepsCursor())

@@ -24,7 +24,13 @@ struct RecentTask: Identifiable {
 @MainActor
 @Observable
 final class HostCatalog {
-    var projects: [RACPProjectSummary] = []
+    var projects: [RACPProjectSummary] = [] {
+        didSet {
+            let visible = Set(projects.lazy.filter { $0.archived != true }.map(\.id))
+            if visible != activeProjectIDs { activeProjectIDs = visible }
+        }
+    }
+    private(set) var activeProjectIDs: Set<String> = []
     private(set) var sessions: [RACPSessionSummary] = []
     private var index: [Data: (position: Int, title: String?)] = [:]
     var legacyActivity: LegacySessionListActivity?
