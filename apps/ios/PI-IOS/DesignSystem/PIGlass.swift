@@ -1,4 +1,5 @@
 import SwiftUI
+import UIKit
 
 /// 液态玻璃材质封装。
 ///
@@ -161,12 +162,155 @@ extension View {
         return modifier(surface)
     }
 
+    /// 给输入控件（输入框、输入槽、悬浮输入栏）加统一液态玻璃表面。
+    ///
+    /// iOS 26+ 使用可交互原生 Liquid Glass（折射 + 镜面高光边），
+    /// iOS 17–25 回退为柔和实底 + 发丝描边。
+    func piGlassInputSurface(
+        cornerRadius: CGFloat = PIRadius.control,
+        isInteractive: Bool = true,
+        tint: Color? = nil,
+        fallback: @autoclosure () -> AnyShapeStyle? = nil,
+        hairline: @autoclosure () -> Color? = nil
+    ) -> some View {
+        piGlassSurface(
+            cornerRadius: cornerRadius,
+            style: .regular,
+            isInteractive: isInteractive,
+            tint: tint,
+            fallback: fallback() ?? AnyShapeStyle(PIColor.surface),
+            hairline: hairline() ?? PIColor.separator
+        )
+    }
+
+    /// 点击当前区域内的非输入位置（空白处、标签、卡片标题或非文本控件）时自动收起键盘。
+    ///
+    /// 不拦截按钮、开关、选择器与滑动手势，也不影响在输入框内移动光标或切换输入框。
+    func piDismissKeyboardOnTap() -> some View {
+        background(
+            PIKeyboardDismissTapInstaller()
+                .allowsHitTesting(false)
+                .accessibilityHidden(true)
+        )
+    }
+
     /// DEBUG 下允许用环境变量切换玻璃档位，供视觉验收做 A/B 取样。
     private static func resolvedGlassStyle(_ style: PIGlassStyle) -> PIGlassStyle {
         #if DEBUG
         if let override = PIGlassStyle.debugOverride { return override }
         #endif
         return style
+    }
+}
+
+private struct PIKeyboardDismissTapInstaller: UIViewRepresentable {
+    final class Coordinator: NSObject, UIGestureRecognizerDelegate {
+        weak var anchorView: UIView?
+        weak var hostView: UIView?
+        var recognizer: UITapGestureRecognizer?
+
+        @objc func handleTap() {
+            UIApplication.shared.sendAction(
+                #selector(UIResponder.resignFirstResponder),
+                to: nil,
+                from: nil,
+                for: nil
+            )
+        }
+
+        func installIfNeeded(anchor: UIView) {
+            anchorView = anchor
+            guard let target = Self.enclosingHostView(for: anchor) else { return }
+            if hostView === target, recognizer != nil { return }
+            uninstall()
+            let tap = UITapGestureRecognizer(target: self, action: #selector(handleTap))
+            tap.cancelsTouchesInView = false
+            tap.delegate = self
+            target.addGestureRecognizer(tap)
+            hostView = target
+            recognizer = tap
+        }
+
+        func uninstall() {
+            if let hostView, let recognizer {
+                hostView.removeGestureRecognizer(recognizer)
+            }
+            hostView = nil
+            recognizer = nil
+        }
+
+        private static func enclosingHostView(for view: UIView) -> UIView? {
+            var responder: UIResponder? = view
+            while let next = responder?.next {
+                if let vc = next as? UIViewController {
+                    return vc.view
+                }
+                responder = next
+            }
+            return view.window ?? view.superview
+        }
+
+        private static func isTextInput(_ view: UIView?) -> Bool {
+            var current = view
+            while let node = current {
+                if node is UITextField || node is UITextView || node is UITextInput {
+                    return true
+                }
+                current = node.superview
+            }
+            return false
+        }
+
+        func gestureRecognizer(_ gestureRecognizer: UIGestureRecognizer, shouldReceive touch: UITouch) -> Bool {
+            guard let anchorView else { return false }
+            let location = touch.location(in: anchorView)
+            guard anchorView.bounds.contains(location) else { return false }
+            if Self.isTextInput(touch.view) { return false }
+            return true
+        }
+
+        func gestureRecognizer(
+            _ gestureRecognizer: UIGestureRecognizer,
+            shouldRecognizeSimultaneouslyWith otherGestureRecognizer: UIGestureRecognizer
+        ) -> Bool {
+            true
+        }
+    }
+
+    final class AnchorView: UIView {
+        var onAttach: ((UIView) -> Void)?
+
+        override func didMoveToWindow() {
+            super.didMoveToWindow()
+            if window != nil {
+                onAttach?(self)
+            }
+        }
+    }
+
+    func makeCoordinator() -> Coordinator { Coordinator() }
+
+    func makeUIView(context: Context) -> AnchorView {
+        let view = AnchorView(frame: .zero)
+        view.backgroundColor = .clear
+        view.isUserInteractionEnabled = false
+        view.isAccessibilityElement = false
+        view.accessibilityElementsHidden = true
+        view.onAttach = { [weak coordinator = context.coordinator] attached in
+            coordinator?.installIfNeeded(anchor: attached)
+        }
+        return view
+    }
+
+    func updateUIView(_ uiView: AnchorView, context: Context) {
+        if uiView.window != nil {
+            context.coordinator.installIfNeeded(anchor: uiView)
+        }
+    }
+
+    static func dismantleUIView(_ uiView: AnchorView, coordinator: Coordinator) {
+        uiView.onAttach = nil
+        coordinator.uninstall()
     }
 }
 

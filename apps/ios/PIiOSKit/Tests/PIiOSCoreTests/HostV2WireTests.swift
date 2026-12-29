@@ -2,7 +2,13 @@ import XCTest
 @testable import PIiOSCore
 
 final class HostV2WireTests: XCTestCase {
-    func testProviderDecodesMaskedProtocolField() throws {
+    func testProviderTurnAndExtensionSnapshotsDecodeAcrossWireVersions() {
+        XCTAssertNoThrow(try checkProviderDecodesMaskedProtocolField())
+        XCTAssertNoThrow(try checkTurnStartDefaultsAcceptedForV2AndHonoursExplicitV1Value())
+        XCTAssertNoThrow(try checkSnapshotStateAndHistoryDistinguishUnrunUnknownAndCurrentTurns())
+    }
+
+    private func checkProviderDecodesMaskedProtocolField() throws {
         let json = """
         {
           "id":"p1","name":"Mock","vendorKey":"mock","type":"openai_compatible",
@@ -48,7 +54,7 @@ final class HostV2WireTests: XCTestCase {
 
     /// v2 `turn/start` 的冻结响应体只有 `turn`（见 golden），不带 v1 的 `accepted`。
     /// 客户端必须容忍缺失字段，否则发送会以 “数据丢失” 的 DecodingError 失败。
-    func testTurnStartDefaultsAcceptedForV2AndHonoursExplicitV1Value() throws {
+    private func checkTurnStartDefaultsAcceptedForV2AndHonoursExplicitV1Value() throws {
         let json = """
         {"turn":{"id":"t1","sessionId":"s1","status":"running"}}
         """

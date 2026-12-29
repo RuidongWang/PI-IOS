@@ -8,8 +8,8 @@ import PIiOSNet
 @testable import PI_IOS
 
 /// U15: the installation must re-check the frozen target before promoting its token.
-final class InstallIdentityCommitTests: XCTestCase {
-    func testCommitRequiresEveryFrozenFieldAndMatchingAdaptor() {
+extension AppModelInstallCommitTests {
+    func checkCommitRequiresEveryFrozenFieldAndMatchingAdaptor() {
         let base = makeTarget()
         XCTAssertTrue(base.matches(base))
 
@@ -84,11 +84,17 @@ final class InstallIdentityCommitTests: XCTestCase {
 
 @MainActor
 final class AppModelInstallCommitTests: XCTestCase {
-    func testReceiptCommitsOnceForMatchingTargetAndIgnoresOnlyDiscoveredPort() {
+    func testInstallReceiptAndCredentialPromotionCommitOnlyForTheConfirmedTarget() {
         XCTAssertNoThrow(try checkMatchingTargetCommitsReceiptOnceAndExposesInstallState())
         XCTAssertNoThrow(try checkChangedTargetReturnsStaleAndWritesNothing())
         XCTAssertNoThrow(try checkIdentityEditBumpsGenerationAndInvalidatesFrozenTarget())
         XCTAssertNoThrow(try checkDiscoveredLoopbackPortDoesNotInvalidateTheFrozenTarget())
+        XCTAssertNoThrow(try checkSSHOnlyRetainsFailedDirectDiagnosticsAndClearsOldRouteOnReinstall())
+        XCTAssertNoThrow(try checkInstallFormKeepsLegacyListenerForSavedPortlessEndpoint())
+        XCTAssertNoThrow(try checkReceiptPersistenceFailureReturnsFailureWithoutCommittingDirectPreference())
+        XCTAssertNoThrow(try checkFailedKeychainPromotionDoesNotRecordPairing())
+        XCTAssertNoThrow(try checkPromotedCredentialRecoversReceiptOnReload())
+        checkCommitRequiresEveryFrozenFieldAndMatchingAdaptor()
     }
 
     private func checkMatchingTargetCommitsReceiptOnceAndExposesInstallState() throws {
@@ -236,7 +242,7 @@ final class AppModelInstallCommitTests: XCTestCase {
         )
     }
 
-    func testSSHOnlyRetainsFailedDirectDiagnosticsAndClearsOldRouteOnReinstall() throws {
+    private func checkSSHOnlyRetainsFailedDirectDiagnosticsAndClearsOldRouteOnReinstall() throws {
         checkSSHOnlyReinstallClearsThePreviouslyVerifiedDirectRoute()
 
         let host = makeHost()
@@ -261,7 +267,7 @@ final class AppModelInstallCommitTests: XCTestCase {
         XCTAssertEqual(reloaded.installReceipt?.directListenerPortOverride, 9444)
     }
 
-    func testInstallFormKeepsLegacyListenerForSavedPortlessEndpoint() throws {
+    private func checkInstallFormKeepsLegacyListenerForSavedPortlessEndpoint() throws {
         var host = makeHost()
         let endpoint = "wss://pi.example/v1/racp/ws"
         host.directEndpoint = endpoint
@@ -311,12 +317,6 @@ final class AppModelInstallCommitTests: XCTestCase {
         XCTAssertEqual(model.hosts[0].connectionPreference, .sshOnly)
         XCTAssertEqual(model.hosts[0].adaptorHostId, host.adaptorHostId)
         XCTAssertNil(KeychainStore.loadDirectTLSTrustPin(hostID: host.id))
-    }
-
-    func testCredentialPromotionAndReceiptPersistenceRecoverAtCommitBoundary() {
-        XCTAssertNoThrow(try checkReceiptPersistenceFailureReturnsFailureWithoutCommittingDirectPreference())
-        XCTAssertNoThrow(try checkFailedKeychainPromotionDoesNotRecordPairing())
-        XCTAssertNoThrow(try checkPromotedCredentialRecoversReceiptOnReload())
     }
 
     private func checkReceiptPersistenceFailureReturnsFailureWithoutCommittingDirectPreference() throws {
@@ -390,7 +390,16 @@ final class AppModelInstallCommitTests: XCTestCase {
         XCTAssertNil(KeychainStore.pendingInstall(hostID: host.id))
     }
 
-    func testReconnectWaitsForThePromotedCredentialAndNewPortToMatch() async throws {
+    func testPairingRecoveryAndRevocationRequireTheConfirmedReplacement() async {
+        await assertAsyncNoThrow(checkReconnectWaitsForThePromotedCredentialAndNewPortToMatch)
+        await assertAsyncNoThrow(checkReplacedPairingRevocationWaitsForReceiptAndRetriesOnFailure)
+        await checkAbandonedPairingCredentialSurvivesUnconfirmedRevocation()
+        checkPromotionDoesNotRetireCredentialBoundToDifferentAdaptor()
+        await assertAsyncNoThrow(checkLeavingInstallationResolvesPendingDirectAuthorization)
+        checkPairingRepairVisibilityAndCopyReflectRouteStageAndRevocation()
+    }
+
+    private func checkReconnectWaitsForThePromotedCredentialAndNewPortToMatch() async throws {
         var host = makeHost()
         host.hostPort = 19_445
         host.pairedAt = Date()
@@ -430,12 +439,6 @@ final class AppModelInstallCommitTests: XCTestCase {
         XCTAssertEqual(model.currentHost?.installReceipt?.attemptId, commit.attemptId)
         XCTAssertEqual(KeychainStore.loadDeviceToken(hostID: host.id), "pdt2.new-token")
         XCTAssertNil(KeychainStore.pendingInstall(hostID: host.id))
-    }
-
-    func testRevocationRequiresConfirmedReplacementAndMatchingAdaptor() async {
-        await assertAsyncNoThrow(checkReplacedPairingRevocationWaitsForReceiptAndRetriesOnFailure)
-        await checkAbandonedPairingCredentialSurvivesUnconfirmedRevocation()
-        checkPromotionDoesNotRetireCredentialBoundToDifferentAdaptor()
     }
 
     private func checkReplacedPairingRevocationWaitsForReceiptAndRetriesOnFailure() async throws {
@@ -545,7 +548,7 @@ final class AppModelInstallCommitTests: XCTestCase {
         XCTAssertEqual(KeychainStore.loadDeviceId(hostID: hostID), "dev_second")
     }
 
-    func testLeavingInstallationResolvesPendingDirectAuthorization() async throws {
+    private func checkLeavingInstallationResolvesPendingDirectAuthorization() async throws {
         let coordinator = InstallAdaptorCoordinator()
         let json = """
         {"schemaVersion":1,"attemptId":"audit-direct","hostId":"host_reinstall",

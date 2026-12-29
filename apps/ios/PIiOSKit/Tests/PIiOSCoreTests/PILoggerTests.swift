@@ -78,7 +78,20 @@ final class PILoggerTests: XCTestCase {
 
     // MARK: - AC-L2 等级过滤
 
-    func testConfigurationGatesNewRecordsAndKeepsPendingHistory() throws {
+    func testLogConfigurationPreservesSourceBuildIdentityAndStallDiagnostics() throws {
+        XCTAssertNoThrow(try checkConfigurationGatesNewRecordsAndKeepsPendingHistory())
+        try resetFixture()
+        XCTAssertNoThrow(try checkTimeFormatAppliesToNewAndExistingRecords())
+        try resetFixture()
+        XCTAssertNoThrow(try checkJSONLFormatRoundTripsEscapesAndOptionalLegacySourceFields())
+        try resetFixture()
+        XCTAssertNoThrow(try checkWarnCapturesCallSiteAndFormatsSourceOnlyForWarn())
+        checkSameVersionExportsCanIdentifyDifferentBinaries()
+        try resetFixture()
+        XCTAssertNoThrow(try checkFrameIntervalTrackerReportsOnlyStallsAboveThreshold())
+    }
+
+    private func checkConfigurationGatesNewRecordsAndKeepsPendingHistory() throws {
         checkLevelFilteringMatchesConfiguredLevel()
         try resetFixture()
         checkDisabledLoggingDropsNewRecordsButKeepsExistingOnes()
@@ -164,7 +177,7 @@ final class PILoggerTests: XCTestCase {
 
     // MARK: - AC-L3 时间格式
 
-    func testTimeFormatAppliesToNewAndExistingRecords() throws {
+    private func checkTimeFormatAppliesToNewAndExistingRecords() throws {
         checkFormatterRendersAllFourTimeFormatsExactly()
         try resetFixture()
         checkChangingTimeFormatRerendersExistingRecords()
@@ -210,7 +223,7 @@ final class PILoggerTests: XCTestCase {
 
     // MARK: - AC-L4 落盘与重启
 
-    func testJSONLFormatRoundTripsEscapesAndOptionalLegacySourceFields() throws {
+    private func checkJSONLFormatRoundTripsEscapesAndOptionalLegacySourceFields() throws {
         XCTAssertNoThrow(try checkWritesFrozenJSONLSchemaAndSurvivesRelaunch())
         try resetFixture()
         XCTAssertNoThrow(try checkJSONLKeepsNewlinesAndQuotesInsideMessage())
@@ -277,7 +290,15 @@ final class PILoggerTests: XCTestCase {
         XCTAssertTrue(export.contains(message), "导出时消息按原样输出（换行保留在消息内）")
     }
 
-    func testOversizedMessageUsesSameNormalizedRecordForMemoryDiskMergeAndExport() throws {
+    func testExportNormalizesOversizedRecordsAndBoundsConcurrentSnapshots() throws {
+        XCTAssertNoThrow(try checkOversizedMessageUsesSameNormalizedRecordForMemoryDiskMergeAndExport())
+        try resetFixture()
+        XCTAssertNoThrow(try checkExportIncludesAllReadableRecordsWithStableHeader())
+        try resetFixture()
+        XCTAssertNoThrow(try checkExportUsesBoundedSnapshotUnderConcurrentWrites())
+    }
+
+    private func checkOversizedMessageUsesSameNormalizedRecordForMemoryDiskMergeAndExport() throws {
         let logger = makeLogger()
         let marker = "…（日志过长已截断）"
         let prefix = String(repeating: "a", count: 64 * 1024 - 3)
@@ -304,7 +325,7 @@ final class PILoggerTests: XCTestCase {
 
     // MARK: - AC-L5 导出格式
 
-    func testExportIncludesAllReadableRecordsWithStableHeader() throws {
+    private func checkExportIncludesAllReadableRecordsWithStableHeader() throws {
         checkExportUsesFrozenHeaderAndRendersEmptyAndStoredContents()
         try resetFixture()
         XCTAssertNoThrow(try checkExportSkipsInvalidUTF8LineWithoutDroppingWholeFile())
@@ -365,7 +386,26 @@ final class PILoggerTests: XCTestCase {
 
     // MARK: - AC-L11 轮转
 
-    func testRotationHonorsSingleAndMultipleFileLimits() throws {
+    @MainActor
+    func testRotationFlushAndRelaunchRespectHistoryLimitsAndClearing() throws {
+        XCTAssertNoThrow(try checkRotationHonorsSingleAndMultipleFileLimits())
+        try resetFixture()
+        XCTAssertNoThrow(try checkRecentAndRelaunchedHistoryApplyOnlyExplicitLimits())
+        try resetFixture()
+        checkClearRemovesMemoryAndDiskRecords()
+        try resetFixture()
+        XCTAssertNoThrow(try checkAsyncAndBackgroundFlushWriteOffMainThread())
+        try resetFixture()
+        checkMergeRelaunchKeepsStoredHistoryAndNewSessionRecords()
+        checkMergeDefaultReturnsEveryRecordBeyondFiveHundred()
+        checkMergeLimitKeepsNewestRecordsAndHandlesNonPositiveLimit()
+        checkMergeOrderIsStableForRecordsInTheSameMillisecond()
+        checkMergeDistinguishesDifferentSourcesAndDeduplicatesSameSource()
+        checkMergeDeduplicatesOverlappingStoredAndRecentRecords()
+        checkMergeIdentityDoesNotCollideWhenFieldsContainDelimiter()
+    }
+
+    private func checkRotationHonorsSingleAndMultipleFileLimits() throws {
         XCTAssertNoThrow(try checkRotationKeepsAtMostMaxFileCountAndDropsOldestContent())
         try resetFixture()
         XCTAssertNoThrow(try checkMaxFileCountOneKeepsSingleCurrentFile())
@@ -423,7 +463,7 @@ final class PILoggerTests: XCTestCase {
         )
     }
 
-    func testRecentAndRelaunchedHistoryApplyOnlyExplicitLimits() throws {
+    private func checkRecentAndRelaunchedHistoryApplyOnlyExplicitLimits() throws {
         checkLargeHistoryAcrossExportAndRelaunch()
         try resetFixture()
         try checkStoredRecordsAfterWriteFailure()
@@ -501,7 +541,7 @@ final class PILoggerTests: XCTestCase {
         XCTAssertTrue(export.contains("记录条数：1"))
     }
 
-    func testExportUsesBoundedSnapshotUnderConcurrentWrites() throws {
+    private func checkExportUsesBoundedSnapshotUnderConcurrentWrites() throws {
         checkExportSnapshotDefersConcurrentWritesToNextBatch()
         try resetFixture()
         checkExportReturnsBoundedSnapshotWithContinuousProducer()
@@ -567,7 +607,7 @@ final class PILoggerTests: XCTestCase {
 
     /// warn 必须通过 `#fileID` / `#function` / `#line` 自动捕获调用点；
     /// 来源段只出现在 warn 行，info/debug 保持旧格式。
-    func testWarnCapturesCallSiteAndFormatsSourceOnlyForWarn() throws {
+    private func checkWarnCapturesCallSiteAndFormatsSourceOnlyForWarn() throws {
         let logger = makeLogger()
         PILog.sharedLoggerForTesting = logger
         defer { PILog.sharedLoggerForTesting = nil }
@@ -691,7 +731,7 @@ final class PILoggerTests: XCTestCase {
 
     // MARK: - AC-L7 清空
 
-    func testClearRemovesMemoryAndDiskRecords() {
+    private func checkClearRemovesMemoryAndDiskRecords() {
         let logger = makeLogger()
         logger.log(level: .info, category: "Clear", message: "待清空 1")
         logger.log(level: .warn, category: "Clear", message: "待清空 2")
@@ -719,7 +759,7 @@ final class PILoggerTests: XCTestCase {
     // MARK: - AC-L10 写盘线程
 
     @MainActor
-    func testAsyncAndBackgroundFlushWriteOffMainThread() throws {
+    private func checkAsyncAndBackgroundFlushWriteOffMainThread() throws {
         enum Path: String, CaseIterable { case asyncFlush, mainSync, backgroundSync }
         for path in Path.allCases {
             if path != .asyncFlush { try resetFixture() }
@@ -752,7 +792,7 @@ final class PILoggerTests: XCTestCase {
 
     // MARK: - 卡顿阈值
 
-    func testFrameIntervalTrackerReportsOnlyStallsAboveThreshold() throws {
+    private func checkFrameIntervalTrackerReportsOnlyStallsAboveThreshold() throws {
         var tracker = PILogFrameIntervalTracker()
         XCTAssertEqual(tracker.thresholdMilliseconds, 150)
 
@@ -774,16 +814,6 @@ final class PILoggerTests: XCTestCase {
     }
 
     // MARK: - 日志页合并（磁盘快照 + 内存记录）
-
-    func testMergingRecordsAcrossRelaunchPreservesIdentityOrderAndLimits() {
-        checkMergeRelaunchKeepsStoredHistoryAndNewSessionRecords()
-        checkMergeDefaultReturnsEveryRecordBeyondFiveHundred()
-        checkMergeLimitKeepsNewestRecordsAndHandlesNonPositiveLimit()
-        checkMergeOrderIsStableForRecordsInTheSameMillisecond()
-        checkMergeDistinguishesDifferentSourcesAndDeduplicatesSameSource()
-        checkMergeDeduplicatesOverlappingStoredAndRecentRecords()
-        checkMergeIdentityDoesNotCollideWhenFieldsContainDelimiter()
-    }
 
     /// 重启场景：磁盘是上一次运行的历史，内存只有本次运行的新记录，合并后两者都必须出现。
     /// 这里刻意让新进程的 sequence 从 1 开始，与磁盘级联兜底序号重叠（真实场景）。

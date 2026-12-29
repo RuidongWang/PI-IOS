@@ -2,12 +2,12 @@ import XCTest
 
 @testable import PIiOSNet
 
-final class HostKeyTrustTests: XCTestCase {
+struct HostKeyTrustChecks {
     /// 用 `ssh-keygen` 生成的真实 ed25519 公钥作 fixture（只有公钥，无任何凭证风险）。
     private let ed25519PublicKey =
         "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAILB11ifY0Z88i5R3qXuNU0/FIcXSAky9lgfG3dgHs7+a pi-ios-test"
 
-    func testFingerprintMatchesOpenSSHKeyBytesAndRejectsMalformedKeys() throws {
+    func checkFingerprintMatchesOpenSSHKeyBytesAndRejectsMalformedKeys() throws {
         do {
             // SHA-256 known answers from `ssh-keygen -lf`, including the unpadded base64 format.
             let cases: [(line: String, algorithm: String, fingerprint: String)] = [
@@ -48,7 +48,7 @@ final class HostKeyTrustTests: XCTestCase {
         }
     }
 
-    func testHostKeyTrustForFirstUseMatchingAndChangedKeys() throws {
+    func checkHostKeyTrustForFirstUseMatchingAndChangedKeys() throws {
         let ecdsa = "ecdsa-sha2-nistp256 AAAAE2VjZHNhLXNoYTItbmlzdHAyNTYAAAAIbmlzdHAyNTYAAABBBKxagoNscXik"
             + "Y72al4HslKW+E6pWiESLzuvoAJ0Hyhowk60fE7x5QK9BLtVBq408ou/ENzqYKS/YmMaXOepcG8A= pi-ios-test-ec"
         let rsa = try SSHFixture.publicKeyLine("rsa2048_none")

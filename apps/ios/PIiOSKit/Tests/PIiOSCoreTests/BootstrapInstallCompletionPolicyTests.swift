@@ -2,8 +2,8 @@ import XCTest
 
 @testable import PIiOSCore
 
-final class BootstrapInstallCompletionPolicyTests: XCTestCase {
-    func testPersistenceDeterminesInstallCompletion() {
+extension BootstrapStagedCredentialTests {
+    func checkPersistenceDeterminesInstallCompletion() {
         XCTAssertEqual(
             BootstrapInstallCompletionPolicy.disposition(
                 persisted: false,

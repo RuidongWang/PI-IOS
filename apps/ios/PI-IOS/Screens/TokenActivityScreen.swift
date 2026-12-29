@@ -27,8 +27,23 @@ struct TokenActivityScreen: View {
     var body: some View {
         SettingsPage(title: "Token 活动") {
             if let host = model.currentHost, host.id == hostID {
-                Label(host.name, systemImage: "server.rack")
-                    .font(PIFont.captionStrong).foregroundStyle(PIColor.text2)
+                HStack(spacing: 6) {
+                    Image(systemName: "server.rack")
+                        .font(.system(size: 11, weight: .semibold))
+                        .foregroundStyle(PIColor.text3)
+                        .accessibilityHidden(true)
+                    Text(host.name)
+                        .font(PIFont.captionStrong)
+                        .foregroundStyle(PIColor.text2)
+                        .lineLimit(1)
+                }
+                .padding(.horizontal, PISpacing.s12)
+                .padding(.vertical, 6)
+                .background(PIColor.surface2, in: Capsule())
+                .overlay(
+                    Capsule()
+                        .strokeBorder(PIColor.separator.opacity(0.6), lineWidth: PIMetrics.hairline)
+                )
                 if connection.tasks.syncing && connection.tasks.index?.lastSync == nil {
                     ProgressView("正在同步用量…").frame(maxWidth: .infinity)
                 } else if let index = connection.tasks.index, index.binding == connection.tasks.binding,
@@ -36,7 +51,7 @@ struct TokenActivityScreen: View {
                     TokenActivityContent(index: index, timeZone: timeZone)
                         .id(index.binding)
                     if let error = connection.tasks.usageError ?? connection.tasks.error {
-                        Text(error).font(PIFont.caption).foregroundStyle(PIColor.warning)
+                        PIInlineMessage(kind: .warning, text: error)
                     }
                     if let date = index.lastSync {
                         let label = connection.state.isOnline ? "上次同步" : "离线 · 上次同步"
@@ -44,7 +59,10 @@ struct TokenActivityScreen: View {
                             .font(PIFont.caption).foregroundStyle(PIColor.text2)
                     }
                 } else {
-                    ContentUnavailableView("暂无统计数据", systemImage: "chart.bar.xaxis", description: Text(unavailable))
+                    VStack(spacing: PISpacing.s12) {
+                        PIEmptyState(title: "暂无统计数据", icon: "chart.bar.xaxis")
+                        WorkspaceFieldNote(text: unavailable)
+                    }
                 }
             }
         }
@@ -91,7 +109,10 @@ private struct TokenActivityContent: View {
                 }
             } else if let activity {
                 let reason = activity.total.missing > 0 ? "已结束的任务暂未上报 Token 用量。" : "任务结束并上报用量后，活动会显示在这里。"
-                ContentUnavailableView("暂无 Token 活动", systemImage: "chart.bar.xaxis", description: Text(reason))
+                VStack(spacing: PISpacing.s12) {
+                    PIEmptyState(title: "暂无 Token 活动", icon: "chart.bar.xaxis")
+                    WorkspaceFieldNote(text: reason)
+                }
             } else {
                 ProgressView().frame(maxWidth: .infinity)
             }

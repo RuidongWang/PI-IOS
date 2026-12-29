@@ -1050,6 +1050,12 @@ extension ConnectionModel {
             }
             reconcileOfflineCache(with: remoteSessions)
         case .hostChanged(let change):
+            if change.reason == .catalogChanged, change.kind == "host.changed",
+               change.payload.value(at: ["payload", "entities"]) == .array([.string("workspace")]) {
+                workspaceChanges.send()
+                workspaceInbox.refresh(self)
+                return
+            }
             if change.reason == .sessionActivityChanged {
                 applySessionActivity(change)
                 refreshTaskActivity(change)
@@ -1324,6 +1330,7 @@ extension ConnectionModel {
     }
 
     func removeCachedHost(_ hostID: UUID) {
+        workspaceInbox.clear(hostID)
         if tasks.binding?.hostID == hostID { selectTaskBinding(nil) }
         catalog.removeTasks(hostID: hostID)
         cacheStore.removeHost(hostID)

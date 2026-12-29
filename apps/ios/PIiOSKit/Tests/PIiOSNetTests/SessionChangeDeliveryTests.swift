@@ -61,9 +61,15 @@ final class SessionChangeDeliveryTests: XCTestCase {
         await client.stop()
     }
 
-    func testFinishingAndRollingBackPreserveSubsequentInvalidations() async {
+    func testDeliveryAndAcknowledgementAdvanceOnlyForCurrentSubscriptions() async {
         await assertAsyncNoThrow(checkDirtyDuringConsumptionEmitsAgainAfterFinishWithoutLostWakeup)
         XCTAssertNoThrow(try checkRollbackPendingClearsUndeliveredSignalSoFutureInvalidationsStillEmit())
+        await assertAsyncNoThrow(checkNewConnectionGenerationDoesNotMergeAndOldReceiptCannotAcknowledgeIt)
+        XCTAssertNoThrow(try checkSessionClientAndAttachScopesNeverMergeOrAcceptRevokedReceipt())
+        await assertAsyncNoThrow(checkReducerFinalStateAndAllReliableEventsSurviveWithAndWithoutOptIn)
+        await assertAsyncNoThrow(checkDirectStreamingBatchesAcknowledgementsAndFlushesTheLastSequence)
+        await checkReceiveLoopAcknowledgesSessionAndWrappedEvents()
+        await checkReplacedOrClosedSubscriptionsCannotReceiveNewAcknowledgements()
     }
 
     private func checkDirtyDuringConsumptionEmitsAgainAfterFinishWithoutLostWakeup() async throws {
@@ -99,11 +105,6 @@ final class SessionChangeDeliveryTests: XCTestCase {
         XCTAssertNotNil(finalReceipt)
         if let finalReceipt { await client.finishSessionChangeConsumption(finalReceipt) }
         await client.stop()
-    }
-
-    func testGenerationClientAndAttachScopeFenceReceipts() async {
-        await assertAsyncNoThrow(checkNewConnectionGenerationDoesNotMergeAndOldReceiptCannotAcknowledgeIt)
-        XCTAssertNoThrow(try checkSessionClientAndAttachScopesNeverMergeOrAcceptRevokedReceipt())
     }
 
     private func checkNewConnectionGenerationDoesNotMergeAndOldReceiptCannotAcknowledgeIt() async throws {
@@ -152,7 +153,7 @@ final class SessionChangeDeliveryTests: XCTestCase {
         XCTAssertEqual(delivery.statistics.queued, 0)
     }
 
-    func testReducerFinalStateAndAllReliableEventsSurviveWithAndWithoutOptIn() async throws {
+    private func checkReducerFinalStateAndAllReliableEventsSurviveWithAndWithoutOptIn() async throws {
         for enabled in [false, true] {
             let client = makeClient()
             let stream = await client.stream()

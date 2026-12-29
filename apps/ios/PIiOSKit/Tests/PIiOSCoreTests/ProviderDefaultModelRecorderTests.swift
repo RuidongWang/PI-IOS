@@ -4,8 +4,8 @@ import XCTest
 
 /// 本机默认模型写入规则：显式选择 > 原默认 > 同一 provider 内转移 > 首条导入。
 /// 规则与 UI 交互分开测试，避免只能在模拟器 UI 测试里验证。
-final class ProviderDefaultModelRecorderTests: XCTestCase {
-    func testDefaultSelectionPrecedenceAndOwnership() {
+extension ProviderSaveIntentTests {
+    func checkDefaultSelectionPrecedenceAndOwnership() {
         func check(
             explicit: String? = nil, previous: String? = nil,
             models: [String] = ["first", "second"], serverDefault: Bool = false, onlyProvider: Bool = false,

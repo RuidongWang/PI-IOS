@@ -2,10 +2,10 @@ import Foundation
 import XCTest
 @testable import PIiOSCore
 
-final class ProviderRemoveTests: XCTestCase {
+struct ProviderRemoveChecks {
     private let providerID = "6f1c2a3e-4b5d-4c7e-8f90-a1b2c3d4e5f6"
 
-    func testCanonicalRemovalAndReceiptRequireConsistentDeletionAndTransfer() {
+    func checkCanonicalRemovalAndReceiptRequireConsistentDeletionAndTransfer() {
         do {
             let payload = ProviderRemovePayload(providerId: providerID)
             let encoder = JSONEncoder()

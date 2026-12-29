@@ -62,20 +62,50 @@ struct PersistentConfigurationSummary: View {
     }
 
     var body: some View {
-        ForEach(rows) { row in
-            VStack(alignment: .leading, spacing: PISpacing.s8) {
-                Text(row.id).font(.subheadline.weight(.semibold))
-                if let previous = row.previous {
-                    Text("修改前").font(.caption).foregroundStyle(.secondary)
-                    Text(previous).foregroundStyle(.secondary).textSelection(.enabled)
-                    Text("修改后").font(.caption.weight(.medium)).foregroundStyle(PIColor.accent)
+        VStack(alignment: .leading, spacing: 0) {
+            ForEach(Array(rows.enumerated()), id: \.element.id) { index, row in
+                VStack(alignment: .leading, spacing: PISpacing.s8) {
+                    Text(row.id)
+                        .font(PIFont.captionStrong)
+                        .foregroundStyle(PIColor.text2)
+                    if let previous = row.previous {
+                        VStack(alignment: .leading, spacing: 6) {
+                            PIStatusPill(text: "修改前", tone: .neutral)
+                            Text(previous)
+                                .font(PIFont.body)
+                                .foregroundStyle(PIColor.text2)
+                                .frame(maxWidth: .infinity, alignment: .leading)
+                                .textSelection(.enabled)
+                        }
+                        .padding(PISpacing.s12)
+                        .background(PIColor.surface2, in: RoundedRectangle(cornerRadius: PIRadius.control, style: .continuous))
+
+                        VStack(alignment: .leading, spacing: 6) {
+                            PIStatusPill(text: "修改后", tone: .accent)
+                            Text(row.text)
+                                .font(PIFont.body)
+                                .foregroundStyle(PIColor.text)
+                                .frame(maxWidth: .infinity, alignment: .leading)
+                                .textSelection(.enabled)
+                        }
+                        .padding(PISpacing.s12)
+                        .background(PIColor.accentSoft, in: RoundedRectangle(cornerRadius: PIRadius.control, style: .continuous))
+                    } else {
+                        Text(row.text)
+                            .font(PIFont.body)
+                            .foregroundStyle(PIColor.text)
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                            .textSelection(.enabled)
+                    }
                 }
-                Text(row.text).textSelection(.enabled)
+                .multilineTextAlignment(.leading)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .fixedSize(horizontal: false, vertical: true)
+                .padding(.vertical, PISpacing.s12)
+                if index < rows.count - 1 {
+                    PIRowDivider(leadingInset: 0, trailingInset: 0)
+                }
             }
-            .font(.body).multilineTextAlignment(.leading)
-            .frame(maxWidth: .infinity, alignment: .leading)
-            .fixedSize(horizontal: false, vertical: true)
-            .padding(.vertical, 4)
         }
     }
 }

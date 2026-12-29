@@ -2,8 +2,8 @@ import Foundation
 import XCTest
 @testable import PIiOSCore
 
-final class ProviderBindingStatusTests: XCTestCase {
-    func testBindingDistinguishesAvailabilityAndRejectsUnknownFields() {
+extension ProviderSecretDisplayTests {
+    func checkBindingDistinguishesAvailabilityAndRejectsUnknownFields() {
         checkParsesAvailableBinding()
         XCTAssertNoThrow(try checkParsesUnavailableAndUnknown())
         checkRejectsUnknownKey()

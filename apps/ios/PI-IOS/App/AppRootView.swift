@@ -4,10 +4,10 @@ import Combine
 import PIiOSCore
 import PIiOSNet
 
-/// 单手底部原生导航（工作台 / 项目 / 设置）+ 根级全局浮层。
+/// 单手底部原生导航（工作台 / Bot / 项目 / 设置）+ 根级全局浮层。
 ///
 /// iOS 26+ 自动呈液态玻璃浮岛 TabView，iOS 17–25 呈现系统原生半透明标签栏；
-/// 进入会话页时自动隐藏底部标签栏，支持原生左边缘右滑返回工作台。
+/// 进入会话页或工作空间子页时自动隐藏底部标签栏，支持原生左边缘右滑返回。
 struct AppRootView: View {
     @EnvironmentObject private var model: AppModel
     @EnvironmentObject private var connection: ConnectionModel
@@ -21,6 +21,7 @@ struct AppRootView: View {
     private var notificationsExplained = false
     @State private var notificationStatus: LocalNotificationAuthorizationStatus = .notDetermined
     @State private var showingNotificationPrompt = false
+    @State private var workspaceTarget: LocalNotificationRoute?
     @State private var backgroundFlush: BackgroundFlushLease?
 
     private var selectedRoot: Binding<AppModel.Root> {
@@ -28,16 +29,29 @@ struct AppRootView: View {
             get: { model.navigation.root },
             set: { newRoot in
                 if model.navigation.root == newRoot {
-                    // 再次点击「工作台」标签回到列表顶层。
+                    // 再次点击当前标签回到顶层。
                     if newRoot == .conversation && model.navigation.isShowingConversation {
                         PIHaptics.selection()
                         model.closeConversation()
+                    } else if newRoot == .workspace {
+                        PIHaptics.selection()
+                        model.navigation.workspacePopToRootToken &+= 1
                     }
                 } else {
                     model.switchRoot(newRoot)
                 }
             }
         )
+    }
+
+    private var pendingWorkspaceCount: Int {
+        guard let hostID = model.currentHost?.id,
+              let last = connection.workspaceInbox.last,
+              last.binding == connection.tasks.binding,
+              last.binding.hostID == hostID else { return 0 }
+        return last.snapshot.items.filter {
+            !["running", "planning", "completed", "accepted", "failed", "canceled"].contains($0.status)
+        }.count
     }
 
     var body: some View {
@@ -48,6 +62,13 @@ struct AppRootView: View {
                 }
                 .badge(model.pendingTaskCount)
                 .tag(AppModel.Root.conversation)
+
+            WorkspaceRootScreen()
+                .tabItem {
+                    Label(AppModel.Root.workspace.title, systemImage: AppModel.Root.workspace.icon)
+                }
+                .badge(pendingWorkspaceCount)
+                .tag(AppModel.Root.workspace)
 
             ProjectsScreen()
                 .tabItem {
@@ -106,7 +127,30 @@ struct AppRootView: View {
                 }
             }
         }
+        .sheet(item: $workspaceTarget) { route in
+            if case let .workspace(host, scope, project, task) = route.kind,
+               let binding = connection.onlineTaskBinding, binding.hostID == host, binding.usageScope == scope,
+               connection.info?.supports(.workspace) == true {
+                WorkspacePicker(hostID: host, preferred: project, destination: .task(task))
+            } else {
+                NavigationStack {
+                    WorkspacePage {
+                        PIEmptyState(title: "无法打开此任务", icon: "lock")
+                            .padding(.top, PISpacing.s24)
+                        WorkspaceFieldNote(text: "请连接通知对应的主机并核对设备身份。")
+                    }
+                    .navigationTitle("团队任务")
+                    .navigationBarTitleDisplayMode(.inline)
+                    .toolbar {
+                        ToolbarItem(placement: .confirmationAction) {
+                            Button("完成") { workspaceTarget = nil }
+                        }
+                    }
+                }
+            }
+        }
         .onChange(of: model.currentHost?.id) { _, _ in
+            workspaceTarget = nil
             model.navigation.taskSheet = nil
             LiveActivityManager.shared.endAll(immediate: true)
         }
@@ -193,6 +237,10 @@ struct AppRootView: View {
     private func handleLocalNotificationRoute(_ route: LocalNotificationRoute) {
         notificationCoordinator.consumePendingRoute(id: route.id)
         switch route.kind {
+        case .workspace:
+            model.closeConversation()
+            model.switchRoot(.workspace)
+            workspaceTarget = route
         case .openWorkstation:
             model.closeConversation()
             model.switchRoot(.conversation)

@@ -13,7 +13,18 @@ import PIiOSNet
 final class AttachmentImageLoaderTests: XCTestCase {
     private let hostID = UUID(uuidString: "11111111-2222-3333-4444-555555555555")!
 
-    func testTransferHonorsSizeBoundariesDigestAndEmptyFileSemantics() async {
+    func testTransfersRequireCompleteVerifiedContentWithinReadAndTimeLimits() async {
+        await checkTransferHonorsSizeBoundariesDigestAndEmptyFileSemantics()
+        await checkShortReadsContinueOnlyWithinRequestAndDurationBudgets()
+        await assertAsyncNoThrow(checkReadFailureStopsNextChunkReturnsPermitAndDoesNotCache)
+        await assertAsyncNoThrow(checkInvalidChunksFailInsteadOfCompletingOrRetrying)
+        await assertAsyncNoThrow(checkMetadataIdentityMismatchFails)
+        await assertAsyncNoThrow(checkSecondChunkMetadataMismatchFails)
+        await assertAsyncNoThrow(checkChunkMayDifferInNonIdentityMetadata)
+        await assertAsyncNoThrow(checkDigestMismatchFails)
+    }
+
+    private func checkTransferHonorsSizeBoundariesDigestAndEmptyFileSemantics() async {
         await assertAsyncNoThrow {
             try await self.checkFullReads(Self.patternedData(count: 5 * 1024 * 1024 + 17))
         }
@@ -98,7 +109,7 @@ final class AttachmentImageLoaderTests: XCTestCase {
         }
     }
 
-    func testShortReadsContinueOnlyWithinRequestAndDurationBudgets() async {
+    private func checkShortReadsContinueOnlyWithinRequestAndDurationBudgets() async {
         await assertAsyncNoThrow(checkPositiveShortReadBeforeEOFContinues)
         await assertAsyncNoThrow(checkReasonableShortReadsStayWithinRequestBudget)
         XCTAssertEqual(AttachmentImageLoader.maximumReadRequests, 1_024)
@@ -154,15 +165,6 @@ final class AttachmentImageLoaderTests: XCTestCase {
         let metrics = await loader.metrics()
         XCTAssertEqual(metrics.active, 0)
         XCTAssertEqual(metrics.waiting, 0)
-    }
-
-    func testChunkErrorsAbortTransfersAndOnlyVerifiedContentCanBeCached() async {
-        await assertAsyncNoThrow(checkReadFailureStopsNextChunkReturnsPermitAndDoesNotCache)
-        await assertAsyncNoThrow(checkInvalidChunksFailInsteadOfCompletingOrRetrying)
-        await assertAsyncNoThrow(checkMetadataIdentityMismatchFails)
-        await assertAsyncNoThrow(checkSecondChunkMetadataMismatchFails)
-        await assertAsyncNoThrow(checkChunkMayDifferInNonIdentityMetadata)
-        await assertAsyncNoThrow(checkDigestMismatchFails)
     }
 
     private func checkInvalidChunksFailInsteadOfCompletingOrRetrying() async throws {
@@ -280,10 +282,18 @@ final class AttachmentImageLoaderTests: XCTestCase {
         }
     }
 
-    func testCancellationReleasesPermitsAtWaitReadAndDecodeBoundaries() async {
+    func testImageLoadingAndSharingRespectContentAndResourceLimits() async {
         await assertAsyncNoThrow(checkCancelledWaiterReleasesQueueWithoutConsumingPermit)
         await assertAsyncNoThrow(checkCancelDuringActiveReadStopsNextChunkAndReleasesPermit)
         await assertAsyncNoThrow(checkCancelDuringDecodeJoinsWorkerThenReleasesPermit)
+        await assertAsyncNoThrow(checkConcurrentJobsAreCappedAtTwoAndPeakIsReported)
+        await assertAsyncNoThrow(checkDetailReturnsVerifiedOriginalBytes)
+        await assertAsyncNoThrow(checkThumbnailIsDecodedOffMainAndBoundedTo1024Pixels)
+        await assertAsyncNoThrow(checkTwentyThumbnailLoadsShareTwoPermitsAndDownsampleEightKPixelSource)
+        checkImageKeyIdentity()
+        await assertAsyncNoThrow(checkThumbnailCacheEvictsToStayWithinBudget)
+        await assertAsyncNoThrow(checkThumbnailCacheIsScopedToHostIdentity)
+        checkShareFormatKeepsConcreteTypeAndNormalizesFilename()
     }
 
     private func checkCancelledWaiterReleasesQueueWithoutConsumingPermit() async throws {
@@ -332,7 +342,7 @@ final class AttachmentImageLoaderTests: XCTestCase {
         }
     }
 
-    func testConcurrentJobsAreCappedAtTwoAndPeakIsReported() async throws {
+    private func checkConcurrentJobsAreCappedAtTwoAndPeakIsReported() async throws {
         let data = Data([0x01, 0x02, 0x03])
         let metadata = Self.makeAttachment(data: data)
         let loader = AttachmentImageLoader(concurrencyLimit: 2)
@@ -462,12 +472,6 @@ final class AttachmentImageLoaderTests: XCTestCase {
         XCTAssertEqual(metrics.cachedBytes, 0)
     }
 
-    func testDetailKeepsVerifiedBytesAndThumbnailsDownsampleOffMainWithinSharedLimit() async {
-        await assertAsyncNoThrow(checkDetailReturnsVerifiedOriginalBytes)
-        await assertAsyncNoThrow(checkThumbnailIsDecodedOffMainAndBoundedTo1024Pixels)
-        await assertAsyncNoThrow(checkTwentyThumbnailLoadsShareTwoPermitsAndDownsampleEightKPixelSource)
-    }
-
     private func checkThumbnailIsDecodedOffMainAndBoundedTo1024Pixels() async throws {
         let data = try Self.pngData(width: 8_000, height: 64)
         let metadata = Self.makeAttachment(data: data)
@@ -548,12 +552,6 @@ final class AttachmentImageLoaderTests: XCTestCase {
         XCTAssertEqual(metrics.peak, 2)
         XCTAssertEqual(metrics.cachedCount, 20)
         XCTAssertLessThanOrEqual(metrics.cachedBytes, 32 * 1024 * 1024)
-    }
-
-    func testThumbnailCacheEnforcesBudgetAndHostScope() async {
-        checkImageKeyIdentity()
-        await assertAsyncNoThrow(checkThumbnailCacheEvictsToStayWithinBudget)
-        await assertAsyncNoThrow(checkThumbnailCacheIsScopedToHostIdentity)
     }
 
     private func checkThumbnailCacheEvictsToStayWithinBudget() async throws {

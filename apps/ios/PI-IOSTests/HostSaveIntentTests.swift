@@ -7,7 +7,14 @@ import PIiOSNet
 /// U13：`saveAndTest` 点击瞬间冻结的提交快照必须是值拷贝，并且校验、凭证与身份判断
 /// 都只读冻结值。这组用例把「不改实时 draft」这条约定钉在纯策略层。
 final class HostSaveIntentTests: XCTestCase {
-    func testSubmissionAndValidationUseFrozenDraft() {
+    func testSavedHostValidationProtectsDirectPinsAndParsesSSHInputs() {
+        checkSubmissionAndValidationUseFrozenDraft()
+        checkReconnectAndGenerationChecksApplyOnlyToCurrentConnectionChanges()
+        XCTAssertNoThrow(try checkDirectPinUsesIndependentKeychainAccountAndRoundTrips())
+        checkParsedSSHCommandHandlesCommonFormats()
+    }
+
+    private func checkSubmissionAndValidationUseFrozenDraft() {
         var live = makeDraft(host: "a.example.com", port: "22", username: "pi")
         live.secret = "old-password"
         let existing = makeHost(host: "a.example.com", port: 22, username: "pi", isCurrent: true)
@@ -60,7 +67,7 @@ final class HostSaveIntentTests: XCTestCase {
         }
     }
 
-    func testReconnectAndGenerationChecksApplyOnlyToCurrentConnectionChanges() {
+    private func checkReconnectAndGenerationChecksApplyOnlyToCurrentConnectionChanges() {
         let cases: [(String, Bool, Bool, Bool, (inout HostDraft) -> Void)] = [
             ("current host identity", true, true, true, { $0.host = "b.example.com" }),
             ("current host credential", true, false, true, { $0.secret = "new-password" }),

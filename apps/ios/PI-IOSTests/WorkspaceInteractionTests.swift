@@ -1,0 +1,462 @@
+#if DEBUG
+import SwiftUI
+import UIKit
+import XCTest
+import PIiOSCore
+@testable import PI_IOS
+
+@MainActor
+final class WorkspaceInteractionTests: XCTestCase {
+    private func previewProvider() throws -> RACPV2Provider {
+        try JSONDecoder().decode(RACPV2Provider.self, from: Data(#"""
+        {"id":"local","name":"本地模型","vendorKey":"local","type":"local","protocol":"local","baseUrl":"https://local.invalid",
+         "authKind":"none","hasApiKey":false,"isDefault":true,"createdAt":"","updatedAt":"",
+         "models":[{"id":"local-text","displayName":"本地文本模型","contextWindow":128000,"maxTokens":8192,"thinkingLevels":[],"supportsImages":false}]}
+        """#.utf8))
+    }
+
+    func testThreeUnlimitedTaskBudgetScreens() async throws {
+        let scene = try XCTUnwrap(UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first)
+        let provider = try previewProvider()
+        let unlimited = WorkspaceBoard.TaskBudget(maxRequests: 0, maxTokens: 0, maxSeconds: 0)
+        for defaults in [WorkspaceBoard.TaskBudget(), unlimited] {
+            let library = try fixture(authorized: false, shared: true, library: true, defaults: defaults)
+            let store = WorkspaceStore(preview: library, providers: [])
+            XCTAssertTrue(store.isLibrary)
+            XCTAssertEqual(library.taskBudgetDefaults, defaults)
+            XCTAssertTrue(library.requestedModels(for: .init(.taskBudgetDefaults)).isEmpty)
+            let all = defaults == unlimited
+            try await capture(all ? "defaults-unlimited" : "defaults", scene: scene, store: store,
+                              style: all ? .dark : .light, destination: .taskBudgetDefaults)
+        }
+        let project = try fixture(authorized: false, shared: true, defaults: unlimited)
+        let store = WorkspaceStore(preview: project, providers: [provider])
+        var draft = WorkspaceTaskDraft(seed: .init(dispatch: "chief"), board: project, provider: provider, model: "local-text")
+        XCTAssertTrue(draft.allUnlimited)
+        draft.unlimitedRequests = false
+        draft.requests = 24
+        XCTAssertEqual(draft.command(provider: provider).maxRequests, 24)
+        XCTAssertEqual(project.taskBudgetDefaults, unlimited)
+        try await capture("single-task", scene: scene, store: store, budget: draft)
+        store.open(.task("pending"))
+        let run = try XCTUnwrap(project.runs.first)
+        XCTAssertGreaterThanOrEqual(run.report.components(separatedBy: "不限").count, 4)
+        try await capture("task-usage", scene: scene, store: store)
+    }
+
+    func testProjectlessLibraryAndUnlimitedBudgetScreens() async throws {
+        let scene = try XCTUnwrap(UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first)
+        let provider = try previewProvider()
+        let library = try fixture(authorized: false, shared: true, library: true)
+        let libraryStore = WorkspaceStore(preview: library, providers: [provider])
+        XCTAssertTrue(libraryStore.isLibrary)
+        XCTAssertTrue(libraryStore.routes.isEmpty)
+        XCTAssertTrue(library.topics.isEmpty && library.runs.isEmpty)
+        try await capture("library", scene: scene, store: libraryStore)
+        libraryStore.open(.bot("writer"))
+        try await capture("library-editor", scene: scene, store: libraryStore, style: .dark)
+        let project = try fixture(authorized: false, shared: true)
+        let store = WorkspaceStore(preview: project, providers: [provider])
+        XCTAssertFalse(store.isLibrary)
+        let draft = WorkspaceTaskDraft(seed: .init(runID: "pending"), board: project, provider: provider, model: "local-text")
+        XCTAssertTrue(draft.unlimitedTokens)
+        try await capture("budget", scene: scene, store: store, budget: draft)
+        store.open(.task("pending"))
+        try await capture("unlimited", scene: scene, store: store)
+    }
+
+    func testIndependentBotModelScreens() async throws {
+        let scene = try XCTUnwrap(UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first)
+        var local = try previewProvider()
+        local.name = "本地推理"
+        local.models[0].displayName = "基础模型"
+        var remote = local
+        remote.id = "remote"
+        remote.name = "写作服务"
+        remote.baseUrl = "https://writing.invalid"
+        remote.models[0].id = "writer-pro"
+        remote.models[0].displayName = "Writer Pro"
+        remote.models[0].thinkingLevels = ["off", "low", "medium", "high"]
+        let board = try fixture(authorized: false, dedicated: remote)
+        let providers = [local, remote]
+        let store = WorkspaceStore(preview: board, providers: providers)
+        let writer = try XCTUnwrap(board.bots.first { $0.id == "writer" })
+        XCTAssertEqual(AppModel.Root.workspace.title, "Bots")
+        XCTAssertEqual(store.chatModelLabel(writer), "写作服务 · Writer Pro")
+        XCTAssertEqual(store.chatModelShortLabel(writer), "Writer Pro")
+        XCTAssertEqual(WorkspaceBotModelDraft().summary(in: providers), "跟随默认模型")
+        var send = WorkspaceCommand(.send)
+        send.topicId = "group"
+        send.botId = writer.id
+        store.configure(&send)
+        XCTAssertEqual(board.requestedModels(for: send).map(\.providerId), [remote.id])
+        send.botId = "fact"
+        XCTAssertEqual(board.requestedModels(for: send).map(\.providerId), [local.id])
+        XCTAssertEqual(board.requestedModels(for: .init(.plan, id: "pending")).map(\.providerId), [local.id])
+        XCTAssertEqual(board.requestedModels(for: .init(.start, id: "pending")).map(\.providerId), [local.id, remote.id, local.id, local.id])
+        XCTAssertTrue(board.requestedModels(for: .init(.bot, id: "writer")).isEmpty)
+        let pages: [(String, WorkspaceRoute, UIUserInterfaceStyle)] = [
+            ("model-editor", .bot("writer"), .light), ("model-new-bot", .bot(nil), .light),
+            ("model-library", .library, .light), ("model-default", .bot("pi-chief"), .dark),
+            ("model-chat", .topic("writer-chat"), .light), ("model-group", .topic("group"), .light),
+            ("model-task", .compose(.init(teamID: "team", goal: "起草一份试点通知")), .dark)
+        ]
+        for (name, route, style) in pages {
+            let snapshot = WorkspaceStore(preview: board, providers: providers)
+            snapshot.open(route)
+            try await capture(name, scene: scene, store: snapshot, style: style)
+        }
+    }
+
+    func testChiefDesignAndScopedReviewScreens() async throws {
+        let scene = try XCTUnwrap(UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first)
+        let provider = try previewProvider()
+        let board = try fixture(authorized: false)
+        let chief = try XCTUnwrap(board.topics.first { $0.id == "chief" })
+        let group = try XCTUnwrap(board.topics.first { $0.id == "group" })
+        XCTAssertTrue(chief.canDesignBot(in: board))
+        XCTAssertNil(group.botDesignCommand(in: board, automatic: true))
+        let create = try XCTUnwrap(chief.botDesignCommand(in: board, automatic: true))
+        XCTAssertEqual(create.action, .designBot)
+        XCTAssertEqual(create.topicId, chief.id)
+        XCTAssertEqual(create.enabled, true)
+        XCTAssertNil(create.text)
+        XCTAssertEqual(chief.botDesignCommand(in: board, automatic: false)?.enabled, false)
+
+        let ready = try fixture(authorized: false, design: "ready")
+        var proposal = WorkspaceBotDesignDraft(design: try XCTUnwrap(ready.botDesign))
+        XCTAssertNil(proposal.issue(board: ready, topic: chief))
+        proposal.name = "Pi"
+        XCTAssertNotNil(proposal.issue(board: ready, topic: chief))
+        proposal.name = "我的财报助手"
+        XCTAssertEqual(proposal.command().name, proposal.name)
+        XCTAssertEqual(proposal.command().id, ready.botDesign?.id)
+        let created = try fixture(authorized: false, design: "created")
+        XCTAssertFalse(chief.canDesignBot(in: created))
+
+        let preferences = try XCTUnwrap(board.reviewSettings)
+        XCTAssertEqual(preferences.enabledBotCount, 2)
+        XCTAssertEqual(preferences.enabledTeamCount, 1)
+        XCTAssertEqual(preferences.preference(for: try XCTUnwrap(board.runs.first))?.canEvolve, true)
+        XCTAssertEqual(preferences.bots["writer"]?.canEvolve, false)
+        let active = try fixture(authorized: true)
+        let target = WorkspaceReviewTarget.team(try XCTUnwrap(active.teams.first))
+        let toggle = target.command(scope: "evolution", enabled: false, board: active)
+        XCTAssertEqual(toggle.grantId, active.idleReview?.id)
+        XCTAssertEqual(toggle.target, "team")
+        XCTAssertEqual(toggle.id, "team")
+        var limits = WorkspaceReviewLimits()
+        XCTAssertNil(limits.command(for: active))
+        XCTAssertEqual(limits.command(for: board)?.minutes, 60)
+        limits.hours = 0
+        limits.count = 0
+        limits.unlimitedTokens = true
+        let all = try XCTUnwrap(limits.command(for: board))
+        XCTAssertEqual([all.minutes, all.count, all.maxTokens], [0, 0, 0])
+        XCTAssertEqual(all.intervalMinutes, 15)
+        let pages: [(String, WorkspaceBoard, WorkspaceRoute)] = [
+            ("chief-create", board, .topic(chief.id)), ("chief-preview", ready, .topic(chief.id)),
+            ("chief-created", created, .topic(chief.id)), ("review-scope", board, .reflection),
+            ("review-bot", board, .bot("writer")), ("review-team", active, .team("team")), ("stock-templates", board, .templates)
+        ]
+        for (name, snapshot, route) in pages {
+            let store = WorkspaceStore(preview: snapshot, providers: [provider])
+            store.open(route)
+            try await capture(name, scene: scene, store: store)
+        }
+        for (name, snapshot) in [("review-settings", board), ("review-unlimited", active)] {
+            let store = WorkspaceStore(preview: snapshot, providers: [provider])
+            try await capture(name, scene: scene, store: store, style: .dark, showConfiguration: true)
+        }
+    }
+
+    func testInternalBotWorkflowScreens() async throws {
+        let scene = try XCTUnwrap(UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first)
+        let provider = try previewProvider()
+        let board = try fixture(authorized: true)
+        let chief = try XCTUnwrap(board.topics.first { $0.botId == board.chiefId })
+        let group = try XCTUnwrap(board.topics.first { !$0.isPrivate })
+        let goal = try XCTUnwrap(group.messages.first?.text)
+        let assigned = group.taskSeed(goal: goal, dispatch: "chief")
+        let direct = group.taskSeed(goal: goal, dispatch: "direct", botID: "writer")
+        let privateTask = chief.taskSeed(goal: goal, dispatch: "chief")
+        for seed in [assigned, direct, privateTask] {
+            var draft = WorkspaceTaskDraft(seed: seed, board: board, provider: provider, model: "local-text")
+            draft.criteria = "覆盖试点范围和日期"
+            XCTAssertNil(draft.issue(board: board, provider: provider))
+            let command = draft.command(provider: provider)
+            XCTAssertEqual(command.action, .draft)
+            XCTAssertEqual(command.goal, goal)
+            XCTAssertEqual(command.dispatch, seed.dispatch)
+            XCTAssertEqual(command.botId, seed == direct ? "writer" : nil)
+            XCTAssertEqual(command.teamId, seed == privateTask ? nil : group.teamId)
+            XCTAssertEqual(command.topicId, seed == privateTask ? chief.id : group.id)
+        }
+        XCTAssertNil(chief.taskSeed(goal: goal).topicID)
+        let pending = try XCTUnwrap(board.runs.first { $0.status == "approval" })
+        XCTAssertEqual(pending.stateTitle, "待验收")
+        XCTAssertTrue(pending.report.contains("撰写 · 写作助手"))
+        XCTAssertTrue(pending.report.contains("独立验证 · 事实验证员"))
+        XCTAssertTrue(pending.report.contains("只读审查 · 文字校对员"))
+        let reviewed = try XCTUnwrap(board.runs.first { $0.reflection?.status == "ready" })
+        let improved = try XCTUnwrap(board.runs.first { $0.sourceRunId == reviewed.id })
+        XCTAssertEqual(improved.artifact, reviewed.reflection?.revision)
+        XCTAssertNotEqual(improved.artifact, reviewed.artifact)
+        XCTAssertEqual(improved.status, "draft")
+        XCTAssertTrue(improved.path.isEmpty && improved.digest.isEmpty && improved.topicId.isEmpty)
+        XCTAssertTrue(WorkspaceStarterTemplate.catalog.contains { $0.groups.isEmpty })
+        XCTAssertTrue(WorkspaceStarterTemplate.catalog.contains { !$0.groups.isEmpty })
+        for item in WorkspaceStarterTemplate.catalog {
+            let archive = try item.encoded()
+            let document = try XCTUnwrap(JSONSerialization.jsonObject(with: archive) as? [String: Any])
+            XCTAssertEqual(document["format"] as? String, "pibot-team")
+            XCTAssertEqual(document["version"] as? Int, 3)
+            XCTAssertEqual(Set(document.keys), ["format", "version", "bots", "groups"])
+            let bots = try XCTUnwrap(document["bots"] as? [[String: Any]])
+            XCTAssertFalse(bots.isEmpty)
+            for bot in bots { XCTAssertEqual(Set(bot.keys), ["ref", "name", "systemPrompt", "skillText"]) }
+        }
+
+        let pages: [(String, WorkspaceRoute?)] = [
+            ("01-home", nil), ("02-chief", .topic(chief.id)), ("03-group", .topic(group.id)),
+            ("04-direct", .compose(direct)), ("05-dispatch", .compose(assigned)),
+            ("06-assignment", .task(pending.id)), ("07-idle-review", .reflection),
+            ("08-reflection", .task(reviewed.id)), ("09-improvement", .task(improved.id)),
+            ("10-templates", .templates)
+        ]
+        for (name, route) in pages {
+            let store = WorkspaceStore(preview: board, providers: [provider])
+            if let route { store.open(route) }
+            try await capture(name, scene: scene, store: store)
+            XCTAssertEqual(store.routes.last, route)
+        }
+        let setup = WorkspaceStore(preview: try fixture(authorized: false), providers: [provider])
+        XCTAssertNil(setup.board?.idleReview)
+        setup.open(.reflection)
+        try await capture("11-idle-settings", scene: scene, store: setup, style: .dark)
+    }
+
+    func testWorkspacePageTapOutsideDismissesKeyboard() async throws {
+        let scene = try XCTUnwrap(UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first)
+        struct FormHarness: View {
+            @State var name = ""
+            var body: some View {
+                WorkspacePage {
+                    PIGroup("测试") {
+                        TextField("名称", text: $name)
+                            .padding(PISpacing.s16)
+                    }
+                    Text("空白说明区域")
+                        .frame(maxWidth: .infinity, minHeight: 160)
+                }
+            }
+        }
+        let host = UIHostingController(rootView: FormHarness())
+        let window = UIWindow(windowScene: scene)
+        window.frame = CGRect(x: 0, y: 0, width: 402, height: 874)
+        window.rootViewController = host
+        window.makeKeyAndVisible()
+        defer {
+            window.isHidden = true
+            window.rootViewController = nil
+        }
+        window.layoutIfNeeded()
+        try await Task.sleep(for: .milliseconds(250))
+
+        func firstTextField(in view: UIView) -> UITextField? {
+            if let field = view as? UITextField { return field }
+            for child in view.subviews {
+                if let match = firstTextField(in: child) { return match }
+            }
+            return nil
+        }
+        let field = try XCTUnwrap(firstTextField(in: host.view))
+        XCTAssertTrue(field.becomeFirstResponder())
+        XCTAssertTrue(field.isFirstResponder)
+
+        let tap = try XCTUnwrap(host.view.gestureRecognizers?.compactMap { $0 as? UITapGestureRecognizer }.first)
+        XCTAssertFalse(tap.cancelsTouchesInView, "不得拦截按钮、开关或选择器点击")
+
+        // 触发收起键盘回调（与用户点击非输入框区域一致）。
+        tap.delegate.map { _ in
+            UIApplication.shared.sendAction(#selector(UIResponder.resignFirstResponder), to: nil, from: nil, for: nil)
+        }
+        try await Task.sleep(for: .milliseconds(100))
+        XCTAssertFalse(field.isFirstResponder, "点击空白处后输入框必须失去焦点并收起键盘")
+    }
+
+    /// Render the real navigation destinations using a disconnected store and a temporary, non-key window.
+    private func capture(_ name: String, scene: UIWindowScene, store: WorkspaceStore,
+                         style: UIUserInterfaceStyle = .light, showConfiguration: Bool = false,
+                         budget: WorkspaceTaskDraft? = nil, destination: WorkspaceRoute? = nil) async throws {
+        XCTAssertFalse(store.current)
+        let root = Group {
+            if let budget {
+                NavigationStack {
+                    WorkspacePage {
+                        WorkspaceTaskBudgetFields(draft: .constant(budget), supportsUnlimited: true,
+                                                  supportsUnlimitedTaskBudget: store.board?.supportsUnlimitedTaskBudget == true,
+                                                  defaults: store.board?.taskBudgetDefaults)
+                    }
+                    .navigationTitle(budget.editing ? "编辑任务" : "新建任务").navigationBarTitleDisplayMode(.inline)
+                }
+            } else if showConfiguration {
+                NavigationStack { WorkspaceReflectionScreen(page: 1).navigationBarTitleDisplayMode(.inline) }.environmentObject(store)
+            } else { WorkspaceHome(preview: store, destination: destination) }
+        }
+        let host = UIHostingController(rootView: root.environment(\.locale, Locale(identifier: "zh_CN")))
+        let window = UIWindow(windowScene: scene)
+        window.frame = CGRect(x: 0, y: 0, width: 402, height: 874)
+        window.overrideUserInterfaceStyle = style
+        window.rootViewController = host
+        window.isHidden = false
+        defer {
+            window.isHidden = true
+            window.rootViewController = nil
+        }
+        window.layoutIfNeeded()
+        // Allow the navigation stack and chat scroll position to settle before capturing.
+        try await Task.sleep(for: .milliseconds(350))
+        host.view.layoutIfNeeded()
+        let renderer = UIGraphicsImageRenderer(size: host.view.bounds.size)
+        let image = renderer.image { _ in
+            XCTAssertTrue(host.view.drawHierarchy(in: host.view.bounds, afterScreenUpdates: true), name)
+        }
+        let attachment = XCTAttachment(image: image)
+        attachment.name = "workspace-" + name
+        attachment.lifetime = .keepAlways
+        add(attachment)
+        // A plain background or empty host can produce a valid PNG even if no content was rendered.
+        let pixels = try XCTUnwrap(image.cgImage)
+        let sample = try XCTUnwrap(CGContext(data: nil, width: 128, height: 256, bitsPerComponent: 8,
+                                             bytesPerRow: 128, space: CGColorSpaceCreateDeviceGray(),
+                                             bitmapInfo: CGImageAlphaInfo.none.rawValue))
+        sample.draw(pixels, in: CGRect(x: 0, y: 0, width: 128, height: 256))
+        let bytes = try XCTUnwrap(sample.data).assumingMemoryBound(to: UInt8.self)
+        let values = UnsafeBufferPointer(start: bytes, count: 128 * 256)
+        let contrast = Int(values.max() ?? 0) - Int(values.min() ?? 0)
+        XCTAssertGreaterThan(contrast, 60, name)
+    }
+
+    private func fixture(authorized: Bool, design: String? = nil, dedicated: RACPV2Provider? = nil,
+                         shared: Bool = false, library: Bool = false, defaults: WorkspaceBoard.TaskBudget? = nil) throws -> WorkspaceBoard {
+        typealias Object = [String: Any]
+        let now = Int(Date.now.timeIntervalSince1970 * 1000)
+        let people = [("pi-chief", "Pi"), ("writer", "写作助手"), ("fact", "事实验证员"), ("review", "文字校对员")]
+        var bots: [Object] = people.map { id, name in
+            ["id": id, "name": name, "prompt": name, "skill": "", "modelId": "", "thinking": "", "version": 1]
+        }
+        if let dedicated {
+            bots[1].merge(["modelId": dedicated.models[0].id, "providerId": dedicated.id, "baseUrl": dedicated.baseUrl,
+                           "thinking": "high", "prompt": "按读者和场合拟写、润色文稿，保留原意与关键数据。"] as Object) { _, new in new }
+        }
+        func message(_ author: String, _ text: String, _ minutesAgo: Int) -> Object {
+            ["id": "msg-\(minutesAgo)", "author": author, "text": text, "tokens": author == "user" ? 0 : 42,
+             "at": now - minutesAgo * 60_000]
+        }
+        let goal = "整理试点通知，明确范围与启动日期。"
+        let group: Object = ["id": "group", "name": "简报协作群", "botId": "", "teamId": "team", "coordinator": "pi-chief",
+            "members": bots, "messages": [message("user", goal, 14), message("pi-chief", "我来分工，请先核对日期。", 13),
+                message("fact", "通知原文为 1 月 8 日，范围是第一、第二分组。", 12)]]
+        let chief: Object = ["id": "chief", "name": "Pi · 首席 Bot", "botId": "pi-chief", "teamId": "", "coordinator": "pi-chief",
+            "members": [bots[0]], "messages": [message("user", "我想跟踪 A 股公司的财报。", 17),
+                message("pi-chief", "你最关心哪些指标？", 16),
+                message("user", "看经营现金流和利润是否匹配，附上数据出处。", 15),
+                message("pi-chief", "我会统一报告期和单位，对比现金流和净利润。资料不全时标明缺口。", 11)]]
+        let assignment: Object = ["writers": [["botId": "writer", "task": "撰写简短的试点通知"]], "testerId": "fact", "reviewerId": "review"]
+        let criteria = ["明确试点范围", "标明启动日期"]
+        let revision = "第一、第二分组将于 1 月 8 日启动试点。请两组负责人在启动前核对名单。"
+        var pending: Object = [
+            "id": "pending", "goal": goal, "originalGoal": goal, "criteria": criteria, "originalCriteria": criteria,
+            "dispatch": "chief", "providerId": "local", "modelId": "local-text", "baseUrl": "https://local.invalid",
+            "members": bots, "teamId": "team", "topicId": "group", "coordinator": "pi-chief", "assignment": assignment,
+            "status": "approval", "stage": "review", "note": "通过验证与审查，等待你确认接收。", "path": "", "artifact": revision,
+            "digest": "sample-delivery", "baseline": "document", "plan": "起草通知，逐项核对后交付。", "feedback": "", "routineId": "",
+            "parallel": false, "automatic": false, "planOnly": false, "maxRequests": 15, "maxTokens": 64000, "maxSeconds": 900,
+            "maxRepairs": 2, "taskRevision": 0, "attempt": 1, "repairs": 1, "requests": 7, "tokens": 4100, "elapsed": 34000,
+            "createdAt": now - 600_000, "startedAt": 0
+        ]
+        pending["steps"] = ["test", "review"].enumerated().map { index, kind -> Object in
+            ["id": kind, "kind": kind, "author": index == 0 ? "fact" : "review", "digest": "sample-delivery",
+             "text": "通过", "at": now - (2 - index) * 60_000, "tokens": 175, "passed": true,
+             "taskRevision": 0, "attempt": 1, "evidence": ["范围为第一、第二分组", "启动时间为 1 月 8 日"]]
+        }
+        var reviewed = pending
+        reviewed["id"] = "source"
+        reviewed["status"] = "accepted"
+        reviewed["topicId"] = ""
+        reviewed["createdAt"] = now - 7_200_000
+        reviewed["artifact"] = "试点将于 1 月 8 日启动，范围为第一、第二分组。"
+        reviewed["note"] = "已人工接收"
+        reviewed["reflection"] = ["status": "ready", "at": now - 2_700_000, "tokens": 1300, "note": "",
+            "analysis": "原稿没有说明准备工作。建议补充名单核对事项和责任人。",
+            "lesson": "通知中列明时间、范围、责任人和准备事项。", "revision": revision] as Object
+        var improved = pending
+        improved.merge(["id": "improved", "sourceRunId": "source", "status": "draft", "stage": "plan", "digest": "",
+                        "topicId": "", "note": "基于历史任务的改进草稿，尚未执行或验收。", "plan": "", "baseline": "",
+                        "steps": [], "attempt": 0, "repairs": 0, "requests": 0, "tokens": 0, "elapsed": 0] as Object) { _, new in new }
+        improved.removeValue(forKey: "assignment")
+        var board: Object = ["projectId": "项目简报", "revision": 4, "chiefId": "pi-chief", "bots": bots,
+            "teams": [["id": "team", "name": "简报协作组", "members": people.map { $0.0 }, "coordinator": "pi-chief", "version": 1] as Object],
+            "topics": [group, chief], "runs": [improved, pending, reviewed], "routines": [], "memories": [], "delegations": []]
+        board["supportsBotDesign"] = true
+        if let dedicated {
+            board["supportsBotModels"] = true
+            var reply = message("writer", "我会先说明试点范围和启动时间，再列出各组的准备事项。", 3)
+            reply["providerId"] = dedicated.id
+            reply["modelId"] = dedicated.models[0].id
+            reply["thinking"] = "high"
+            let privateChat: Object = ["id": "writer-chat", "name": "写作助手", "botId": "writer", "teamId": "",
+                "coordinator": "writer", "members": [bots[1]], "messages": [message("user", goal, 4), reply]]
+            board["topics"] = [group, chief, privateChat]
+        }
+        board["supportsUnlimitedReview"] = true
+        let on = ["review": true, "evolution": true]
+        let off = ["review": false, "evolution": false]
+        board["reviewSettings"] = ["bots": ["pi-chief": on, "writer": ["review": true, "evolution": false],
+                                          "fact": off, "review": ["review": false, "evolution": true]], "teams": ["team": on]]
+        if let design {
+            var proposal: Object = ["id": "d", "topicId": "chief", "messageId": "msg-11", "status": design,
+                "name": "现金流研究员", "prompt": "对照 A 股财报中的经营现金流和净利润，指出偏差并注明数据来源。",
+                "skill": "统一报告期、单位和口径。缺少数据时标明缺口。", "tokens": 512, "note": ""]
+            if design == "created" {
+                proposal["createdBotId"] = "new"
+                proposal["note"] = "已添加到当前项目。闲时复盘和持续进化默认关闭。"
+                board["bots"] = bots + [["id": "new", "version": 1, "name": "现金流研究员", "prompt": proposal["prompt"]!,
+                    "skill": "", "thinking": "", "modelId": ""] as Object]
+            }
+            board["botDesign"] = proposal
+        }
+        if authorized {
+            board["idleReview"] = ["id": "preview", "providerId": "local", "modelId": "local-text", "baseUrl": "https://local.invalid",
+                                   "remaining": 0, "unlimitedCount": true, "until": 0, "intervalMinutes": 15, "maxTokens": 0] as Object
+        }
+        if !authorized {
+            board["runs"] = [pending, reviewed]
+        }
+        if shared {
+            board["supportsBotModels"] = true
+            board["sharedLibrary"] = true
+            board["supportsUnlimitedTaskTokens"] = true
+            pending["maxTokens"] = 0
+            pending["tokens"] = 126000
+            board["runs"] = [pending]
+        }
+        if let defaults {
+            board["supportsUnlimitedTaskBudget"] = true
+            board["taskBudgetDefaults"] = ["maxRequests": defaults.maxRequests, "maxTokens": defaults.maxTokens,
+                                           "maxSeconds": defaults.maxSeconds, "maxRepairs": defaults.maxRepairs]
+            pending["maxRequests"] = defaults.maxRequests
+            pending["maxTokens"] = defaults.maxTokens
+            pending["maxSeconds"] = defaults.maxSeconds
+            board["runs"] = [pending]
+        }
+        if library {
+            board["projectId"] = WorkspaceBoard.libraryProjectID
+            board["runs"] = [Object]()
+            board["topics"] = [Object]()
+        }
+        return try JSONDecoder().decode(WorkspaceBoard.self, from: JSONSerialization.data(withJSONObject: board))
+    }
+}
+#endif

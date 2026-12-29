@@ -2,10 +2,10 @@ import XCTest
 @testable import PIiOSCore
 
 /// 运行版本兼容性口径：期望值取 App 内置版本，服务器「更新」不要求用户重装。
-final class AdaptorRuntimeVersionPolicyTests: XCTestCase {
+struct AdaptorRuntimeVersionPolicyChecks {
     private let bundled = PIAdaptorRelease.releaseVersion
 
-    func testOnlyMatchingRuntimesAtOrAboveTheNumericMinimumAreCompatible() {
+    func checkOnlyMatchingRuntimesAtOrAboveTheNumericMinimumAreCompatible() {
         // 「服务器更新不要求重装」：显式钉住内置版本，本用例只验证相对关系，
         // 不能随包内 PI-adaptor 版本号变化而失效（曾因写死 0.0.4 在升到 0.0.5 后误报）。
         let versions = [

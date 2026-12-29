@@ -2,8 +2,8 @@ import Foundation
 import XCTest
 @testable import PIiOSCore
 
-final class BootstrapDirectTrustTests: XCTestCase {
-    func testDirectTrustReadValidationAndCleanupAreAttemptScoped() throws {
+struct BootstrapDirectTrustChecks {
+    func checkDirectTrustReadValidationAndCleanupAreAttemptScoped() throws {
         do {
             let trust = try BootstrapDirectTrust.parse(
                 data: Data(validJSON.utf8),

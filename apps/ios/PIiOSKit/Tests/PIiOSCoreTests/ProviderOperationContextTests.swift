@@ -1,10 +1,10 @@
 import XCTest
 @testable import PIiOSCore
 
-final class ProviderOperationContextTests: XCTestCase {
+struct ProviderOperationContextChecks {
     private let hostID = UUID()
 
-    func testReceiptRequiresMatchingHostIdentityAndGenerations() {
+    func checkReceiptRequiresMatchingHostIdentityAndGenerations() {
         let original = context()
         XCTAssertTrue(original.canApply(to: context()))
         let changes: [(String, ProviderOperationContext?)] = [

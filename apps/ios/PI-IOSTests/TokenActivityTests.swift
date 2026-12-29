@@ -1,6 +1,7 @@
 import Foundation
 import PIiOSCore
 import PIiOSNet
+import PIHistoryTestSupport
 import XCTest
 @testable import PI_IOS
 
@@ -19,7 +20,13 @@ final class TokenActivityTests: XCTestCase {
         ]))
     }
 
-    func testTokenActivityTracksReportedTurnsAcrossSyncAndCalendarBoundaries() throws {
+    @MainActor
+    func testUsageTracksTurnsOnceAcrossSyncRestartAndCalendarBoundaries() async {
+        XCTAssertNoThrow(try checkTokenActivityTracksReportedTurnsAcrossSyncAndCalendarBoundaries())
+        await assertAsyncNoThrow(checkUsageSurvivesDeletionRestartAndDuplicateTerminalEvents)
+    }
+
+    private func checkTokenActivityTracksReportedTurnsAcrossSyncAndCalendarBoundaries() throws {
         let zone = try XCTUnwrap(TimeZone(identifier: "Asia/Shanghai"))
         let now = try Date("2024-03-12T11:00:00Z", strategy: .iso8601)
         let binding = TaskBinding(hostID: UUID(), serverID: "server", deviceID: "device")
@@ -89,7 +96,7 @@ final class TokenActivityTests: XCTestCase {
     }
 
     @MainActor
-    func testUsageSurvivesDeletionRestartAndDuplicateTerminalEvents() async throws {
+    private func checkUsageSurvivesDeletionRestartAndDuplicateTerminalEvents() async throws {
         let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
         defer { try? FileManager.default.removeItem(at: directory) }

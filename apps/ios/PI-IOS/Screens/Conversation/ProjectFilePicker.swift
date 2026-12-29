@@ -47,20 +47,32 @@ struct ProjectFileSuggestions: View {
     let preview: (String?) -> Void
 
     var body: some View {
-        HStack {
+        HStack(spacing: PISpacing.s8) {
             ProjectMatches(session: session, target: target, query: query, inline: true) { path in
                 Button { preview(path) } label: {
                     Label(path, systemImage: "doc.text")
-                        .font(PIFont.meta).lineLimit(1).truncationMode(.middle)
+                        .font(PIFont.metaSmall.weight(.semibold))
+                        .lineLimit(1)
+                        .truncationMode(.middle)
                         .frame(maxWidth: .infinity, alignment: .leading)
                 }
                 .accessibilityLabel("预览 \(path)")
                 .accessibilityIdentifier("composer.previewFile")
             }
             Spacer(minLength: 0)
-            Button("全部文件") { preview(nil) }.font(PIFont.captionStrong)
+            Button("全部文件") { preview(nil) }
+                .font(PIFont.metaSmall.weight(.semibold))
         }
         .foregroundStyle(PIColor.accent)
+        .padding(.horizontal, PISpacing.s12)
+        .padding(.vertical, 8)
+        .piGlassSurface(
+            cornerRadius: PIRadius.control,
+            isInteractive: true,
+            tint: PIColor.accentSoft,
+            fallback: AnyShapeStyle(PIColor.accentSoft),
+            hairline: PIColor.accent.opacity(0.28)
+        )
     }
 }
 
@@ -188,8 +200,12 @@ private struct FilePreview: View {
                         .font(PIFont.metaMono).textSelection(.enabled).padding()
                 }
             } else if failed {
-                ContentUnavailableView("无法预览", systemImage: "doc.questionmark",
-                    description: Text("只支持项目内可读取的 UTF-8 文本文件。"))
+                VStack(spacing: PISpacing.s12) {
+                    PIEmptyState(title: "无法预览", icon: "doc.questionmark")
+                    WorkspaceFieldNote(text: "只支持项目内可读取的 UTF-8 文本文件。")
+                }
+                .padding(.horizontal, PIMetrics.pageMargin)
+                .padding(.top, PISpacing.s24)
             } else {
                 ProgressView().frame(maxWidth: .infinity, maxHeight: .infinity)
             }

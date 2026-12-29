@@ -24,10 +24,11 @@ struct DefaultModelSelection: Equatable {
 /// 界面只读它的真实值，不自行推断在线。
 @MainActor
 final class AppModel: ObservableObject {
-    /// 三个一级入口（information-architecture.md §1「根」）。
+    /// 四个一级入口（工作台 / Bots / 项目 / 设置）。
     enum Root: String, CaseIterable, Identifiable {
         case projects
         case conversation
+        case workspace
         case settings
 
         var id: String { rawValue }
@@ -36,6 +37,7 @@ final class AppModel: ObservableObject {
             switch self {
             case .projects: return "项目"
             case .conversation: return "工作台"
+            case .workspace: return "Bots"
             case .settings: return "设置"
             }
         }
@@ -43,6 +45,7 @@ final class AppModel: ObservableObject {
         var icon: String {
             switch self {
             case .conversation: return "rectangle.stack"
+            case .workspace: return "person.3"
             case .projects: return "folder"
             case .settings: return "gearshape"
             }
@@ -54,6 +57,7 @@ final class AppModel: ObservableObject {
     final class NavigationState {
         var root: Root = .settings
         var isShowingConversation = false
+        var workspacePopToRootToken = 0
         var showingOnboarding = false
         var taskSheet: TaskSheet?
         var lastSessionId: String?

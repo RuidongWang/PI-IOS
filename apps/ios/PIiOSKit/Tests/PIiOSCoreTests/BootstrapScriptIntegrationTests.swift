@@ -35,7 +35,18 @@ final class BootstrapScriptIntegrationTests: XCTestCase {
         }
     }
 
-    func testInstallsImmutablePIAdaptorReleaseAndStartsNewUnit() throws {
+    func testInstallationVerifiesDownloadsAndSerializesReceiptAndVersionChanges() {
+        XCTAssertNoThrow(try checkInstallsImmutablePIAdaptorReleaseAndStartsNewUnit())
+        XCTAssertNoThrow(try checkDownloadFailureResumesAndDoesNotSwitchCurrent())
+        XCTAssertNoThrow(try checkChecksumMismatchLeavesNoCurrentOrStage())
+        XCTAssertNoThrow(try checkVerifiedReceiptAvoidsRedownloadUnlessForced())
+        XCTAssertNoThrow(try checkDowngradeIsBlockedBeforeDownloadEvenForForceReinstall())
+        XCTAssertNoThrow(try checkDowngradeIsBlockedWhenTheActiveInvocationIsNewerThanCurrent())
+        XCTAssertNoThrow(try checkUnverifiableActiveInvocationStopsBeforeDownload())
+        XCTAssertNoThrow(try checkRecoveryKeepsAnAttemptThatPublishedSuccessBeforeCleanup())
+    }
+
+    private func checkInstallsImmutablePIAdaptorReleaseAndStartsNewUnit() throws {
         let environment = try makeEnvironment()
         try writeExecutable(
             #"""
@@ -109,7 +120,13 @@ final class BootstrapScriptIntegrationTests: XCTestCase {
         }
     }
 
-    func testSSHOnlyInstallPreservesExistingDirectUnitSettingsAndTLSIdentity() throws {
+    func testDirectIdentitySurvivesSSHOnlyInstallFailedRotationAndRollback() {
+        XCTAssertNoThrow(try checkSSHOnlyInstallPreservesExistingDirectUnitSettingsAndTLSIdentity())
+        XCTAssertNoThrow(try checkOpenSSLFailureDuringSANChangeKeepsOldIdentityAndLoopbackSucceeds())
+        XCTAssertNoThrow(try checkScopedAttemptPublishesDirectTrustAndRollbackRestoresTLSIdentity())
+    }
+
+    private func checkSSHOnlyInstallPreservesExistingDirectUnitSettingsAndTLSIdentity() throws {
         let environment = try makeEnvironment(piAdaptorInitiallyActive: true, existingDirectIdentity: true)
         _ = try installCurrentFixture("2.0.0", in: environment)
         let unit = environment.home.appendingPathComponent(".config/systemd/user/pi-adaptor.service")
@@ -135,7 +152,7 @@ final class BootstrapScriptIntegrationTests: XCTestCase {
         XCTAssertFalse(FileManager.default.fileExists(atPath: environment.attemptDirectory.appendingPathComponent("direct-trust.json").path))
     }
 
-    func testOpenSSLFailureDuringSANChangeKeepsOldIdentityAndLoopbackSucceeds() throws {
+    private func checkOpenSSLFailureDuringSANChangeKeepsOldIdentityAndLoopbackSucceeds() throws {
         let environment = try makeEnvironment(opensslFails: true, existingDirectIdentity: true)
         let direct = try BootstrapDirectConfiguration(
             directName: "new.example",
@@ -157,7 +174,7 @@ final class BootstrapScriptIntegrationTests: XCTestCase {
         XCTAssertFalse(unit.contains("PI_ADAPTOR_DIRECT_ENABLED="), "failed TLS setup must not override an existing configuration source")
     }
 
-    func testScopedAttemptPublishesDirectTrustAndRollbackRestoresTLSIdentity() throws {
+    private func checkScopedAttemptPublishesDirectTrustAndRollbackRestoresTLSIdentity() throws {
         let environment = try makeEnvironment(
             piAdaptorInitiallyActive: true, piAdaptorEnableState: "enabled-runtime", existingDirectIdentity: true
         )
@@ -253,7 +270,7 @@ final class BootstrapScriptIntegrationTests: XCTestCase {
         XCTAssertEqual(try Data(contentsOf: cert) == oldCertificate, shouldReuse, san ?? "no SAN")
     }
 
-    func testDownloadFailureResumesAndDoesNotSwitchCurrent() throws {
+    private func checkDownloadFailureResumesAndDoesNotSwitchCurrent() throws {
         let environment = try makeEnvironment(downloadMode: "fail-once")
         let first = try launch(environment)
         try waitForExit(first, timeout: 10)
@@ -269,12 +286,6 @@ final class BootstrapScriptIntegrationTests: XCTestCase {
 
         try installSuccessfully(environment)
         XCTAssertEqual(try decodeState(environment.stateURL).step, .done)
-    }
-
-    func testActiveOrUnverifiableRuntimeBlocksDowngradeBeforeDownload() {
-        XCTAssertNoThrow(try checkDowngradeIsBlockedBeforeDownloadEvenForForceReinstall())
-        XCTAssertNoThrow(try checkDowngradeIsBlockedWhenTheActiveInvocationIsNewerThanCurrent())
-        XCTAssertNoThrow(try checkUnverifiableActiveInvocationStopsBeforeDownload())
     }
 
     private func checkDowngradeIsBlockedBeforeDownloadEvenForForceReinstall() throws {
@@ -325,7 +336,7 @@ final class BootstrapScriptIntegrationTests: XCTestCase {
         XCTAssertTrue(FileManager.default.fileExists(atPath: environment.home.appendingPathComponent(".fake-pi-adaptor-active").path))
     }
 
-    func testRecoveryKeepsAnAttemptThatPublishedSuccessBeforeCleanup() throws {
+    private func checkRecoveryKeepsAnAttemptThatPublishedSuccessBeforeCleanup() throws {
         let environment = try makeEnvironment(piAdaptorInitiallyActive: true)
         let previous = try installCurrentFixture("2.0.10", in: environment)
         let completed = environment.workDirectory.appendingPathComponent("attempts/boot_previous")
@@ -388,7 +399,7 @@ final class BootstrapScriptIntegrationTests: XCTestCase {
         XCTAssertEqual(try downloadCount(environment), 1)
     }
 
-    func testChecksumMismatchLeavesNoCurrentOrStage() throws {
+    private func checkChecksumMismatchLeavesNoCurrentOrStage() throws {
         let environment = try makeEnvironment(validChecksum: false)
         let process = try launch(environment)
         try waitForExit(process, timeout: 8)
@@ -407,7 +418,7 @@ final class BootstrapScriptIntegrationTests: XCTestCase {
         XCTAssertTrue(leftovers.isEmpty)
     }
 
-    func testVerifiedReceiptAvoidsRedownloadUnlessForced() throws {
+    private func checkVerifiedReceiptAvoidsRedownloadUnlessForced() throws {
         let environment = try makeEnvironment()
         try installSuccessfully(environment)
         XCTAssertEqual(try downloadCount(environment), 1)
@@ -434,7 +445,16 @@ final class BootstrapScriptIntegrationTests: XCTestCase {
         XCTAssertTrue(installedVersion.contains(#""version":"2.0.1""#))
     }
 
-    func testLegacyPPT1IsRejectedAndTransactionRollsBack() throws {
+    func testRollbackRespectsTargetLocksAndRestoresFailedLegacyHandoffs() {
+        XCTAssertNoThrow(try checkLegacyPPT1IsRejectedAndTransactionRollsBack())
+        checkLegacyUnitHandoffPreservesOwnershipAndRestoresPriorEnablement()
+        XCTAssertNoThrow(try checkRollbackSurfacesServiceStopAndLegacyRestoreFailures())
+        XCTAssertNoThrow(try checkInstallerRejectsPreviousTargetTraversalWithoutDeletingVictim())
+        XCTAssertNoThrow(try checkStandaloneInstallerRestoresCurrentWhenReceiptCannotBePublished())
+        XCTAssertNoThrow(try checkStandaloneRollbackCannotChangeCurrentWhileBootstrapHoldsTheLock())
+    }
+
+    private func checkLegacyPPT1IsRejectedAndTransactionRollsBack() throws {
         let environment = try makeEnvironment(tokenPrefix: "ppt1")
         let process = try launch(environment)
         try waitForExit(process, timeout: 15)
@@ -458,7 +478,7 @@ final class BootstrapScriptIntegrationTests: XCTestCase {
         )
     }
 
-    func testLegacyUnitHandoffPreservesOwnershipAndRestoresPriorEnablement() {
+    private func checkLegacyUnitHandoffPreservesOwnershipAndRestoresPriorEnablement() {
         XCTAssertNoThrow(try checkLegacyUnitIsStoppedOnlyWhenItOccupiesTheTargetPort())
         for (state, enabled) in [("enabled", true), ("enabled-runtime", true), ("linked", false)] {
             XCTAssertNoThrow(try checkLegacyRollback(state, enabled: enabled), state)
@@ -499,7 +519,7 @@ final class BootstrapScriptIntegrationTests: XCTestCase {
         XCTAssertFalse(FileManager.default.fileExists(atPath: environment.installRoot.appendingPathComponent("current").path), original)
     }
 
-    func testRollbackSurfacesServiceStopAndLegacyRestoreFailures() throws {
+    private func checkRollbackSurfacesServiceStopAndLegacyRestoreFailures() throws {
         do {
             let environment = try makeEnvironment(
                 tokenPrefix: "ppt1",
@@ -553,7 +573,7 @@ final class BootstrapScriptIntegrationTests: XCTestCase {
         )
     }
 
-    func testInstallerRejectsPreviousTargetTraversalWithoutDeletingVictim() throws {
+    private func checkInstallerRejectsPreviousTargetTraversalWithoutDeletingVictim() throws {
         let environment = try makeEnvironment()
         let releases = environment.installRoot.appendingPathComponent("releases", isDirectory: true)
         let victim = environment.installRoot.appendingPathComponent("victim", isDirectory: true)
@@ -607,7 +627,7 @@ final class BootstrapScriptIntegrationTests: XCTestCase {
         XCTAssertTrue(FileManager.default.fileExists(atPath: marker.path))
     }
 
-    func testStandaloneInstallerRestoresCurrentWhenReceiptCannotBePublished() throws {
+    private func checkStandaloneInstallerRestoresCurrentWhenReceiptCannotBePublished() throws {
         let environment = try makeEnvironment()
         let previous = try installCurrentFixture("2.0.0", in: environment)
         let receipt = environment.workDirectory.appendingPathComponent("install-receipt.json", isDirectory: true)
@@ -631,7 +651,7 @@ final class BootstrapScriptIntegrationTests: XCTestCase {
         XCTAssertTrue(try FileManager.default.contentsOfDirectory(atPath: receipt.path).isEmpty)
     }
 
-    func testStandaloneRollbackCannotChangeCurrentWhileBootstrapHoldsTheLock() throws {
+    private func checkStandaloneRollbackCannotChangeCurrentWhileBootstrapHoldsTheLock() throws {
         let environment = try makeEnvironment()
         let process = try launch(environment)
         defer { terminateIfNeeded(process) }

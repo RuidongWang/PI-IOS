@@ -2,8 +2,8 @@ import XCTest
 @testable import PIiOSNet
 
 /// `channelSetupRejected`（服务器拒绝转发）必须告诉用户「端口上没有服务」，而不是原始 NIO 文本。
-final class TunnelRefusedMessageTests: XCTestCase {
-    func testTunnelRefusedMessageNamesPortCheckAndRandomPortPitfall() {
+extension SSHErrorMappingTests {
+    func checkTunnelRefusedMessageNamesPortCheckAndRandomPortPitfall() {
         let error = SSHTransportError.tunnelRefused(
             phase: "打开 direct-tcpip 通道（目标 127.0.0.1:33381）",
             detail: "NIOSSHError.channelSetupRejected: Reason: 2 Connection refused"

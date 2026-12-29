@@ -10,7 +10,7 @@ struct ConversationAssistantMarkdown: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: PISpacing.s8) {
-            PIMarkdownView(text: item.text ?? item.kind ?? "条目",
+            PIMarkdownView(text: PersistentQuestion.reason(in: item.text) ?? item.text ?? item.kind ?? "条目",
                            identifier: "conversation.agentMessage.\(item.id)")
             if item.historyTextByteLength != nil, let loadHistoryText {
                 Button("查看完整回复") { showingFullReply = true }
@@ -38,7 +38,7 @@ private struct FullReplySheet: View {
             ScrollView {
                 VStack(alignment: .leading, spacing: PISpacing.s16) {
                     if let text {
-                        PIMarkdownView(text: text, identifier: "conversation.fullReply.body")
+                        PIMarkdownView(text: PersistentQuestion.reason(in: text) ?? text, identifier: "conversation.fullReply.body")
                     } else if failed {
                         PIInlineMessage(kind: .warning, text: "未能读取完整回复。请确认服务器在线后重试。")
                         Button("重试") { attempt += 1 }

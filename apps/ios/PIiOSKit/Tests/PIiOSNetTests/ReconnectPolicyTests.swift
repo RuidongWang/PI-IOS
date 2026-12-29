@@ -8,7 +8,13 @@ import XCTest
 /// MaxStartups 都会造成它。S6 把它移出确定性集合，否则一次网络抖动在三次之后
 /// 就会永久停连，只能靠用户手点「连接」恢复。
 final class ReconnectPolicyTests: XCTestCase {
-    func testRetryBudgetDependsOnConnectionStageAndServiceAvailability() {
+    func testReconnectAttemptsRespectStageBackoffAndSafeDiagnostics() {
+        checkRetryBudgetDependsOnConnectionStageAndServiceAvailability()
+        checkContractSchedule()
+        checkDiagnosticsBoundHistoryAndExposeOnlyStableNonSecretLabels()
+    }
+
+    private func checkRetryBudgetDependsOnConnectionStageAndServiceAvailability() {
         let cases: [(error: Error, countsTowardLimit: Bool)] = [
             (SSHTransportError.tunnelRefused(phase: "打开 direct-tcpip 通道", detail: "refused"), true),
             (SSHTransportError.authenticationFailed, true),

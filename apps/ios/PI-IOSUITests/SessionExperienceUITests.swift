@@ -50,6 +50,56 @@ final class PersistentRecoveryUITests: XCTestCase {
         XCTAssertTrue(app.buttons["persistent.resume"].exists)
     }
 
+    func testNeedsInputOpensChoiceAndResumesWithDraft() {
+        continueAfterFailure = false
+        let app = XCUIApplication()
+        app.launchFixture("online-persistent-input")
+        defer { app.terminate() }
+        XCTAssertTrue(app.buttons["workstation.session.S1"].waitForExistence(timeout: 8))
+        app.openSession("S1", fromConversation: false)
+        let choice = app.buttons["persistent.choice.B"]
+        XCTAssertTrue(choice.waitForExistence(timeout: 10))
+        let prepare = app.buttons["persistent.confirmInput"]
+        XCTAssertFalse(prepare.isEnabled)
+        // Wait until the sheet finishes sliding into the safe area, not just until AX exposes it.
+        let bottom = app.frame.maxY
+        let fullyVisible = NSPredicate { element, _ in
+            guard let button = element as? XCUIElement else { return false }
+            return !button.frame.isEmpty && button.frame.maxY < bottom
+        }
+        XCTAssertEqual(XCTWaiter.wait(for: [XCTNSPredicateExpectation(predicate: fullyVisible, object: prepare)], timeout: 4), .completed)
+        attachScreenshot("等待补充信息-选择下一步", of: app)
+        choice.tap()
+        app.buttons["persistent.dismissInput"].tap()
+        XCTAssertTrue(choice.waitForNonExistence(timeout: 3))
+        let input = app.textFields["conversation.composer"]
+        input.tap()
+        input.typeText("Keep draft")
+        app.buttons["persistent.resume"].tap()
+        XCTAssertTrue(choice.waitForExistence(timeout: 4))
+        choice.tap()
+        app.buttons["persistent.confirmInput"].tap()
+        XCTAssertTrue(choice.waitForNonExistence(timeout: 4))
+        XCTAssertTrue(app.buttons["取消恢复"].waitForExistence(timeout: 3))
+        XCTAssertEqual(app.buttons["composer.persistent"].value as? String, "开")
+        let reply = input.value as? String ?? ""
+        XCTAssertTrue(reply.contains("选择 B") && reply.contains("不接入实盘") && reply.contains("Keep draft"), reply)
+        XCTAssertFalse(reply.contains("建议选择"))
+        attachScreenshot("持续执行-核对恢复回复", of: app)
+        app.buttons["conversation.send"].tap()
+        XCTAssertTrue(app.staticTexts["测试连接发送失败，草稿已保留"].waitForExistence(timeout: 5))
+        XCTAssertEqual(app.buttons["composer.persistent"].value as? String, "开")
+        XCTAssertEqual(input.value as? String, reply)
+        app.buttons["取消恢复"].tap()
+        XCTAssertTrue(app.buttons["persistent.resume"].waitForExistence(timeout: 3), app.buttons.debugDescription)
+        XCTAssertTrue(app.buttons["conversation.send"].isEnabled)
+        app.buttons["conversation.send"].tap()
+        XCTAssertTrue(app.buttons["persistent.sendSeparately"].waitForExistence(timeout: 4), app.buttons.debugDescription)
+        app.buttons["persistent.confirmInput"].tap()
+        XCTAssertTrue(app.buttons["取消恢复"].waitForExistence(timeout: 4))
+        XCTAssertEqual(input.value as? String, reply)
+    }
+
     func testRecoveryRequiresConfirmationAndKeepsDraft() {
         continueAfterFailure = false
         let app = XCUIApplication()

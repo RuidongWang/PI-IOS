@@ -495,7 +495,8 @@ final class SessionController: ObservableObject {
                 lastError = Self.turnExecutionFailure
                 PILog.warn("Session", "turn failed turn=\(turnID.prefix(8)) reason=execution_failed")
             case .controlled(_, let reason):
-                lastError = Self.failureMessage(reason)
+                // A checkpoint question has its own actionable status, not a transport error.
+                if next.lastTurn?.persistent?.phase != "needs_input" { lastError = Self.failureMessage(reason) }
             }
         }
         // Compare the potentially large history once, then share its backing
@@ -1011,7 +1012,9 @@ final class SessionController: ObservableObject {
             }
             if status != "uncertain", nextTurnBudget == frozen.budget { nextTurnBudget = nil }
             if status != "uncertain", nextPersistent == frozen.persistent { nextPersistent = nil }
-            if status == "failed", lastError == nil { lastError = Self.failureMessage(result.turn.settledReason) }
+            if status == "failed", result.turn.persistent?.phase != "needs_input", lastError == nil {
+                lastError = Self.failureMessage(result.turn.settledReason)
+            }
             await refreshView()
         } catch let conflict as RACPSubmissionConflict {
             guard let submitted, isCurrent(client, generation: generation, selection: selection),

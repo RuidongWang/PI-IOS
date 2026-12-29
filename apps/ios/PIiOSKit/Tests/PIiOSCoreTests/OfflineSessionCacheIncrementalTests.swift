@@ -24,7 +24,15 @@ final class OfflineSessionCacheIncrementalTests: XCTestCase {
 
     private func removeFixture() throws { try? FileManager.default.removeItem(at: directory) }
 
-    func testDraftUpdateLeaves3500EncryptedMessagesUntouchedAndNoOpSkipsTransaction() throws {
+    func testDeltaWritesAreAtomicAndTouchOnlyExactChangedKeys() throws {
+        XCTAssertNoThrow(try checkDraftUpdateLeaves3500EncryptedMessagesUntouchedAndNoOpSkipsTransaction())
+        try resetFixture()
+        XCTAssertNoThrow(try checkCompositeKeysPreserveHostSessionAndExactStringBytes())
+        try resetFixture()
+        XCTAssertNoThrow(try checkInvalidOrFailedBatchNeverPartiallyCommits())
+    }
+
+    private func checkDraftUpdateLeaves3500EncryptedMessagesUntouchedAndNoOpSkipsTransaction() throws {
         let database = try OfflineSessionCacheSQLite(url: url)
         let old = OfflineSessionCacheSnapshot(entries: (0..<3500).map {
             entry("item-\($0)", session: "session", host: host)
@@ -47,7 +55,7 @@ final class OfflineSessionCacheIncrementalTests: XCTestCase {
         print("CACHE_EVIDENCE entries=3500 draftUpdate inserted=\(stats.insertedRows) deleted=\(stats.deletedRows) elapsedMs=\(stats.elapsedMilliseconds) noOpTransactions=\(noOp.transactionCount)")
     }
 
-    func testCompositeKeysPreserveHostSessionAndExactStringBytes() throws {
+    private func checkCompositeKeysPreserveHostSessionAndExactStringBytes() throws {
         XCTAssertNoThrow(try checkCompositeKeysPreserveSameIDsAcrossHostsAndSessionsIncludingNilHost())
         try resetFixture()
         XCTAssertNoThrow(try checkSQLiteRoundTripAndDeletePreserveEmbeddedNulBytes())
@@ -138,7 +146,7 @@ final class OfflineSessionCacheIncrementalTests: XCTestCase {
         XCTAssertEqual(try database.loadSnapshot(), .init())
     }
 
-    func testInvalidOrFailedBatchNeverPartiallyCommits() throws {
+    private func checkInvalidOrFailedBatchNeverPartiallyCommits() throws {
         XCTAssertNoThrow(try checkAllTablesRollbackTogetherThenRetryFromDurableBaseline())
         try resetFixture()
         XCTAssertNoThrow(try checkDuplicateKeysFailBeforeAnyMutation())

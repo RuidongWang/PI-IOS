@@ -2,7 +2,14 @@ import XCTest
 @testable import PIiOSCore
 
 final class ProjectRegistrationTests: XCTestCase {
-    func testDirectoryBrowsingValidatesPathsAndResolvesParentAndName() throws {
+    func testRegistrationValidatesPathsAndNamesAndReconcilesProjectCounts() {
+        XCTAssertNoThrow(try checkDirectoryBrowsingValidatesPathsAndResolvesParentAndName())
+        checkNameSuggestionsRefreshOnlyForNewPathsAndUntouchedDrafts()
+        checkDuplicateNameValidationUsesKnownPathOrServerReceipt()
+        checkRegistrationUpdatesProjectsInPlaceWithAllSessionCounts()
+    }
+
+    private func checkDirectoryBrowsingValidatesPathsAndResolvesParentAndName() throws {
         let entries = ProjectDirectoryRules.entries(
             from: [
                 .object([
@@ -60,7 +67,7 @@ final class ProjectRegistrationTests: XCTestCase {
         XCTAssertNil(root.parent)
     }
 
-    func testNameSuggestionsRefreshOnlyForNewPathsAndUntouchedDrafts() {
+    private func checkNameSuggestionsRefreshOnlyForNewPathsAndUntouchedDrafts() {
         var draft = ProjectNameDraft()
 
         draft.suggestIfNeeded(for: "/srv/desktop/")
@@ -96,7 +103,7 @@ final class ProjectRegistrationTests: XCTestCase {
         }
     }
 
-    func testDuplicateNameValidationUsesKnownPathOrServerReceipt() {
+    private func checkDuplicateNameValidationUsesKnownPathOrServerReceipt() {
         let known = [
             ProjectRegistrationTarget(projectId: "1", displayName: "Desktop", path: "/srv/desktop"),
             ProjectRegistrationTarget(projectId: "2", displayName: "Mobile"),
@@ -127,7 +134,7 @@ final class ProjectRegistrationTests: XCTestCase {
         XCTAssertEqual(ProjectRegistrationRules.uniqueName(base: "Desktop", existing: unknown + [second]), "Desktop (3)")
     }
 
-    func testRegistrationUpdatesProjectsInPlaceWithAllSessionCounts() {
+    private func checkRegistrationUpdatesProjectsInPlaceWithAllSessionCounts() {
         let existing = [
             RACPProjectSummary(id: "one", label: "One", archived: false),
             RACPProjectSummary(id: "two", label: "Two", archived: false),

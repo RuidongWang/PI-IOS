@@ -2,8 +2,8 @@ import XCTest
 
 @testable import PIiOSCore
 
-final class BootstrapBundleVersionPolicyTests: XCTestCase {
-    func testWarnsOnlyForAnOlderParseableBundledRelease() {
+extension GitHubReleaseListTests {
+    func checkWarnsOnlyForAnOlderParseableBundledRelease() {
         let client = PIAdaptorRelease.clientReleaseVersion
         let pinned = PIAdaptorRelease.releaseVersion
         let cases: [(app: String?, bundled: String, warns: Bool)] = [

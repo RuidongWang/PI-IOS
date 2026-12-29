@@ -8,7 +8,14 @@ import XCTest
 /// 断言走解码后的结构，而不是原始字符串：`JSONEncoder` 会把 `/` 转义成 `\/`，
 /// 拿字符串比对会把「编码器行为」当成契约失败。
 final class RACPCommandWireTests: XCTestCase {
-    func testApprovalReceiptRetiresOnlyTheReviewedCardWithoutAnEvent() async throws {
+    func testPairingRevocationAndApprovalsBindOnlyTheReviewedIdentity() async {
+        await assertAsyncNoThrow(checkApprovalReceiptRetiresOnlyTheReviewedCardWithoutAnEvent)
+        checkContractDecisionWireUsesTheActionModeAndCardRevision()
+        await assertAsyncNoThrow(checkInstallationRevokeUsesV2MethodAndWriteContext)
+        await checkOnlyPairingTokensReachConnectionSetup()
+    }
+
+    private func checkApprovalReceiptRetiresOnlyTheReviewedCardWithoutAnEvent() async throws {
         let socket = RevokeRecordingSocket()
         let client = RACPClient(testingSocket: socket, subscriptionId: nil, subscribedSessionId: "s")
         let pump = socket.forwardInbound(to: client)
@@ -47,7 +54,18 @@ final class RACPCommandWireTests: XCTestCase {
         await socket.close()
     }
 
-    func testPersistentEditSendsOnlyChangedFieldsAndChecksReceipt() async throws {
+    func testTurnMutationsEnforceCapabilitiesReceiptsAndScopedWriteKeys() async {
+        await assertAsyncNoThrow(checkPersistentEditSendsOnlyChangedFieldsAndChecksReceipt)
+        await assertAsyncNoThrow(checkUnknownSubmissionOutcomeDoesNotBecomeATransportRetry)
+        await assertAsyncNoThrow(checkUnlimitedBudgetRequiresPersistentCapabilityAndPreservesZeroOnWire)
+        await assertAsyncNoThrow(checkTurnControlsRequireCapabilitiesAndBindOperationsToTheAttachedSession)
+        await assertAsyncNoThrow(checkConfigureUsesReturnedThinkingLevelIncludingExplicitNull)
+        XCTAssertNoThrow(try checkSessionConfigureSupportsExactlyTheHostSessionModes())
+        checkSessionConfigureCarriesOnlyProvidedModelOptions()
+        XCTAssertNoThrow(try checkTurnCommandsScopeIDKeyAndOptionalCredentialToTheirWireLocations())
+    }
+
+    private func checkPersistentEditSendsOnlyChangedFieldsAndChecksReceipt() async throws {
         let socket = RevokeRecordingSocket()
         let client = RACPClient(testingSocket: socket, subscriptionId: nil, subscribedSessionId: "s")
         let pump = socket.forwardInbound(to: client)
@@ -88,7 +106,7 @@ final class RACPCommandWireTests: XCTestCase {
         await socket.close()
     }
 
-    func testUnknownSubmissionOutcomeDoesNotBecomeATransportRetry() async throws {
+    private func checkUnknownSubmissionOutcomeDoesNotBecomeATransportRetry() async throws {
         let socket = RevokeRecordingSocket()
         let client = RACPClient(testingSocket: socket, subscriptionId: nil, subscribedSessionId: "s")
         let pump = socket.forwardInbound(to: client)
@@ -102,7 +120,7 @@ final class RACPCommandWireTests: XCTestCase {
         await socket.close()
     }
 
-    func testUnlimitedBudgetRequiresPersistentCapabilityAndPreservesZeroOnWire() async throws {
+    private func checkUnlimitedBudgetRequiresPersistentCapabilityAndPreservesZeroOnWire() async throws {
         let socket = RevokeRecordingSocket()
         let client = RACPClient(testingSocket: socket, subscriptionId: nil, subscribedSessionId: "s")
         let pump = socket.forwardInbound(to: client)
@@ -126,7 +144,7 @@ final class RACPCommandWireTests: XCTestCase {
         await socket.close()
     }
 
-    func testTurnControlsRequireCapabilitiesAndBindOperationsToTheAttachedSession() async throws {
+    private func checkTurnControlsRequireCapabilitiesAndBindOperationsToTheAttachedSession() async throws {
         let socket = RevokeRecordingSocket(sessionReply: #"{"id":"child","projectId":"p"}"#)
         let client = RACPClient(testingSocket: socket, subscriptionId: nil, subscribedSessionId: "s")
         let pump = socket.forwardInbound(to: client)
@@ -160,12 +178,6 @@ final class RACPCommandWireTests: XCTestCase {
         await socket.close()
     }
 
-    func testConfigureRespectsSupportedModesProvidedOptionsAndReturnedLevel() async {
-        await assertAsyncNoThrow(checkConfigureUsesReturnedThinkingLevelIncludingExplicitNull)
-        XCTAssertNoThrow(try checkSessionConfigureSupportsExactlyTheHostSessionModes())
-        checkSessionConfigureCarriesOnlyProvidedModelOptions()
-    }
-
     private func checkConfigureUsesReturnedThinkingLevelIncludingExplicitNull() async throws {
         for (session, expected) in [(#"{"id":"s","thinkingLevel":"low"}"#, "low"),
                                     (#"{"id":"s","thinkingLevel":null}"#, nil),
@@ -179,7 +191,7 @@ final class RACPCommandWireTests: XCTestCase {
             await socket.close()
         }
     }
-    func testContractDecisionWireUsesTheActionModeAndCardRevision() {
+    private func checkContractDecisionWireUsesTheActionModeAndCardRevision() {
         let card = RACPApprovalRequest(id: "contract_1", payload: .object([
             "revision": .number(7), "allowedPermissionModes": .array([.string("ask"), .string("auto")]),
         ]))
@@ -213,7 +225,7 @@ final class RACPCommandWireTests: XCTestCase {
         return try XCTUnwrap(object as? [String: Any])
     }
 
-    func testInstallationRevokeUsesV2MethodAndWriteContext() async throws {
+    private func checkInstallationRevokeUsesV2MethodAndWriteContext() async throws {
         let socket = RevokeRecordingSocket()
         let client = RACPClient(
             testingSocket: socket,
@@ -236,7 +248,7 @@ final class RACPCommandWireTests: XCTestCase {
         await socket.close()
     }
 
-    func testTurnCommandsScopeIDKeyAndOptionalCredentialToTheirWireLocations() throws {
+    private func checkTurnCommandsScopeIDKeyAndOptionalCredentialToTheirWireLocations() throws {
         do {
             let params = RACPTurnStartParams(
                 sessionId: "ses_1",

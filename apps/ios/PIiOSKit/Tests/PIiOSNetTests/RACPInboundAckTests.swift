@@ -13,7 +13,7 @@ extension RACPSocket {
     }
 }
 
-final class RACPInboundAckTests: XCTestCase {
+extension SessionChangeDeliveryTests {
     private func checkBufferedDirectAcksStayWithTheirSubscriptionAndStopWithTheSocket() async throws {
         let socket = AckingSocket()
         let client = RACPClient(testingSocket: socket, subscriptionId: "original", subscribedSessionId: "session")
@@ -37,7 +37,7 @@ final class RACPInboundAckTests: XCTestCase {
         XCTAssertEqual(socket.ackRecords().count, 1)
     }
 
-    func testDirectStreamingBatchesAcknowledgementsAndFlushesTheLastSequence() async throws {
+    func checkDirectStreamingBatchesAcknowledgementsAndFlushesTheLastSequence() async throws {
         let socket = AckingSocket()
         let client = RACPClient(testingSocket: socket, subscriptionId: "sub", subscribedSessionId: "session")
         await client.setOnlineForTesting(route: .direct)
@@ -59,7 +59,7 @@ final class RACPInboundAckTests: XCTestCase {
         await client.stop()
     }
 
-    func testReceiveLoopAcknowledgesSessionAndWrappedEvents() async {
+    func checkReceiveLoopAcknowledgesSessionAndWrappedEvents() async {
         let frames = [
             ("legacy", #"{"jsonrpc":"2.0","method":"events/event","params":{"sequence":1,"epoch":"epoch_1","item":{"id":"item_1","kind":"message","text":"hello"}}}"#),
             ("v2", #"{"jsonrpc":"2.0","method":"events/event","params":{"event":{"scope":"session","kind":"item.delta","epoch":"epoch_1","sequence":1,"payload":{"itemId":"item_1","itemType":"message","delta":"hi"}}}}"#),
@@ -89,7 +89,7 @@ final class RACPInboundAckTests: XCTestCase {
         await socket.close()
     }
 
-    func testReplacedOrClosedSubscriptionsCannotReceiveNewAcknowledgements() async {
+    func checkReplacedOrClosedSubscriptionsCannotReceiveNewAcknowledgements() async {
         await assertAsyncNoThrow(checkBufferedDirectAcksStayWithTheirSubscriptionAndStopWithTheSocket)
         await assertAsyncNoThrow(checkLateAckFromReplacedSubscriptionNeverUsesNewSubscriptionID)
         await assertAsyncNoThrow(checkTerminalClosedNoticeEmitsErrorAndClosesSubscription)

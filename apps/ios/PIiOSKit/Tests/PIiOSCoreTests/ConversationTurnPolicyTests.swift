@@ -1,8 +1,8 @@
 import XCTest
 @testable import PIiOSCore
 
-final class ConversationTurnPolicyTests: XCTestCase {
-    func testTurnBoundariesAndKeysHandleLegacyAndTruncatedPrefixes() {
+extension ToolCallGroupingTests {
+    func checkTurnBoundariesAndKeysHandleLegacyAndTruncatedPrefixes() {
         XCTAssertFalse(ConversationTurnPolicy.hasTaskBoundary([]))
         XCTAssertTrue(ConversationTurnPolicy.hasTaskBoundary([
             item("u", role: "user"),

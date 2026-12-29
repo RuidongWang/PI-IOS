@@ -159,6 +159,7 @@ struct ProjectDetailSheet: View {
                         }
                     }
 
+                    if !isArchived { WorkspaceEntry(projectID: project.id) }
                     if !connection.state.isOnline {
                         TaskRecoveryRow()
                     } else if let catalogError = connection.catalogError {

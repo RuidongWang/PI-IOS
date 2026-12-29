@@ -2,8 +2,8 @@ import Foundation
 import XCTest
 @testable import PIiOSCore
 
-final class SidebarFilterPolicyTests: XCTestCase {
-    func testSearchMatchesTitlesAndProjectsAndControlsGroupVisibilityAndEmptyState() {
+extension SessionOrderingPolicyTests {
+    func checkSearchMatchesTitlesAndProjectsAndControlsGroupVisibilityAndEmptyState() {
         XCTAssertEqual(SidebarFilterPolicy.normalizedQuery("  Alpha  "), "alpha")
         XCTAssertEqual(SidebarFilterPolicy.normalizedQuery("\n\t"), "")
         XCTAssertEqual(SidebarFilterPolicy.normalizedQuery(""), "")

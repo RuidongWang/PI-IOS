@@ -10,11 +10,21 @@ import XCTest
 /// OPEN → CLOSING → CLOSED ordering used in production without any SSH
 /// credentials, so they also run under SWIFTNIO_STRICT=1.
 final class SSHShutdownLifecycleTests: XCTestCase {
-    func testShutdownSharesCompletionWithoutSelfJoinAndRespectsTransportOwnership() async {
+    func testTransportAndReaderShutdownReleasesLoopbackResources() async {
         await assertAsyncNoThrow(checkConcurrentCloseJoinsOneShutdownAndRejectsSubmissions)
         await assertAsyncNoThrow(checkReaderRequestedCloseDoesNotJoinItself)
         await assertAsyncNoThrow(checkBorrowedConnectionDoesNotCloseSuppliedTransport)
         await assertAsyncNoThrow(checkOwnedConnectionClosesSocketOnceThenTransport)
+        await assertAsyncNoThrow(checkCloseForcesChannelWhenCloseFrameFlushStalls)
+        await assertAsyncNoThrow(checkReaderRequestedWebSocketCloseDoesNotJoinItself)
+        await assertAsyncNoThrow(checkConcurrentSocketCloseWritesOneCloseFrameAndJoinsOneCompletion)
+        await assertAsyncNoThrow(checkPeerTerminationRequestsCleanupWithoutJoiningReader)
+        await assertAsyncNoThrow(checkLocalCloseRemainsUserCancel)
+        await assertAsyncNoThrow(checkAbortRecordsTransportInterruptedInsteadOfUserCancel)
+        await assertAsyncNoThrow(checkRemoteCloseTerminationWinsOverLaterLocalCancel)
+        await assertAsyncNoThrow(checkCloseOwnerRemainsJoinableUntilPhysicalChannelCloses)
+        await assertAsyncNoThrow(checkCloseAfterSealedLifecycleDoesNotScheduleOnShutdownLoop)
+        await assertAsyncNoThrow(checkHundredLoopbackLifecyclesReturnChannelsAndReadersToBaseline)
     }
 
     private func checkConcurrentCloseJoinsOneShutdownAndRejectsSubmissions() async throws {
@@ -103,13 +113,6 @@ final class SSHShutdownLifecycleTests: XCTestCase {
         await fixture.shutdown()
     }
 
-    func testSocketCloseSendsOneFrameAndAvoidsReaderSelfJoinEvenWhenStalled() async {
-        await assertAsyncNoThrow(checkCloseForcesChannelWhenCloseFrameFlushStalls)
-        await assertAsyncNoThrow(checkReaderRequestedWebSocketCloseDoesNotJoinItself)
-        await assertAsyncNoThrow(checkConcurrentSocketCloseWritesOneCloseFrameAndJoinsOneCompletion)
-        await assertAsyncNoThrow(checkPeerTerminationRequestsCleanupWithoutJoiningReader)
-    }
-
     private func checkCloseForcesChannelWhenCloseFrameFlushStalls() async throws {
         let fixture = try await LoopbackWebSocketFixture.make(closeGrace: 0.05)
         try await fixture.clientChannel.pipeline.addHandler(
@@ -188,12 +191,6 @@ final class SSHShutdownLifecycleTests: XCTestCase {
         await fixture.shutdown()
     }
 
-    func testCloseReasonPreservesFirstLocalAbortOrRemoteTermination() async {
-        await assertAsyncNoThrow(checkLocalCloseRemainsUserCancel)
-        await assertAsyncNoThrow(checkAbortRecordsTransportInterruptedInsteadOfUserCancel)
-        await assertAsyncNoThrow(checkRemoteCloseTerminationWinsOverLaterLocalCancel)
-    }
-
     private func checkLocalCloseRemainsUserCancel() async throws {
         let fixture = try await LoopbackWebSocketFixture.make(closeGrace: 0.02)
 
@@ -234,11 +231,6 @@ final class SSHShutdownLifecycleTests: XCTestCase {
         await fixture.shutdown()
     }
 
-    func testPhysicalCloseControlsJoinabilityAndSealsTheEventLoop() async {
-        await assertAsyncNoThrow(checkCloseOwnerRemainsJoinableUntilPhysicalChannelCloses)
-        await assertAsyncNoThrow(checkCloseAfterSealedLifecycleDoesNotScheduleOnShutdownLoop)
-    }
-
     private func checkCloseOwnerRemainsJoinableUntilPhysicalChannelCloses() async throws {
         let fixture = try await LoopbackWebSocketFixture.make(closeGrace: 0.001)
         let entered = XCTestExpectation(description: "event loop deliberately blocked")
@@ -273,7 +265,7 @@ final class SSHShutdownLifecycleTests: XCTestCase {
         await fixture.shutdown()
     }
 
-    func testHundredLoopbackLifecyclesReturnChannelsAndReadersToBaseline() async throws {
+    private func checkHundredLoopbackLifecyclesReturnChannelsAndReadersToBaseline() async throws {
         let started = ContinuousClock.now
         let activeReaders = LockedCounter()
         for round in 0..<100 {

@@ -2,14 +2,15 @@ import XCTest
 @testable import PI_IOS
 
 final class UIResponsivenessProbeTests: XCTestCase {
-    func testBinaryIdentityIsAvailableWithoutFileReads() {
-        XCTAssertNotNil(UUID(uuidString: PIBuildIdentity.current))
-    }
-
-    func testStallReportingRequiresCurrentPendingProbeAndDelayedMainProgress() {
+    func testStallReportsUseAvailableBinaryIdentityAndOnlyCurrentDelayedProbes() {
+        checkBinaryIdentityIsAvailableWithoutFileReads()
         checkOnlyOneProbeIsPendingAndDelayIsReportedOnce()
         checkInactiveAndPreviousSceneCallbacksCannotReportAStall()
         checkRecentMainProgressCanCoexistWithAnUnrelatedDisplayGap()
+    }
+
+    private func checkBinaryIdentityIsAvailableWithoutFileReads() {
+        XCTAssertNotNil(UUID(uuidString: PIBuildIdentity.current))
     }
 
     private func checkOnlyOneProbeIsPendingAndDelayIsReportedOnce() {

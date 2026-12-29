@@ -3,7 +3,13 @@ import XCTest
 @testable import PIiOSCore
 
 final class SessionOrderingPolicyTests: XCTestCase {
-    func testPinnedOrderPrecedesRecencyAndSupportsStableMoves() {
+    func testSidebarFilteringAndOrderingRespectPinsAndProjectBoundaries() {
+        checkPinnedOrderPrecedesRecencyAndSupportsStableMoves()
+        checkDragActivationAndDropRespectGesturePinAndProjectBoundaries()
+        checkSearchMatchesTitlesAndProjectsAndControlsGroupVisibilityAndEmptyState()
+    }
+
+    private func checkPinnedOrderPrecedesRecencyAndSupportsStableMoves() {
         let now = Date()
         let ids = ["a", "b", "c", "d"]
         let result = SessionOrderingPolicy.orderedIDs(

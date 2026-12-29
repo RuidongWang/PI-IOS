@@ -8,7 +8,16 @@ import PIiOSNet
 
 @MainActor
 final class ConversationReconnectTests: XCTestCase {
-    func testRecoverPendingAttachmentsBudgetAndLeaveNewEditsUntouched() async throws {
+    func testRecoveryPreservesNewEditsAndDistinguishesHostAndCacheChanges() async {
+        await assertAsyncNoThrow(checkRecoverPendingAttachmentsBudgetAndLeaveNewEditsUntouched)
+        XCTAssertNoThrow(try checkModelCheckContextChangesWhenTheSameConnectionRecovers())
+        await assertAsyncNoThrow(checkPreserveViewAcrossSameHostBindKeepsLiveViewAndMarksAttachmentStale)
+        await checkReconnectSourcesDoNotTriggerOpeningPreviewForSameOrUnboundSession()
+        await assertAsyncNoThrow(checkSetCurrentHostPreservesViewOnSameHostAndClearsOnDifferentHost)
+        checkOfflineThreadViewEquatableSkipsUnchangedCacheSnapshots()
+    }
+
+    private func checkRecoverPendingAttachmentsBudgetAndLeaveNewEditsUntouched() async throws {
         let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
         defer { try? FileManager.default.removeItem(at: directory) }
@@ -86,13 +95,6 @@ final class ConversationReconnectTests: XCTestCase {
         XCTAssertTrue(session.pendingAttachments.isEmpty)
         await first.stop()
         await second.stop()
-    }
-
-    func testRebindingDistinguishesSameHostRecoveryFromHostReplacement() async {
-        XCTAssertNoThrow(try checkModelCheckContextChangesWhenTheSameConnectionRecovers())
-        await assertAsyncNoThrow(checkPreserveViewAcrossSameHostBindKeepsLiveViewAndMarksAttachmentStale)
-        await checkReconnectSourcesDoNotTriggerOpeningPreviewForSameOrUnboundSession()
-        await assertAsyncNoThrow(checkSetCurrentHostPreservesViewOnSameHostAndClearsOnDifferentHost)
     }
 
     private func checkModelCheckContextChangesWhenTheSameConnectionRecovers() throws {
@@ -236,7 +238,7 @@ final class ConversationReconnectTests: XCTestCase {
         await client.stop()
     }
 
-    func testOfflineThreadViewEquatableSkipsUnchangedCacheSnapshots() {
+    private func checkOfflineThreadViewEquatableSkipsUnchangedCacheSnapshots() {
         let hostID = UUID()
         let entry = OfflineSessionCacheEntry(
             id: "entry-1",

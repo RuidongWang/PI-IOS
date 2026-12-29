@@ -13,9 +13,17 @@ final class AdaptorReleaseCatalogTests: XCTestCase {
 
     // MARK: - 正常解析
 
-    func testStableReleaseUsesAssetDigestOrDownloadsPinnedChecksum() async {
+    func testRefreshAndFallbackKeepTheLatestCompatibleVerifiedRelease() async {
         await assertAsyncNoThrow(checkResolvesLatestStableReleaseWithPinnedChecksum)
         await assertAsyncNoThrow(checkAPIAssetDigestSkipsChecksumDownload)
+        await checkReleaseListRequestFailuresFallBackWithSpecificReason()
+        await checkReleaseListMissingRequiredAssetsFallsBackWithSpecificReason()
+        await assertAsyncNoThrow(checkInvalidChecksumResponsesFallBack)
+        await checkNewerFallbackIsUnavailableToOlderClient()
+        await assertAsyncNoThrow(checkPublishedClientMinimumAlsoProtectsBundledRelease)
+        await assertAsyncNoThrow(checkMalformedRefreshAndRateLimitAfterRestartPreserveBundledMinimum)
+        await assertAsyncNoThrow(checkSlowOlderRefreshCannotOverwriteTheNewerCompatibilityDecision)
+        await assertAsyncNoThrow(checkLateChecksumCannotReturnAnInstallDisallowedByTheNewerList)
     }
 
     private func checkResolvesLatestStableReleaseWithPinnedChecksum() async throws {
@@ -64,12 +72,6 @@ final class AdaptorReleaseCatalogTests: XCTestCase {
 
     // MARK: - 网络与状态码回退
 
-    func testRefreshFailuresFallBackForRequestMissingAssetOrInvalidChecksum() async {
-        await checkReleaseListRequestFailuresFallBackWithSpecificReason()
-        await checkReleaseListMissingRequiredAssetsFallsBackWithSpecificReason()
-        await assertAsyncNoThrow(checkInvalidChecksumResponsesFallBack)
-    }
-
     private func checkReleaseListRequestFailuresFallBackWithSpecificReason() async {
         let failures: [(reply: StubReleaseHTTP.Reply, reason: String)] = [
             (.failure(.network), "无法连接 GitHub"),
@@ -87,12 +89,6 @@ final class AdaptorReleaseCatalogTests: XCTestCase {
                 XCTFail("\(reason): \(error)")
             }
         }
-    }
-
-    func testBundledFallbackRetainsClientMinimumAcrossRefreshAndRestart() async {
-        await checkNewerFallbackIsUnavailableToOlderClient()
-        await assertAsyncNoThrow(checkPublishedClientMinimumAlsoProtectsBundledRelease)
-        await assertAsyncNoThrow(checkMalformedRefreshAndRateLimitAfterRestartPreserveBundledMinimum)
     }
 
     private func checkNewerFallbackIsUnavailableToOlderClient() async {
@@ -139,11 +135,6 @@ final class AdaptorReleaseCatalogTests: XCTestCase {
         let restarted = AdaptorReleaseCatalog(http: http, compatibilityDefaults: try XCTUnwrap(UserDefaults(suiteName: suite)))
         let limited = await restarted.resolve(target: .linuxX64)
         XCTAssertNil(limited)
-    }
-
-    func testLateRefreshOrChecksumCannotUndoNewerCompatibilityDecision() async {
-        await assertAsyncNoThrow(checkSlowOlderRefreshCannotOverwriteTheNewerCompatibilityDecision)
-        await assertAsyncNoThrow(checkLateChecksumCannotReturnAnInstallDisallowedByTheNewerList)
     }
 
     private func checkSlowOlderRefreshCannotOverwriteTheNewerCompatibilityDecision() async throws {

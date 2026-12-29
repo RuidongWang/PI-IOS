@@ -2,10 +2,10 @@ import XCTest
 
 @testable import PIiOSNet
 
-final class WebSocketFramerTests: XCTestCase {
+struct WebSocketFramerChecks {
     private let mask = Data([0x01, 0x02, 0x03, 0x04])
 
-    func testFrameEncodingAndIncrementalDecodingPreserveControlAndFragmentBoundaries() throws {
+    func checkFrameEncodingAndIncrementalDecodingPreserveControlAndFragmentBoundaries() throws {
         let short = Data("{\"jsonrpc\":\"2.0\"}".utf8)
         let cases = [(short, UInt8(short.count)), (Data(repeating: 0x7A, count: 300), 126)]
         for (payload, marker) in cases {
@@ -65,7 +65,7 @@ final class WebSocketFramerTests: XCTestCase {
         XCTAssertEqual(encoded[0] & 0x80, 0)
     }
 
-    func testRejectsUnexpectedContinuationAndOversizedLengthsIncludingFragments() throws {
+    func checkRejectsUnexpectedContinuationAndOversizedLengthsIncludingFragments() throws {
         var decoder = WebSocketFrameDecoder()
         decoder.append(serverFrame(opcode: 0x0, fin: true, payload: Data()))
         XCTAssertThrowsError(try decoder.drainFrames())

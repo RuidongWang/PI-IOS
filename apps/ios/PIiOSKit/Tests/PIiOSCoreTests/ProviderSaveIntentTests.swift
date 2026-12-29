@@ -27,7 +27,14 @@ final class ProviderSaveIntentTests: XCTestCase {
         )
     }
 
-    func testSavingFreezesNormalizedCredentialsAndModelsAcrossDraftEdits() {
+    func testProviderEditsPreserveDefaultsAndCommitOnlyToTheFrozenTarget() {
+        checkSavingFreezesNormalizedCredentialsAndModelsAcrossDraftEdits()
+        XCTAssertNoThrow(try checkUpdatePreservesProviderAndModelDefaultsAndRejectsInvalidReplacements())
+        checkDefaultSelectionPrecedenceAndOwnership()
+        ProviderOperationContextChecks().checkReceiptRequiresMatchingHostIdentityAndGenerations()
+    }
+
+    private func checkSavingFreezesNormalizedCredentialsAndModelsAcrossDraftEdits() {
         // 相同的空值在更新时表示不改密钥，创建时则必须拒绝。
         for input in [nil, "", "  ", "   ", "\n\t"] as [String?] {
             let label = String(reflecting: input)

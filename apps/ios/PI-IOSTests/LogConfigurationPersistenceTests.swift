@@ -1,4 +1,5 @@
 import Foundation
+import PIHistoryTestSupport
 import XCTest
 import PIiOSCore
 import PIiOSNet
@@ -40,7 +41,16 @@ final class LogConfigurationPersistenceTests: XCTestCase {
 
     // MARK: - AC-L12 旧状态文件容错解码
 
-    func testMissingOrInvalidLogConfigurationDefaultsWithoutLosingState() throws {
+    @MainActor
+    func testLoggingDefaultsAndEditsPersistAndExportAsReadableText() async throws {
+        XCTAssertNoThrow(try checkMissingOrInvalidLogConfigurationDefaultsWithoutLosingState())
+        try resetFixture()
+        await assertAsyncNoThrow(checkLogSettersPersistConfigurationToStateFile)
+        try resetFixture()
+        XCTAssertNoThrow(try checkLogExportWriterCreatesReadableUTF8TextFile())
+    }
+
+    private func checkMissingOrInvalidLogConfigurationDefaultsWithoutLosingState() throws {
         XCTAssertNoThrow(try checkLegacyStateFileWithoutLogConfigurationDecodesToDefault())
         try resetFixture()
         XCTAssertNoThrow(try checkInvalidLogConfigurationFallsBackWithoutLosingOtherState())
@@ -125,7 +135,7 @@ final class LogConfigurationPersistenceTests: XCTestCase {
     // MARK: - AC-L2 / AC-L3 配置持久化
 
     @MainActor
-    func testLogSettersPersistConfigurationToStateFile() async throws {
+    private func checkLogSettersPersistConfigurationToStateFile() async throws {
         // 注入临时目录里的 PILogger，避免写真实 App Support 的日志目录。
         let logStore = PILogger(directoryURL: logsURL)
         let model = AppModel(seed: PersistedState(), stateFileURL: stateURL, logStore: logStore)
@@ -168,7 +178,7 @@ final class LogConfigurationPersistenceTests: XCTestCase {
         logStore.flushSync()
     }
 
-    func testLogExportWriterCreatesReadableUTF8TextFile() throws {
+    private func checkLogExportWriterCreatesReadableUTF8TextFile() throws {
         let expected = "PI-IOS 运行日志\n记录条数：2\n---\n第一条\nsecond line\n"
         let fileURL = try LogExportFileWriter.write(expected)
         defer { try? FileManager.default.removeItem(at: fileURL) }

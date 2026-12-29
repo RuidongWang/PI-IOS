@@ -2,8 +2,8 @@ import XCTest
 
 @testable import PIiOSCore
 
-final class ApprovalInputPreviewTests: XCTestCase {
-    func testPreviewFormatsCommandsAndJSONAndBoundsMissingOrLongInput() {
+extension ToolResultPresentationTests {
+    func checkPreviewFormatsCommandsAndJSONAndBoundsMissingOrLongInput() {
         let command = JSONValue.object([
             "toolName": .string("bash"),
             "input": .string("rm -rf build && pnpm test\n"),

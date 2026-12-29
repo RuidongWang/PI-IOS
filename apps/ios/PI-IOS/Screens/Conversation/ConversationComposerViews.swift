@@ -38,7 +38,7 @@ extension ConversationScreen {
             }
             if supports(.persistentMode) {
                 PersistentStatus(session: session, isSubmitting: isSubmitting, showingPersistent: $showingPersistent,
-                                 persistentTarget: $persistentTarget)
+                                 persistentTarget: $persistentTarget, answer: { openPersistentInput(for: $0, fromSend: false) })
                     .id(session.attachmentSelectionGeneration)
             }
             referenceAndBudgetBar
@@ -99,7 +99,10 @@ extension ConversationScreen {
                             .font(PIFont.meta)
                             .padding(.horizontal, PISpacing.s8)
                             .padding(.vertical, PISpacing.s4)
-                            .background(PIColor.surface2, in: Capsule())
+                            .piGlassCapsule(
+                                fallback: AnyShapeStyle(PIColor.surface),
+                                hairline: PIColor.separator
+                            )
                         }
                     }
                 }
@@ -197,46 +200,10 @@ extension ConversationScreen {
                         PIHaptics.medium()
                         Task { await session.interrupt() }
                     } else {
-                        if let quoted = quotedSnippet {
-                            let prefix = "> \(quoted)\n\n"
-                            if !session.draftText.hasPrefix("> ") {
-                                session.draftText = prefix + session.draftText
-                            }
-                            quotedSnippet = nil
-                        }
-                        guard !isSubmitting, let intent = session.makeSendIntent() else { return }
-                        PIHaptics.light()
-                        cancelPromptEnhancement()
-                        let submission = UUID()
-                        submissionID = submission
-                        scrollToBottomRequest &+= 1
-                        // U11：点击瞬间冻结发送意图；模型可用性检查可能等待网络，
-                        // 期间切换会话/模型或继续编辑都由 send(expected:) 拒绝，不会误发。
-                        let instruction = session.trimmedDraft
-                        let isFirstInstruction = session.view.items.isEmpty
-                        // Freeze the title target at click time. Reading it after the
-                        // send await could generate a title for a newly switched session.
-                        let titleSessionID = session.attachedSessionId
-                        let titleHostID = model.currentHost?.id
-                        let titleGeneration = connection.currentConnectionGeneration
-                        Task {
-                            defer {
-                                if submissionID == submission { submissionID = nil }
-                            }
-                            let check = await refreshModelAvailability(reuseRecent: true)
-                            guard check != .superseded else { return }
-                            await session.send(expected: intent)
-                            if submissionID == submission { submissionID = nil }
-                            // 新建会话不再预填标题：首条指令成功发出后由 AI 生成。
-                            if isFirstInstruction, session.trimmedDraft.isEmpty,
-                               let titleSessionID, let titleHostID {
-                                await generateTitleIfNeeded(
-                                    instruction: instruction,
-                                    hostID: titleHostID,
-                                    sessionID: titleSessionID,
-                                    connectionGeneration: titleGeneration
-                                )
-                            }
+                        if let target = pendingPersistentInput, session.nextPersistent == nil {
+                            openPersistentInput(for: target, fromSend: true)
+                        } else {
+                            sendComposerDraft()
                         }
                     }
                 } label: {
@@ -272,12 +239,7 @@ extension ConversationScreen {
             .padding(.trailing, 5)
             .padding(.vertical, 5)
             .accessibilityElement(children: .contain)
-            .piGlassSurface(
-                cornerRadius: 26,
-                style: .regular,
-                fallback: AnyShapeStyle(PIColor.surface),
-                hairline: PIColor.separator
-            )
+            .piGlassInputSurface(cornerRadius: 26)
             .shadow(color: PIColor.floatingShadow, radius: 14, y: 4)
             // 模型入口压在输入框下面：输入区是这一屏的操作焦点，
             // 会话模型只是补充信息，排在最后一行，不抢输入框上方的位置。
@@ -332,6 +294,51 @@ extension ConversationScreen {
                     action: { openModelServices() }
                 )
                 .accessibilityIdentifier("composer.modelAvailabilityWarning")
+            }
+        }
+    }
+
+    func sendComposerDraft() {
+        guard canTapSend else { return }
+        if let quoted = quotedSnippet {
+            let prefix = "> \(quoted)\n\n"
+            if !session.draftText.hasPrefix("> ") {
+                session.draftText = prefix + session.draftText
+            }
+            quotedSnippet = nil
+        }
+        guard !isSubmitting, let intent = session.makeSendIntent() else { return }
+        PIHaptics.light()
+        cancelPromptEnhancement()
+        let submission = UUID()
+        submissionID = submission
+        scrollToBottomRequest &+= 1
+        // U11：点击瞬间冻结发送意图；模型可用性检查可能等待网络，
+        // 期间切换会话/模型或继续编辑都由 send(expected:) 拒绝，不会误发。
+        let instruction = session.trimmedDraft
+        let isFirstInstruction = session.view.items.isEmpty
+        // Freeze the title target at click time. Reading it after the
+        // send await could generate a title for a newly switched session.
+        let titleSessionID = session.attachedSessionId
+        let titleHostID = model.currentHost?.id
+        let titleGeneration = connection.currentConnectionGeneration
+        Task {
+            defer {
+                if submissionID == submission { submissionID = nil }
+            }
+            let check = await refreshModelAvailability(reuseRecent: true)
+            guard check != .superseded else { return }
+            await session.send(expected: intent)
+            if submissionID == submission { submissionID = nil }
+            // 新建会话不再预填标题：首条指令成功发出后由 AI 生成。
+            if isFirstInstruction, session.trimmedDraft.isEmpty,
+               let titleSessionID, let titleHostID {
+                await generateTitleIfNeeded(
+                    instruction: instruction,
+                    hostID: titleHostID,
+                    sessionID: titleSessionID,
+                    connectionGeneration: titleGeneration
+                )
             }
         }
     }
@@ -435,7 +442,11 @@ extension ConversationScreen {
                     }
                     .padding(.horizontal, 9)
                     .padding(.vertical, 6)
-                    .background(PIColor.surface2.opacity(0.75), in: Capsule())
+                    .piGlassCapsule(
+                        isInteractive: true,
+                        fallback: AnyShapeStyle(PIColor.surface),
+                        hairline: PIColor.separator
+                    )
                     .frame(minHeight: PIMetrics.minHitTarget)
                     .contentShape(Rectangle())
                 }
@@ -463,7 +474,11 @@ extension ConversationScreen {
                 .foregroundStyle(PIColor.text2)
                 .padding(.horizontal, 10)
                 .padding(.vertical, 6)
-                .background(PIColor.surface2.opacity(0.75), in: Capsule())
+                .piGlassCapsule(
+                    isInteractive: true,
+                    fallback: AnyShapeStyle(PIColor.surface),
+                    hairline: PIColor.separator
+                )
                 .frame(minHeight: PIMetrics.minHitTarget)
                 .contentShape(Rectangle())
             }
@@ -543,7 +558,11 @@ extension ConversationScreen {
         }
         .padding(.horizontal, PISpacing.s12)
         .padding(.vertical, 6)
-        .background(PIColor.surface2, in: RoundedRectangle(cornerRadius: PIRadius.control, style: .continuous))
+        .piGlassSurface(
+            cornerRadius: PIRadius.control,
+            fallback: AnyShapeStyle(PIColor.surface),
+            hairline: PIColor.separator
+        )
         .accessibilityIdentifier("composer.quotedReply")
     }
 
@@ -608,12 +627,8 @@ extension ConversationScreen {
             }
             .padding(.horizontal, 10)
             .padding(.vertical, 4)
-            .piGlassSurface(
-                cornerRadius: 24,
-                style: .regular,
-                fallback: AnyShapeStyle(PIColor.surface),
-                hairline: PIColor.separator
-            )
+            .piGlassInputSurface(cornerRadius: 24)
+            .shadow(color: PIColor.floatingShadow, radius: 12, y: 3)
         }
         .padding(.horizontal, PIMetrics.pageMargin)
         .padding(.top, PISpacing.s4)

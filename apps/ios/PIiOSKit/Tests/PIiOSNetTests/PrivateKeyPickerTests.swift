@@ -4,8 +4,8 @@ import UniformTypeIdentifiers
 
 /// `.key` 私钥必须能被选中：系统把这个扩展名认成 Keynote 的 package 类型，
 /// 所以选择器类型里必须有类型树的根 `public.item`，且读取路径不能依赖扩展名。
-final class PrivateKeyPickerTests: XCTestCase {
-    func testPickerShowsAllFilesButRejectsDirectoriesWithGuidance() {
+extension SSHPrivateKeyFileTests {
+    func checkPickerShowsAllFilesButRejectsDirectoriesWithGuidance() {
         checkAllowedContentTypesIncludeRootItemSoExtensionIsNeverFiltered()
         XCTAssertNoThrow(try checkDirectoryIsRejectedWithReadableReason())
     }

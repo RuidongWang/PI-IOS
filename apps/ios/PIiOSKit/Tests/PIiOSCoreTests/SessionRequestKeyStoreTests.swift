@@ -46,7 +46,21 @@ final class SessionRequestKeyStoreTests: XCTestCase {
         SessionRequestIdentity(hostID: host, sessionID: session, itemID: item, action: action)
     }
 
-    func testRetriesKeepOriginalKeyAndAdmissionUntilAckAcrossRestart() throws {
+    func testDurableScopedKeysSurviveRacesRestartAndSnapshotRebuild() throws {
+        XCTAssertNoThrow(try checkRetriesKeepOriginalKeyAndAdmissionUntilAckAcrossRestart())
+        try resetFixture()
+        XCTAssertNoThrow(try checkRequestKeysDistinguishScopePayloadAndExactWireBytes())
+        try resetFixture()
+        XCTAssertNoThrow(try checkInvalidStorageNeverIssuesAKeyOrReplacesExistingBytes())
+        try resetFixture()
+        XCTAssertNoThrow(try checkPreparationAndAcknowledgementRespectDurableCommitBoundary())
+        try resetFixture()
+        XCTAssertNoThrow(try checkConcurrentStoresAllocateOnlyOneKeyForSamePendingAction())
+        try resetFixture()
+        XCTAssertNoThrow(try checkPersistedIdentitySurvivesSnapshotRebuildWithoutStoringPayload())
+    }
+
+    private func checkRetriesKeepOriginalKeyAndAdmissionUntilAckAcrossRestart() throws {
         XCTAssertNoThrow(try checkTimeoutAndRestartReusePendingKeyForEveryAction())
         try resetFixture()
         XCTAssertNoThrow(try checkSessionCreationRetryReusesKeyUntilAcknowledged())
@@ -81,7 +95,7 @@ final class SessionRequestKeyStoreTests: XCTestCase {
         XCTAssertNotEqual(try store.prepare(request).idempotencyKey, attempt.idempotencyKey)
     }
 
-    func testRequestKeysDistinguishScopePayloadAndExactWireBytes() throws {
+    private func checkRequestKeysDistinguishScopePayloadAndExactWireBytes() throws {
         XCTAssertNoThrow(try checkHostSessionAndItemIdentityRemainsDistinctWithSeparators())
         try resetFixture()
         XCTAssertNoThrow(try checkChangedTextGetsNewKeyAndOriginalPendingTextStillRetries())
@@ -197,7 +211,7 @@ final class SessionRequestKeyStoreTests: XCTestCase {
         XCTAssertEqual(queued.admission, .queue)
     }
 
-    func testInvalidStorageNeverIssuesAKeyOrReplacesExistingBytes() throws {
+    private func checkInvalidStorageNeverIssuesAKeyOrReplacesExistingBytes() throws {
         checkMissingStorageFailsBeforeAnyKeyCanBeReturned()
         try resetFixture()
         XCTAssertNoThrow(try checkUnsupportedSchemaOrCorruptRecordsLeaveTheFileIntact())
@@ -250,7 +264,7 @@ final class SessionRequestKeyStoreTests: XCTestCase {
         XCTAssertEqual(try Data(contentsOf: fileURL), data, label)
     }
 
-    func testPreparationAndAcknowledgementRespectDurableCommitBoundary() throws {
+    private func checkPreparationAndAcknowledgementRespectDurableCommitBoundary() throws {
         XCTAssertNoThrow(try checkPreparationAttributeFailureBlocksBothNewAndPersistedKey())
         try resetFixture()
         XCTAssertNoThrow(try checkCommittedAcknowledgementIgnoresAttributeFailure())
@@ -292,7 +306,7 @@ final class SessionRequestKeyStoreTests: XCTestCase {
         XCTAssertEqual(try store.prepare(identity()), attempt)
     }
 
-    func testConcurrentStoresAllocateOnlyOneKeyForSamePendingAction() throws {
+    private func checkConcurrentStoresAllocateOnlyOneKeyForSamePendingAction() throws {
         let requests = ConcurrentAttempts()
         let url = fileURL
         let request = identity()
@@ -304,7 +318,7 @@ final class SessionRequestKeyStoreTests: XCTestCase {
         XCTAssertEqual(Set(keys).count, 1)
     }
 
-    func testPersistedIdentitySurvivesSnapshotRebuildWithoutStoringPayload() throws {
+    private func checkPersistedIdentitySurvivesSnapshotRebuildWithoutStoringPayload() throws {
         let request = identity(item: "item-fixture", action: .approval(decision: .allowOnce, permissionMode: nil))
         let attempt = try store.prepare(request)
         let object = try XCTUnwrap(JSONSerialization.jsonObject(with: Data(contentsOf: fileURL)) as? [String: Any])

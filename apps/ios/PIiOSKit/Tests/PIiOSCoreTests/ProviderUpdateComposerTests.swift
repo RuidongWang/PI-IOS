@@ -2,8 +2,8 @@ import XCTest
 
 @testable import PIiOSCore
 
-final class ProviderUpdateComposerTests: XCTestCase {
-    func testUpdatePreservesProviderAndModelDefaultsAndRejectsInvalidReplacements() throws {
+extension ProviderSaveIntentTests {
+    func checkUpdatePreservesProviderAndModelDefaultsAndRejectsInvalidReplacements() throws {
         let existing = try Self.provider()
         let specs = existing.models.map(ProviderUpdateComposer.modelSpec)
         XCTAssertNoThrow(try checkReplacingModels(in: existing))

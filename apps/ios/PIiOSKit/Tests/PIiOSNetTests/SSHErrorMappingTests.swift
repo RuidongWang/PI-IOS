@@ -5,7 +5,13 @@ import NIOCore
 /// 网络层错误必须翻译成用户能照着排查的原因：
 /// 之前 `ChannelError.eof` 会原样显示成「未能完成操作。（NIOCore.ChannelError错误9）」。
 final class SSHErrorMappingTests: XCTestCase {
-    func testTimeoutReturnsWithoutWaitingForNonCancellableBody() async {
+    func testSSHTimeoutsAndFailuresPreservePhaseAndPortGuidance() async {
+        await checkTimeoutReturnsWithoutWaitingForNonCancellableBody()
+        checkTransportAndProbeErrorsPreserveCategoryAndPhase()
+        checkTunnelRefusedMessageNamesPortCheckAndRandomPortPitfall()
+    }
+
+    private func checkTimeoutReturnsWithoutWaitingForNonCancellableBody() async {
         let started = Date()
         do {
             let _: Int = try await withTimeout(seconds: 0.1, phase: "测试超时") {
@@ -24,7 +30,7 @@ final class SSHErrorMappingTests: XCTestCase {
         XCTAssertLessThan(Date().timeIntervalSince(started), 0.4)
     }
 
-    func testTransportAndProbeErrorsPreserveCategoryAndPhase() {
+    private func checkTransportAndProbeErrorsPreserveCategoryAndPhase() {
         let handshake = "SSH 握手与认证"
         let forwarding = "打开 direct-tcpip 通道"
         let connect = "建立 TCP 连接"

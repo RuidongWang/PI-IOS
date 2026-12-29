@@ -4,8 +4,8 @@ import XCTest
 @testable import PIiOSNet
 
 /// 诊断通道只允许非秘密字段（契约 §12），并且必须能给出最近一段失败序列。
-final class ConnectionDiagnosticsTests: XCTestCase {
-    func testDiagnosticsBoundHistoryAndExposeOnlyStableNonSecretLabels() {
+extension ReconnectPolicyTests {
+    func checkDiagnosticsBoundHistoryAndExposeOnlyStableNonSecretLabels() {
         let diagnostics = ConnectionDiagnostics(capacity: 2)
         let failure = ConnectionDiagnosticEvent(
             kind: .failure,

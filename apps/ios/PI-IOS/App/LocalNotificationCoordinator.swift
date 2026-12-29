@@ -7,6 +7,7 @@ import UserNotifications
 struct LocalNotificationRoute: Identifiable, Equatable {
     enum Kind: Equatable {
         case openWorkstation
+        case workspace(host: UUID, scope: String, project: String, task: String)
         case openApproval(sessionID: String?)
         case openSession(sessionID: String)
     }
@@ -109,6 +110,31 @@ final class LocalNotificationCoordinator: NSObject, ObservableObject, UNUserNoti
         if pendingRoute?.id == id {
             pendingRoute = nil
         }
+    }
+
+    func notifyWorkspace(_ item: WorkspaceInboxSnapshot.Item, binding: TaskBinding) async {
+        guard Self.updatesPreference == true else { return }
+        bootstrap()
+        let status = await authorizationStatus()
+        guard !Task.isCancelled, Self.updatesPreference == true,
+              LocalNotificationAuthorizationPolicy.canDeliver(status: status, userEnabled: true) else { return }
+        let content = UNMutableNotificationContent()
+        content.title = "团队任务更新"
+        content.body = switch item.status {
+        case "completed", "accepted": "交付已确认，点按查看报告。"
+        case "approval": "有一份交付物等待你验收。"
+        case "failed": "团队任务未通过，点按查看原因。"
+        case "draft": "例行任务已到期，等待你确认开始。"
+        default: "有一项团队任务需要你处理。"
+        }
+        content.userInfo = ["kind": "workspace", "host": binding.hostID.uuidString, "scope": binding.usageScope,
+                            "project": item.projectId, "task": item.id]
+        content.categoryIdentifier = CategoryID.update
+        let id = "workspace-\(binding.hostID)-\(item.id)"
+        let center = UNUserNotificationCenter.current()
+        try? await center.add(UNNotificationRequest(identifier: id, content: content,
+                                                   trigger: UNTimeIntervalNotificationTrigger(timeInterval: 1, repeats: false)))
+        if Task.isCancelled || Self.updatesPreference != true { center.removePendingNotificationRequests(withIdentifiers: [id]) }
     }
 
     func notifyUpdates(count: Int) async {
@@ -250,12 +276,16 @@ final class LocalNotificationCoordinator: NSObject, ObservableObject, UNUserNoti
         let actionID = response.actionIdentifier
         let userInfo = response.notification.request.content.userInfo
         let kind = userInfo["kind"] as? String
+        let host = (userInfo["host"] as? String).flatMap(UUID.init(uuidString:))
+        let scope = userInfo["scope"] as? String, project = userInfo["project"] as? String, task = userInfo["task"] as? String
         let sessionID = (userInfo["sessionID"] as? String).flatMap { $0.isEmpty ? nil : $0 }
 
         Task { @MainActor in
             defer { completionHandler() }
             if actionID == ActionID.dismiss { return }
-            if actionID == ActionID.openApproval || kind == "approval" {
+            if kind == "workspace", let host, let scope, let project, let task {
+                self.pendingRoute = LocalNotificationRoute(kind: .workspace(host: host, scope: scope, project: project, task: task))
+            } else if actionID == ActionID.openApproval || kind == "approval" {
                 self.pendingRoute = LocalNotificationRoute(kind: .openApproval(sessionID: sessionID))
             } else if let sessionID {
                 self.pendingRoute = LocalNotificationRoute(kind: .openSession(sessionID: sessionID))

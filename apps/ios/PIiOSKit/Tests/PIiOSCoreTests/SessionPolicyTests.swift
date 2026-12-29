@@ -5,7 +5,15 @@ import XCTest
 final class SessionPolicyTests: XCTestCase {
     // MARK: - AC-07.6 / AC-07.7 档位
 
-    func testThinkingSelectionUsesSupportedFallbacksOrHidesEmptyPicker() {
+    func testSessionActionsRespectSupportedModesAndSubmissionState() {
+        checkThinkingSelectionUsesSupportedFallbacksOrHidesEmptyPicker()
+        checkApprovalDecisionsRequireCurrentRevisionsAndAllowedPermissionModes()
+        checkQueueAdmissionParsingAndCancellationPreserveRunningTurn()
+        checkQueuedTurnPresentationUsesSnapshotOrLocalContentNotIdentifiers()
+        checkFrozenSendMatchesOnlyTheSameTargetAndDraftIgnoringAttachmentOrder()
+    }
+
+    private func checkThinkingSelectionUsesSupportedFallbacksOrHidesEmptyPicker() {
         let cases: [(current: RACPThinkingLevel, support: ThinkingLevelSupport,
                      level: RACPThinkingLevel, source: ThinkingLevelResolution.FallbackSource?)] = [
             (.high, .init(declared: [.off, .high], defaultLevel: .off), .high, nil),
@@ -48,7 +56,7 @@ final class SessionPolicyTests: XCTestCase {
 
     // MARK: - AC-14.5 / AC-14.6 决策
 
-    func testApprovalDecisionsRequireCurrentRevisionsAndAllowedPermissionModes() {
+    private func checkApprovalDecisionsRequireCurrentRevisionsAndAllowedPermissionModes() {
         XCTAssertNoThrow(try checkContractDecisionRequiresAnAllowedMode())
         let card = RACPApprovalRequest(id: "ap_1", payload: .object(["id": .string("ap_1"), "revision": .number(7)]))
         let pending = DecisionPolicy.approvalAvailability(id: "ap_1", pending: [card], expiredIds: [])
@@ -79,7 +87,7 @@ final class SessionPolicyTests: XCTestCase {
         }
     }
 
-    func testQueueAdmissionParsingAndCancellationPreserveRunningTurn() {
+    private func checkQueueAdmissionParsingAndCancellationPreserveRunningTurn() {
         XCTAssertEqual(
             TurnQueuePolicy.runningTurnIdAfterStart(
                 current: "turn_running",

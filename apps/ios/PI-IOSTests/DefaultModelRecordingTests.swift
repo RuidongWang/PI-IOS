@@ -38,7 +38,16 @@ final class DefaultModelRecordingTests: XCTestCase {
         try? FileManager.default.removeItem(at: root)
     }
 
-    func testNativePersistentReasoningForImportedAndEditedResponsesProviders() {
+    func testProviderEditsResolveLocalKeysAndPreserveValidModelDefaults() throws {
+        checkNativePersistentReasoningForImportedAndEditedResponsesProviders()
+        try resetFixture()
+        XCTAssertNoThrow(try checkProviderEditsApplyOnlyValidExplicitDefaultsAndRetainOrReplacePriorSelection())
+        try resetFixture()
+        XCTAssertNoThrow(try checkOnlyFirstImportAdoptsServerDefaultAndNewSessionsUseItsModelAndThinking())
+        checkLookupNeverWaitsForAConnection()
+    }
+
+    private func checkNativePersistentReasoningForImportedAndEditedResponsesProviders() {
         let id = "gpt-6.3-astra"
         var record = provider("prv_alpha", defaultModel: id, models: [id, "other"])
         XCTAssertFalse(record.supportsNativePersistentReasoning(modelID: id))
@@ -51,7 +60,7 @@ final class DefaultModelRecordingTests: XCTestCase {
 
     // MARK: - 用户明确选择
 
-    func testProviderEditsApplyOnlyValidExplicitDefaultsAndRetainOrReplacePriorSelection() throws {
+    private func checkProviderEditsApplyOnlyValidExplicitDefaultsAndRetainOrReplacePriorSelection() throws {
         XCTAssertNoThrow(try checkExplicitDefaultUpdatesRecordAndMovesHostDefault())
         try resetFixture()
         XCTAssertNoThrow(try checkEditingServiceWithoutExplicitDefaultKeepsDefaultUnchanged())
@@ -163,7 +172,7 @@ final class DefaultModelRecordingTests: XCTestCase {
 
     // MARK: - 首条导入
 
-    func testOnlyFirstImportAdoptsServerDefaultAndNewSessionsUseItsModelAndThinking() throws {
+    private func checkOnlyFirstImportAdoptsServerDefaultAndNewSessionsUseItsModelAndThinking() throws {
         XCTAssertNoThrow(try checkDefaultSelectionExposesProviderModelAndThinking())
         let alpha = provider("prv_alpha", defaultModel: "alpha-pro", models: ["alpha-pro"])
         let cases: [(existing: [StoredModelProvider], providerID: String, input: ProviderCreateInput, expected: String?)] = [

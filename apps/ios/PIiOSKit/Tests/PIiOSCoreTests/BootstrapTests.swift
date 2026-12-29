@@ -6,7 +6,19 @@ import XCTest
 final class BootstrapTests: XCTestCase {
     // MARK: - 步骤严格顺序（AC-01.1）
 
-    func testAC01_1_stepOrderProgressionAndStateDecoding() throws {
+    func testInstallProgressFollowsStepsBytesAndSupportedTargetsThroughFailure() {
+        XCTAssertNoThrow(try checkAC01_1_stepOrderProgressionAndStateDecoding())
+        XCTAssertNoThrow(try checkFailedStatePreservesKnownAndUnrecognizedCodes())
+        XCTAssertNoThrow(try checkFailureDetailsExposeLegacyUnitsAndRecoveryState())
+        XCTAssertNoThrow(try checkFailureDetailsExposeRollbackStepAndServerDiagnostics())
+        checkAC01_9_clientSideFailureCodesAreDistinctFromUpstream()
+        checkAC01_5_onlySupportedLinuxTargetsSelectArtifacts()
+        checkAC01_1_stallThresholdIsFiveMinutes()
+        checkAC01_1_stallResetsWhenProgressResumes()
+        checkAC01_1_progressSampleUsesStepAndDownloadedBytesOnly()
+    }
+
+    private func checkAC01_1_stepOrderProgressionAndStateDecoding() throws {
         XCTAssertEqual(
             BootstrapStep.ordered.map(\.rawValue),
             [
@@ -81,13 +93,6 @@ final class BootstrapTests: XCTestCase {
     }
 
     // MARK: - 状态文件（AC-01.1）
-
-    func testFailureStatePreservesCodesRollbackAndDiagnostics() {
-        XCTAssertNoThrow(try checkFailedStatePreservesKnownAndUnrecognizedCodes())
-        XCTAssertNoThrow(try checkFailureDetailsExposeLegacyUnitsAndRecoveryState())
-        XCTAssertNoThrow(try checkFailureDetailsExposeRollbackStepAndServerDiagnostics())
-        checkAC01_9_clientSideFailureCodesAreDistinctFromUpstream()
-    }
 
     private func checkFailedStatePreservesKnownAndUnrecognizedCodes() throws {
         let cases: [(step: String, code: String, expected: BootstrapFailureCode)] = [
@@ -196,7 +201,7 @@ final class BootstrapTests: XCTestCase {
 
     // MARK: - 架构映射与产物名（AC-01.5 / AC-01.6）
 
-    func testAC01_5_onlySupportedLinuxTargetsSelectArtifacts() {
+    private func checkAC01_5_onlySupportedLinuxTargetsSelectArtifacts() {
         let cases: [(machines: [String], target: BootstrapArtifactTarget, artifact: String)] = [
             (["x86_64", "amd64", "X86_64"], .linuxX64, "pi-adaptor-0.21.0-linux-x64.tar.gz"),
             (["aarch64", "arm64", "AARCH64"], .linuxArm64, "pi-adaptor-0.21.0-linux-arm64.tar.gz"),
@@ -227,12 +232,6 @@ final class BootstrapTests: XCTestCase {
     }
 
     // MARK: - 停滞判定（AC-01.1、契约 §5.3 第 2 条）
-
-    func testAC01_1_stallDetectionTracksOnlyStepAndDownloadedBytes() {
-        checkAC01_1_stallThresholdIsFiveMinutes()
-        checkAC01_1_stallResetsWhenProgressResumes()
-        checkAC01_1_progressSampleUsesStepAndDownloadedBytesOnly()
-    }
 
     private func checkAC01_1_stallThresholdIsFiveMinutes() {
         XCTAssertEqual(BootstrapStallDetector.defaultThreshold, 300)

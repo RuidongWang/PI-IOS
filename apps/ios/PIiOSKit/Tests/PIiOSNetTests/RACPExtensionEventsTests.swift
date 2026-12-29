@@ -3,8 +3,8 @@ import XCTest
 @testable import PIiOSCore
 @testable import PIiOSNet
 
-final class RACPExtensionEventsTests: XCTestCase {
-    func testReadOnlyQueriesAndSessionRoutingAdvanceExtensionEventAcknowledgements() async {
+extension RACPHostSubscriptionTests {
+    func checkReadOnlyQueriesAndSessionRoutingAdvanceExtensionEventAcknowledgements() async {
         await assertAsyncNoThrow(checkQueriesUseReadOnlyWireAndExtensionEventsAreAcknowledged)
         XCTAssertNoThrow(try checkExtensionEventRoutesOnlyToItsSessionAndAdvancesLegacyReducerCursor())
     }

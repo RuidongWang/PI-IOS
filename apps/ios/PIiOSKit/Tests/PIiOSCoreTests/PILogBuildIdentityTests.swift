@@ -2,8 +2,8 @@ import Foundation
 import XCTest
 @testable import PIiOSCore
 
-final class PILogBuildIdentityTests: XCTestCase {
-    func testSameVersionExportsCanIdentifyDifferentBinaries() {
+extension PILoggerTests {
+    func checkSameVersionExportsCanIdentifyDifferentBinaries() {
         let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: directory) }
         let logger = PILogger(directoryURL: directory)

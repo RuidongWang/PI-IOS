@@ -2,8 +2,8 @@ import Foundation
 import XCTest
 @testable import PIiOSCore
 
-final class TurnReportTests: XCTestCase {
-    func testExecutionSuccessDoesNotProveTestsPassedOrPermitAnotherTurn() throws {
+extension TurnControlTests {
+    func checkExecutionSuccessDoesNotProveTestsPassedOrPermitAnotherTurn() throws {
         let failed = #"{"turn":{"id":"first","sessionId":"same","status":"completed"},"state":"ready","evidence":{"coverage":"partial","files":[{"path":"src/main.ts","kind":"modified"}],"verification":{"status":"failed","passed":2,"failed":1,"skipped":0,"suites":1}}}"#
         func decode(_ json: String) throws -> TurnReport { try JSONDecoder().decode(TurnReport.self, from: Data(json.utf8)) }
         let report = try decode(failed)

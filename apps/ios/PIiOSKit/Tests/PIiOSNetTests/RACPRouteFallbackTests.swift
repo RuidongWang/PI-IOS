@@ -61,7 +61,19 @@ final class RACPRouteFallbackTests: XCTestCase {
         await client.stop()
     }
 
-    func testSessionCreateSendsTheSameOperationKeyOnRetry() async throws {
+    func testRoutePromotionRestoresTheSessionAndProtectsBusinessRequests() async {
+        await assertAsyncNoThrow(checkSessionCreateSendsTheSameOperationKeyOnRetry)
+        await assertAsyncNoThrow(checkReadHistoryTextReassemblesUTF8AcrossChunks)
+        await assertAsyncNoThrow(checkProviderDiscoveryErrorPreservesUpstreamHTTPStatus)
+        await assertAsyncNoThrow(checkBootstrapDeviceIdentityUsesAuthenticatedPingHostID)
+        XCTAssertNoThrow(try checkInitializeResultDecodesPiVersionFromAdaptor())
+        await assertAsyncNoThrow(checkPromotionFenceBlocksBusinessWriteButKeepsReadOnlyPing)
+        await assertAsyncNoThrow(checkRecoveryContextAppliesSnapshotAndFinalReplayUsesC1Cursor)
+        await assertAsyncNoThrow(checkIncompleteHostReplayLoadsDirectorySnapshotBeforeOnline)
+        await assertAsyncNoThrow(checkDirectSuccessRestoresBeforeOnlineAndNeverCallsSSHFactory)
+    }
+
+    private func checkSessionCreateSendsTheSameOperationKeyOnRetry() async throws {
         let socket = ScriptedSocket()
         let client = RACPClient(testingSocket: socket, subscriptionId: nil, subscribedSessionId: nil)
         let pump = socket.forwardInbound(to: client)
@@ -75,7 +87,7 @@ final class RACPRouteFallbackTests: XCTestCase {
         await client.stop()
     }
 
-    func testReadHistoryTextReassemblesUTF8AcrossChunks() async throws {
+    private func checkReadHistoryTextReassemblesUTF8AcrossChunks() async throws {
         let original = String(repeating: "a", count: 65_535) + "🧪历史"
         let socket = ScriptedSocket()
         socket.historyText = Data(original.utf8)
@@ -89,11 +101,6 @@ final class RACPRouteFallbackTests: XCTestCase {
         XCTAssertEqual(text, original)
         XCTAssertEqual(socket.methods.filter { $0 == "session/history" }.count, 2)
         await client.stop()
-    }
-
-    func testBootstrapUsesAuthenticatedHostAndAdaptorVersion() async {
-        await assertAsyncNoThrow(checkBootstrapDeviceIdentityUsesAuthenticatedPingHostID)
-        XCTAssertNoThrow(try checkInitializeResultDecodesPiVersionFromAdaptor())
     }
 
     private func checkBootstrapDeviceIdentityUsesAuthenticatedPingHostID() async throws {
@@ -151,7 +158,7 @@ final class RACPRouteFallbackTests: XCTestCase {
         XCTAssertEqual(emptyInfo.allowedSessionModes, [.agent])
     }
 
-    func testPromotionFenceBlocksBusinessWriteButKeepsReadOnlyPing() async throws {
+    private func checkPromotionFenceBlocksBusinessWriteButKeepsReadOnlyPing() async throws {
         let socket = ScriptedSocket()
         let client = RACPClient(testingSocket: socket, subscriptionId: nil, subscribedSessionId: nil)
         let pump = socket.forwardInbound(to: client)
@@ -173,12 +180,6 @@ final class RACPRouteFallbackTests: XCTestCase {
         await client.setPromotionFenced(false)
         await client.stop()
         pump.cancel()
-    }
-
-    func testRestoreAndIncompleteReplayFinishBeforePublishingOnline() async {
-        await assertAsyncNoThrow(checkRecoveryContextAppliesSnapshotAndFinalReplayUsesC1Cursor)
-        await assertAsyncNoThrow(checkIncompleteHostReplayLoadsDirectorySnapshotBeforeOnline)
-        await assertAsyncNoThrow(checkDirectSuccessRestoresBeforeOnlineAndNeverCallsSSHFactory)
     }
 
     private func checkRecoveryContextAppliesSnapshotAndFinalReplayUsesC1Cursor() async throws {
@@ -213,7 +214,7 @@ final class RACPRouteFallbackTests: XCTestCase {
         await client.stop()
     }
 
-    func testProviderDiscoveryErrorPreservesUpstreamHTTPStatus() async throws {
+    private func checkProviderDiscoveryErrorPreservesUpstreamHTTPStatus() async throws {
         let socket = ScriptedSocket()
         socket.discoveryUpstreamStatus = 429
         let client = RACPClient(testingSocket: socket, subscriptionId: nil, subscribedSessionId: nil)
@@ -280,7 +281,19 @@ final class RACPRouteFallbackTests: XCTestCase {
         XCTAssertEqual(socket.closeCount, 1)
     }
 
-    func testDirectTransportOrBudgetFailureStartsOneSSHRouteEvenIfCloseHangs() async {
+    func testRouteChangesRespectSSHIntentFailureCategoryAndRetryBudget() async {
+        await checkDirectTransportOrBudgetFailureStartsOneSSHRouteEvenIfCloseHangs()
+        await checkTrustAuthCapabilityAndBusinessFailuresNeverFallBack()
+        await assertAsyncNoThrow(checkSSHBackoffRetriesStayOnSSHWithinSameIntent)
+        await assertAsyncNoThrow(checkSSHGracefulPeerCloseReconnectsInsteadOfStopping)
+        await assertAsyncNoThrow(checkSSHOnlySkipsDirect)
+        await assertAsyncNoThrow(checkAbandonedStalledSendAfterOnlineReconnectsAndKeepsStatusStreamAlive)
+        await assertAsyncNoThrow(checkDirectSuccessNeedsNoSSHConfiguration)
+        await assertAsyncNoThrow(checkPromotedDirectCandidateInheritsSSHConfigurationForFallback)
+        await assertAsyncNoThrow(checkFallbackWithoutSSHConfigurationKeepsExplicitSSHFailure)
+    }
+
+    private func checkDirectTransportOrBudgetFailureStartsOneSSHRouteEvenIfCloseHangs() async {
         XCTAssertEqual(RACPConnectionBudgets.default.directConnect, 8)
         XCTAssertEqual(RACPConnectionBudgets.default.sshConnect, 20)
         XCTAssertEqual(RACPConnectionBudgets.default.restore, 30)
@@ -305,7 +318,7 @@ final class RACPRouteFallbackTests: XCTestCase {
         await client.stop()
     }
 
-    func testTrustAuthCapabilityAndBusinessFailuresNeverFallBack() async {
+    private func checkTrustAuthCapabilityAndBusinessFailuresNeverFallBack() async {
         let identity = ScriptedSocket()
         identity.pingHostID = "different_host"
         let unauthorized = ScriptedSocket()
@@ -377,12 +390,6 @@ final class RACPRouteFallbackTests: XCTestCase {
         XCTAssertEqual(factory.routes(), [.direct, .ssh])
         XCTAssertEqual(status.activeRoute, .ssh)
         await client.stop()
-    }
-
-    func testSSHOnlyAndReconnectStayOnSSHWithinIntent() async {
-        await assertAsyncNoThrow(checkSSHBackoffRetriesStayOnSSHWithinSameIntent)
-        await assertAsyncNoThrow(checkSSHGracefulPeerCloseReconnectsInsteadOfStopping)
-        await assertAsyncNoThrow(checkSSHOnlySkipsDirect)
     }
 
     private func checkSSHBackoffRetriesStayOnSSHWithinSameIntent() async throws {
@@ -478,7 +485,7 @@ final class RACPRouteFallbackTests: XCTestCase {
         await client.stop()
     }
 
-    func testAbandonedStalledSendAfterOnlineReconnectsAndKeepsStatusStreamAlive() async throws {
+    private func checkAbandonedStalledSendAfterOnlineReconnectsAndKeepsStatusStreamAlive() async throws {
         let first = ScriptedSocket()
         let second = ScriptedSocket()
         let factory = ScriptedFactory(results: [
@@ -553,12 +560,6 @@ final class RACPRouteFallbackTests: XCTestCase {
         await client.stop()
         await collector.value
         XCTAssertTrue(recorder.finished, "stop must be the only stream termination")
-    }
-
-    func testDirectAndFallbackUseOnlyAvailableSSHConfiguration() async {
-        await assertAsyncNoThrow(checkDirectSuccessNeedsNoSSHConfiguration)
-        await assertAsyncNoThrow(checkPromotedDirectCandidateInheritsSSHConfigurationForFallback)
-        await assertAsyncNoThrow(checkFallbackWithoutSSHConfigurationKeepsExplicitSSHFailure)
     }
 
     private func checkDirectSuccessNeedsNoSSHConfiguration() async throws {

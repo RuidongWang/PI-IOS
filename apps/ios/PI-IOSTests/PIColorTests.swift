@@ -145,7 +145,14 @@ final class PIColorTests: XCTestCase {
         ]
     }
 
-    func testTokensAndAliasesResolveExpectedVariantsAndContrastFallbacks() {
+    @MainActor
+    func testAllThemesResolveAliasesAndMeetContrastAcrossVariants() {
+        checkTokensAndAliasesResolveExpectedVariantsAndContrastFallbacks()
+        PIColorThemeStore.shared.current = .cool
+        checkEveryThemeResolvesItsPaletteAndMeetsContrastRequirements()
+    }
+
+    private func checkTokensAndAliasesResolveExpectedVariantsAndContrastFallbacks() {
         for expectation in tokenExpectations {
             for variant in variants {
                 let expected: RGBA
@@ -237,7 +244,7 @@ final class PIColorTests: XCTestCase {
     /// 由 `check_colors.py` 逐项比对；这里守的是**运行时解析链路**：切换方案后
     /// dynamic UIColor 是否真的取到新值（缓存按方案分组，键是 KeyPath 实例）。
     @MainActor
-    func testEveryThemeResolvesItsPaletteAndMeetsContrastRequirements() {
+    private func checkEveryThemeResolvesItsPaletteAndMeetsContrastRequirements() {
         // 正文已建立观察后，首次渲染链接会填入强调色，不能触发本轮布局重入。
         let coldStore = PIColorThemeStore()
         withObservationTracking {

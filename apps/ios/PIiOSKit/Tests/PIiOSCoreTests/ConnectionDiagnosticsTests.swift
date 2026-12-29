@@ -4,7 +4,18 @@ import XCTest
 final class ConnectionDiagnosticsTests: XCTestCase {
     // MARK: - systemd unit 状态
 
-    func testUnitParserHandlesFormattingAndRequiresNamedFields() {
+    func testDiagnosticsClassifyServiceAndTransportFailuresWithoutDisclosingCredentials() {
+        checkUnitParserHandlesFormattingAndRequiresNamedFields()
+        checkFailureClassificationRespectsOfflineCodeAndHTTPPrecedence()
+        checkRemoteUnavailableGuidanceUsesPIAdaptorName()
+        checkRACPDisplayUsesFixedMessagesForKnownCodes()
+        XCTAssertNoThrow(try checkUnknownRACPWireCodesNeverEchoServerText())
+        XCTAssertNoThrow(try checkNumericWireCodePrefersBusinessCodeFromData())
+        checkTransportClassificationUsesSafeGuidanceEvenForUnknownErrors()
+        checkRedactionRemovesCredentialsWithoutHidingOrdinaryGuidance()
+    }
+
+    private func checkUnitParserHandlesFormattingAndRequiresNamedFields() {
         do {
             let cases: [(activeState: String, unitFileState: String, isActive: Bool)] = [
                 ("active", "enabled", true),
@@ -59,7 +70,7 @@ final class ConnectionDiagnosticsTests: XCTestCase {
 
     // MARK: - 连接失败分类
 
-    func testFailureClassificationRespectsOfflineCodeAndHTTPPrecedence() {
+    private func checkFailureClassificationRespectsOfflineCodeAndHTTPPrecedence() {
         XCTAssertEqual(
             ConnectionFailureClassifier.classify(
                 code: "RATE_LIMITED",
@@ -113,13 +124,6 @@ final class ConnectionDiagnosticsTests: XCTestCase {
             ),
             .authentication
         )
-    }
-
-    func testRACPDisplayUsesBusinessCodesAndNeverServerText() {
-        checkRemoteUnavailableGuidanceUsesPIAdaptorName()
-        checkRACPDisplayUsesFixedMessagesForKnownCodes()
-        XCTAssertNoThrow(try checkUnknownRACPWireCodesNeverEchoServerText())
-        XCTAssertNoThrow(try checkNumericWireCodePrefersBusinessCodeFromData())
     }
 
     private func checkRemoteUnavailableGuidanceUsesPIAdaptorName() {
@@ -224,7 +228,7 @@ final class ConnectionDiagnosticsTests: XCTestCase {
         )
     }
 
-    func testTransportClassificationUsesSafeGuidanceEvenForUnknownErrors() {
+    private func checkTransportClassificationUsesSafeGuidanceEvenForUnknownErrors() {
         let cases: [(String, String, ConnectionFailureKind)] = [
             ("DNS_FAILURE", "getaddrinfo failed", .dns),
             ("TLS_FAILURE", "SSL certificate problem", .tls),
@@ -288,7 +292,7 @@ final class ConnectionDiagnosticsTests: XCTestCase {
 
     // MARK: - 诊断文本脱敏
 
-    func testRedactionRemovesCredentialsWithoutHidingOrdinaryGuidance() {
+    private func checkRedactionRemovesCredentialsWithoutHidingOrdinaryGuidance() {
         let canary = "SECRET_CANARY"
         let begin = "-----BEGIN " + "OPENSSH PRIVATE KEY-----"
         let end = "-----END " + "OPENSSH PRIVATE KEY-----"

@@ -23,8 +23,10 @@ final class ExtensionsWireTests: XCTestCase {
             }
         }
     }
+}
 
-    func testSnapshotStateAndHistoryDistinguishUnrunUnknownAndCurrentTurns() throws {
+extension HostV2WireTests {
+    func checkSnapshotStateAndHistoryDistinguishUnrunUnknownAndCurrentTurns() throws {
         do {
             let result = try JSONDecoder().decode(RACPSessionExtensions.self, from: Data(#"{"hostId":"h","sessionId":"s","configRevision":"c","userLoadingEnabled":false,"runningTurnId":null,"latestAttempt":null,"previousCompleted":null}"#.utf8))
             XCTAssertNil(result.latestAttempt)

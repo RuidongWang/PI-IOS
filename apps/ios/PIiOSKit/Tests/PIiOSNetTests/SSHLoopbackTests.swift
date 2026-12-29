@@ -1,3 +1,4 @@
+import PIHistoryTestSupport
 import XCTest
 import NIOCore
 import NIOPosix
@@ -16,7 +17,14 @@ import NIOSSH
 /// 因此这里只验证到「握手 + 认证 + 主机指纹」为止；`exec` / `direct-tcpip` 的代码路径本次未改，
 /// 仍由 App 的真实使用验证。
 final class SSHLoopbackTests: XCTestCase {
-    func testRSAHostKeyAndRSAUserAuthOverLoopback() async throws {
+    func testSSHAuthenticatesOnlyAfterMatchingTheTrustedHostKey() async {
+        await assertAsyncNoThrow(checkRSAHostKeyAndRSAUserAuthOverLoopback)
+        await assertAsyncNoThrow(checkRejectingHostKeyFailsBeforeHandshakeDeadline)
+        XCTAssertNoThrow(try HostKeyTrustChecks().checkFingerprintMatchesOpenSSHKeyBytesAndRejectsMalformedKeys())
+        XCTAssertNoThrow(try HostKeyTrustChecks().checkHostKeyTrustForFirstUseMatchingAndChangedKeys())
+    }
+
+    private func checkRSAHostKeyAndRSAUserAuthOverLoopback() async throws {
         try await withSSHServer { port in
             let keyText = try SSHFixture.text("rsa2048_none.key")
             let confirmer = RecordingHostKeyConfirmer()
@@ -50,7 +58,7 @@ final class SSHLoopbackTests: XCTestCase {
         }
     }
 
-    func testRejectingHostKeyFailsBeforeHandshakeDeadline() async throws {
+    private func checkRejectingHostKeyFailsBeforeHandshakeDeadline() async throws {
         try await withSSHServer { port in
             let expected = try SSHHostKey(openSSHPublicKey: try SSHFixture.publicKeyLine("rsa2048_none"))
             let clock = ContinuousClock()

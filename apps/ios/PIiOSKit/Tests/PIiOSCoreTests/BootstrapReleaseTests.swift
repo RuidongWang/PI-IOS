@@ -6,7 +6,12 @@ final class BootstrapReleaseTests: XCTestCase {
     private let digest = String(repeating: "0123456789abcdef", count: 4)
     private let artifactName = "pi-adaptor-2.0.1-linux-x64.tar.gz"
 
-    func testPublishedAndPatchedTargetsRequireSafePinnedCoordinates() throws {
+    func testReleaseCoordinatesAndChecksumsPinTheExactPublishedArtifact() {
+        XCTAssertNoThrow(try checkPublishedAndPatchedTargetsRequireSafePinnedCoordinates())
+        checkChecksumMustBeCompleteAndMatchTheArtifactAndRelease()
+    }
+
+    private func checkPublishedAndPatchedTargetsRequireSafePinnedCoordinates() throws {
         do {
             let x64 = try XCTUnwrap(
                 PIAdaptorRelease(version: "2.0.1", target: .linuxX64)
@@ -87,7 +92,7 @@ final class BootstrapReleaseTests: XCTestCase {
         XCTAssertEqual(x64.target, .linuxX64)
     }
 
-    func testChecksumMustBeCompleteAndMatchTheArtifactAndRelease() {
+    private func checkChecksumMustBeCompleteAndMatchTheArtifactAndRelease() {
         XCTAssertEqual(PIAdaptorRelease.normalizeChecksum(" \(digest.uppercased())\n"), digest)
         XCTAssertNil(PIAdaptorRelease.normalizeChecksum(String(digest.dropLast())))
         XCTAssertNil(PIAdaptorRelease.normalizeChecksum(digest + "0"))

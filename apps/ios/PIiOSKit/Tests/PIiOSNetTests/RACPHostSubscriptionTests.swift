@@ -3,7 +3,7 @@ import XCTest
 @testable import PIiOSNet
 
 final class RACPHostSubscriptionTests: XCTestCase {
-    func testHostCursorSurvivesReconnectAndResetsOnlyForExplicitRecoveryOrEpochChanges() {
+    func testHostAndExtensionSubscriptionsResumeAndAcknowledgeScopedEvents() async {
         XCTAssertNoThrow(try checkHostSubscribeWireCarriesHostScopeAndResumeCursorWithoutSessionId())
         XCTAssertNoThrow(try checkReconnectClearsSubscriptionIDButKeepsCursor())
         XCTAssertNoThrow(try checkReplayIncompleteResultDecodesForCatalogRecovery())
@@ -11,6 +11,11 @@ final class RACPHostSubscriptionTests: XCTestCase {
         checkCursorRecoveryOnlyAcceptsExplicitRecoveryCodes()
         XCTAssertNoThrow(try checkHostTrackerTreatsNonContiguousGlobalSequenceAsNormalEpochAndResync())
         XCTAssertNoThrow(try checkEphemeralResyncRequiredTriggersCatalogRefresh())
+        XCTAssertNoThrow(try checkScopedAndLegacyEventsRouteOnlyToTheirAudience())
+        XCTAssertNoThrow(try checkHostTrackerEmitsCatalogChangeAndSuppressesDuplicate())
+        XCTAssertNoThrow(try checkHostActivityAdvancesCursorWithoutScanningCatalog())
+        XCTAssertNoThrow(try checkHostTrackerRefreshesCatalogForSessionDeleted())
+        await checkReadOnlyQueriesAndSessionRoutingAdvanceExtensionEventAcknowledgements()
     }
 
     private func checkHostSubscribeWireCarriesHostScopeAndResumeCursorWithoutSessionId() throws {
@@ -30,13 +35,6 @@ final class RACPHostSubscriptionTests: XCTestCase {
         let after = try XCTUnwrap(params["after"] as? [String: Any])
         XCTAssertEqual(after["epoch"] as? String, "ep_host")
         XCTAssertEqual(after["sequence"] as? Int, 41)
-    }
-
-    func testScopedCatalogAndActivityEventsRouteWithoutDuplicateRefresh() {
-        XCTAssertNoThrow(try checkScopedAndLegacyEventsRouteOnlyToTheirAudience())
-        XCTAssertNoThrow(try checkHostTrackerEmitsCatalogChangeAndSuppressesDuplicate())
-        XCTAssertNoThrow(try checkHostActivityAdvancesCursorWithoutScanningCatalog())
-        XCTAssertNoThrow(try checkHostTrackerRefreshesCatalogForSessionDeleted())
     }
 
     private func checkScopedAndLegacyEventsRouteOnlyToTheirAudience() throws {

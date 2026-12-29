@@ -24,7 +24,14 @@ final class ConversationStabilityHelpersTests: XCTestCase {
     }
 #endif
 
-    func testCachedPreviewIsBoundedAndIncludesOldReadingAnchor() {
+    @MainActor
+    func testPagingAndRestorePreserveReadingPositionsAndVisibleAnchors() {
+        checkCachedPreviewIsBoundedAndIncludesOldReadingAnchor()
+        checkVisibleAnchorRegistrationAndRestorationUseMatchingViewportGeometry()
+        checkPagingAndRestoreFailurePreserveReadingPositionUntilApplied()
+    }
+
+    private func checkCachedPreviewIsBoundedAndIncludesOldReadingAnchor() {
         let range = ConversationPreviewWindow.range(count: 3_500, anchorIndex: 2_500)
         XCTAssertEqual(range.count, 80)
         XCTAssertTrue(range.contains(2_500))
@@ -36,7 +43,7 @@ final class ConversationStabilityHelpersTests: XCTestCase {
     }
 
     @MainActor
-    func testVisibleAnchorRegistrationAndRestorationUseMatchingViewportGeometry() {
+    private func checkVisibleAnchorRegistrationAndRestorationUseMatchingViewportGeometry() {
         checkViewportMeasurementUnregistersOnlyItsOwnAnchor()
         XCTAssertTrue(ConversationViewportGeometry.isAnchorAlignedAtViewportTop(measuredMinY: 0))
         XCTAssertTrue(ConversationViewportGeometry.isAnchorAlignedAtViewportTop(measuredMinY: 1.5))
@@ -79,7 +86,7 @@ final class ConversationStabilityHelpersTests: XCTestCase {
         )
     }
 
-    func testPagingAndRestoreFailurePreserveReadingPositionUntilApplied() {
+    private func checkPagingAndRestoreFailurePreserveReadingPositionUntilApplied() {
         let viewportY = ConversationViewportGeometry.viewportMinY(
             contentMinY: ConversationViewportGeometry.pagingContentMinY(
                 anchorMinY: 359,
@@ -131,8 +138,10 @@ final class ConversationStabilityHelpersTests: XCTestCase {
         measurement.unregister(anchor, itemID: "row")
         XCTAssertEqual(measurement.registeredAnchorCount, 0)
     }
+}
 
-    func testShareFormatKeepsConcreteTypeAndNormalizesFilename() {
+extension AttachmentImageLoaderTests {
+    func checkShareFormatKeepsConcreteTypeAndNormalizesFilename() {
         let cases: [(String, AttachmentShareFormat, String, String)] = [
             ("image/png", .png, "capture.png", "capture.png"),
             ("image/jpeg", .jpeg, "capture.png", "capture.jpg"),

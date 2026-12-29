@@ -4,7 +4,14 @@ import XCTest
 
 /// `bcrypt_pbkdf` 与 AES-CTR 的正确性：带口令的 OpenSSH 私钥全靠这两块。
 final class BCryptPBKDFTests: XCTestCase {
-    func testReferenceVectorsCoverSingleAndInterleavedBlocks() throws {
+    func testKeyDecodingChecksReferenceVectorsAndInvalidParameters() {
+        XCTAssertNoThrow(try checkReferenceVectorsCoverSingleAndInterleavedBlocks())
+        checkDerivationRejectsEmptyPassphraseAndZeroRounds()
+        checkCTRHandlesFullAndPartialBlocksAndRejectsInvalidKeys()
+        XCTAssertNoThrow(try checkRSAKeyMaterialRoundTripsVerifiesSignaturesAndRejectsInvalidParameters())
+    }
+
+    private func checkReferenceVectorsCoverSingleAndInterleavedBlocks() throws {
         // 参考向量来自 OpenBSD 的 `bcrypt_pbkdf(3)` 参考实现（Go `x/crypto/ssh/internal/bcrypt_pbkdf` 测试同源）。
         do {
             let derived = try BCryptPBKDF.derive(
@@ -46,7 +53,7 @@ final class BCryptPBKDFTests: XCTestCase {
         )
     }
 
-    func testDerivationRejectsEmptyPassphraseAndZeroRounds() {
+    private func checkDerivationRejectsEmptyPassphraseAndZeroRounds() {
         XCTAssertThrowsError(
             try BCryptPBKDF.derive(passphrase: Data(), salt: Data("salt".utf8), rounds: 16, keyLength: 32)
         ) { error in
@@ -65,7 +72,7 @@ final class BCryptPBKDFTests: XCTestCase {
         }
     }
 
-    func testCTRHandlesFullAndPartialBlocksAndRejectsInvalidKeys() {
+    private func checkCTRHandlesFullAndPartialBlocksAndRejectsInvalidKeys() {
         // NIST SP 800-38A F.5.1 AES-128-CTR 已知答案（全 128 位计数器自增，与 OpenSSH 一致）。
         do {
             let key = try XCTUnwrap(hex("2b7e151628aed2a6abf7158809cf4f3c"))

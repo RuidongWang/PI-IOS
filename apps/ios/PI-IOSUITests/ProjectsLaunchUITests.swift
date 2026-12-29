@@ -363,14 +363,9 @@ final class ProjectsLaunchUITests: XCTestCase {
         )
     }
 
-    /// 契约 §5.1：模型服务挂在「设置 › 服务器」之下，不在设置根页。
+    /// 模型服务位于设置根「AI 与 Bot」分组，直达不经服务器列表页。
     private func openModelServices() {
-        let servers = app.buttons["settings.servers"].firstMatch
-        XCTAssertTrue(servers.waitForExistence(timeout: 15), "找不到「设置 › 服务器」入口")
-        servers.tap()
-        XCTAssertTrue(app.navigationBars["服务器"].waitForExistence(timeout: 15), "服务器列表页")
-
-        let models = app.buttons["servers.models"].firstMatch
+        let models = app.buttons["settings.models"].firstMatch
         XCTAssertTrue(models.waitForExistence(timeout: 15), "找不到「模型服务」入口")
         models.tap()
         XCTAssertTrue(app.navigationBars["模型服务"].waitForExistence(timeout: 15), "模型服务页")

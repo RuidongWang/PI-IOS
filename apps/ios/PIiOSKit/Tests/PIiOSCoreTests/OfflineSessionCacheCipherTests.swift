@@ -44,8 +44,10 @@ final class OfflineSessionCacheCipherTests: XCTestCase {
             XCTAssertEqual(try ordered(OfflineSessionCacheSQLite(url: url).loadSnapshot().drafts), ordered(changed.drafts), evidence)
         }
     }
+}
 
-    func testOptionalAndLegacyTextRoundTripsWithoutExposingUnreadableCiphertext() {
+extension OfflineSessionCacheFileTests {
+    func checkOptionalAndLegacyTextRoundTripsWithoutExposingUnreadableCiphertext() {
         do {
             let secret = "构建日志里有敏感路径 /Users/me/secret"
             let sealed = try OfflineCacheCipher.seal(secret)
@@ -70,7 +72,7 @@ final class OfflineSessionCacheCipherTests: XCTestCase {
         XCTAssertEqual(OfflineCacheCipher.openOrNil("legacy plaintext"), "legacy plaintext")
     }
 
-    func testEncryptionFailureRollsBackAndCanRetry() throws {
+    func checkEncryptionFailureRollsBackAndCanRetry() throws {
         let url = FileManager.default.temporaryDirectory.appendingPathComponent("\(UUID().uuidString).sqlite")
         defer { try? FileManager.default.removeItem(at: url) }
         var keyUnavailable = false

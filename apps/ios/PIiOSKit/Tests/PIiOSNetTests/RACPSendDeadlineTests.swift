@@ -8,11 +8,22 @@ import XCTest
 /// Request deadlines must cover the send phase before a JSON-RPC waiter exists,
 /// and an abandoned write must close only the generation that owned that write.
 final class RACPSendDeadlineTests: XCTestCase {
-    func testStalledSendIsAbandonedOnceButResponseTimeoutPreservesSocket() async {
+    func testSendAndResponseDeadlinesSettleOnceAndAbandonOnlyStalledSends() async {
         await assertAsyncNoThrow(checkStalledSendHonorsDeadlineAndAbandonsExactlyOnce)
         await assertAsyncNoThrow(checkCancellationDuringStalledSendAbandonsOnce)
         await assertAsyncNoThrow(checkResponseTimeoutAfterSuccessfulSendDoesNotAbandonSocket)
         await assertAsyncNoThrow(checkOrdinaryResponseTimeoutDoesNotCloseSocket)
+        await checkProgressExtendsIdleOnlyWithinAbsoluteResponseBudget()
+        await assertAsyncNoThrow(checkNetworkDeadlineDoesNotJoinUncooperativeOperation)
+        await assertAsyncNoThrow(checkCanceledDeadlineSkipsOperation)
+        await assertAsyncNoThrow(checkCancellationUnblocksOneNetworkWaiterAndPreservesThePhysicalResult)
+        await assertAsyncNoThrow(checkStalledNotificationSendClosesOriginalSocket)
+        await assertAsyncNoThrow(checkRawRequestWithStalledSendSettlesOnceAndClosesOriginalSocket)
+        await assertAsyncNoThrow(checkOrdinaryRequestStalledSendAbortsOriginalAndStateStreamRecovers)
+        await assertAsyncNoThrow(checkAbandonClosesCapturedGenerationOnly)
+        await assertAsyncNoThrow(checkOrdinaryAndRawSendFailureSettleOnceWithoutPendingLeak)
+        await assertAsyncNoThrow(checkSendFailureAndLateResolutionResumeWaiterExactlyOnce)
+        await assertAsyncNoThrow(checkConcurrentResolutionKeepsFirstResult)
     }
 
     private func checkStalledSendHonorsDeadlineAndAbandonsExactlyOnce() async throws {
@@ -89,7 +100,7 @@ final class RACPSendDeadlineTests: XCTestCase {
         XCTAssertEqual(abandoned.value, 0, "ordinary response timeout must not close a healthy socket")
     }
 
-    func testProgressExtendsIdleOnlyWithinAbsoluteResponseBudget() async {
+    private func checkProgressExtendsIdleOnlyWithinAbsoluteResponseBudget() async {
         await assertAsyncNoThrow(checkProgressExtendsIdleButCannotExceedAbsoluteCeiling)
         await assertAsyncNoThrow(checkProgressPathStartsResponseIdleAtSendBoundary)
         XCTAssertEqual(racpResponseProgressCeiling, 120)
@@ -150,12 +161,6 @@ final class RACPSendDeadlineTests: XCTestCase {
         let elapsed = started.duration(to: .now)
         XCTAssertGreaterThanOrEqual(elapsed, .seconds(0.34))
         XCTAssertLessThan(elapsed, .seconds(2))
-    }
-
-    func testDeadlineCancellationReleasesWaitersWithoutJoiningPhysicalWork() async {
-        await assertAsyncNoThrow(checkNetworkDeadlineDoesNotJoinUncooperativeOperation)
-        await assertAsyncNoThrow(checkCanceledDeadlineSkipsOperation)
-        await assertAsyncNoThrow(checkCancellationUnblocksOneNetworkWaiterAndPreservesThePhysicalResult)
     }
 
     private func checkNetworkDeadlineDoesNotJoinUncooperativeOperation() async throws {
@@ -222,13 +227,6 @@ final class RACPSendDeadlineTests: XCTestCase {
         let replayed = try await result.wait()
         XCTAssertEqual(ownerResult, 11)
         XCTAssertEqual(replayed, 11)
-    }
-
-    func testStalledNotificationRawAndOrdinaryRequestsCloseTheOriginalGeneration() async {
-        await assertAsyncNoThrow(checkStalledNotificationSendClosesOriginalSocket)
-        await assertAsyncNoThrow(checkRawRequestWithStalledSendSettlesOnceAndClosesOriginalSocket)
-        await assertAsyncNoThrow(checkOrdinaryRequestStalledSendAbortsOriginalAndStateStreamRecovers)
-        await assertAsyncNoThrow(checkAbandonClosesCapturedGenerationOnly)
     }
 
     private func checkStalledNotificationSendClosesOriginalSocket() async throws {
@@ -331,12 +329,6 @@ final class RACPSendDeadlineTests: XCTestCase {
         XCTAssertEqual(pong.value(at: ["ok"])?.boolValue, true)
         await client.stop()
         await observer.value
-    }
-
-    func testSendFailureAndCompetingResolutionsSettlePendingRequestsOnce() async {
-        await assertAsyncNoThrow(checkOrdinaryAndRawSendFailureSettleOnceWithoutPendingLeak)
-        await assertAsyncNoThrow(checkSendFailureAndLateResolutionResumeWaiterExactlyOnce)
-        await assertAsyncNoThrow(checkConcurrentResolutionKeepsFirstResult)
     }
 
     private func checkOrdinaryAndRawSendFailureSettleOnceWithoutPendingLeak() async throws {

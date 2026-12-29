@@ -6,7 +6,15 @@ final class BackgroundNotificationPolicyTests: XCTestCase {
     private let hostA = UUID(uuidString: "AAAAAAAA-AAAA-AAAA-AAAA-AAAAAAAAAAAA")!
     private let hostB = UUID(uuidString: "BBBBBBBB-BBBB-BBBB-BBBB-BBBBBBBBBBBB")!
 
-    func testNotificationRequiresMatchingHostAndChangedRevisionOrApproval() {
+    func testTaskNotificationsRequireAuthorizationCurrentDeviceAndForegroundTransition() {
+        checkNotificationRequiresMatchingHostAndChangedRevisionOrApproval()
+        checkTrackerConsumesOnlyTheActiveForegroundTransitionOnce()
+        XCTAssertNoThrow(try checkLocatorMatchesOnlyPairedDeviceAndNeverAcceptsActions())
+        checkNotificationPromptAndDeliveryRespectAuthorizationOptOutAndResumableWork()
+        checkExplanationAndPreferenceKeysStayStable()
+    }
+
+    private func checkNotificationRequiresMatchingHostAndChangedRevisionOrApproval() {
         let cases: [(name: String, before: BackgroundNotificationBaseline,
                      after: BackgroundNotificationSnapshot, expected: BackgroundNotificationDecision, count: Int)] = [
             ("unchanged revisions and approvals",
@@ -51,7 +59,7 @@ final class BackgroundNotificationPolicyTests: XCTestCase {
         )
     }
 
-    func testTrackerConsumesOnlyTheActiveForegroundTransitionOnce() {
+    private func checkTrackerConsumesOnlyTheActiveForegroundTransitionOnce() {
         let transitionID = UUID()
         let baselineSnapshot = baseline(host: hostA, revisions: ["ses_1": 3], approvals: [])
         let current = snapshot(host: hostA, revisions: ["ses_1": 4], approvals: [])

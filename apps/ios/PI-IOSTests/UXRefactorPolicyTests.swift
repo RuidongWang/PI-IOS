@@ -4,7 +4,13 @@ import PIiOSNet
 @testable import PI_IOS
 
 final class UXRefactorPolicyTests: XCTestCase {
-    func testApprovalRiskClassifierCategorizesReadOnlyStandardAndHighRisk() {
+    func testToolReviewAndResultSummariesExposeRiskDiffAndExecutionEvidence() {
+        checkApprovalRiskClassifierCategorizesReadOnlyStandardAndHighRisk()
+        checkTurnArtifactSummaryExtractsFilesCommandsErrorsAndDuration()
+        checkToolOutputDiffDetectionAndClassification()
+    }
+
+    private func checkApprovalRiskClassifierCategorizesReadOnlyStandardAndHighRisk() {
         let readOnly = ApprovalRiskClassifier.assess(toolName: "read", commandOrPreview: "/tmp/a.swift")
         XCTAssertEqual(readOnly.level, .readOnly)
 
@@ -25,7 +31,7 @@ final class UXRefactorPolicyTests: XCTestCase {
         XCTAssertEqual(highRiskPush.level, .highRisk)
     }
 
-    func testTurnArtifactSummaryExtractsFilesCommandsErrorsAndDuration() {
+    private func checkTurnArtifactSummaryExtractsFilesCommandsErrorsAndDuration() {
         let editPayload: JSONValue = .object([
             "id": .string("1"),
             "kind": .string("toolCall"),
@@ -58,7 +64,7 @@ final class UXRefactorPolicyTests: XCTestCase {
         XCTAssertTrue(summary.compactLine.contains("4s"))
     }
 
-    func testToolOutputDiffDetectionAndClassification() {
+    private func checkToolOutputDiffDetectionAndClassification() {
         let diff = """
         diff --git a/File.swift b/File.swift
         --- a/File.swift
@@ -75,8 +81,10 @@ final class UXRefactorPolicyTests: XCTestCase {
         XCTAssertEqual(ToolOutputDiffLineKind.classify(" let keep = 3"), .context)
         XCTAssertFalse(ToolOutputDiffLineKind.looksLikeDiff("hello world\nall tests passed"))
     }
+}
 
-    func testParsedSSHCommandHandlesCommonFormats() {
+extension HostSaveIntentTests {
+    func checkParsedSSHCommandHandlesCommonFormats() {
         let standard = ParsedSSHCommand.parse("ssh ubuntu@192.168.1.20 -p 2222")
         XCTAssertEqual(standard, ParsedSSHCommand(username: "ubuntu", host: "192.168.1.20", port: 2222))
 
@@ -88,7 +96,9 @@ final class UXRefactorPolicyTests: XCTestCase {
 
         XCTAssertNil(ParsedSSHCommand.parse("   "))
     }
+}
 
+extension UXRefactorPolicyTests {
     @MainActor
     func testCanSteerIsFalseForFinishedTurnAndQuickThinkingConfigureAppliesLevel() async throws {
         let session = SessionController(requestKeys: SessionRequestKeyStore(fileURL: nil))
@@ -168,5 +178,30 @@ final class UXRefactorPolicyTests: XCTestCase {
         )
         XCTAssertEqual(session.thinkingLevel, .medium)
         XCTAssertEqual(session.thinkingSupport, support)
+    }
+
+    func testSettingsRoutesDirectHierarchyAndDeduplicatedParents() {
+        let hostID = UUID()
+
+        // 设置根一级目录直达直返，不再绕过服务器列表页。
+        XCTAssertNil(SettingsRoute.servers.parent)
+        XCTAssertNil(SettingsRoute.models.parent)
+        XCTAssertNil(SettingsRoute.skills.parent)
+        XCTAssertNil(SettingsRoute.sessionDefaults.parent)
+        XCTAssertNil(SettingsRoute.tokenActivity(hostID).parent)
+        XCTAssertNil(SettingsRoute.preferences.parent)
+        XCTAssertNil(SettingsRoute.logs.parent)
+
+        XCTAssertEqual(SettingsRoute.models.chain, [.models])
+        XCTAssertEqual(SettingsRoute.skills.chain, [.skills])
+        XCTAssertEqual(SettingsRoute.modelsCatalog.chain, [.models, .modelsCatalog])
+        XCTAssertEqual(SettingsRoute.adaptorProviders.chain, [.models, .adaptorProviders])
+        XCTAssertEqual(SettingsRoute.editServer(hostID).chain, [.servers, .editServer(hostID)])
+        XCTAssertEqual(SettingsRoute.appearance.chain, [.preferences, .appearance])
+
+        // 会话缺模型深链直达 `.models`，返回直接回到设置根。
+        let intent = SettingsNavigationIntent(destination: .models)
+        XCTAssertEqual(intent.path(applyingTo: []), [.models])
+        XCTAssertEqual(intent.path(applyingTo: [.models, .modelsCatalog]), [.models])
     }
 }

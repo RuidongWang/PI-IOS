@@ -41,8 +41,11 @@ final class ProviderKeyLookupTests: XCTestCase {
         model.setCacheHostID(nil)
         XCTAssertNil(model.providerKeyForCurrentHost(providerID))
     }
+}
 
-    func testLookupNeverWaitsForAConnection() {
+@MainActor
+extension DefaultModelRecordingTests {
+    func checkLookupNeverWaitsForAConnection() {
         // The lookup is local-only; a missing key is `nil` (the server then answers
         // PROVIDER_SECRET_MISSING), it must never fall back to a cached/in-memory key.
         let model = ConnectionModel()

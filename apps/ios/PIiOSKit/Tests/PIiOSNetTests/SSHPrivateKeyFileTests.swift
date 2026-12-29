@@ -13,7 +13,19 @@ final class SSHPrivateKeyFileTests: XCTestCase {
 
     // MARK: 成功
 
-    func testLoadsSupportedKeyFilesAndReportsTheirMetadata() throws {
+    func testKeySelectionAndParsingValidateContentsMetadataAndPassphrases() {
+        XCTAssertNoThrow(try checkLoadsSupportedKeyFilesAndReportsTheirMetadata())
+        checkMissingFileIsReportedAsUnreadable()
+        checkFileSizeIsCheckedBeforeParsing()
+        checkPublicKeyFileIsRejectedWithHint()
+        checkUnsupportedPrivateKeyBytesAreRejected()
+        checkPickerShowsAllFilesButRejectsDirectoriesWithGuidance()
+        SSHPrivateKeyParserChecks().checkKeyMetadataAndPublicBytesMatchOpenSSHAcrossSupportedFormats()
+        XCTAssertNoThrow(try SSHPrivateKeyParserChecks().checkEncryptedKeysDistinguishMissingAndIncorrectPassphrases())
+        SSHPrivateKeyParserChecks().checkUnsupportedFormatsCiphersAndMalformedCheckIntsGiveSpecificErrors()
+    }
+
+    private func checkLoadsSupportedKeyFilesAndReportsTheirMetadata() throws {
         let source = fixture("ed25519_none.key")
         let directory = FileManager.default.temporaryDirectory
             .appendingPathComponent("pi-key-pick-\(UUID().uuidString)", isDirectory: true)
@@ -43,13 +55,6 @@ final class SSHPrivateKeyFileTests: XCTestCase {
     }
 
     // MARK: 失败：不可读 / 空 / 过大
-
-    func testUnreadableOversizedPublicAndUnsupportedFilesFailBeforeUse() {
-        checkMissingFileIsReportedAsUnreadable()
-        checkFileSizeIsCheckedBeforeParsing()
-        checkPublicKeyFileIsRejectedWithHint()
-        checkUnsupportedPrivateKeyBytesAreRejected()
-    }
 
     private func checkMissingFileIsReportedAsUnreadable() {
         let missing = fixtures.appendingPathComponent("definitely-not-here.key")

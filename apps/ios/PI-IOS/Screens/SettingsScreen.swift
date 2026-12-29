@@ -35,12 +35,27 @@ struct SettingsLinkRow: View {
     }
 }
 
-/// 设置根显示当前连接、诊断和目录，操作由各子页处理。
+/// 设置根：顶部连接卡（直达服务器管理与诊断）+ 极简分组目录（AI 与 Bots / 默认与用量 / 本机）。
 struct SettingsScreen: View {
+    private enum WorkspaceSettingsDestination: String, Identifiable {
+        case library
+        case taskBudgetDefaults
+
+        var id: String { rawValue }
+
+        var route: WorkspaceRoute {
+            switch self {
+            case .library: return .library
+            case .taskBudgetDefaults: return .taskBudgetDefaults
+            }
+        }
+    }
+
     @EnvironmentObject private var model: AppModel
     @EnvironmentObject private var connection: ConnectionModel
 
     @State private var path: [SettingsRoute] = []
+    @State private var workspaceSheet: WorkspaceSettingsDestination?
     @State private var hostCredentials = HostCredentialCache()
     @State private var adaptorUnitSnapshot: AdaptorUnitSnapshot?
     @State private var adaptorUnitError: String?
@@ -70,9 +85,7 @@ struct SettingsScreen: View {
     var body: some View {
         NavigationStack(path: $path) {
             ScrollView {
-                VStack(alignment: .leading, spacing: PISpacing.s24) {
-                    // 契约 §5.1：设置根 = 当前连接摘要（读）+ 三行目录。
-                    // 无主机 / 未配对 / 离线都走同一个目录形态，只是摘要区内容不同。
+                VStack(alignment: .leading, spacing: PISpacing.s16) {
                     connectionSummarySection
                     directorySection
                 }
@@ -81,6 +94,14 @@ struct SettingsScreen: View {
                 .padding(.bottom, PISpacing.s32)
             }
             .piPageBackground()
+            .sheet(item: $workspaceSheet) { destination in
+                if let hostID = model.currentHost?.id {
+                    WorkspacePicker(hostID: hostID, preferred: nil, destination: destination.route)
+                }
+            }
+            .onChange(of: model.currentHost?.id) { _, _ in
+                workspaceSheet = nil
+            }
             // 跨页面深链：别人（会话页的恢复入口）可以直接把用户送到子页，
             // 而不是丢到设置根页让他自己再找一次。
             //
@@ -224,48 +245,118 @@ struct SettingsScreen: View {
         }
     }
 
-    /// 收敛后的设置目录：按「当前服务器」与「本机与诊断」两层呈现，减少深层跳转。
+    private var isCurrentHostOnline: Bool {
+        connection.state.isOnline && connection.currentHostID == model.currentHost?.id && connection.info != nil
+    }
+
+    private var supportsSharedLibrary: Bool {
+        isCurrentHostOnline
+            && connection.info?.supports(.workspace) == true
+            && connection.info?.supports(.workspaceLibrary) == true
+    }
+
+    private var supportsTaskBudgetDefaults: Bool {
+        supportsSharedLibrary && connection.info?.supports(.workspaceTaskBudget) == true
+    }
+
+    private var sharedLibraryUnavailableReason: String? {
+        guard !supportsSharedLibrary else { return nil }
+        return isCurrentHostOnline ? "需升级 PI-adaptor" : "连接服务器后可配置"
+    }
+
+    private var taskBudgetUnavailableReason: String? {
+        guard !supportsTaskBudgetDefaults else { return nil }
+        return isCurrentHostOnline ? "需升级 PI-adaptor" : "连接服务器后可配置"
+    }
+
+    private var modelServiceSummary: String {
+        if let selected = model.defaultModelSelectionForNewSession {
+            return selected.displayName
+        }
+        return model.currentModelProviders.isEmpty
+            ? "未配置"
+            : "\(model.currentModelProviders.count) 个服务"
+    }
+
+    /// 极简三段式目录：AI 与 Bots（主机共享能力）、默认与用量（运行边界与观测）、本机（与主机无关）。
     @ViewBuilder
     private var directorySection: some View {
         if let host = model.currentHost {
-            PIGroup("当前服务器") {
+            PIGroup("AI 与 Bots") {
                 SettingsLinkRow(
-                    title: "服务器", icon: "server.rack",
-                    value: "\(model.hosts.count) 台"
-                ) { path.append(.servers) }
-                .accessibilityIdentifier("settings.servers")
-
-                SettingsLinkRow(
-                    title: "模型服务", icon: "cpu",
-                    value: model.defaultModelSelectionForNewSession?.displayName
+                    title: "模型服务",
+                    icon: "cpu",
+                    value: modelServiceSummary
                 ) { path.append(.models) }
                 .accessibilityIdentifier("settings.models")
 
+                PIListRow(
+                    title: "角色与团队",
+                    subtitle: sharedLibraryUnavailableReason,
+                    icon: "person.3",
+                    iconTint: PIColor.accent,
+                    isEnabled: supportsSharedLibrary,
+                    showsChevron: supportsSharedLibrary,
+                    showsDivider: true
+                ) {
+                    PIHaptics.light()
+                    workspaceSheet = .library
+                }
+                .accessibilityIdentifier("workspace.open")
+
                 SettingsLinkRow(
-                    title: "会话默认设置", icon: "slider.horizontal.3"
+                    title: "全局 Skill",
+                    icon: "sparkles",
+                    showsDivider: false
+                ) { path.append(.skills) }
+                .accessibilityIdentifier("settings.skills")
+            }
+
+            PIGroup("默认与用量") {
+                PIListRow(
+                    title: "任务默认预算",
+                    subtitle: taskBudgetUnavailableReason,
+                    icon: "gauge.with.dots.needle.50percent",
+                    iconTint: PIColor.accent,
+                    isEnabled: supportsTaskBudgetDefaults,
+                    showsChevron: supportsTaskBudgetDefaults,
+                    showsDivider: true
+                ) {
+                    PIHaptics.light()
+                    workspaceSheet = .taskBudgetDefaults
+                }
+                .accessibilityIdentifier("workspace.taskBudgetDefaults.open")
+
+                SettingsLinkRow(
+                    title: "会话默认设置",
+                    icon: "slider.horizontal.3",
+                    value: host.defaultSessionPermission == .auto ? "全自动" : "每次询问"
                 ) { path.append(.sessionDefaults) }
                 .accessibilityIdentifier("settings.sessionDefaults")
 
                 SettingsLinkRow(
-                    title: "全局 Skill", icon: "sparkles"
-                ) { path.append(.skills) }
-                .accessibilityIdentifier("settings.skills")
-
-                SettingsLinkRow(
-                    title: "Token 活动", icon: "chart.bar.xaxis",
+                    title: "Token 活动",
+                    icon: "chart.bar.xaxis",
                     showsDivider: false
                 ) { path.append(.tokenActivity(host.id)) }
                 .accessibilityIdentifier("settings.tokenActivity")
             }
         }
-        PIGroup("本机与诊断") {
-            SettingsLinkRow(title: "本机偏好", icon: "gearshape", subtitle: "外观 · 缓存 · 提醒") {
+
+        PIGroup("本机") {
+            SettingsLinkRow(
+                title: "本机偏好",
+                icon: "gearshape",
+                value: "外观 · 提醒 · 缓存"
+            ) {
                 path.append(.preferences)
             }
             .accessibilityIdentifier("settings.preferences")
+
             SettingsLinkRow(
-                title: "运行日志", icon: "doc.text.magnifyingglass",
-                subtitle: model.logConfiguration.isEnabled ? "记录中 · \(model.logConfiguration.level.title)" : "已关闭",
+                title: "运行日志",
+                icon: "doc.text.magnifyingglass",
+                value: model.logConfiguration.isEnabled ? "记录中 · \(model.logConfiguration.level.title)" : "已关闭",
                 showsDivider: false
             ) { path.append(.logs) }
             .accessibilityIdentifier("settings.logs")
@@ -273,7 +364,7 @@ struct SettingsScreen: View {
     }
 
     private func connectionStatus(_ host: HostRecord) -> some View {
-        VStack(alignment: .leading, spacing: 10) {
+        VStack(alignment: .leading, spacing: PISpacing.s4) {
             HStack(alignment: .center, spacing: PISpacing.s8) {
                 HStack(spacing: 6) {
                     Circle()
@@ -301,20 +392,56 @@ struct SettingsScreen: View {
                         .accessibilityIdentifier("settings.hostVersion")
                 }
             }
-            Text(host.name)
-                .font(PIFont.display)
-                .foregroundStyle(PIColor.text)
-                .lineLimit(2)
-                .fixedSize(horizontal: false, vertical: true)
-            if let detail = connection.state.detail {
-                Text(detail)
-                    .font(PIFont.caption)
-                    .foregroundStyle(PIColor.text2)
-                    .fixedSize(horizontal: false, vertical: true)
+            .contentShape(Rectangle())
+            .onTapGesture {
+                PIHaptics.light()
+                path.append(.servers)
             }
+
+            Button {
+                PIHaptics.light()
+                path.append(.servers)
+            } label: {
+                HStack(alignment: .center, spacing: PISpacing.s12) {
+                    VStack(alignment: .leading, spacing: 4) {
+                        Text(host.name)
+                            .font(PIFont.display)
+                            .foregroundStyle(PIColor.text)
+                            .lineLimit(2)
+                            .multilineTextAlignment(.leading)
+                            .fixedSize(horizontal: false, vertical: true)
+                        if let detail = connection.state.detail {
+                            Text(detail)
+                                .font(PIFont.caption)
+                                .foregroundStyle(PIColor.text2)
+                                .multilineTextAlignment(.leading)
+                                .fixedSize(horizontal: false, vertical: true)
+                        }
+                    }
+                    Spacer(minLength: PISpacing.s8)
+                    HStack(spacing: 4) {
+                        Text("\(model.hosts.count) 台")
+                            .font(PIFont.caption)
+                            .monospacedDigit()
+                            .foregroundStyle(PIColor.text2)
+                        Image(systemName: "chevron.right")
+                            .font(.system(size: 12, weight: .semibold))
+                            .foregroundStyle(PIColor.text3.opacity(0.85))
+                            .accessibilityHidden(true)
+                    }
+                }
+                .frame(maxWidth: .infinity, minHeight: PIMetrics.minHitTarget, alignment: .leading)
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(PIPressableButtonStyle())
+            .accessibilityElement(children: .combine)
+            .accessibilityLabel("\(host.name)，服务器管理，共 \(model.hosts.count) 台")
+            .accessibilityIdentifier("settings.servers")
         }
         .frame(maxWidth: .infinity, alignment: .leading)
-        .padding(PIMetrics.cardPadding)
+        .padding(.top, PIMetrics.cardPadding)
+        .padding(.horizontal, PIMetrics.cardPadding)
+        .padding(.bottom, PISpacing.s8)
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier("settings.connectionState")
     }
@@ -336,7 +463,7 @@ struct SettingsScreen: View {
                         systemName: "stethoscope",
                         tint: PIColor.accent
                     )
-                    Text("高级诊断")
+                    Text("连接诊断")
                         .font(PIFont.listTitle)
                         .foregroundStyle(PIColor.text)
                     Spacer(minLength: PISpacing.s8)

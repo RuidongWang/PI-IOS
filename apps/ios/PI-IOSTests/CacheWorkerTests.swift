@@ -10,19 +10,33 @@ import SQLite3
 final class CacheWorkerTests: XCTestCase {
     private var root: URL!
 
-    override func setUpWithError() throws {
+    override func setUpWithError() throws { try createFixture() }
+    override func tearDownWithError() throws { try removeFixture() }
+
+    private func resetFixture() throws {
+        try removeFixture()
+        try createFixture()
+    }
+
+    private func createFixture() throws {
         root = FileManager.default.temporaryDirectory
             .appendingPathComponent("cache-worker-\(UUID().uuidString)", isDirectory: true)
         try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
     }
 
-    override func tearDownWithError() throws {
-        try? FileManager.default.removeItem(at: root)
+    private func removeFixture() throws {
+        if let root, FileManager.default.fileExists(atPath: root.path) {
+            try FileManager.default.removeItem(at: root)
+        }
     }
 
-    func testSharedFacadesSerializeAndHonorNewerAcceptedWrites() async {
+    func testConcurrentFacadesAndBlockedReadsKeepTheNewestAcceptedWrite() async throws {
         await assertAsyncNoThrow(checkFacadesShareOneOwnerAndSerializeCommits)
         await assertAsyncNoThrow(checkNewerSameEntityFromAnotherFacadeSupersedesEarlierLateSubmit)
+        try resetFixture()
+        await assertAsyncNoThrow(checkHundredDraftInputsKeepLatestAcceptedState)
+        try resetFixture()
+        await assertAsyncNoThrow(checkHundredCacheRevisionsConvergeAfterFirstReadIsBlocked)
     }
 
     private func checkFacadesShareOneOwnerAndSerializeCommits() async throws {
@@ -73,7 +87,7 @@ final class CacheWorkerTests: XCTestCase {
         XCTAssertEqual(Set(snapshot.entries.map(\.sessionId)).count, 8)
     }
 
-    func testHundredDraftInputsKeepLatestAcceptedState() async throws {
+    private func checkHundredDraftInputsKeepLatestAcceptedState() async throws {
         let (store, lease, fileURL) = await leasedCache("drafts.sqlite", sessionID: "session-draft")
         let hostID = lease.hostID
         let sessionID = lease.sessionID
@@ -115,11 +129,26 @@ final class CacheWorkerTests: XCTestCase {
         XCTAssertEqual(snapshot.drafts.first?.idempotencyKey, "key-99")
     }
 
-    func testPermitsAreSingleUseTargetBoundAndCannotReopenCommittedFloors() async {
+    func testLeasesPermitsAndBarriersFenceSessionAndDraftWrites() async throws {
         await assertAsyncNoThrow(checkAbandonedNewerPermitDoesNotSuppressEarlierWrite)
         await assertAsyncNoThrow(checkAbandonedNewerPermitCannotReopenCommittedFloor)
         await assertAsyncNoThrow(checkAbandonedAndRepeatedPermitSubmissionsLeaveTheAcceptedWriteIntact)
         await assertAsyncNoThrow(checkPermitCannotBeUsedForAnotherHostSessionKindOrFacade)
+        try resetFixture()
+        await assertAsyncNoThrow(checkDeletingSessionWithSharedPrefixPreservesItsNeighborsWriteOrder)
+        await assertAsyncNoThrow(checkSessionIDsKeepTheirOriginalBytesThroughDiskMirrorAndReconciliation)
+        await assertAsyncNoThrow(checkSameSessionIDIsIsolatedByHost)
+        try resetFixture()
+        await assertAsyncNoThrow(checkDraftUsesHostLeaseWhileSessionWriteUsesSelection)
+        try resetFixture()
+        await assertAsyncNoThrow(checkDeleteBarrierRejectsWritePausedBeforeCommit)
+        await assertAsyncNoThrow(checkFlushBarrierWaitsForPausedCommit)
+        await assertAsyncNoThrow(checkHydrateIsAFlushBarrierAndAcceptedDeleteIsNeverPublishedAsReady)
+        await assertAsyncNoThrow(checkFlushWaitsForInitialHydrateBarrier)
+        try resetFixture()
+        await assertAsyncNoThrow(checkSingleStoreLifecycleMatrixAtReadCommitAndPublishBoundaries)
+        try resetFixture()
+        await assertAsyncNoThrow(checkDeleteWriteFailureKeepsDesiredDeletionUntilAnotherWritePersistsIt)
     }
 
     private func checkAbandonedNewerPermitDoesNotSuppressEarlierWrite() async throws {
@@ -175,12 +204,6 @@ final class CacheWorkerTests: XCTestCase {
         )
         let snapshot = try OfflineSessionCacheSQLite(url: fileURL).loadSnapshot()
         XCTAssertEqual(snapshot.entries.first?.text, "committed")
-    }
-
-    func testDiskAndMirrorIsolateExactSessionAndHostKeys() async {
-        await assertAsyncNoThrow(checkDeletingSessionWithSharedPrefixPreservesItsNeighborsWriteOrder)
-        await assertAsyncNoThrow(checkSessionIDsKeepTheirOriginalBytesThroughDiskMirrorAndReconciliation)
-        await assertAsyncNoThrow(checkSameSessionIDIsIsolatedByHost)
     }
 
     private func checkDeletingSessionWithSharedPrefixPreservesItsNeighborsWriteOrder() async throws {
@@ -338,7 +361,7 @@ final class CacheWorkerTests: XCTestCase {
         XCTAssertEqual(Set(snapshot.entries.compactMap(\.hostID)), Set([hostA, hostB]))
     }
 
-    func testDraftUsesHostLeaseWhileSessionWriteUsesSelection() async throws {
+    private func checkDraftUsesHostLeaseWhileSessionWriteUsesSelection() async throws {
         let fileURL = root.appendingPathComponent("leases.sqlite")
         let store = SessionCacheStore(offlineCacheLimit: 200, fileURL: fileURL)
         await store.waitUntilReady()
@@ -403,13 +426,6 @@ final class CacheWorkerTests: XCTestCase {
         assertCommitted(await store.flush())
 
         XCTAssertNil(store.cachedSession(hostID: hostID, sessionID: newSessionID))
-    }
-
-    func testFlushAndDeleteBarriersFenceBothHydrationAndCommit() async {
-        await assertAsyncNoThrow(checkDeleteBarrierRejectsWritePausedBeforeCommit)
-        await assertAsyncNoThrow(checkFlushBarrierWaitsForPausedCommit)
-        await assertAsyncNoThrow(checkHydrateIsAFlushBarrierAndAcceptedDeleteIsNeverPublishedAsReady)
-        await assertAsyncNoThrow(checkFlushWaitsForInitialHydrateBarrier)
     }
 
     private func checkDeleteBarrierRejectsWritePausedBeforeCommit() async throws {
@@ -554,7 +570,14 @@ final class CacheWorkerTests: XCTestCase {
     }
 
     @MainActor
-    func testMainActorRemainsResponsiveWhileRealWorkerCommitIsBlocked() async throws {
+    func testMainActorRemainsResponsiveDuringBlockedCacheDraftAndStateWrites() async throws {
+        await assertAsyncNoThrow(checkMainActorRemainsResponsiveWhileRealWorkerCommitIsBlocked)
+        try resetFixture()
+        await assertAsyncNoThrow(checkCacheDraftAndStateTwoSecondStallsKeepMainActorProgressing)
+    }
+
+    @MainActor
+    private func checkMainActorRemainsResponsiveWhileRealWorkerCommitIsBlocked() async throws {
         let (store, lease, _) = await leasedCache("main-actor-probe.sqlite", sessionID: "probe")
         let hostID = lease.hostID
         let sessionID = lease.sessionID
@@ -588,7 +611,7 @@ final class CacheWorkerTests: XCTestCase {
         assertCommitted(await store.flush())
     }
 
-    func testDeleteWriteFailureKeepsDesiredDeletionUntilAnotherWritePersistsIt() async throws {
+    private func checkDeleteWriteFailureKeepsDesiredDeletionUntilAnotherWritePersistsIt() async throws {
         let fileURL = root.appendingPathComponent("delete-failure.sqlite")
         let hostID = UUID()
         let deletedSession = "deleted"
@@ -739,11 +762,17 @@ final class CacheWorkerTests: XCTestCase {
     }
 
     @MainActor
-    func testCacheFailureIsObservableUntilDurableRecovery() async {
+    func testFlushAndDisconnectExposeOnlyCurrentFailuresAndPreserveDrafts() async throws {
         await assertAsyncNoThrow(checkCorruptDatabaseRejectsWritesAndPreservesBytes)
         await assertAsyncNoThrow(checkCorruptHydratePublishesReadyFailureWithoutHanging)
         await assertAsyncNoThrow(checkCacheReadFailureReopensDurableStateBeforeTheNextWrite)
         await assertAsyncNoThrow(checkConnectionFlushSurfacesCacheFailureAndRecoveryClearsIt)
+        try resetFixture()
+        await assertAsyncNoThrow(checkLateFailureStatusCannotOverwriteNewerRecoveredState)
+        await assertAsyncNoThrow(checkStaleFlushFailureDoesNotOverwriteRealNewerRecovery)
+        await assertAsyncNoThrow(checkOlderSuccessfulCacheFlushCannotClearNewerRealFailure)
+        try resetFixture()
+        await assertAsyncNoThrow(checkNormalDisconnectFlushesOutgoingDraftBeforeRevokingLease)
     }
 
     @MainActor
@@ -820,13 +849,6 @@ final class CacheWorkerTests: XCTestCase {
     }
 
     @MainActor
-    func testOlderFlushResultsCannotOverrideNewerStatus() async {
-        await assertAsyncNoThrow(checkLateFailureStatusCannotOverwriteNewerRecoveredState)
-        await assertAsyncNoThrow(checkStaleFlushFailureDoesNotOverwriteRealNewerRecovery)
-        await assertAsyncNoThrow(checkOlderSuccessfulCacheFlushCannotClearNewerRealFailure)
-    }
-
-    @MainActor
     private func checkLateFailureStatusCannotOverwriteNewerRecoveredState() async throws {
         let (model, store, lease) = await connectionCache("connection-late-error.sqlite", sessionID: "late-error")
         let hostID = lease.hostID
@@ -892,7 +914,7 @@ final class CacheWorkerTests: XCTestCase {
     /// two-second stalls run in sequence; StateFile stalls concurrently on its
     /// own real adapter. All three are outstanding while MainActor probes run.
     @MainActor
-    func testCacheDraftAndStateTwoSecondStallsKeepMainActorProgressing() async throws {
+    private func checkCacheDraftAndStateTwoSecondStallsKeepMainActorProgressing() async throws {
         let cacheURL = root.appendingPathComponent("three-way.sqlite")
         let stateURL = root.appendingPathComponent("three-way-state.json")
         let store = SessionCacheStore(offlineCacheLimit: 200, fileURL: cacheURL)
@@ -963,7 +985,7 @@ final class CacheWorkerTests: XCTestCase {
         await client.stop()
     }
 
-    func testHundredCacheRevisionsConvergeAfterFirstReadIsBlocked() async throws {
+    private func checkHundredCacheRevisionsConvergeAfterFirstReadIsBlocked() async throws {
         let (store, lease, fileURL) = await leasedCache("hundred-cache.sqlite", sessionID: "hundred")
         let entered = XCTestExpectation(description: "first cache read")
         let release = DispatchSemaphore(value: 0)
@@ -1012,7 +1034,7 @@ final class CacheWorkerTests: XCTestCase {
 
     /// C3 is deliberately one facade/store switching its context, rather than
     /// two concurrently active facades that merely happen to use different hosts.
-    func testSingleStoreLifecycleMatrixAtReadCommitAndPublishBoundaries() async throws {
+    private func checkSingleStoreLifecycleMatrixAtReadCommitAndPublishBoundaries() async throws {
         for action in CacheLifecycleChange.allCases {
             for stage in [SessionCacheWorker.TestStage.afterRead, .beforeWrite, .beforePublish] {
                 try await runLifecycleCase(action, stage: stage)
@@ -1096,7 +1118,7 @@ final class CacheWorkerTests: XCTestCase {
     }
 
     @MainActor
-    func testNormalDisconnectFlushesOutgoingDraftBeforeRevokingLease() async throws {
+    private func checkNormalDisconnectFlushesOutgoingDraftBeforeRevokingLease() async throws {
         let fileURL = root.appendingPathComponent("outgoing.sqlite")
         let store = SessionCacheStore(offlineCacheLimit: 200, fileURL: fileURL)
         let connection = ConnectionModel(cacheStoreOverride: store)
@@ -1139,12 +1161,16 @@ final class CacheWorkerTests: XCTestCase {
         XCTAssertEqual(try OfflineSessionCacheSQLite(url: fileURL).loadSnapshot().entries.first?.text, "known-good")
     }
 
-    func testOfflineProjectionPreservesTurnOrderingAndFallbackDatesAcrossReload() async {
+    func testHistoryReplacementAndRetentionKeepWholeTurnsAndRedactedMetadata() async throws {
         await assertAsyncNoThrow(checkOrderedProjectionWithoutDatesKeepsTurnAndOrderAfterSQLiteReopen)
         await assertAsyncNoThrow(checkPrependingWithoutDatesKeepsCurrentTurnAndDatesAtLimitOne)
         await assertAsyncNoThrow(checkCompleteSnapshotSecondSavePreservesFallbackDates)
         await assertAsyncNoThrow(checkFallbackDatesInterpolateAroundOriginalAnchorsForOfflineOrder)
         await assertAsyncNoThrow(checkMigratedLegacyTurnProjectionSurvivesSQLiteCommit)
+        try resetFixture()
+        await assertAsyncNoThrow(checkPartialHistoryDropsRemovedRowsAndKeepsRedactedMetadata)
+        try resetFixture()
+        await assertAsyncNoThrow(checkShrinkLimitPrunesWholeTurnsAndKeepsOtherSessionTables)
     }
 
     private func checkOrderedProjectionWithoutDatesKeepsTurnAndOrderAfterSQLiteReopen() async throws {
@@ -1182,7 +1208,7 @@ final class CacheWorkerTests: XCTestCase {
         }
     }
 
-    func testPartialHistoryDropsRemovedRowsAndKeepsRedactedMetadata() async throws {
+    private func checkPartialHistoryDropsRemovedRowsAndKeepsRedactedMetadata() async throws {
         let (store, lease, fileURL) = await leasedCache("partial.sqlite", sessionID: "partial")
         let old = makeCacheItem(id: "older", role: "user", sequence: 1)
         let anchor = makeCacheItem(id: "anchor", role: "user", sequence: 2)
@@ -1308,7 +1334,7 @@ final class CacheWorkerTests: XCTestCase {
                        secondAnchor.addingTimeInterval(0.000_001).timeIntervalSince1970, accuracy: accuracy)
     }
 
-    func testShrinkLimitPrunesWholeTurnsAndKeepsOtherSessionTables() async throws {
+    private func checkShrinkLimitPrunesWholeTurnsAndKeepsOtherSessionTables() async throws {
         let hostID = UUID()
         let sessionID = "turn-shrink"
         let base = Date(timeIntervalSince1970: 1_700_000_000)

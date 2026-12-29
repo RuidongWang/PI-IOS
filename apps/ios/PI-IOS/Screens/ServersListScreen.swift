@@ -3,13 +3,9 @@ import UIKit
 import PIiOSCore
 import PIiOSNet
 
-/// 设置 › 服务器（契约 §5.1）：主机列表 + 当前连接 + 模型服务 + 全局 Skill。
+/// 设置 › 服务器：主机列表与当前连接控制（刷新 / 断开 / 撤销配对）。
 ///
-/// 这一页承载全部 **per-host** 事项——它们的共同点是「都属于当前这台服务器」。
-/// 作用域分层见契约 §5.2：模型服务是 per-host 本机配置（离线可读），
-/// 服务器记录与全局 Skill 是 per-host 远端资源（离线不可用）。
-///
-/// 设置根只留「当前连接摘要」（读）与这一行的入口（写），读/写分离见 §5.3。
+/// 只承载主机与连接管理；「模型服务」「全局 Skill」统一留在设置根页，不重复入口。
 struct ServersListScreen: View {
     let hostCredentials: HostCredentialCache
     /// 由设置根注入的压栈出口。子页不自己持有路径栈，
@@ -30,7 +26,6 @@ struct ServersListScreen: View {
             if let host = model.currentHost {
                 currentConnectionSection(host)
             }
-            capabilitySection
         }
         .task(id: query) { await hostCredentials.load(query) }
         .task(id: offlineQuery) {
@@ -181,24 +176,6 @@ struct ServersListScreen: View {
     private var revokeDisabledReason: String {
         if model.currentHost == nil { return "还没有服务器" }
         return "当前服务器未配对"
-    }
-
-    // MARK: - 模型与能力
-
-    private var capabilitySection: some View {
-        PIGroup("模型与能力") {
-            SettingsLinkRow(
-                title: "模型服务", icon: "cpu",
-                subtitle: "本机 · \(model.currentModelProviders.count) 个服务"
-            ) { push(.models) }
-            .accessibilityIdentifier("servers.models")
-            SettingsLinkRow(
-                title: "全局 Skill", icon: "sparkles",
-                subtitle: "服务器 · \(model.currentHost?.pairedAt == nil ? "连接后可读取" : "已安装")",
-                showsDivider: false
-            ) { push(.skills) }
-            .accessibilityIdentifier("servers.skills")
-        }
     }
 
     private func connectDisabledReason(for query: HostCredentialQuery) -> String? {

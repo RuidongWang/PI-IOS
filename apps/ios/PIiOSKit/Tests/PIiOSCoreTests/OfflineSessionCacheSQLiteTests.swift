@@ -29,7 +29,17 @@ final class OfflineSessionCacheSQLiteTests: XCTestCase {
         try? FileManager.default.removeItem(at: directory)
     }
 
-    func testEncryptedTasksSurviveSessionReplacementAndRejectCorruptPayloads() throws {
+    func testMigrationAndReplacementPreserveScopedRowsAndRejectCorruptData() throws {
+        XCTAssertNoThrow(try checkEncryptedTasksSurviveSessionReplacementAndRejectCorruptPayloads())
+        try resetFixture()
+        XCTAssertNoThrow(try checkTableRoundTripAndHostScopedDeletion())
+        try resetFixture()
+        XCTAssertNoThrow(try checkLegacyMigrationsAreIdempotentAndPreserveRows())
+        try resetFixture()
+        XCTAssertNoThrow(try checkUnrecognizedOrCorruptStorageIsNeverOverwritten())
+    }
+
+    private func checkEncryptedTasksSurviveSessionReplacementAndRejectCorruptPayloads() throws {
         let database = try OfflineSessionCacheSQLite(url: databaseURL)
         let payload = Data("private-task-receipt".utf8)
         let first = try XCTUnwrap(TokenSample(RACPTurnRef(id: "a", status: "completed", settledAt: "2025-12-18T12:01:00Z")))
@@ -59,7 +69,7 @@ final class OfflineSessionCacheSQLiteTests: XCTestCase {
         XCTAssertThrowsError(try database.loadTaskIndex(hostID: hostB))
     }
 
-    func testTableRoundTripAndHostScopedDeletion() throws {
+    private func checkTableRoundTripAndHostScopedDeletion() throws {
         XCTAssertNoThrow(try checkRoundTripsAllFiveTablesAndMetadata())
         try resetFixture()
         XCTAssertNoThrow(try checkHostCompositeKeysKeepSameIDsSeparateAndRemoveOnlyTargetHost())
@@ -194,7 +204,7 @@ final class OfflineSessionCacheSQLiteTests: XCTestCase {
         XCTAssertEqual(loaded.drafts.map(\.hostID), [hostB])
     }
 
-    func testLegacyMigrationsAreIdempotentAndPreserveRows() throws {
+    private func checkLegacyMigrationsAreIdempotentAndPreserveRows() throws {
         XCTAssertNoThrow(try checkV1ItemsTableMigratesToV2IdempotentlyAndPreservesRows())
         try resetFixture()
         XCTAssertNoThrow(try checkLegacyJSONMigrationIsOneWayIdempotentAndPreservesAllTables())
@@ -244,7 +254,7 @@ final class OfflineSessionCacheSQLiteTests: XCTestCase {
         XCTAssertEqual(try OfflineSessionCacheSQLite(url: databaseURL).loadSnapshot().entries.first?.text, "preserved")
     }
 
-    func testUnrecognizedOrCorruptStorageIsNeverOverwritten() throws {
+    private func checkUnrecognizedOrCorruptStorageIsNeverOverwritten() throws {
         XCTAssertNoThrow(try checkFutureDatabaseIsPreservedEvenAlongsideLegacyFile())
         try resetFixture()
         XCTAssertNoThrow(try checkCorruptDatabaseIsRejectedAndNotOverwritten())

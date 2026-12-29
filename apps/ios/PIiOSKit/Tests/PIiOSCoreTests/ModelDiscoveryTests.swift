@@ -2,7 +2,17 @@ import XCTest
 @testable import PIiOSCore
 
 final class ModelDiscoveryTests: XCTestCase {
-    func testDiscoveryFailuresUseFixedMessagesWithoutUpstreamDetails() {
+    func testModelCatalogParsingAndGroupingPreserveIdentityAndMetadata() {
+        checkDiscoveryFailuresUseFixedMessagesWithoutUpstreamDetails()
+        XCTAssertNoThrow(try checkParserAcceptsResponseShapesAndPreservesDuplicateIDs())
+        XCTAssertNoThrow(try checkModelMetadataUsesEndpointThenCatalogThenGenericDefaults())
+        XCTAssertNoThrow(try checkDeclaredEffortLadderControlsSupportedLevelsAndDefault())
+        XCTAssertNoThrow(try checkDiscoveredAndPlainModelsProduceValidImportPayloads())
+        checkGroupingPreservesOrderWireIdentityAndModelSetAcrossRegrouping()
+        checkUnconfirmedNamesAndSuffixCollisionsProduceStableDistinctTitles()
+    }
+
+    private func checkDiscoveryFailuresUseFixedMessagesWithoutUpstreamDetails() {
         let canary = "PRIVATE_CANARY_\(UUID().uuidString)"
         let cases: [(Int, String)] = [
             (401, "认证失败"),
@@ -49,7 +59,7 @@ final class ModelDiscoveryTests: XCTestCase {
         }
     }
 
-    func testParserAcceptsResponseShapesAndPreservesDuplicateIDs() throws {
+    private func checkParserAcceptsResponseShapesAndPreservesDuplicateIDs() throws {
         do {
             XCTAssertEqual(
                 try ModelListParser.modelsURL(baseURL: "http://203.0.113.10:8080/antigravity/"),
@@ -83,7 +93,7 @@ final class ModelDiscoveryTests: XCTestCase {
         XCTAssertEqual(models.map(\.modelId), ["dup", "dup"])
     }
 
-    func testModelMetadataUsesEndpointThenCatalogThenGenericDefaults() throws {
+    private func checkModelMetadataUsesEndpointThenCatalogThenGenericDefaults() throws {
         let catalog = try ModelsDevCatalog(data: Data(Self.catalogFixture.utf8))
         do {
             let discovered = DiscoveredModel(
@@ -126,7 +136,7 @@ final class ModelDiscoveryTests: XCTestCase {
         XCTAssertTrue(match.profile.supportsImages)
     }
 
-    func testDeclaredEffortLadderControlsSupportedLevelsAndDefault() throws {
+    private func checkDeclaredEffortLadderControlsSupportedLevelsAndDefault() throws {
         do {
             let data = Data(
                 #"{"data":[{"id":"deepseek-flash","name":"DeepSeek-V4.1-Flash","context_window":1048576,"max_output_tokens":393216,"input_modalities":["text","image"],"effort":{"supported_levels":["low","high","max"],"default_level":"high"}}]}"#.utf8
@@ -181,7 +191,7 @@ final class ModelDiscoveryTests: XCTestCase {
         XCTAssertEqual(resolved.spec.defaultThinkingLevel, "low")
     }
 
-    func testDiscoveredAndPlainModelsProduceValidImportPayloads() throws {
+    private func checkDiscoveredAndPlainModelsProduceValidImportPayloads() throws {
         func payload(for spec: ProviderModelSpec, secret: String) -> ProviderImportPayload {
             let input = ProviderCreateInput(
                 name: "Gateway", vendorKey: "custom", type: "openai_compatible", protocol: "openai_compatible",

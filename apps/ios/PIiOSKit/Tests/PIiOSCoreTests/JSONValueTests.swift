@@ -3,7 +3,12 @@ import XCTest
 @testable import PIiOSCore
 
 final class JSONValueTests: XCTestCase {
-    func testWireEqualityComparesAllStringAndKeyBytes() {
+    func testGenericDecodingPreservesWireBytesKeysAndIntegerPrecision() {
+        checkWireEqualityComparesAllStringAndKeyBytes()
+        XCTAssertNoThrow(try checkWireIntegersRetainTheirOriginalValueAcrossGenericDecoding())
+    }
+
+    private func checkWireEqualityComparesAllStringAndKeyBytes() {
         let decomposed = "e\u{0301}"
         let composed = "\u{00e9}"
         XCTAssertNotEqual(JSONValue.string(decomposed), .string(composed))
@@ -25,7 +30,7 @@ final class JSONValueTests: XCTestCase {
         XCTAssertEqual(JSONValue.string(""), .string(""))
     }
 
-    func testWireIntegersRetainTheirOriginalValueAcrossGenericDecoding() throws {
+    private func checkWireIntegersRetainTheirOriginalValueAcrossGenericDecoding() throws {
         let decoder = JSONDecoder()
         let encoder = JSONEncoder()
         let integers: [Int64] = [

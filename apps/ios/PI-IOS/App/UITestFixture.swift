@@ -205,6 +205,21 @@ struct UITestFixture {
         case "online-markdown-truncated": return onlineTruncatedMarkdown()
         case "online-session-experience": return onlineSessionExperience()
         case "online-persistent-legacy": return onlineSessionExperience(unlimited: false)
+        case "online-persistent-input":
+            var fixture = onlineSessionExperience()
+            let question = "已完成文件校验。请决定下一步：A. 提供原件；B. 建立独立研究版，不接入实盘。建议选择 B，以便继续验证。"
+            let directive = #"{"persistent":{"action":"needs_input","reason":"\#(question)"}}"#
+            fixture.sessionSnapshots["S1"]?.items = [RACPItem(id: "question", payload: .object([
+                "role": .string("assistant"), "turnId": .string("decision"), "text": .string(directive)
+            ]))]
+            fixture.sessionSnapshots["S1"]?.lastTurn = try? JSONDecoder().decode(RACPTurnRef.self, from: Data("""
+            {"id":"decision","sessionId":"S1","status":"failed","settledReason":"persistent_needs_input",
+             "persistent":{"options":{"enabled":true},"goal":"核对数据","phase":"needs_input","constraints":[],"revision":2,
+               "criteria":["完成验证"],"completed":[],"remaining":[],"failedApproaches":[],"evidence":[],"nextAction":"\(question)",
+               "verification":"unconfirmed","checks":1,"continuations":0,"replans":0,"stalled":0,"lastProgressAt":"2026-01-01T00:00:00Z"}}
+            """.utf8))
+            fixture.submissionFailureDelayMilliseconds = 50
+            return fixture
         case "online-persistent-recovery":
             var fixture = onlineSessionExperience()
             fixture.sessionSnapshots["S1"]?.lastTurn = try? JSONDecoder().decode(RACPTurnRef.self, from: Data("""

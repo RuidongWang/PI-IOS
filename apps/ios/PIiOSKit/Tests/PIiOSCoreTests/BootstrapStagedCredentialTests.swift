@@ -5,7 +5,15 @@ import XCTest
 @testable import PIiOSCore
 
 final class BootstrapStagedCredentialTests: XCTestCase {
-    func testOnlyValidAttemptScopedCredentialsCanBeStagedAndRecovered() {
+    func testInstallCommitsOnlyAttemptScopedTrustAndDurableCredentials() async {
+        checkOnlyValidAttemptScopedCredentialsCanBeStagedAndRecovered()
+        await assertAsyncNoThrow(checkPromotedStagingIsClearedWithoutRevokeAcrossRecoveryAttempts)
+        XCTAssertNoThrow(try checkDifferentOrMissingPrimaryRevokesStagedCredential())
+        XCTAssertNoThrow(try BootstrapDirectTrustChecks().checkDirectTrustReadValidationAndCleanupAreAttemptScoped())
+        checkPersistenceDeterminesInstallCompletion()
+    }
+
+    private func checkOnlyValidAttemptScopedCredentialsCanBeStagedAndRecovered() {
         do {
             let hostID = UUID(uuidString: "AAAAAAAA-AAAA-AAAA-AAAA-AAAAAAAAAAAA")!
             let otherHostID = UUID(uuidString: "BBBBBBBB-BBBB-BBBB-BBBB-BBBBBBBBBBBB")!
@@ -75,11 +83,6 @@ final class BootstrapStagedCredentialTests: XCTestCase {
                 deviceToken: "pdt2." + "test"
             )
         )
-    }
-
-    func testRecoveryRevokesOnlyCredentialsNotPromotedToPrimary() async {
-        await assertAsyncNoThrow(checkPromotedStagingIsClearedWithoutRevokeAcrossRecoveryAttempts)
-        XCTAssertNoThrow(try checkDifferentOrMissingPrimaryRevokesStagedCredential())
     }
 
     private func checkPromotedStagingIsClearedWithoutRevokeAcrossRecoveryAttempts() async throws {

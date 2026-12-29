@@ -23,7 +23,14 @@ final class ProviderDeletionOutcomeTests: XCTestCase {
 
     // MARK: - 回执 → 统一结果
 
-    func testDeletionReceiptsClearLocalStateOnlyForCompletedOutcomes() {
+    func testProviderRemovalAndReceiptsControlTransferAndCleanup() {
+        checkDeletionReceiptsClearLocalStateOnlyForCompletedOutcomes()
+        checkCompletionMessagesDistinguishLegacyCleanupAbsenceAndDefaultMove()
+        checkFailureMessagesExplainBlockedDeletionAndIncompleteRecovery()
+        ProviderRemoveChecks().checkCanonicalRemovalAndReceiptRequireConsistentDeletionAndTransfer()
+    }
+
+    private func checkDeletionReceiptsClearLocalStateOnlyForCompletedOutcomes() {
         let moved = ProviderDefaultMove.moved(providerId: targetProviderID, modelId: "model/a")
         let deleted = summary(effect: .deleted, defaultMoved: moved)
         let cases: [(ProviderRemoveReceipt, ProviderDeletionOutcome, Bool)] = [
@@ -56,7 +63,7 @@ final class ProviderDeletionOutcomeTests: XCTestCase {
 
     // MARK: - 用户语言
 
-    func testCompletionMessagesDistinguishLegacyCleanupAbsenceAndDefaultMove() {
+    private func checkCompletionMessagesDistinguishLegacyCleanupAbsenceAndDefaultMove() {
         let outcome = ProviderDeletionOutcome(receipt: .success(
             summary(
                 effect: .deleted,
@@ -120,7 +127,7 @@ final class ProviderDeletionOutcomeTests: XCTestCase {
         XCTAssertTrue(noRemaining.contains("当前已无可用模型服务"))
     }
 
-    func testFailureMessagesExplainBlockedDeletionAndIncompleteRecovery() {
+    private func checkFailureMessagesExplainBlockedDeletionAndIncompleteRecovery() {
         let cases: [(ProviderDeletionOutcome, String)] = [
             (.failure(.removeFailed), ProviderRemoveFailureCode.removeFailed.displayMessage),
             (.unparseable(reason: "PI_HOST_REMOVED 的 JSON 无法解析"), "服务器回执无法解析"),

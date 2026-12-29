@@ -20,11 +20,22 @@ final class RACPTurnHistoryTests: XCTestCase {
         }
     }
 
-    func testAttachPublishesOnceAtReliableTurnBoundaryOrWarnsAtExhaustion() async {
+    func testAttachPublishesCompletePagesAndRejectsLateBackfill() async {
         await assertAsyncNoThrow(checkAttachStagesMultiplePagesAndSuppressesReplayUntilOneFinalPublication)
         await assertAsyncNoThrow(checkAttachHidesIncompleteLeadingTurnWithoutPagingHistory)
         await assertAsyncNoThrow(checkAttachStopsAtFirstUserInsteadOfWalkingWholeLegacyHistory)
         await assertAsyncNoThrow(checkExhaustedInitialSnapshotWithoutTaskBoundaryWarnsAndKeepsOriginalItems)
+        await assertAsyncNoThrow(checkOldSubscribeFailureCannotClearNewCandidatePublicationSuspension)
+        await assertAsyncNoThrow(checkBackfillFailureInvalidatesCandidateBlocksLateFramesAndAllowsFreshAttach)
+        await assertAsyncNoThrow(checkSubscribeFailureAlsoInvalidatesCandidateWithoutPublishing)
+        await assertAsyncNoThrow(checkManualHistoryPublishesOnceAndFailedLaterPageLeavesNoPartialTurn)
+        await assertAsyncNoThrow(checkManualHistoryWithNilTurnIDPagesPastNonUserPrefixAndTrimsOnlyIncompletePrefix)
+        await assertAsyncNoThrow(checkManualHistoryKeepsLeadingNonUserItemsWhenSessionStartIsReached)
+        await assertAsyncNoThrow(checkDuplicatePageFailsWithoutPrependOrPublication)
+        await assertAsyncNoThrow(checkLateHistoryResponseAfterSessionSwitchIsCancelledWithoutTouchingNewSnapshot)
+        await assertAsyncNoThrow(checkSlowSessionSubscriptionRebuildsSnapshotOnTheSameSocket)
+        await assertAsyncNoThrow(checkReplaySnapshotBackfillsEvenWhenInitialAttachHadNoSnapshot)
+        await assertAsyncNoThrow(checkEpochRebuildAcceptsReplaySnapshotAfterInitialNilWithoutAbortingSocket)
     }
 
     private func checkAttachStagesMultiplePagesAndSuppressesReplayUntilOneFinalPublication() async throws {
@@ -123,7 +134,14 @@ final class RACPTurnHistoryTests: XCTestCase {
         }
     }
 
-    func testCoalescingSkipsOldQueuedSignalAndNeverReadsCandidateHalfTurn() async throws {
+    func testReplacedOrSuspendedSubscriptionsCannotPublishStaleReceipts() async {
+        await assertAsyncNoThrow(checkCoalescingSkipsOldQueuedSignalAndNeverReadsCandidateHalfTurn)
+        await checkOldReplayCannotClearNewRebuildFlagOrBufferRegardlessOfResult()
+        await assertAsyncNoThrow(checkSameGenerationQueuedReceiptIsRevokedWhenPublicationSuspensionInstalls)
+        await assertAsyncNoThrow(checkFinishDuringPublicationSuspensionDoesNotYieldDirtyReceipt)
+    }
+
+    private func checkCoalescingSkipsOldQueuedSignalAndNeverReadsCandidateHalfTurn() async throws {
         let socket = TurnHistorySocket()
         socket.queueAttach("session", items: [item("a2", role: "assistant", turnID: "turn-1")], hasMore: true)
         socket.queueHistory(before: "a2", [
@@ -167,12 +185,6 @@ final class RACPTurnHistoryTests: XCTestCase {
         collector.cancel()
         pump.cancel()
         await client.stop()
-    }
-
-    func testFailedBackfillOrSubscribeInvalidatesOnlyItsOwnCandidate() async {
-        await assertAsyncNoThrow(checkOldSubscribeFailureCannotClearNewCandidatePublicationSuspension)
-        await assertAsyncNoThrow(checkBackfillFailureInvalidatesCandidateBlocksLateFramesAndAllowsFreshAttach)
-        await assertAsyncNoThrow(checkSubscribeFailureAlsoInvalidatesCandidateWithoutPublishing)
     }
 
     private func checkBackfillFailureInvalidatesCandidateBlocksLateFramesAndAllowsFreshAttach() async throws {
@@ -251,13 +263,6 @@ final class RACPTurnHistoryTests: XCTestCase {
             XCTAssertEqual(view.sessionId, "new")
             XCTAssertEqual(view.items.map(\.id), ["new-u", "new-a", "new-live"])
         }
-    }
-
-    func testManualHistoryPublishesOnlyCompleteAdvancingPages() async {
-        await assertAsyncNoThrow(checkManualHistoryPublishesOnceAndFailedLaterPageLeavesNoPartialTurn)
-        await assertAsyncNoThrow(checkManualHistoryWithNilTurnIDPagesPastNonUserPrefixAndTrimsOnlyIncompletePrefix)
-        await assertAsyncNoThrow(checkManualHistoryKeepsLeadingNonUserItemsWhenSessionStartIsReached)
-        await assertAsyncNoThrow(checkDuplicatePageFailsWithoutPrependOrPublication)
     }
 
     private func checkManualHistoryPublishesOnceAndFailedLaterPageLeavesNoPartialTurn() async throws {
@@ -370,7 +375,7 @@ final class RACPTurnHistoryTests: XCTestCase {
         }
     }
 
-    func testLateHistoryResponseAfterSessionSwitchIsCancelledWithoutTouchingNewSnapshot() async throws {
+    private func checkLateHistoryResponseAfterSessionSwitchIsCancelledWithoutTouchingNewSnapshot() async throws {
         let socket = TurnHistorySocket()
         socket.queueAttach("old", items: [item("old-current", role: "user")], hasMore: true)
         socket.queueAttach("new", items: [item("new-user", role: "user")], hasMore: false)
@@ -423,7 +428,7 @@ final class RACPTurnHistoryTests: XCTestCase {
         }
     }
 
-    func testOldReplayCannotClearNewRebuildFlagOrBufferRegardlessOfResult() async {
+    private func checkOldReplayCannotClearNewRebuildFlagOrBufferRegardlessOfResult() async {
         for oldReplayFails in [false, true] {
             do {
                 try await assertReplayDeferOwnership(oldReplayFails: oldReplayFails)
@@ -431,12 +436,6 @@ final class RACPTurnHistoryTests: XCTestCase {
                 XCTFail("oldReplayFails=\(oldReplayFails): \(error)")
             }
         }
-    }
-
-    func testSlowSubscriptionAndNilAttachRecoverSnapshotsOnTheSameSocket() async {
-        await assertAsyncNoThrow(checkSlowSessionSubscriptionRebuildsSnapshotOnTheSameSocket)
-        await assertAsyncNoThrow(checkReplaySnapshotBackfillsEvenWhenInitialAttachHadNoSnapshot)
-        await assertAsyncNoThrow(checkEpochRebuildAcceptsReplaySnapshotAfterInitialNilWithoutAbortingSocket)
     }
 
     private func checkReplaySnapshotBackfillsEvenWhenInitialAttachHadNoSnapshot() async throws {
@@ -503,11 +502,6 @@ final class RACPTurnHistoryTests: XCTestCase {
             XCTAssertEqual(socket.closeCallCount, 0)
             XCTAssertEqual(recorder.sessionChangedCount, 2)
         }
-    }
-
-    func testSuspensionRevokesQueuedReceiptsAndSuppressesDirtyFinish() async {
-        await assertAsyncNoThrow(checkSameGenerationQueuedReceiptIsRevokedWhenPublicationSuspensionInstalls)
-        await assertAsyncNoThrow(checkFinishDuringPublicationSuspensionDoesNotYieldDirtyReceipt)
     }
 
     private func checkSameGenerationQueuedReceiptIsRevokedWhenPublicationSuspensionInstalls() async throws {

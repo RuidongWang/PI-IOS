@@ -3,8 +3,8 @@ import Foundation
 import XCTest
 @testable import PIiOSCore
 
-final class TaskNotificationRouteTests: XCTestCase {
-    func testLocatorMatchesOnlyPairedDeviceAndNeverAcceptsActions() throws {
+extension BackgroundNotificationPolicyTests {
+    func checkLocatorMatchesOnlyPairedDeviceAndNeverAcceptsActions() throws {
         let deviceID = "paired-phone"
         let prefix = SHA256.hash(data: Data(deviceID.utf8)).prefix(12).map { String(format: "%02x", $0) }.joined()
         let locator = UUID()

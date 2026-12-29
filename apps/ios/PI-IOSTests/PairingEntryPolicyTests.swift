@@ -5,8 +5,8 @@ import PIiOSNet
 
 /// U17：有设备令牌时提供「用新一次性令牌重新配对」；失败被拒绝时把入口置顶；
 /// 撤销语义保持不变（策略只读连接状态，不碰凭证）。
-final class PairingEntryPolicyTests: XCTestCase {
-    func testPairingRepairVisibilityAndCopyReflectRouteStageAndRevocation() {
+extension AppModelInstallCommitTests {
+    func checkPairingRepairVisibilityAndCopyReflectRouteStageAndRevocation() {
         let cases: [(Bool, Bool, PairingAuthFailure, Bool, Bool, Bool)] = [
             (true, true, .none, true, false, false),
             (true, true, .tokenUnauthorized, true, true, true),

@@ -1,8 +1,8 @@
 import XCTest
 @testable import PIiOSNet
 
-final class RACPPairingTests: XCTestCase {
-    func testOnlyPairingTokensReachConnectionSetup() async {
+extension RACPCommandWireTests {
+    func checkOnlyPairingTokensReachConnectionSetup() async {
         checkPairingTokenValidation()
         await checkPairRejectsDeviceTokenBeforeConnecting()
     }

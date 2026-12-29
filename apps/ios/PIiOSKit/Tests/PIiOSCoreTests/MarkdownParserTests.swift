@@ -3,7 +3,15 @@ import XCTest
 @testable import PIiOSCore
 
 final class MarkdownParserTests: XCTestCase {
-    func testBlockBoundariesPreservePlainTextHeadingsAndFencedCode() {
+    func testTextCodeListsAndTablesPreserveBlockAndContinuationBoundaries() {
+        checkBlockBoundariesPreservePlainTextHeadingsAndFencedCode()
+        checkTablesPreserveCellsAndStopAtFollowingBlocks()
+        checkBulletOrderedTaskAndNestedLists()
+        checkQuoteAndLooseList()
+        checkIndentedContinuationStaysInListItem()
+    }
+
+    private func checkBlockBoundariesPreservePlainTextHeadingsAndFencedCode() {
         let blocks = MarkdownParser.blocks(from: """
         # 一级标题
         ## 二级标题 ##
@@ -47,7 +55,7 @@ final class MarkdownParserTests: XCTestCase {
         XCTAssertEqual(MarkdownParser.blocks(from: text), [.paragraph(text: text)])
     }
 
-    func testTablesPreserveCellsAndStopAtFollowingBlocks() {
+    private func checkTablesPreserveCellsAndStopAtFollowingBlocks() {
         func assertBlocks(_ source: String, _ expected: [MarkdownBlock], line: UInt = #line) {
             XCTAssertEqual(MarkdownParser.blocks(from: source), expected, line: line)
         }
@@ -115,12 +123,6 @@ final class MarkdownParserTests: XCTestCase {
             ]),
             .paragraph(text: "表外<br>原文"),
         ])
-    }
-
-    func testListsPreserveTaskNestingQuotesAndIndentedContinuations() {
-        checkBulletOrderedTaskAndNestedLists()
-        checkQuoteAndLooseList()
-        checkIndentedContinuationStaysInListItem()
     }
 
     private func checkBulletOrderedTaskAndNestedLists() {

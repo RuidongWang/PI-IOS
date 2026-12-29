@@ -34,6 +34,8 @@ struct ConversationScreen: View {
     @State var showingBudget = false
     @State var showingPersistent = false
     @State var persistentTarget: PersistentEditTarget?
+    @State var persistentInput: PersistentInputRequest?
+    @State var shownInput: InputCheckpoint?
     @State var compactionIntent: SendIntent?
     @State var filePicker: ProjectFilePickerTarget?
     @State var showingRename = false
@@ -311,6 +313,16 @@ struct ConversationScreen: View {
                 }
                 if showsComposer {
                     ComposerRegion { composer }
+                        .onChange(of: automaticInput, initial: true) { _, key in
+                            guard let key, key != shownInput, let target = pendingPersistentInput else { return }
+                            openPersistentInput(for: target, fromSend: false)
+                        }
+                        .sheet(item: $persistentInput) { request in
+                            PersistentInputSheet(request: request, session: session) {
+                                guard request.isCurrent(session: session, tasks: connection.tasks) else { return }
+                                sendComposerDraft()
+                            }
+                        }
                 } else if !connection.state.isOnline, let sessionId = cachedSessionId, let hostID = currentHost?.id {
                     offlineDraftComposer(hostID: hostID, sessionID: sessionId)
                 }
@@ -488,6 +500,8 @@ struct ConversationScreen: View {
                 showingBudget = false
                 showingPersistent = false
                 persistentTarget = nil
+                persistentInput = nil
+                shownInput = nil
                 showingUsage = false
                 cancelPhotoRead()
                 cancelPromptEnhancement()

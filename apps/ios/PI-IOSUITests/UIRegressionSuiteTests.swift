@@ -73,9 +73,22 @@ final class UIRegressionSuiteTests: XCTestCase {
         launch("online-host-unit-active")
         openSettings()
         expect("SET-01", text("当前连接"), "当前连接摘要区")
-        expect("SET-01", text("当前服务器"), "当前服务器分组")
-        expect("SET-01", text("本机与诊断"), "本机与诊断分组")
-        expect("SET-01", text("服务器") && text("模型服务") && text("会话默认设置") && text("本机偏好") && text("运行日志"), "设置根收敛目录")
+        expect("SET-01", text("AI 与 Bots"), "AI 与 Bots 分组")
+        expect("SET-01", text("默认与用量"), "默认与用量分组")
+        expect("SET-01", text("本机"), "本机分组")
+        expect(
+            "SET-01",
+            app.buttons["settings.servers"].exists
+                && text("模型服务")
+                && text("角色与团队")
+                && text("全局 Skill")
+                && text("任务默认预算")
+                && text("会话默认设置")
+                && text("Token 活动")
+                && text("本机偏好")
+                && text("运行日志"),
+            "设置根极简目录"
+        )
         expect("SET-01", text("在线"), "在线状态")
         expect("SET-01", text("active"), "systemd active")
         let actualVersion = app.descendants(matching: .any)["settings.hostVersion"]
@@ -186,10 +199,8 @@ final class UIRegressionSuiteTests: XCTestCase {
     }
 
     private func checkModelCatalogSettingsEntry() {
-        // 「模型元数据」在「设置 › 服务器 › 模型服务」之下（契约 §5.1）。
-        openServersPage()
-        expect("MDL-META", app.navigationBars["服务器"].waitForExistence(timeout: 5), "进入服务器")
-        let modelsEntry = app.buttons["servers.models"].firstMatch
+        // 「模型元数据」在「设置 › 模型服务」之下，直达不绕路。
+        let modelsEntry = app.buttons["settings.models"].firstMatch
         expect("MDL-META", modelsEntry.waitForExistence(timeout: 8), "模型服务入口")
         modelsEntry.tap()
         expect("MDL-META", app.navigationBars["模型服务"].waitForExistence(timeout: 5), "进入模型服务")
@@ -290,9 +301,10 @@ final class UIRegressionSuiteTests: XCTestCase {
     func testServerFormValidationAndVisibility() {
         launch("empty-state")
         expect("SRV-01", app.navigationBars["设置"].waitForExistence(timeout: 8), "空状态设置页")
-        // 契约 §5.5：无主机时「服务器」目录行不出现（避免同一件事两个入口），
-        // 添加入口只在服务器页内。
-        expect("SRV-01", !app.buttons["settings.servers"].exists, "无主机时不出现服务器目录行")
+        // 无主机时不出现服务器入口，也不显示主机级 Bot 配置卡片。
+        expect("SRV-01", !app.buttons["settings.servers"].exists, "无主机时不出现服务器入口")
+        expect("SRV-01", !app.descendants(matching: .any)["workspace.open"].exists, "无主机时不出现角色与团队卡片")
+        expect("SRV-01", !app.descendants(matching: .any)["workspace.taskBudgetDefaults.open"].exists, "无主机时不出现任务默认预算卡片")
         expect("SRV-01", text("未连接服务器"), "设置页空态说明")
         openListRow("本机偏好", requireExact: false)
         app.goBack()
@@ -508,9 +520,8 @@ final class UIRegressionSuiteTests: XCTestCase {
     func testConfiguredProviderModelUpdate() {
         launch("online-model-update")
         openSettings()
-        expect("MDL-08", app.buttons["settings.servers"].waitForExistence(timeout: 5), "设置里有服务器入口")
-        openServersPage()
-        expect("MDL-08", app.buttons["servers.models"].waitForExistence(timeout: 5), "服务器页里有模型服务入口")
+        expect("MDL-08", app.buttons["settings.servers"].waitForExistence(timeout: 5), "设置里有连接/服务器入口")
+        expect("MDL-08", app.buttons["settings.models"].waitForExistence(timeout: 5), "设置根有模型服务入口")
         openListRow("模型服务", requireExact: false)
         expect("MDL-08", app.navigationBars["模型服务"].waitForExistence(timeout: 5), "进入模型服务")
         checkEditingNonDefaultProvider()
@@ -570,9 +581,6 @@ final class UIRegressionSuiteTests: XCTestCase {
         app.buttons["完成"].tap()
         expect("MDL-08", app.navigationBars["模型服务"].waitForExistence(timeout: 5), "关闭详情")
         checkOnlineServerRecords()
-        // 契约 §5.1：模型服务在服务器页之下，返回一次先回服务器列表页。
-        expect("MDL-08", app.buttons["servers.models"].firstMatch.waitForExistence(timeout: 5), "回到服务器列表页")
-        app.goBack()
         expect("MDL-08", app.navigationBars["设置"].waitForExistence(timeout: 5), "回到设置")
         expect("MDL-08", !text("默认模型"), "设置页不再重复展示默认模型")
     }
@@ -599,7 +607,6 @@ final class UIRegressionSuiteTests: XCTestCase {
     func testModelsProvidersAndSkills() {
         launch("online-model-config")
         openSettings()
-        openServersPage()
         openListRow("模型服务", requireExact: false)
         expect("MDL-01", app.navigationBars["模型服务"].waitForExistence(timeout: 5), "模型服务页")
         expect("MDL-01", text("已配置"), "已配置服务分组")
@@ -686,7 +693,6 @@ final class UIRegressionSuiteTests: XCTestCase {
         snapshot("PRJ-02", step: 1)
 
         openSettings()
-        openServersPage()
         openListRow("模型服务", requireExact: false)
         expect("HPR-01", app.navigationBars["模型服务"].waitForExistence(timeout: 8), "离线模型服务页")
         if app.buttons["models.addService"].exists { app.buttons["models.addService"].tap() }
@@ -699,14 +705,12 @@ final class UIRegressionSuiteTests: XCTestCase {
         expect("MDL-07", textContaining("无法导入模型服务"), "添加模型服务表单内离线导入提示")
         expect("MDL-07", textContaining("PI-adaptor 当前离线"), "离线导入原因")
         app.goBack()
-        // 契约 §5.1：模型服务在服务器页之下，返回一次先回服务器列表页。
-        expect("G-03", app.buttons["servers.models"].firstMatch.waitForExistence(timeout: 5), "模型服务可返回服务器列表页")
+        expect("G-03", app.buttons["settings.models"].firstMatch.waitForExistence(timeout: 5), "模型服务直接返回设置根")
 
-        // 契约 §5.1：全局 Skill 归服务器页。
         expect(
             "SKL-01",
-            app.buttons.matching(NSPredicate(format: "label CONTAINS %@", "全局 Skill")).firstMatch.exists,
-            "服务器页全局 Skill 入口"
+            app.buttons["settings.skills"].firstMatch.exists,
+            "设置根全局 Skill 入口"
         )
         openListRow("全局 Skill", requireExact: false)
         expect("SKL-01", app.navigationBars["全局 Skill"].waitForExistence(timeout: 5), "Skill 页")
@@ -1119,8 +1123,10 @@ final class UIRegressionSuiteTests: XCTestCase {
         app.assertCurrentHostIsOnline(hostName)
         expect("SRV-02", app.serverRows(named: hostName).firstMatch.label.contains("已配对"), "已配对且在线")
 
-        // MDL-06: the adaptor rejects an unlisted HTTP origin without creating a model draft.
-        app.buttons["servers.models"].firstMatch.tap()
+        // 回到设置根直达模型服务（服务器页不再重复模型与 Skill 入口）。
+        app.goBack()
+        expect("MDL-06", app.navigationBars["设置"].waitForExistence(timeout: 8), "回到设置根")
+        app.buttons["settings.models"].firstMatch.tap()
         expect("MDL-06", app.navigationBars["模型服务"].waitForExistence(timeout: 8), "模型服务页")
         if app.buttons["models.addService"].exists { app.buttons["models.addService"].tap() }
         replace(app.textFields["models.serviceName"].firstMatch, with: "UI Regression Invalid")
@@ -1164,7 +1170,7 @@ final class UIRegressionSuiteTests: XCTestCase {
         returnToSettingsFromServerRecords()
 
         // SKL-02: install a prepared SKILL.md from the isolated server directory and remove its installed copy.
-        app.buttons["servers.skills"].firstMatch.tap()
+        app.buttons["settings.skills"].firstMatch.tap()
         expect("SKL-02", app.navigationBars["全局 Skill"].waitForExistence(timeout: 8), "全局 Skill 页")
         let directorySource = segmentedButton("服务器目录")
         scrollUntilHittable(directorySource)
@@ -1187,7 +1193,6 @@ final class UIRegressionSuiteTests: XCTestCase {
         expect("SKL-02", skillAlert.staticTexts["PI-adaptor 上的安装副本会被删除。"].firstMatch.waitForExistence(timeout: 8), "删除 Skill 确认")
         skillAlert.buttons["删除安装副本"].firstMatch.tap()
         expect("SKL-02", app.staticTexts["还没有全局 Skill"].firstMatch.waitForExistence(timeout: 20), "删除后服务器 Skill 列表为空")
-        app.goBack()
         app.goBack()
 
         // PRJ-04: register one server directory twice and verify the same project is selected.
@@ -1348,8 +1353,7 @@ final class UIRegressionSuiteTests: XCTestCase {
         app.goBack()
         expect("NAV", app.navigationBars["模型服务"].waitForExistence(timeout: 8), "服务器记录返回模型服务")
         app.goBack()
-        // 契约 §5.1：模型服务在服务器页之下，返回一次先回服务器列表页。
-        expect("NAV", app.buttons["servers.models"].firstMatch.waitForExistence(timeout: 8), "模型服务返回服务器列表页")
+        expect("NAV", app.buttons["settings.models"].firstMatch.waitForExistence(timeout: 8), "模型服务直接返回设置根")
     }
 
     private func hostRow(_ name: String) -> XCUIElement {

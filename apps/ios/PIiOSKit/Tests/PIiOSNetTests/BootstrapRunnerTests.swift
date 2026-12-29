@@ -118,10 +118,18 @@ final class BootstrapRunnerTests: XCTestCase {
         ObjectIdentifier(value as AnyObject)
     }
 
-    func testSuccessfulBootstrapReusesTransportAcrossPollingAndDirectValidation() async {
+    func testBootstrapStopsAtTheFirstFailedStageAndPreservesRecoveryInformation() async {
         await assertAsyncNoThrow(checkHappyPathUsesOneTransportForPollingPairingAndVerification)
         await assertAsyncNoThrow(checkKeepTransportOpenPreservesBootstrapSSHForDirectValidation)
         await assertAsyncNoThrow(checkPairingFileCanAppearAfterInitialPollWithoutLosingTheAttempt)
+        await assertAsyncNoThrow(checkUnsupportedPlatformDoesNotUploadOrDownload)
+        await assertAsyncNoThrow(checkBusyInstallStopsBeforePollingOrCancelling)
+        await assertAsyncNoThrow(checkPairingCallbackFailureWritesFailureMarkerAndReturnsTypedFailure)
+        await assertAsyncNoThrow(checkDefaultRunnerRejectsLegacyPPT1WithoutCallingPairer)
+        await assertAsyncNoThrow(checkPairingCallbackDeadlinePreservesFailureMarkerAndCancellationCleanup)
+        await checkVerificationFailureIncludesRuntimeIdentityOrVersionMismatch()
+        await assertAsyncNoThrow(checkStalledProgressEmitsARecoverablePointOnlyOnce)
+        await assertAsyncNoThrow(checkOverallTimeoutRequestsRemoteCancellation)
     }
 
     private func checkHappyPathUsesOneTransportForPollingPairingAndVerification() async throws {
@@ -198,11 +206,6 @@ final class BootstrapRunnerTests: XCTestCase {
         XCTAssertTrue(transport.closed)
     }
 
-    func testUnsupportedPlatformAndBusyInstallationStopBeforePollingOrPairing() async {
-        await assertAsyncNoThrow(checkUnsupportedPlatformDoesNotUploadOrDownload)
-        await assertAsyncNoThrow(checkBusyInstallStopsBeforePollingOrCancelling)
-    }
-
     private func checkUnsupportedPlatformDoesNotUploadOrDownload() async throws {
         let transport = MockBootstrapTransport(
             responses: [
@@ -224,12 +227,6 @@ final class BootstrapRunnerTests: XCTestCase {
         XCTAssertEqual(transport.count(for: BootstrapRemoteCommand.installScript), 0)
         XCTAssertEqual(transport.count(for: BootstrapRemoteCommand.launch), 0)
         XCTAssertEqual(pairing.callCount, 0)
-    }
-
-    func testPairingFailuresRejectLegacyTokenAndPreserveFailureMarker() async {
-        await assertAsyncNoThrow(checkPairingCallbackFailureWritesFailureMarkerAndReturnsTypedFailure)
-        await assertAsyncNoThrow(checkDefaultRunnerRejectsLegacyPPT1WithoutCallingPairer)
-        await assertAsyncNoThrow(checkPairingCallbackDeadlinePreservesFailureMarkerAndCancellationCleanup)
     }
 
     private func checkPairingCallbackFailureWritesFailureMarkerAndReturnsTypedFailure() async throws {
@@ -307,7 +304,7 @@ final class BootstrapRunnerTests: XCTestCase {
         }
     }
 
-    func testVerificationFailureIncludesRuntimeIdentityOrVersionMismatch() async {
+    private func checkVerificationFailureIncludesRuntimeIdentityOrVersionMismatch() async {
         await assertAsyncNoThrow(checkVerificationCallbackFailureWritesFailureMarker)
         await assertAsyncNoThrow {
             try await self.checkRuntimeMismatch(name: "pi-host", version: "0.21.0", expected: ["pi-host", "pi-adaptor"])
@@ -373,11 +370,6 @@ final class BootstrapRunnerTests: XCTestCase {
             return XCTFail("迟到写入的 pair.json 应被后续轮询接手：\(result)")
         }
         XCTAssertEqual(pairing.callCount, 1)
-    }
-
-    func testStallAndOverallDeadlineReportRecoveryAndCancellation() async {
-        await assertAsyncNoThrow(checkStalledProgressEmitsARecoverablePointOnlyOnce)
-        await assertAsyncNoThrow(checkOverallTimeoutRequestsRemoteCancellation)
     }
 
     private func checkStalledProgressEmitsARecoverablePointOnlyOnce() async throws {

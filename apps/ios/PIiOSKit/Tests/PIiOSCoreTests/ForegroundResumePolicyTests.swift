@@ -5,7 +5,14 @@ final class ForegroundResumePolicyTests: XCTestCase {
     private let hostA = UUID()
     private let hostB = UUID()
 
-    func testUpdatesCompareRevisionsAndApprovalsOnlyWithinOneHost() {
+    func testOnlyCurrentHostAndCycleCanConsumeRestoreOrRetryUnreadChanges() {
+        checkUpdatesCompareRevisionsAndApprovalsOnlyWithinOneHost()
+        XCTAssertNoThrow(try checkOnlyTheCurrentHostAndCycleMayConsumeOrRestoreABaseline())
+        XCTAssertNoThrow(try checkRetriesPreserveOriginalBaselineAndIgnoreLateAttempts())
+        checkOpeningMarksOnlyTheMatchingSessionReadUntilTheNextCycle()
+    }
+
+    private func checkUpdatesCompareRevisionsAndApprovalsOnlyWithinOneHost() {
         let cases: [(name: String, before: [String: ForegroundSessionState],
                      after: [String: ForegroundSessionState], changed: [String])] = [
             ("new session with unknown revision", [:], ["new": .init(revision: nil)], ["new"]),
@@ -50,7 +57,7 @@ final class ForegroundResumePolicyTests: XCTestCase {
         XCTAssertNotEqual(reference("a"), HostSessionReference(hostID: hostB, sessionID: "a"))
     }
 
-    func testOnlyTheCurrentHostAndCycleMayConsumeOrRestoreABaseline() throws {
+    private func checkOnlyTheCurrentHostAndCycleMayConsumeOrRestoreABaseline() throws {
         do {
             var tracker = ForegroundResumeTracker()
             tracker.capture(ForegroundResumeSnapshot(hostID: hostA, sessions: [:]))
@@ -113,7 +120,7 @@ final class ForegroundResumePolicyTests: XCTestCase {
         XCTAssertNotNil(tracker.beginResume())
     }
 
-    func testRetriesPreserveOriginalBaselineAndIgnoreLateAttempts() throws {
+    private func checkRetriesPreserveOriginalBaselineAndIgnoreLateAttempts() throws {
         do {
             var tracker = ForegroundResumeTracker()
             let baseline = ForegroundResumeSnapshot(hostID: hostA, sessions: ["a": .init(revision: 1)])
@@ -178,7 +185,7 @@ final class ForegroundResumePolicyTests: XCTestCase {
         XCTAssertEqual(tracker.complete(retried, current: current), [reference("a")])
     }
 
-    func testOpeningMarksOnlyTheMatchingSessionReadUntilTheNextCycle() {
+    private func checkOpeningMarksOnlyTheMatchingSessionReadUntilTheNextCycle() {
         do {
             var tracker = ForegroundResumeTracker()
             tracker.capture(ForegroundResumeSnapshot(hostID: hostA, sessions: [

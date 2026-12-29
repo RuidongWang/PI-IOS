@@ -8,9 +8,16 @@ final class OfflineSessionCachePolicyTests: XCTestCase {
     private let hostB = UUID(uuidString: "BBBBBBBB-BBBB-BBBB-BBBB-BBBBBBBBBBBB")!
     private let base = Date(timeIntervalSince1970: 1_700_000_000)
 
-    func testCachedToolPresentationHandlesLongLegacyAndEmptyResults() {
+    func testCachePruningPreservesScopeWholeTurnsAndSafeColumns() {
         checkCachedConversationPreservesRolesAndCollapsesLongToolOutput()
         checkLegacyCachedToolRoleAndEmptyToolStillRenderAsTools()
+        checkCompositeKeysRespectHostAndIdentifierBoundaries()
+        checkPrunesToTwentySessionsAndTwoHundredItemsPerSession()
+        checkDeduplicationRetainsNewestAndOrdersTiesTransitively()
+        XCTAssertNoThrow(try checkTurnPruningRetainsWholeTurnsAndConservativeLegacyBoundaries())
+        CacheRetentionChecks().checkAC15_1_itemAndSessionLimitsRetainNewestWithinEachScope()
+        CacheRetentionChecks().checkTurnRetentionPreservesGroupsOrderingAndSessionIsolation()
+        CacheRetentionChecks().checkAC15_3_schemaGuardRejectsSecretColumns()
     }
 
     private func checkCachedConversationPreservesRolesAndCollapsesLongToolOutput() {
@@ -48,7 +55,7 @@ final class OfflineSessionCachePolicyTests: XCTestCase {
         XCTAssertEqual(ToolCallGroupingPolicy.rows(for: [entry.conversationItem]).count, 1)
     }
 
-    func testCompositeKeysRespectHostAndIdentifierBoundaries() {
+    private func checkCompositeKeysRespectHostAndIdentifierBoundaries() {
         let entries = [
             entry("itm_1", session: "ses_1", host: hostA, offset: 0, text: "A"),
             entry("itm_1", session: "ses_1", host: hostB, offset: 1, text: "B"),
@@ -105,7 +112,7 @@ final class OfflineSessionCachePolicyTests: XCTestCase {
         }
     }
 
-    func testPrunesToTwentySessionsAndTwoHundredItemsPerSession() {
+    private func checkPrunesToTwentySessionsAndTwoHundredItemsPerSession() {
         var entries: [OfflineSessionCacheEntry] = []
         for sessionIndex in 0..<25 {
             for itemIndex in 0..<205 {
@@ -131,7 +138,7 @@ final class OfflineSessionCachePolicyTests: XCTestCase {
         })
     }
 
-    func testDeduplicationRetainsNewestAndOrdersTiesTransitively() {
+    private func checkDeduplicationRetainsNewestAndOrdersTiesTransitively() {
         let entries = [
             entry("itm_1", session: "ses_1", host: hostA, offset: 0, text: "old"),
             entry("itm_1", session: "ses_1", host: hostA, offset: 1, text: "new"),
@@ -186,7 +193,7 @@ final class OfflineSessionCachePolicyTests: XCTestCase {
         }
     }
 
-    func testTurnPruningRetainsWholeTurnsAndConservativeLegacyBoundaries() throws {
+    private func checkTurnPruningRetainsWholeTurnsAndConservativeLegacyBoundaries() throws {
         let entries = [
             entry("old-user", session: "ses_1", host: hostA, offset: 0, turnId: "turn:old"),
             entry("old-reply", session: "ses_1", host: hostA, offset: 1, turnId: "turn:old"),

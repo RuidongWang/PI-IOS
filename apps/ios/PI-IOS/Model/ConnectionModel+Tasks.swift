@@ -67,6 +67,7 @@ extension ConnectionModel {
         guard binding != tasks.binding else { return }
         tasks.cancelSync()
         tasks.binding = binding
+        workspaceInbox.select(binding)
         tasks.index = nil
         tasks.error = nil
         tasks.usageError = nil
@@ -89,6 +90,7 @@ extension ConnectionModel {
     }
 
     func resetTaskBinding(_ hostID: UUID) {
+        workspaceInbox.clear(hostID)
         if tasks.binding?.hostID == hostID { selectTaskBinding(nil) }
         cacheStore.worker.clearTasks(hostID: hostID)
     }
@@ -101,6 +103,7 @@ extension ConnectionModel {
             return
         }
         selectTaskBinding(binding)
+        workspaceInbox.refresh(self)
         scheduleTaskSync()
         if supportsTaskReminders {
             Task { [weak self] in await self?.updateTaskReminders() }

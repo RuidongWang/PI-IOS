@@ -3,11 +3,15 @@ import XCTest
 @testable import PIiOSCore
 
 final class ProviderImportComposerTests: XCTestCase {
-    func testComposerNormalizesHostWhitespaceBeforeValidationAndModelResolution() {
+    func testNormalizedImportsPreserveProtocolModelAndSelectionDefaults() {
         checkECMAScriptTrimUsesHostWhitespaceSetIncludingBOM()
         checkRawPayloadWithBOMTextFailsLocalValidation()
         XCTAssertNoThrow(try checkComposerNormalizesBOMFromSafeFieldsAndModelText())
         XCTAssertNoThrow(try checkBOMModelIDNormalizedBeforeResolutionPreservesCatalogCapabilities())
+        XCTAssertNoThrow(try checkComposerPreservesEmptyThinkingLevelsAndNullDefault())
+        checkComposerAliasIsUsedOnlyWhenItDiffersFromModelID()
+        XCTAssertNoThrow(try checkComposerSetsFirstModelAsDefaultOnlyForFirstProvider())
+        XCTAssertNoThrow(try checkSupportedProtocolsComposeWithStableVendorKey())
     }
 
     private func checkECMAScriptTrimUsesHostWhitespaceSetIncludingBOM() {
@@ -76,13 +80,6 @@ final class ProviderImportComposerTests: XCTestCase {
         XCTAssertTrue(composition.issues.isEmpty, "\(composition.issues)")
         let encoded = try ProviderImportEncoder.encodeToString(composition.payload)
         XCTAssertFalse(encoded.contains("\u{FEFF}"))
-    }
-
-    func testComposedProviderPreservesProtocolModelAndSelectionDefaults() {
-        XCTAssertNoThrow(try checkComposerPreservesEmptyThinkingLevelsAndNullDefault())
-        checkComposerAliasIsUsedOnlyWhenItDiffersFromModelID()
-        XCTAssertNoThrow(try checkComposerSetsFirstModelAsDefaultOnlyForFirstProvider())
-        XCTAssertNoThrow(try checkSupportedProtocolsComposeWithStableVendorKey())
     }
 
     private func checkComposerPreservesEmptyThinkingLevelsAndNullDefault() throws {

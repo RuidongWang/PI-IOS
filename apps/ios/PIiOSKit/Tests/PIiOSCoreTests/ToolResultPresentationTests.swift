@@ -3,7 +3,15 @@ import XCTest
 @testable import PIiOSCore
 
 final class ToolResultPresentationTests: XCTestCase {
-    func testPreviewAndSummaryRespectByteLimitsAndMeaningfulText() {
+    func testToolInputAndOutputPreviewsRespectContentAndPreparationBudgets() {
+        checkPreviewAndSummaryRespectByteLimitsAndMeaningfulText()
+        checkFourMiBPreparationStaysUnderTwoHundredMilliseconds()
+        checkPreviewFormatsCommandsAndJSONAndBoundsMissingOrLongInput()
+        XCTAssertNoThrow(try ToolItemFrameChecks().checkCompletedToolFramesExposeResultNameAndCommittedPreviewID())
+        XCTAssertNoThrow(try ToolItemFrameChecks().checkStreamingBodyAccumulatesDeltasAndSurvivesEmptyCompletion())
+    }
+
+    private func checkPreviewAndSummaryRespectByteLimitsAndMeaningfulText() {
         let limit = 32 * 1024
         let prefix = String(repeating: "a", count: limit - 1)
         let cases: [(String, String, String, Bool)] = [
@@ -57,7 +65,7 @@ final class ToolResultPresentationTests: XCTestCase {
         XCTAssertNil(beyondWindow.summary())
     }
 
-    func testFourMiBPreparationStaysUnderTwoHundredMilliseconds() {
+    private func checkFourMiBPreparationStaysUnderTwoHundredMilliseconds() {
         let text = String(repeating: "0123456789abcdef", count: 256 * 1024)
         let clock = ContinuousClock()
         var maximum = Duration.zero

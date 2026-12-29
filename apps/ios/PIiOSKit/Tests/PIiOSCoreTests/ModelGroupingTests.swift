@@ -3,10 +3,10 @@ import XCTest
 @testable import PIiOSCore
 
 /// 契约 §4.8（4.8.1 ~ 4.8.5）；spec AC-05.4 / AC-05.5 / AC-05.6。
-final class ModelGroupingTests: XCTestCase {
+extension ModelDiscoveryTests {
     // MARK: - 4.8.1 分组规则（AC-05.4）
 
-    func testGroupingPreservesOrderWireIdentityAndModelSetAcrossRegrouping() {
+    func checkGroupingPreservesOrderWireIdentityAndModelSetAcrossRegrouping() {
         let groups = groupModelsByProvider(Fixture.providers)
         XCTAssertEqual(
             groups.map(\.providerId),
@@ -76,7 +76,7 @@ final class ModelGroupingTests: XCTestCase {
 
     // MARK: - 审查返工（fix 1 / 2 / 11 / 12）
 
-    func testUnconfirmedNamesAndSuffixCollisionsProduceStableDistinctTitles() {
+    func checkUnconfirmedNamesAndSuffixCollisionsProduceStableDistinctTitles() {
         checkFix1_unconfirmedBucketsDoNotDedupeAcrossRecords()
         checkFix2_disambiguationIsIdempotentWhenLiteralNameCollidesWithSuffix()
         checkEqualProviderIDSuffixesStillGiveUniqueStableTitles()

@@ -8,7 +8,18 @@ import PIiOSNet
 
 @MainActor
 final class SessionPerformanceRepairTests: XCTestCase {
-    func testTimelineReusesRowsUntilMessageContentOrSessionChanges() {
+    func testSelectionAndTimelineReuseRespectRefreshDebounceAndTurnIdentity() async {
+        checkTimelineReusesRowsUntilMessageContentOrSessionChanges()
+        await assertAsyncNoThrow(checkReopeningReadOnlySessionDoesNotReuseItsOldAttachment)
+        checkPrepareSameDestinationDoesNotInvalidateSelectionTwice()
+        await checkSameTargetSharesAttachEvenWhileOutgoingFlushIsPaused()
+        await checkRefreshBurstSharesReadAndAwaitsOneFollowUpWithoutPublishingIdenticalView()
+        await checkRefreshCannotOverwriteNewSelectionAfterPausedRead()
+        checkDebounceHasTrailingQuietPeriodAndOneSecondMaximum()
+        checkOptimisticEchoFollowsSessionAndTurnThroughStreamingAndReconciliation()
+    }
+
+    private func checkTimelineReusesRowsUntilMessageContentOrSessionChanges() {
         let session = SessionController()
         let first = RACPItem(id: "user", payload: .object(["role": .string("user"), "text": .string("hello")]))
         let reply = RACPItem(id: "reply", payload: .object(["role": .string("assistant"), "text": .string("part")]))
@@ -40,12 +51,6 @@ final class SessionPerformanceRepairTests: XCTestCase {
         XCTAssertFalse(grouped === session.timeline)
         session.detach()
         XCTAssertTrue(session.timeline.index.rows.isEmpty)
-    }
-
-    func testRepeatedDestinationsReuseOnlyValidSelectionsAndAttachments() async {
-        await assertAsyncNoThrow(checkReopeningReadOnlySessionDoesNotReuseItsOldAttachment)
-        checkPrepareSameDestinationDoesNotInvalidateSelectionTwice()
-        await checkSameTargetSharesAttachEvenWhileOutgoingFlushIsPaused()
     }
 
     private func checkReopeningReadOnlySessionDoesNotReuseItsOldAttachment() async throws {
@@ -99,11 +104,6 @@ final class SessionPerformanceRepairTests: XCTestCase {
         XCTAssertEqual(session.openingSessionID, "b")
         XCTAssertNil(session.lastError)
         XCTAssertTrue(session.isAttaching)
-    }
-
-    func testRefreshCoalescingNeverOverwritesNewSelection() async {
-        await checkRefreshBurstSharesReadAndAwaitsOneFollowUpWithoutPublishingIdenticalView()
-        await checkRefreshCannotOverwriteNewSelectionAfterPausedRead()
     }
 
     private func checkRefreshBurstSharesReadAndAwaitsOneFollowUpWithoutPublishingIdenticalView() async {
@@ -160,7 +160,7 @@ final class SessionPerformanceRepairTests: XCTestCase {
         XCTAssertEqual(session.openingSessionID, "new", "a new connection must attach again")
     }
 
-    func testDebounceHasTrailingQuietPeriodAndOneSecondMaximum() {
+    private func checkDebounceHasTrailingQuietPeriodAndOneSecondMaximum() {
         var debounce = CacheWriteDebounce()
         let start = ContinuousClock.now
         XCTAssertEqual(debounce.delay(now: start), .milliseconds(400))
@@ -171,7 +171,13 @@ final class SessionPerformanceRepairTests: XCTestCase {
         XCTAssertEqual(debounce.delay(now: start.advanced(by: .seconds(2))), .milliseconds(400))
     }
 
-    func testCleanDisconnectBypassesBlockedHydrationButAcceptedMutationDoesNot() async throws {
+    func testDisconnectAndIncrementalPersistencePreservePendingChangesWithoutRewrites() async {
+        await assertAsyncNoThrow(checkCleanDisconnectBypassesBlockedHydrationButAcceptedMutationDoesNot)
+        await assertAsyncNoThrow(checkFailedSQLiteDeleteIsRetriedAgainstDurableSnapshot)
+        await assertAsyncNoThrow(checkCursorAdvanceDoesNotRewriteUnchangedMessagesAndIdenticalSessionIsNoOp)
+    }
+
+    private func checkCleanDisconnectBypassesBlockedHydrationButAcceptedMutationDoesNot() async throws {
         for dirty in [false, true] {
             let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
             let entered = DispatchSemaphore(value: 0)
@@ -197,7 +203,7 @@ final class SessionPerformanceRepairTests: XCTestCase {
         }
     }
 
-    func testFailedSQLiteDeleteIsRetriedAgainstDurableSnapshot() async throws {
+    private func checkFailedSQLiteDeleteIsRetriedAgainstDurableSnapshot() async throws {
         let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: directory) }
         let url = directory.appendingPathComponent("cache.sqlite")
@@ -232,7 +238,7 @@ final class SessionPerformanceRepairTests: XCTestCase {
         XCTAssertEqual(store.loadSnapshot(), previous)
         XCTAssertEqual(store.status.revision, status)
     }
-    func testCursorAdvanceDoesNotRewriteUnchangedMessagesAndIdenticalSessionIsNoOp() async throws {
+    private func checkCursorAdvanceDoesNotRewriteUnchangedMessagesAndIdenticalSessionIsNoOp() async throws {
         let store = SessionCacheStore(offlineCacheLimit: 200, inMemory: .init())
         let host = UUID(), client = UUID()
         let lease = OfflineSessionCacheWriteLease(clientID: client, connectionGeneration: 1, hostID: host, sessionID: "session")
@@ -267,7 +273,7 @@ final class SessionPerformanceRepairTests: XCTestCase {
         XCTAssertEqual(entries.first(where: { $0.id == "reply" })?.text, "new answer")
     }
 
-    func testOptimisticEchoFollowsSessionAndTurnThroughStreamingAndReconciliation() {
+    private func checkOptimisticEchoFollowsSessionAndTurnThroughStreamingAndReconciliation() {
         let old = item("old-user", role: "user", text: "hello", turn: nil)
         var pending = [echo(id: "local-user-turn1", session: "s", turn: "turn1", text: "hello",
                              baseline: ["old-user"])]

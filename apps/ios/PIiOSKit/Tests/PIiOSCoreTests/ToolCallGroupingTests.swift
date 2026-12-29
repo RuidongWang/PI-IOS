@@ -5,11 +5,23 @@ import XCTest
 final class ToolCallGroupingTests: XCTestCase {
     // MARK: - 分组
 
-    func testToolRunsFoldInterleavedContentUntilTheFinalReply() {
+    func testConversationGroupingRespectsTurnBoundariesAndVisibleContent() {
         checkConsecutiveToolsFoldWithCountAndSummaryBeforeFinalReply()
         checkRunningTurnIsFoldableBeforeFinalReplyArrives()
         checkInterleavedMessagesAndToolRunsFoldBeforeFinalReply()
         checkMessageAfterToolIsNotFinalReplyWhenMoreToolsFollow()
+        checkBlankIntermediateMessageNeverBecomesAnEmptyRow()
+        checkBlankTrailingMessageDoesNotBecomeAnEmptyFinalReply()
+        checkBlankUserMessageStaysVisible()
+        checkAttachmentOnlyMessageIsKept()
+        checkTurnWithoutToolCallsDoesNotCreateGroup()
+        checkEachTurnGetsItsOwnStableGroup()
+        checkGroupIDStaysStableFromFirstToolThroughFinalReply()
+        checkLeadingHistoryFragmentKeepsLegacyGrouping()
+        checkToolVariantsProduceBoundedNamesAndLocalizedStatusByPriority()
+        checkCompactionBreaksTheToolGroupAndStaysVisible()
+        checkCompactionTokenCountReadsTopLevelAndNestedShapes()
+        checkTurnBoundariesAndKeysHandleLegacyAndTruncatedPrefixes()
     }
 
     private func checkConsecutiveToolsFoldWithCountAndSummaryBeforeFinalReply() {
@@ -83,13 +95,6 @@ final class ToolCallGroupingTests: XCTestCase {
     }
 
     // MARK: - 空行
-
-    func testBlankMessagesRespectRoleAndAttachments() {
-        checkBlankIntermediateMessageNeverBecomesAnEmptyRow()
-        checkBlankTrailingMessageDoesNotBecomeAnEmptyFinalReply()
-        checkBlankUserMessageStaysVisible()
-        checkAttachmentOnlyMessageIsKept()
-    }
 
     /// 回归：Host 在一轮的纯工具步骤里会推正文为空/纯空白的 assistant 条目。
     /// 这类条目在组内只会渲染出「右侧复制按钮 + 一整块空白」，看起来就是一条空行。
@@ -169,13 +174,6 @@ final class ToolCallGroupingTests: XCTestCase {
         XCTAssertEqual(group.items.map(\.id), ["t1", "m-attach"])
     }
 
-    func testGroupsStayStableWithinTurnsAndRespectLegacyBoundaries() {
-        checkTurnWithoutToolCallsDoesNotCreateGroup()
-        checkEachTurnGetsItsOwnStableGroup()
-        checkGroupIDStaysStableFromFirstToolThroughFinalReply()
-        checkLeadingHistoryFragmentKeepsLegacyGrouping()
-    }
-
     private func checkTurnWithoutToolCallsDoesNotCreateGroup() {
         let rows = ToolCallGroupingPolicy.rows(for: [
             user("u1"),
@@ -239,7 +237,7 @@ final class ToolCallGroupingTests: XCTestCase {
         XCTAssertEqual(rows[2].id, "tool-group:b1")
     }
 
-    func testToolVariantsProduceBoundedNamesAndLocalizedStatusByPriority() {
+    private func checkToolVariantsProduceBoundedNamesAndLocalizedStatusByPriority() {
         let group = ToolCallGroup(items: [
             tool("1", name: "bash"),
             tool("2", name: "grep"),
@@ -279,7 +277,12 @@ final class ToolCallGroupingTests: XCTestCase {
         XCTAssertNil(ToolStatusPresentation.label(for: nil))
     }
 
-    func testRowIndexTracksGroupAnchorsAcrossReplacementAndPrepend() {
+    func testRowIndexPreservesAnchorsAndScalesAcrossHistoryUpdates() {
+        checkRowIndexTracksGroupAnchorsAcrossReplacementAndPrepend()
+        checkRowIndexCoversLargeMixedHistoryInOnePass()
+    }
+
+    private func checkRowIndexTracksGroupAnchorsAcrossReplacementAndPrepend() {
         let rows = ToolCallGroupingPolicy.rows(for: [
             tool("t1"), tool("t2"), tool("t3"), message("final"),
         ])
@@ -355,7 +358,7 @@ final class ToolCallGroupingTests: XCTestCase {
         XCTAssertTrue(newIndex.rows.contains { $0.anchorItemID == expectedAnchor })
     }
 
-    func testRowIndexCoversLargeMixedHistoryInOnePass() {
+    private func checkRowIndexCoversLargeMixedHistoryInOnePass() {
         for count in [1_000, 5_000, 10_000] {
             let items = mixedHistory(count: count)
             let index = ConversationRowIndex(items: items)
@@ -375,11 +378,6 @@ final class ToolCallGroupingTests: XCTestCase {
     }
 
     // MARK: - 上下文压缩
-
-    func testCompactionRemainsVisibleAndReportsNestedOrTopLevelTokenCounts() {
-        checkCompactionBreaksTheToolGroupAndStaysVisible()
-        checkCompactionTokenCountReadsTopLevelAndNestedShapes()
-    }
 
     private func checkCompactionBreaksTheToolGroupAndStaysVisible() {
         let compaction = compaction("compact-1")

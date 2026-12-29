@@ -51,7 +51,15 @@ final class BootstrapScriptTests: XCTestCase {
     }
     #endif
 
-    func testGeneratedInstallerEncodesWorkflowStateAndResumableArtifacts() throws {
+    func testGeneratedCommandsProtectCredentialsAndPublishRecoverableState() {
+        XCTAssertNoThrow(try checkGeneratedInstallerEncodesWorkflowStateAndResumableArtifacts())
+        checkRemoteExecutionPreservesDiagnosticsAndProtectsProbeFiles()
+        XCTAssertNoThrow(try checkDirectCertificateAndListenerFollowEndpointAndOverride())
+        XCTAssertNoThrow(try checkAttemptIdPortAndTimeoutsRejectUnsafeValues())
+        XCTAssertNoThrow(try checkPairingMaterialValidationAndRedaction())
+    }
+
+    private func checkGeneratedInstallerEncodesWorkflowStateAndResumableArtifacts() throws {
         let script = BootstrapScriptBuilder.build(try configuration())
         do {
             XCTAssertTrue(script.hasPrefix("#!/bin/sh\n"))
@@ -138,7 +146,7 @@ final class BootstrapScriptTests: XCTestCase {
         XCTAssertTrue(script.contains(#"PI_HOST_BOOTSTRAP_FAILED no-home"#))
     }
 
-    func testRemoteExecutionPreservesDiagnosticsAndProtectsProbeFiles() {
+    private func checkRemoteExecutionPreservesDiagnosticsAndProtectsProbeFiles() {
         do {
             let script = BootstrapScriptBuilder.build(try configuration())
 
@@ -201,7 +209,7 @@ final class BootstrapScriptTests: XCTestCase {
         XCTAssertTrue(BootstrapRemoteCommand.writeVerificationOK.contains("chmod 600"))
     }
 
-    func testDirectCertificateAndListenerFollowEndpointAndOverride() throws {
+    private func checkDirectCertificateAndListenerFollowEndpointAndOverride() throws {
         do {
             let direct = try BootstrapDirectConfiguration(
                 directName: "host.example",
@@ -271,11 +279,6 @@ final class BootstrapScriptTests: XCTestCase {
         XCTAssertTrue(script.contains("DIRECT_SAN='DNS:public.example'"))
         XCTAssertThrowsError(try BootstrapDirectConfiguration(endpoint: endpoint, loopbackPort: 43_871, listenerPort: 43_871))
         XCTAssertThrowsError(try BootstrapDirectConfiguration(endpoint: endpoint, loopbackPort: 43_871, listenerPort: 65_536))
-    }
-
-    func testRejectsUnsafeLaunchParametersAndRedactsPairingMaterial() {
-        XCTAssertNoThrow(try checkAttemptIdPortAndTimeoutsRejectUnsafeValues())
-        XCTAssertNoThrow(try checkPairingMaterialValidationAndRedaction())
     }
 
     private func checkAttemptIdPortAndTimeoutsRejectUnsafeValues() throws {

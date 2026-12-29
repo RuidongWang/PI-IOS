@@ -2,7 +2,7 @@ import Foundation
 import XCTest
 @testable import PIiOSCore
 
-final class NotificationPromptPolicyTests: XCTestCase {
+extension BackgroundNotificationPolicyTests {
     private func context(
         status: LocalNotificationAuthorizationStatus,
         userEnabled: Bool = false,
@@ -17,7 +17,7 @@ final class NotificationPromptPolicyTests: XCTestCase {
         )
     }
 
-    func testNotificationPromptAndDeliveryRespectAuthorizationOptOutAndResumableWork() {
+    func checkNotificationPromptAndDeliveryRespectAuthorizationOptOutAndResumableWork() {
         XCTAssertEqual(NotificationPromptPolicy.decision(context(status: .notDetermined, hasResumableWork: false)),
                        .hidden, "首次启动还没有可继续的会话时不能弹解释，更不能弹系统授权")
         XCTAssertEqual(NotificationPromptPolicy.decision(context(status: .notDetermined)), .explain)
@@ -47,7 +47,7 @@ final class NotificationPromptPolicyTests: XCTestCase {
         }
     }
 
-    func testExplanationAndPreferenceKeysStayStable() {
+    func checkExplanationAndPreferenceKeysStayStable() {
         let title = NotificationPromptPolicy.explanationTitle
         XCTAssertFalse(title.isEmpty)
         XCTAssertLessThanOrEqual(title.count, 20, "一行标题不超过 20 字")

@@ -3,7 +3,14 @@ import XCTest
 @testable import PIiOSCore
 
 final class TurnControlTests: XCTestCase {
-    func testProgressSurvivesReconnectAndLateEventsDoNotReviveTurn() throws {
+    func testTurnReportsPreserveProgressReferencesAndVerifiedOutcomes() {
+        XCTAssertNoThrow(try checkProgressSurvivesReconnectAndLateEventsDoNotReviveTurn())
+        XCTAssertNoThrow(try checkToolDurationAndBranchIdentityUseCanonicalHistoryData())
+        XCTAssertNoThrow(try checkFileMentionsReplaceOnlyTheFinalTokenAndRespectSpaces())
+        XCTAssertNoThrow(try checkExecutionSuccessDoesNotProveTestsPassedOrPermitAnotherTurn())
+    }
+
+    private func checkProgressSurvivesReconnectAndLateEventsDoNotReviveTurn() throws {
         let reducer = SessionViewModel()
         func event(_ sequence: Int, _ kind: String, _ id: String, _ phase: String, status: String = "running") throws -> RACPEvent {
             let data = Data("""
@@ -44,7 +51,7 @@ final class TurnControlTests: XCTestCase {
         XCTAssertNil(restored.lastTurnFailure)
     }
 
-    func testToolDurationAndBranchIdentityUseCanonicalHistoryData() throws {
+    private func checkToolDurationAndBranchIdentityUseCanonicalHistoryData() throws {
         let model = SessionViewModel()
         let completion = try JSONDecoder().decode(RACPEvent.self, from: Data(#"{"sequence":1,"kind":"tool.completed","payload":{"itemId":"tool","durationMs":0,"status":"completed","result":{}}}"#.utf8))
         let item = try JSONDecoder().decode(RACPEvent.self, from: Data(#"{"sequence":2,"kind":"item.completed","payload":{"item":{"id":"tool","role":"toolResult","itemType":"tool","text":"ok"}}}"#.utf8))
@@ -59,7 +66,7 @@ final class TurnControlTests: XCTestCase {
         XCTAssertNil(echo.branchEntryID)
     }
 
-    func testFileMentionsReplaceOnlyTheFinalTokenAndRespectSpaces() throws {
+    private func checkFileMentionsReplaceOnlyTheFinalTokenAndRespectSpaces() throws {
         XCTAssertNil(ProjectFileMention(draft: "dev@example.com"))
         XCTAssertNil(ProjectFileMention(draft: "@previous file"))
         XCTAssertNil(ProjectFileMention(draft: "@" + String(repeating: "文", count: 86)))
@@ -69,7 +76,15 @@ final class TurnControlTests: XCTestCase {
         XCTAssertNil(ProjectFileMention(draft: mention.inserting("src/新 文件.swift")))
     }
 
-    func testPersistentCheckpointRestoresAfterDisconnectAndOnlyOffersSafeResume() throws {
+    func testPersistentResumeAndSteeringPreserveSubmissionAndBudgetIdentity() {
+        XCTAssertNoThrow(try checkPersistentCheckpointRestoresAfterDisconnectAndOnlyOffersSafeResume())
+        XCTAssertNoThrow(try checkPersistentNamedEventIsDistinctFromUserSteering())
+        XCTAssertNoThrow(try checkPersistentOptionsAndConfirmedResumeRemainBoundToSubmission())
+        XCTAssertNoThrow(try checkPersistentUnlimitedBudgetSurvivesRetryAndStaysOutOfNormalTurns())
+        XCTAssertNoThrow(try checkBudgetRetriesPreserveLimitsAndMutationKeysDoNotCollide())
+    }
+
+    private func checkPersistentCheckpointRestoresAfterDisconnectAndOnlyOffersSafeResume() throws {
         func event(_ sequence: Int, _ kind: String, _ status: String, _ phase: String) throws -> RACPEvent {
             let json = """
             {"sequence":\(sequence),"epoch":"ep","kind":"\(kind)","turnId":"a","payload":{"turn":{
@@ -104,7 +119,7 @@ final class TurnControlTests: XCTestCase {
         }
     }
 
-    func testPersistentNamedEventIsDistinctFromUserSteering() throws {
+    private func checkPersistentNamedEventIsDistinctFromUserSteering() throws {
         for name in [nil, "ci-finished"] {
             let params = RACPTurnSteerParams(sessionId: "s", turnId: "t", text: "result", context: .init(requestId: "r"), event: name)
             let json = try JSONDecoder().decode(JSONValue.self, from: JSONEncoder().encode(params))
@@ -112,7 +127,7 @@ final class TurnControlTests: XCTestCase {
         }
     }
 
-    func testPersistentOptionsAndConfirmedResumeRemainBoundToSubmission() throws {
+    private func checkPersistentOptionsAndConfirmedResumeRemainBoundToSubmission() throws {
         let file = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: file) }
         let keys = SessionRequestKeyStore(fileURL: file)
@@ -135,7 +150,7 @@ final class TurnControlTests: XCTestCase {
         XCTAssertNil(json.value(at: ["persistent", "plannerModelId"]))
     }
 
-    func testPersistentUnlimitedBudgetSurvivesRetryAndStaysOutOfNormalTurns() throws {
+    private func checkPersistentUnlimitedBudgetSurvivesRetryAndStaysOutOfNormalTurns() throws {
         let file = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: file) }
         let identity = SessionRequestIdentity(hostID: "host", sessionID: "s", action: .turn(text: "draft"))
@@ -155,7 +170,7 @@ final class TurnControlTests: XCTestCase {
         XCTAssertEqual(retry.attempt, initial.attempt)
     }
 
-    func testBudgetRetriesPreserveLimitsAndMutationKeysDoNotCollide() throws {
+    private func checkBudgetRetriesPreserveLimitsAndMutationKeysDoNotCollide() throws {
         let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
         defer { try? FileManager.default.removeItem(at: root) }

@@ -50,7 +50,14 @@ final class ModelsDevCatalogStoreTests: XCTestCase {
     )
 
     @MainActor
-    func testMissingOrInvalidCacheUsesBundledCatalogWithAppropriateWarning() async {
+    func testRefreshAndResetKeepTheLastUsableDiskOrBundledCatalog() async {
+        await checkMissingOrInvalidCacheUsesBundledCatalogWithAppropriateWarning()
+        await assertAsyncNoThrow(checkRefreshAndResetKeepDiskAndLiveCatalogInSync)
+        await checkFailedRefreshPreservesCatalogAndRejectsEmptyCache()
+    }
+
+    @MainActor
+    private func checkMissingOrInvalidCacheUsesBundledCatalogWithAppropriateWarning() async {
         for corrupt in [false, true] {
             await assertAsyncNoThrow {
                 let directory = try self.makeTemporaryDirectory()
@@ -74,7 +81,7 @@ final class ModelsDevCatalogStoreTests: XCTestCase {
     }
 
     @MainActor
-    func testRefreshAndResetKeepDiskAndLiveCatalogInSync() async throws {
+    private func checkRefreshAndResetKeepDiskAndLiveCatalogInSync() async throws {
         let directory = try makeTemporaryDirectory()
         defer { try? FileManager.default.removeItem(at: directory) }
 
@@ -130,7 +137,7 @@ final class ModelsDevCatalogStoreTests: XCTestCase {
     }
 
     @MainActor
-    func testFailedRefreshPreservesCatalogAndRejectsEmptyCache() async {
+    private func checkFailedRefreshPreservesCatalogAndRejectsEmptyCache() async {
         let cases: [(Data, Int, ModelsDevCatalogStoreError)] = [
             (Data(), 503, .httpStatus(503)), (Data("{}".utf8), 200, .emptyCatalog),
         ]

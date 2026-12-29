@@ -58,7 +58,16 @@ final class StatePersistenceTests: XCTestCase {
     }
 
     @MainActor
-    func testRestartFinishesCredentialCleanupWithoutDeletingSharedSSHAccount() throws {
+    func testRestartAndHostDeletionRespectCredentialOwnershipAndAuditRetention() async throws {
+        XCTAssertNoThrow(try checkRestartFinishesCredentialCleanupWithoutDeletingSharedSSHAccount())
+        try resetFixture()
+        await assertAsyncNoThrow(checkHostKeyAuditLogKeepsOnlyNewestEvents)
+        try resetFixture()
+        await assertAsyncNoThrow(checkDeletionAndHostChangesCommitBeforeOfflineOrPairingSideEffects)
+    }
+
+    @MainActor
+    private func checkRestartFinishesCredentialCleanupWithoutDeletingSharedSSHAccount() throws {
         let deleted = UUID()
         let remaining = HostRecord(id: UUID(), name: "Shared", host: "localhost", port: 22,
                                    username: UUID().uuidString, authKind: .password, createdAt: Date(), isCurrent: true)
@@ -80,7 +89,7 @@ final class StatePersistenceTests: XCTestCase {
     }
 
     @MainActor
-    func testHostKeyAuditLogKeepsOnlyNewestEvents() async throws {
+    private func checkHostKeyAuditLogKeepsOnlyNewestEvents() async throws {
         let file = root.appendingPathComponent("hostkey-audit-v1.json")
         for index in 0..<205 {
             HostKeyAuditLog.append(
@@ -96,7 +105,20 @@ final class StatePersistenceTests: XCTestCase {
     }
 
     @MainActor
-    func testSingleSessionDeletionClearsDerivedFields() throws {
+    func testSessionDeletionRenameAndReadingPositionsSurviveRestartAndRetry() async throws {
+        XCTAssertNoThrow(try checkSingleSessionDeletionClearsDerivedFields())
+        try resetFixture()
+        await assertAsyncNoThrow(checkReadingPositionMigrationDeletionAndRetryAreScopedAcrossRestart)
+        try resetFixture()
+        XCTAssertNoThrow(try checkFailedRenamePreservesCommittedNamesAndCanRetry())
+        try resetFixture()
+        await assertAsyncNoThrow(checkHundredReadingPositionRevisionsAndNewerSettingShareOneDiskSequence)
+        try resetFixture()
+        await assertAsyncNoThrow(checkRealStateAndSQLiteRestartRecoverOfflineTablesAndRetention)
+    }
+
+    @MainActor
+    private func checkSingleSessionDeletionClearsDerivedFields() throws {
         let host = HostRecord(
             id: UUID(), name: "Host", host: "localhost", port: 22,
             username: "fixture", authKind: .password, createdAt: Date(), isCurrent: true
@@ -147,7 +169,7 @@ final class StatePersistenceTests: XCTestCase {
     }
 
     @MainActor
-    func testReadingPositionMigrationDeletionAndRetryAreScopedAcrossRestart() async throws {
+    private func checkReadingPositionMigrationDeletionAndRetryAreScopedAcrossRestart() async throws {
         await assertAsyncNoThrow(checkReadingPositionDeletionIsScopedAcrossRestart)
         try resetFixture()
         await assertAsyncNoThrow(checkReadingPositionWriteFailureReportsAndRetriesLatestPosition)
@@ -266,7 +288,7 @@ final class StatePersistenceTests: XCTestCase {
     }
 
     @MainActor
-    func testFailedRenamePreservesCommittedNamesAndCanRetry() throws {
+    private func checkFailedRenamePreservesCommittedNamesAndCanRetry() throws {
         let host = UUID()
         let projects = [StoredProjectBinding(hostID: host, projectID: "P", path: nil, name: "original-project")]
         let sessions = [StoredSessionBinding(hostID: host, sessionID: "S", projectID: "P", titleOverride: "original-session")]
@@ -299,7 +321,18 @@ final class StatePersistenceTests: XCTestCase {
     }
 
     @MainActor
-    func testFlushPersistsLatestStateAndReportsRecoverableWriteFailures() async throws {
+    func testFlushBarriersPreserveTheLatestStateAndRecoverableWriteFailures() async throws {
+        await assertAsyncNoThrow(checkFlushPersistsLatestStateAndReportsRecoverableWriteFailures)
+        try resetFixture()
+        await assertAsyncNoThrow(checkOverlappingBarriersPreserveNewerFailureState)
+        try resetFixture()
+        await assertAsyncNoThrow(checkBackgroundFlushAndLeaseCancellationPreserveKnownStateAndNewerFailures)
+        try resetFixture()
+        await assertAsyncNoThrow(checkExplicitAndQueuedSavesRespectCheckpointAndFailureSemantics)
+    }
+
+    @MainActor
+    private func checkFlushPersistsLatestStateAndReportsRecoverableWriteFailures() async throws {
         await assertAsyncNoThrow(checkFlushPersistsReadingPositionAndNewerSetting)
         try resetFixture()
         await assertAsyncNoThrow(checkFlushReturnsFalseForRealWriteFailureThenRecovers)
@@ -357,7 +390,7 @@ final class StatePersistenceTests: XCTestCase {
         XCTAssertTrue(FileManager.default.fileExists(atPath: stateURL.path))
     }
 
-    func testExplicitAndQueuedSavesRespectCheckpointAndFailureSemantics() async throws {
+    private func checkExplicitAndQueuedSavesRespectCheckpointAndFailureSemantics() async throws {
         await assertAsyncNoThrow(checkAsyncSaveAndBarrierLeaveLastAcceptedStateOnDisk)
         try resetFixture()
         XCTAssertNoThrow(try checkExplicitSaveKeepsBoolAndCheckpointConsistency())
@@ -424,7 +457,7 @@ final class StatePersistenceTests: XCTestCase {
     }
 
     @MainActor
-    func testOverlappingBarriersPreserveNewerFailureState() async throws {
+    private func checkOverlappingBarriersPreserveNewerFailureState() async throws {
         await assertAsyncNoThrow(checkFlushReturnsFalseWhenANewerAcceptedWriteFailsDuringAwait)
         try resetFixture()
         await assertAsyncNoThrow(checkCommittedBarrierDoesNotClearNewerFailureAfterBarrier)
@@ -486,7 +519,7 @@ final class StatePersistenceTests: XCTestCase {
         XCTAssertNotNil(model.saveError)
     }
     @MainActor
-    func testHundredReadingPositionRevisionsAndNewerSettingShareOneDiskSequence() async throws {
+    private func checkHundredReadingPositionRevisionsAndNewerSettingShareOneDiskSequence() async throws {
         let model = AppModel(seed: .empty, stateFileURL: stateURL)
         let hostID = UUID()
         let target = try XCTUnwrap(stateURL)
@@ -538,7 +571,7 @@ final class StatePersistenceTests: XCTestCase {
     }
 
     @MainActor
-    func testDeletionAndHostChangesCommitBeforeOfflineOrPairingSideEffects() async throws {
+    private func checkDeletionAndHostChangesCommitBeforeOfflineOrPairingSideEffects() async throws {
         await assertAsyncNoThrow(checkFailedHostRecordWritePreservesPairingProjectionAndOfflineDraft)
         try resetFixture()
         await assertAsyncNoThrow(checkProjectDeletionCommitsStateBeforeRemovingOnlyItsHostDraft)
@@ -651,7 +684,7 @@ final class StatePersistenceTests: XCTestCase {
     }
 
     @MainActor
-    func testRealStateAndSQLiteRestartRecoverOfflineTablesAndRetention() async throws {
+    private func checkRealStateAndSQLiteRestartRecoverOfflineTablesAndRetention() async throws {
         let cacheURL = root.appendingPathComponent("session-cache.sqlite")
         let target = try XCTUnwrap(stateURL)
         let host = HostRecord(id: UUID(), name: "Persistence restart", host: "localhost", port: 22,
@@ -718,7 +751,7 @@ final class StatePersistenceTests: XCTestCase {
     }
 
     @MainActor
-    func testBackgroundFlushAndLeaseCancellationPreserveKnownStateAndNewerFailures() async throws {
+    private func checkBackgroundFlushAndLeaseCancellationPreserveKnownStateAndNewerFailures() async throws {
         await assertAsyncNoThrow(checkBackgroundFlushRunsCacheAfterStateFailureAndPreservesKnownFiles)
         try resetFixture()
         await assertAsyncNoThrow(checkCancelledBackgroundWriteCannotClearExistingSaveError)

@@ -4,12 +4,28 @@ import XCTest
 
 /// 契约 §3.2 / §6；spec AC-14.1 / AC-14.2 / AC-14.5 / AC-14.6。
 final class SessionViewModelTests: XCTestCase {
-    func testSnapshotReplacementResetsOnlyInvalidOrSwitchedSessionState() {
+    func testSnapshotsAndEventsMergeItemsAndApprovalActionsOnlyForCurrentRevisions() {
         checkSnapshotRebuildClearsExpiredCursorWithoutDroppingCurrentView()
         checkAC14_2_snapshotReplacesWholeViewAndDropsDraft()
         checkAC14_2_epochChangeRequiresSnapshotRebuild()
         checkSessionSwitchResetDropsPriorApprovalsCursorAndDraft()
         checkFix4_staleEpochReplayDoesNotForceRebuildOrDropDraft()
+        checkAC14_1_reducerDeduplicatesIDsAndSequencesWithoutAssumingContiguity()
+        XCTAssertNoThrow(try checkAssistantCompletionKeepsTheNativeCopyReference())
+        XCTAssertNoThrow(try checkAC14_1_decodesEventFrameAndItemPayloadVerbatim())
+        checkAC14_1_itemAccessorsAreOptionalForUnknownPayloads()
+        checkHostItemSummaryProjectsCanonicalMessageContent()
+        XCTAssertNoThrow(try checkHostMessageEventAndDeltaProjectToSameCanonicalRow())
+        XCTAssertNoThrow(try checkInitialItemDeltaAppliesDeltaTextEvenWhenItemNotYetInIndex())
+        XCTAssertNoThrow(try checkAC14_2_decodesContractSnapshotShape())
+        XCTAssertNoThrow(try checkAC14_2_snapshotDropsDuplicateItemIds())
+        checkSnapshotMergesActiveItemsByIDWithoutLosingStreamingContent()
+        checkSnapshotDeduplicatesActiveOnlyIDsAndKeepsTheirOriginalOrder()
+        checkAC14_4_actionIdentityFollowsDraftTextAndRebuiltCardRevision()
+        checkLiveApprovalResolution()
+        checkAC14_5_pendingApprovalsRebuiltFromSnapshotAndStaleMarked()
+        checkFix5_reappearingApprovalIsNoLongerMarkedExpired()
+        checkFix20_newlyExpiredApprovalIsReportedOnce()
     }
 
     private func checkSnapshotRebuildClearsExpiredCursorWithoutDroppingCurrentView() {
@@ -30,7 +46,7 @@ final class SessionViewModelTests: XCTestCase {
         XCTAssertEqual(model.items.first?.id, "item-1")
     }
 
-    func testAC14_4_actionIdentityFollowsDraftTextAndRebuiltCardRevision() {
+    private func checkAC14_4_actionIdentityFollowsDraftTextAndRebuiltCardRevision() {
         let model = SessionViewModel()
         model.beginDraft(idempotencyKey: "draft-fixture", text: "fixture")
         model.updateDraft(text: "fixture")
@@ -63,7 +79,7 @@ final class SessionViewModelTests: XCTestCase {
 
     // MARK: - 去重与游标（AC-14.1）
 
-    func testAC14_1_reducerDeduplicatesIDsAndSequencesWithoutAssumingContiguity() {
+    private func checkAC14_1_reducerDeduplicatesIDsAndSequencesWithoutAssumingContiguity() {
         let viewModel = SessionViewModel()
         viewModel.applySnapshot(
             RACPSnapshot(cursor: RACPCursor(epoch: "ep_7f", sequence: 314), revision: 22, items: [item("itm_1", text: "a"), item("itm_2", text: "b")]),
@@ -131,14 +147,6 @@ final class SessionViewModelTests: XCTestCase {
             XCTAssertEqual(viewModel.items.map(\.id), ["itm_0", "itm_1", "itm_3"])
             XCTAssertEqual(viewModel.cursor?.sequence, 103, "跳号事件仍按顺序推进游标")
         }
-    }
-
-    func testAC14_1_wireItemsAndEventsProjectCanonicalContentAndNativeReference() {
-        XCTAssertNoThrow(try checkAssistantCompletionKeepsTheNativeCopyReference())
-        XCTAssertNoThrow(try checkAC14_1_decodesEventFrameAndItemPayloadVerbatim())
-        checkAC14_1_itemAccessorsAreOptionalForUnknownPayloads()
-        checkHostItemSummaryProjectsCanonicalMessageContent()
-        XCTAssertNoThrow(try checkHostMessageEventAndDeltaProjectToSameCanonicalRow())
     }
 
     private func checkAssistantCompletionKeepsTheNativeCopyReference() throws {
@@ -300,7 +308,23 @@ final class SessionViewModelTests: XCTestCase {
         XCTAssertEqual(viewModel.cursor?.epoch, "ep_7f", "游标只在快照重建后更新")
     }
 
-    func testPersistentEditsSurviveOlderSnapshotsAndReceiptsWithoutRestoringDrainedTurns() throws {
+    func testOnlyTheRunningTurnAcceptsEditsAndTerminalEventsAcrossReplays() {
+        XCTAssertNoThrow(try checkPersistentEditsSurviveOlderSnapshotsAndReceiptsWithoutRestoringDrainedTurns())
+        checkSnapshotActiveTurnSurvivesEmptyActiveItems()
+        checkTurnLifecyclePromotesQueuedTurnAndIgnoresLateOldCompletion()
+        checkQueuedTurnDoesNotBecomeActiveUntilStartedEvent()
+        XCTAssertNoThrow(try checkTurnLifecycleSupportsContractNestedTurnPayloadAndClearsActiveItems())
+        checkSnapshotAtOrAfterCompletionDoesNotReviveSettledTurn()
+        checkCompletedTurnStaysSettledAfterNewIdleSnapshotAndLateReceipts()
+        checkCompletionWindowBoundsLateReceiptProjectionAcrossBusySession()
+        checkTurnFailuresFollowTheAcceptedEventAndResetWithSession()
+        checkUnrelatedTerminalReceiptDoesNotClearUnscopedActiveItems()
+        checkTurnCompletionClearsOnlyActiveProjectionNotMergedVisibleItems()
+        checkTerminalTurnEventClearsMatchingAndOrphanActiveItemsWhenActiveTurnIdIsNil()
+        checkFinishedSnapshotTurnAndClearingActiveTurnClearActiveItems()
+    }
+
+    private func checkPersistentEditsSurviveOlderSnapshotsAndReceiptsWithoutRestoringDrainedTurns() throws {
         let view = SessionViewModel()
         func row(_ id: String, _ status: String, _ edit: Int) throws -> JSONValue {
             let payload = """
@@ -336,13 +360,6 @@ final class SessionViewModelTests: XCTestCase {
         view.recordPersistentUpdate(try .decoded(from: row("q", "queued", 4)))
         XCTAssertNil(view.activeTurn)
         XCTAssertTrue(view.queuedTurns.isEmpty)
-    }
-
-    func testActiveTurnFollowsStartAndPromotionNotQueuedReceipts() {
-        checkSnapshotActiveTurnSurvivesEmptyActiveItems()
-        checkTurnLifecyclePromotesQueuedTurnAndIgnoresLateOldCompletion()
-        checkQueuedTurnDoesNotBecomeActiveUntilStartedEvent()
-        XCTAssertNoThrow(try checkTurnLifecycleSupportsContractNestedTurnPayloadAndClearsActiveItems())
     }
 
     private func checkSnapshotActiveTurnSurvivesEmptyActiveItems() {
@@ -440,12 +457,6 @@ final class SessionViewModelTests: XCTestCase {
         XCTAssertTrue(viewModel.activeItems.isEmpty, "Active items must be cleared when turn settles")
     }
 
-    func testCompletedTurnsStaySettledAcrossSnapshotsEpochsAndLateReceipts() {
-        checkSnapshotAtOrAfterCompletionDoesNotReviveSettledTurn()
-        checkCompletedTurnStaysSettledAfterNewIdleSnapshotAndLateReceipts()
-        checkCompletionWindowBoundsLateReceiptProjectionAcrossBusySession()
-    }
-
     private func checkSnapshotAtOrAfterCompletionDoesNotReviveSettledTurn() {
         let turn = RACPTurnRef(id: "turn_fast", status: "running")
         let rebuilds = [("ep_turn", "ep_turn", 12), ("ep_before", "ep_rebuilt", 0)]
@@ -458,13 +469,6 @@ final class SessionViewModelTests: XCTestCase {
             model.applySnapshot(stale, replayComplete: true)
             XCTAssertNil(model.activeTurnId, "\(initial) → \(rebuilt): 陈旧的 activeTurn 不得复活已经完成的轮次")
         }
-    }
-
-    func testTerminalEventsUpdateOnlyMatchingActiveStateAndPreserveHistory() {
-        checkTurnFailuresFollowTheAcceptedEventAndResetWithSession()
-        checkUnrelatedTerminalReceiptDoesNotClearUnscopedActiveItems()
-        checkTurnCompletionClearsOnlyActiveProjectionNotMergedVisibleItems()
-        checkTerminalTurnEventClearsMatchingAndOrphanActiveItemsWhenActiveTurnIdIsNil()
     }
 
     private func checkTurnFailuresFollowTheAcceptedEventAndResetWithSession() {
@@ -537,14 +541,6 @@ final class SessionViewModelTests: XCTestCase {
                                   activeItems: [item("answer", text: "streaming")]), replayComplete: true)
         model.recordSettledTurn(id: "previous-turn")
         XCTAssertEqual(model.activeItems.map(\.id), ["answer"])
-    }
-
-    func testAC14_2_snapshotAndStreamingProjectionMergeItemsByIdentityInOrder() {
-        XCTAssertNoThrow(try checkInitialItemDeltaAppliesDeltaTextEvenWhenItemNotYetInIndex())
-        XCTAssertNoThrow(try checkAC14_2_decodesContractSnapshotShape())
-        XCTAssertNoThrow(try checkAC14_2_snapshotDropsDuplicateItemIds())
-        checkSnapshotMergesActiveItemsByIDWithoutLosingStreamingContent()
-        checkSnapshotDeduplicatesActiveOnlyIDsAndKeepsTheirOriginalOrder()
     }
 
     private func checkInitialItemDeltaAppliesDeltaTextEvenWhenItemNotYetInIndex() throws {
@@ -645,13 +641,6 @@ final class SessionViewModelTests: XCTestCase {
     }
 
     // MARK: - 审批卡（AC-14.5 / AC-14.6）
-
-    func testAC14_5_snapshotsAndLiveEventsReconcileOnlyMatchingApprovals() {
-        checkLiveApprovalResolution()
-        checkAC14_5_pendingApprovalsRebuiltFromSnapshotAndStaleMarked()
-        checkFix5_reappearingApprovalIsNoLongerMarkedExpired()
-        checkFix20_newlyExpiredApprovalIsReportedOnce()
-    }
 
     private func checkAC14_5_pendingApprovalsRebuiltFromSnapshotAndStaleMarked() {
         let viewModel = SessionViewModel()
@@ -943,7 +932,7 @@ final class SessionViewModelTests: XCTestCase {
         XCTAssertEqual(viewModel.expiredApprovalIds, Set(["ap_1"]), "累计过期集合仍保留该卡，用于置灰")
     }
 
-    func testFinishedSnapshotTurnAndClearingActiveTurnClearActiveItems() {
+    private func checkFinishedSnapshotTurnAndClearingActiveTurnClearActiveItems() {
         let model = SessionViewModel()
         let activeItem = RACPItem(
             id: "msg_active",

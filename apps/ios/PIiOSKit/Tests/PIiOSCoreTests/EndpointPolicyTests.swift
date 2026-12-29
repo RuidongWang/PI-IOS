@@ -6,7 +6,13 @@ import XCTest
 final class EndpointPolicyTests: XCTestCase {
     // MARK: 通过
 
-    func testEndpointAcceptanceAndWarningsDistinguishLoopbackAndPublicHosts() {
+    func testHostValidationClassifiesEndpointSafetyAndResolvesPortPrecedence() {
+        checkEndpointAcceptanceAndWarningsDistinguishLoopbackAndPublicHosts()
+        checkAC04_5_rejectionsHaveDistinctStableCodesAndReadableReasons()
+        checkFirstValidPortWinsAndLegacyProbingRequiresOptIn()
+    }
+
+    private func checkEndpointAcceptanceAndWarningsDistinguishLoopbackAndPublicHosts() {
         let cases: [(baseURL: String?, vendor: String)] = [
             ("https://models.example/v1", "custom"),
             ("http://203.0.113.10:8080/v1", "openai_compat"),
@@ -63,7 +69,7 @@ final class EndpointPolicyTests: XCTestCase {
 
     // MARK: 统一要求：任何拒绝都有中文原因与稳定 code
 
-    func testAC04_5_rejectionsHaveDistinctStableCodesAndReadableReasons() {
+    private func checkAC04_5_rejectionsHaveDistinctStableCodesAndReadableReasons() {
         let inputs: [(String?, String, EndpointRejection)] = [
             (nil, "custom", .missingBaseURL(vendorKey: "custom")),
             ("models.example/v1", "custom", .malformedURL("models.example/v1")),

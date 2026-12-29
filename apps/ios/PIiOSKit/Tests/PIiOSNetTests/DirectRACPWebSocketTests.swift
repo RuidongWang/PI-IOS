@@ -6,7 +6,14 @@ import XCTest
 @testable import PIiOSNet
 
 final class DirectRACPWebSocketTests: XCTestCase {
-    func testInboundBufferPreservesReplayAndSubscribeResponseBeforeReaderCatchesUp() async {
+    func testDirectUpgradeAndBufferingRespectAuthenticatedSocketLifecycle() async {
+        XCTAssertNoThrow(try checkDirectRequestsRequireExactEndpointAndHeaderOnlyAuthentication())
+        checkUpgradeAndCloseMappingDistinguishProxyCodeAndUTF8Reason()
+        XCTAssertNoThrow(try checkTLSRequiresMatchingLeafPinValidityAndSAN())
+        await checkInboundBufferPreservesReplayAndSubscribeResponseBeforeReaderCatchesUp()
+    }
+
+    private func checkInboundBufferPreservesReplayAndSubscribeResponseBeforeReaderCatchesUp() async {
         let buffer = RACPInboundBuffer()
         let frames = ["host", "session"].flatMap { scope in
             (1...512).map { Data("\(scope)-\($0)".utf8) } + [Data("subscribed-\(scope)".utf8)]
@@ -56,7 +63,7 @@ final class DirectRACPWebSocketTests: XCTestCase {
         XCTAssertEqual(RACPInboundBuffer.overflow.category, .socketInterrupted)
     }
 
-    func testDirectRequestsRequireExactEndpointAndHeaderOnlyAuthentication() throws {
+    private func checkDirectRequestsRequireExactEndpointAndHeaderOnlyAuthentication() throws {
         XCTAssertNoThrow(try checkHTTPRedirectIsRejected())
         for host in ["2001:db8::1", "[2001:db8::1]"] {
             XCTAssertEqual(
@@ -110,7 +117,7 @@ final class DirectRACPWebSocketTests: XCTestCase {
         XCTAssertEqual(request.url?.path, "/v1/racp/ws")
     }
 
-    func testUpgradeAndCloseMappingDistinguishProxyCodeAndUTF8Reason() {
+    private func checkUpgradeAndCloseMappingDistinguishProxyCodeAndUTF8Reason() {
         for status in [502, 503, 504] {
             XCTAssertEqual(DirectRACPWebSocket.connectionError(forHTTPStatus: status).category, .tcp)
         }
@@ -143,7 +150,7 @@ final class DirectRACPWebSocketTests: XCTestCase {
         XCTAssertEqual(RACPSocketTermination(closePayload: Data([0x03, 0xF0, 0xFF])).category, .protocol)
     }
 
-    func testTLSRequiresMatchingLeafPinValidityAndSAN() throws {
+    private func checkTLSRequiresMatchingLeafPinValidityAndSAN() throws {
         let certificate = try Self.leafCertificate()
         let der = SecCertificateCopyData(certificate) as Data
         let pin = SHA256.hash(data: der).map { String(format: "%02x", $0) }.joined()

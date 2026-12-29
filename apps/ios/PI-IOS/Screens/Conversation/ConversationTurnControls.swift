@@ -52,21 +52,68 @@ extension ConversationScreen {
 
     @ViewBuilder var referenceAndBudgetBar: some View {
         if let source = connection.tasks.continuation, source.sessionId == session.attachedSessionId, session.openingSessionID == nil {
-            HStack {
+            HStack(spacing: PISpacing.s8) {
+                Image(systemName: "arrow.triangle.branch")
+                    .font(.system(size: 11, weight: .semibold))
+                    .foregroundStyle(PIColor.accent)
+                    .accessibilityHidden(true)
                 Text(source.persistent?.canResume == true ? "已关联原任务" : "继续修改 · 接在最新消息后")
-                    .font(PIFont.caption).foregroundStyle(PIColor.text2)
+                    .font(PIFont.metaSmall.weight(.medium))
+                    .foregroundStyle(PIColor.text2)
+                    .lineLimit(1)
+                Spacer(minLength: 0)
                 if let branchAction, let entryID = session.view.items.last(where: { $0.turnId == source.id && $0.branchEntryID != nil })?.branchEntryID {
                     Button("创建分支") { branchAction(entryID) }
+                        .font(PIFont.metaSmall.weight(.semibold))
+                        .foregroundStyle(PIColor.accent)
                 }
-                Button { connection.tasks.continuation = nil } label: { Image(systemName: "xmark.circle") }.accessibilityLabel("取消关联")
+                Button { connection.tasks.continuation = nil } label: {
+                    Image(systemName: "xmark.circle.fill")
+                        .font(.system(size: 14))
+                        .foregroundStyle(PIColor.text3)
+                        .frame(width: 28, height: 28)
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel("取消关联")
             }
+            .padding(.horizontal, PISpacing.s12)
+            .padding(.vertical, 6)
+            .piGlassSurface(
+                cornerRadius: PIRadius.control,
+                fallback: AnyShapeStyle(PIColor.surface),
+                hairline: PIColor.separator
+            )
         }
         if let budget = session.nextTurnBudget {
-            Button { showingBudget = true } label: {
-                Label("预算 · " + budget.label(persistent: session.nextPersistent != nil), systemImage: "gauge.with.dots.needle.50percent")
-                    .font(PIFont.meta).foregroundStyle(PIColor.accent)
-                    .frame(maxWidth: .infinity, alignment: .leading)
+            Button {
+                PIHaptics.selection()
+                showingBudget = true
+            } label: {
+                HStack(spacing: 6) {
+                    Image(systemName: "gauge.with.dots.needle.50percent")
+                        .font(.system(size: 11, weight: .semibold))
+                        .accessibilityHidden(true)
+                    Text("预算 · " + budget.label(persistent: session.nextPersistent != nil))
+                        .font(PIFont.metaSmall.weight(.semibold))
+                        .lineLimit(1)
+                    Spacer(minLength: 0)
+                    Image(systemName: "chevron.right")
+                        .font(.system(size: 10, weight: .semibold))
+                        .accessibilityHidden(true)
+                }
+                .foregroundStyle(PIColor.accent)
+                .padding(.horizontal, PISpacing.s12)
+                .padding(.vertical, 7)
+                .piGlassSurface(
+                    cornerRadius: PIRadius.control,
+                    isInteractive: true,
+                    tint: PIColor.accentSoft,
+                    fallback: AnyShapeStyle(PIColor.accentSoft),
+                    hairline: PIColor.accent.opacity(0.28)
+                )
+                .contentShape(Rectangle())
             }
+            .buttonStyle(PIPressableButtonStyle())
             .disabled(isSubmitting || session.isBusy)
             .accessibilityIdentifier("composer.pendingBudget")
         }
@@ -120,52 +167,104 @@ struct TurnUsageSheet: View {
 
     var body: some View {
         NavigationStack {
-            List {
+            WorkspacePage(spacing: PISpacing.s16) {
                 if let turn = session.isTurnRunning ? session.view.activeTurn : session.view.lastTurn, let progress = turn.progress {
-                    Section(session.isTurnRunning ? "本轮用量" : "最近一轮用量") {
-                        LabeledContent("模型请求", value: progress.requests.formatted())
-                        if progress.tokens.total > 0 {
-                            LabeledContent("输入", value: progress.tokens.input.formatted())
-                            LabeledContent("输出", value: progress.tokens.output.formatted())
-                            LabeledContent("缓存读取", value: progress.tokens.cacheRead.formatted())
-                            LabeledContent("缓存写入", value: progress.tokens.cacheWrite.formatted())
+                    PICard(contentPadding: PISpacing.s16) {
+                        VStack(alignment: .leading, spacing: PISpacing.s8) {
+                            PIStatusPill(
+                                text: session.isTurnRunning ? "本轮用量" : "最近一轮用量",
+                                icon: "bolt.fill",
+                                tone: session.isTurnRunning ? .accent : .neutral
+                            )
+                            Text(progress.reportedTokens)
+                                .font(PIFont.hero.monospacedDigit())
+                                .foregroundStyle(PIColor.text)
+                                .accessibilityElement(children: .ignore)
+                                .accessibilityLabel("本轮总计")
+                                .accessibilityValue(progress.reportedTokens)
+                                .accessibilityIdentifier("usage.turnTotal")
+                            Text("模型请求 \(progress.requests.formatted()) 次")
+                                .font(PIFont.caption)
+                                .monospacedDigit()
+                                .foregroundStyle(PIColor.text2)
                         }
-                        LabeledContent("总计", value: progress.reportedTokens)
-                            .accessibilityElement(children: .ignore)
-                            .accessibilityLabel("本轮总计")
-                            .accessibilityValue(progress.reportedTokens)
-                            .accessibilityIdentifier("usage.turnTotal")
-                        if let budget = turn.budget { LabeledContent("执行预算", value: budget.label(persistent: turn.persistent != nil)) }
                     }
-                    Section {
-                        if let total = progress.sessionTokens {
-                            LabeledContent("会话累计", value: "\(total.formatted()) Token")
-                        }
-                        if let context = progress.context {
-                            if let tokens = context.tokens, let fraction = context.fraction {
-                                LabeledContent("上下文估算", value: "\(tokens.formatted()) / \(context.contextWindow.formatted())")
-                                ProgressView(value: min(1, fraction))
-                            } else {
-                                LabeledContent("上下文估算", value: "等待下一次模型回复")
+
+                    if progress.tokens.total > 0 || turn.budget != nil {
+                        PIGroup("明细") {
+                            if progress.tokens.total > 0 {
+                                WorkspaceKeyValueRow(title: "输入", value: progress.tokens.input.formatted(), showsDivider: true)
+                                WorkspaceKeyValueRow(title: "输出", value: progress.tokens.output.formatted(), showsDivider: true)
+                                WorkspaceKeyValueRow(title: "缓存读取", value: progress.tokens.cacheRead.formatted(), showsDivider: true)
+                                WorkspaceKeyValueRow(title: "缓存写入", value: progress.tokens.cacheWrite.formatted(), showsDivider: turn.budget != nil)
+                            }
+                            if let budget = turn.budget {
+                                WorkspaceKeyValueRow(title: "执行预算", value: budget.label(persistent: turn.persistent != nil), showsDivider: false)
                             }
                         }
-                    } footer: {
-                        Text("用量以模型返回的数据为准，未上报的 Token 不计入统计。上下文占用不等于累计用量。")
+                    }
+
+                    if progress.sessionTokens != nil || progress.context != nil {
+                        VStack(alignment: .leading, spacing: PISpacing.s8) {
+                            PIGroup("会话与上下文") {
+                                if let total = progress.sessionTokens {
+                                    WorkspaceKeyValueRow(title: "会话累计", value: "\(total.formatted()) Token", showsDivider: progress.context != nil)
+                                }
+                                if let context = progress.context {
+                                    if let tokens = context.tokens, let fraction = context.fraction {
+                                        VStack(alignment: .leading, spacing: PISpacing.s8) {
+                                            HStack {
+                                                Text("上下文估算")
+                                                    .font(PIFont.body)
+                                                    .foregroundStyle(PIColor.text2)
+                                                Spacer()
+                                                Text("\(tokens.formatted()) / \(context.contextWindow.formatted())")
+                                                    .font(PIFont.body.monospacedDigit())
+                                                    .foregroundStyle(PIColor.text)
+                                            }
+                                            GeometryReader { proxy in
+                                                ZStack(alignment: .leading) {
+                                                    Capsule().fill(PIColor.surface3)
+                                                    Capsule()
+                                                        .fill(fraction >= 0.85 ? PIColor.warning : PIColor.accent)
+                                                        .frame(width: max(6, proxy.size.width * min(1, max(0, fraction))))
+                                                }
+                                            }
+                                            .frame(height: 5)
+                                        }
+                                        .padding(.horizontal, PISpacing.s16)
+                                        .padding(.vertical, PISpacing.s12)
+                                    } else {
+                                        WorkspaceKeyValueRow(title: "上下文估算", value: "等待下一次模型回复", showsDivider: false)
+                                    }
+                                }
+                            }
+                            WorkspaceFieldNote(text: "用量以模型返回的数据为准，未上报的 Token 不计入统计。上下文占用不等于累计用量。")
+                        }
                     }
                 } else {
-                    Text("暂无任务用量").foregroundStyle(PIColor.text2)
+                    PIEmptyState(title: "暂无任务用量", icon: "chart.bar")
+                        .padding(.top, PISpacing.s24)
                 }
                 if let hostID = connection.currentHostID {
-                    NavigationLink {
-                        TokenActivityScreen(hostID: hostID)
-                    } label: {
-                        Label("Token 活动", systemImage: "chart.bar.xaxis")
+                    PIGroup {
+                        NavigationLink {
+                            TokenActivityScreen(hostID: hostID)
+                        } label: {
+                            PIListRow(
+                                title: "Token 活动",
+                                subtitle: "用量趋势与每日热力图",
+                                icon: "chart.bar.xaxis",
+                                iconTint: PIColor.accent,
+                                showsChevron: true,
+                                showsDivider: false
+                            )
+                        }
+                        .buttonStyle(PIPressableButtonStyle())
+                        .accessibilityIdentifier("usage.activity")
                     }
-                    .accessibilityIdentifier("usage.activity")
                 }
             }
-            .scrollContentBackground(.hidden)
-            .piPageBackground()
             .navigationTitle("任务用量")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar { Button("完成") { dismiss() } }
@@ -193,13 +292,23 @@ struct TurnBudgetSheet: View {
 
     var body: some View {
         NavigationStack {
-            Form {
-                TurnBudgetFields(draft: $draft, persistent: persistent, allowsUnlimited: allowsUnlimited)
-                if session.nextTurnBudget != nil {
-                    Button(persistent ? "恢复服务器默认预算" : "移除预算", role: .destructive) { save(nil) }
+            ScrollView {
+                VStack(alignment: .leading, spacing: PISpacing.s24) {
+                    TurnBudgetFields(draft: $draft, persistent: persistent, allowsUnlimited: allowsUnlimited)
+                    if session.nextTurnBudget != nil {
+                        PIGroup {
+                            PIDangerRow(title: persistent ? "恢复服务器默认预算" : "移除预算", showsDivider: false) {
+                                save(nil)
+                            }
+                        }
+                    }
                 }
+                .padding(.horizontal, PIMetrics.pageMargin)
+                .padding(.top, PISpacing.s12)
+                .padding(.bottom, PISpacing.s32)
             }
-            .scrollContentBackground(.hidden)
+            .scrollDismissesKeyboard(.interactively)
+            .piDismissKeyboardOnTap()
             .piPageBackground()
             .navigationTitle("下次发送预算")
             .navigationBarTitleDisplayMode(.inline)

@@ -21,7 +21,15 @@ final class OfflineSessionCacheFileTests: XCTestCase {
 
     private func removeFixture() throws { try FileManager.default.removeItem(at: directory) }
 
-    func testNewAndLegacyCachesRoundTripAfterSaving() throws {
+    func testFileAndEncryptedCacheWritesProtectPriorDataAcrossFailures() throws {
+        XCTAssertNoThrow(try checkNewAndLegacyCachesRoundTripAfterSaving())
+        try resetFixture()
+        XCTAssertNoThrow(try checkFailedReadsAndInvalidWritesPreserveExistingCache())
+        checkOptionalAndLegacyTextRoundTripsWithoutExposingUnreadableCiphertext()
+        XCTAssertNoThrow(try checkEncryptionFailureRollsBackAndCanRetry())
+    }
+
+    private func checkNewAndLegacyCachesRoundTripAfterSaving() throws {
         XCTAssertNoThrow(try checkMissingFileCanBeCreatedAndRoundTripsDrafts())
         try resetFixture()
         XCTAssertNoThrow(try checkLegacyCacheUpgradesAndSubsequentSavesRemainReadable())
@@ -36,7 +44,7 @@ final class OfflineSessionCacheFileTests: XCTestCase {
         XCTAssertEqual(try url.resourceValues(forKeys: [.isExcludedFromBackupKey]).isExcludedFromBackup, true)
     }
 
-    func testFailedReadsAndInvalidWritesPreserveExistingCache() throws {
+    private func checkFailedReadsAndInvalidWritesPreserveExistingCache() throws {
         XCTAssertNoThrow(try checkCorruptFutureAndInvalidVersionsAreNotOverwritten())
         try resetFixture()
         XCTAssertNoThrow(try checkDirectoryReadErrorIsNotTreatedAsMissingFile())

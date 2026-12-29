@@ -169,7 +169,16 @@ final class GitHubReleaseListTests: XCTestCase {
 
     // MARK: - 解析容错
 
-    func testReleaseDecodingHandlesMalformedPayloadExtraFieldsAndAssetDigests() {
+    func testReleaseMetadataControlsBundleWarningsAndRuntimeCompatibility() {
+        checkReleaseDecodingHandlesMalformedPayloadExtraFieldsAndAssetDigests()
+        checkStableVersionRequiresNumericDotComponents()
+        checkNumericallyEqualVersionsSelectTheSameReleaseInEitherOrder()
+        checkStableNumericComponentsComparePastMachineIntegerLimits()
+        AdaptorRuntimeVersionPolicyChecks().checkOnlyMatchingRuntimesAtOrAboveTheNumericMinimumAreCompatible()
+        checkWarnsOnlyForAnOlderParseableBundledRelease()
+    }
+
+    private func checkReleaseDecodingHandlesMalformedPayloadExtraFieldsAndAssetDigests() {
         XCTAssertNil(AdaptorReleaseSelection.latest(from: Data("not json".utf8), target: .linuxArm64))
         XCTAssertNil(AdaptorReleaseSelection.latest(from: Data("{}".utf8), target: .linuxArm64))
         XCTAssertNil(AdaptorReleaseSelection.latest(from: Data("[]".utf8), target: .linuxArm64))
@@ -223,12 +232,6 @@ final class GitHubReleaseListTests: XCTestCase {
     }
 
     // MARK: - 稳定版本形态
-
-    func testStableVersionsRequireNumericComponentsAndCompareWithoutOverflow() {
-        checkStableVersionRequiresNumericDotComponents()
-        checkNumericallyEqualVersionsSelectTheSameReleaseInEitherOrder()
-        checkStableNumericComponentsComparePastMachineIntegerLimits()
-    }
 
     private func checkStableVersionRequiresNumericDotComponents() {
         for value in ["1", "1.2", "1.2.3", "10.20.30"] {

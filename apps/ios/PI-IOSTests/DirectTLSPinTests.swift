@@ -4,8 +4,8 @@ import PIiOSNet
 
 @testable import PI_IOS
 
-final class DirectTLSPinTests: XCTestCase {
-    func testDirectPinUsesIndependentKeychainAccountAndRoundTrips() throws {
+extension HostSaveIntentTests {
+    func checkDirectPinUsesIndependentKeychainAccountAndRoundTrips() throws {
         let hostID = UUID()
         let otherHostID = UUID()
         defer {

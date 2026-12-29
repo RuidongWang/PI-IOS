@@ -65,6 +65,11 @@ public enum RACPMethod: String, CaseIterable, Sendable {
     case turnSteer = "turn/steer"
     case turnUpdatePersistent = "turn/update-persistent"
     case usageTokens = "usage/tokens"
+    case workspaceApply = "workspace/apply"
+    case workspaceExport = "workspace/export"
+    case workspaceInbox = "workspace/inbox"
+    case workspacePreview = "workspace/preview"
+    case workspaceRead = "workspace/read"
 }
 
 public enum RACPServerCapability: String, CaseIterable, Sendable {
@@ -98,6 +103,9 @@ public enum RACPServerCapability: String, CaseIterable, Sendable {
     case turnBudget
     case turnProgress
     case turnSteering
+    case workspace
+    case workspaceLibrary
+    case workspaceTaskBudget
 }
 
 public enum RACPErrorCode: Equatable, Sendable {

@@ -17,11 +17,14 @@ final class BootstrapInstallAdaptersTests: XCTestCase {
         )
     }
 
-    func testPairingRequiresSSHValidTokenAndDurablePersistence() async {
+    func testPairingVerificationAndDiagnosticsStayWithinTheAuthenticatedTransport() async {
         await assertAsyncNoThrow(checkPairingAdapterReusesTransportPersistsBeforeReturningAndRedactsToken)
         await assertAsyncNoThrow(checkPairingAdapterDoesNotReturnDeviceWhenPersistenceFails)
         await assertAsyncNoThrow(checkPairingAdapterRejectsLegacyDeviceToken)
         await assertAsyncNoThrow(checkDefaultAdapterRejectsNonSSHTransportWithoutPersisting)
+        await assertAsyncNoThrow(checkVerificationAdapterUsesSameTransportPortAndDeviceToken)
+        await assertAsyncNoThrow(checkVerificationAdapterRetriesWhileSystemdStartsListening)
+        checkBootstrapCommandsRestrictLogAndCredentialAccess()
     }
 
     private func checkPairingAdapterReusesTransportPersistsBeforeReturningAndRedactsToken() async throws {
@@ -118,11 +121,6 @@ final class BootstrapInstallAdaptersTests: XCTestCase {
             XCTAssertEqual(error as? BootstrapInstallAdapterError, .legacyDeviceToken)
         }
         XCTAssertNil(recorder.persistedDevice)
-    }
-
-    func testVerificationReusesTransportAndRetriesDuringStartup() async {
-        await assertAsyncNoThrow(checkVerificationAdapterUsesSameTransportPortAndDeviceToken)
-        await assertAsyncNoThrow(checkVerificationAdapterRetriesWhileSystemdStartsListening)
     }
 
     private func checkVerificationAdapterUsesSameTransportPortAndDeviceToken() async throws {
@@ -223,7 +221,7 @@ final class BootstrapInstallAdaptersTests: XCTestCase {
         XCTAssertEqual(info.serverVersion, "2.0.1")
     }
 
-    func testBootstrapCommandsRestrictLogAndCredentialAccess() {
+    private func checkBootstrapCommandsRestrictLogAndCredentialAccess() {
         let command = BootstrapInstallDiagnostics.logCommand
         XCTAssertTrue(command.contains("$HOME/.pi-adaptor/.bootstrap/bootstrap.log"))
         XCTAssertTrue(command.contains("tail -n 240"))

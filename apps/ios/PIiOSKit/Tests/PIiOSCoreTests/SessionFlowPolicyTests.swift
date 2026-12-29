@@ -3,7 +3,7 @@ import XCTest
 @testable import PIiOSCore
 
 /// 会话流程的纯策略测试：排队快照合并（AC-13.1）、回答草稿（U06）、发送意图（U11）。
-final class SessionFlowPolicyTests: XCTestCase {
+extension SessionPolicyTests {
     private func snapshot(
         queuedTurns: [JSONValue],
         sequence: Int = 10
@@ -17,7 +17,7 @@ final class SessionFlowPolicyTests: XCTestCase {
 
     // MARK: - 排队快照合并（AC-13.1）
 
-    func testQueuedTurnPresentationUsesSnapshotOrLocalContentNotIdentifiers() {
+    func checkQueuedTurnPresentationUsesSnapshotOrLocalContentNotIdentifiers() {
         let parsed = QueuedTurn.parse([
             .object(["id": .string("turn_q1"), "text": .string("  补充磁盘检查  "), "attachmentCount": .number(2)]),
             .object(["id": .string("turn_q2"), "input": .object(["text": .string("嵌套正文")])]),
@@ -93,7 +93,7 @@ final class SessionFlowPolicyTests: XCTestCase {
         )
     }
 
-    func testFrozenSendMatchesOnlyTheSameTargetAndDraftIgnoringAttachmentOrder() {
+    func checkFrozenSendMatchesOnlyTheSameTargetAndDraftIgnoringAttachmentOrder() {
         checkSendIntentMatchesUnchangedState()
         checkSendIntentUsesProtocolBytesButIgnoresAttachmentOrder()
         checkSendIntentRejectsAnyChangedTargetOrDraftPart()

@@ -5,7 +5,12 @@ import PIiOSNet
 @testable import PI_IOS
 
 final class PersistedStateMigrationTests: XCTestCase {
-    func testLegacyStateDecodeSaveReloadKeepsIdentityAssociationsAndDefaults() throws {
+    func testRestoreValidatesLegacyEndpointsWithoutEnablingDirectPreference() {
+        XCTAssertNoThrow(try checkLegacyStateDecodeSaveReloadKeepsIdentityAssociationsAndDefaults())
+        XCTAssertNoThrow(try checkDirectEndpointValidationDoesNotEnablePreference())
+    }
+
+    private func checkLegacyStateDecodeSaveReloadKeepsIdentityAssociationsAndDefaults() throws {
         let hostID = try XCTUnwrap(UUID(uuidString: "AAAAAAAA-BBBB-CCCC-DDDD-EEEEEEEEEEEE"))
         let legacy = """
         {
@@ -69,7 +74,7 @@ final class PersistedStateMigrationTests: XCTestCase {
         XCTAssertTrue(text.contains("sshOnly"))
     }
 
-    func testDirectEndpointValidationDoesNotEnablePreference() throws {
+    private func checkDirectEndpointValidationDoesNotEnablePreference() throws {
         var draft = HostDraft()
         draft.host = "localhost"
         draft.username = "pi"

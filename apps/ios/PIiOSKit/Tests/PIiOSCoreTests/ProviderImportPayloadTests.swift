@@ -6,7 +6,22 @@ import XCTest
 final class ProviderImportPayloadTests: XCTestCase {
     // MARK: - golden fixture（契约 §4.7）
 
-    func testAC04_2_goldenFixtureEncodesFieldByField() throws {
+    func testAC04_2_importSchemaChecksCredentialsHeadersAndReceipts() {
+        XCTAssertNoThrow(try checkAC04_2_goldenFixtureEncodesFieldByField())
+        checkAC04_2_schemaAcceptsOptionalDefaultsButRejectsMissingOrUnknownFields()
+        checkAC04_2_authKindControlsSecretPresenceAndByteLimits()
+        checkAC04_2_headersEnforceShapeNamesCountsAndByteLimits()
+        checkAC04_6_parsesSuccessReceipt()
+        checkAC04_6_explainsEachSkippedReasonWithoutAutoRetry()
+        checkAC04_6_preservesUnknownSkippedReason()
+        checkFix8_successReceiptToleratesMissingOptionalFields()
+        checkAC04_6_parsesKnownAndUnknownFailureCodes()
+        checkAdminUnavailableGuidanceUsesPIAdaptorUnit()
+        checkAC04_6_reportsUnparseableOutput()
+        checkFix7_nonZeroExitCodeWithOnlySuccessMarkerIsNotSuccess()
+    }
+
+    private func checkAC04_2_goldenFixtureEncodesFieldByField() throws {
         let model = ProviderModelSpec(
             id: "model/a",
             contextWindow: 120_000,
@@ -82,7 +97,14 @@ final class ProviderImportPayloadTests: XCTestCase {
 
     // MARK: - sourceId 确定性（AC-05.3）
 
-    func testAC05_3_sourceIdentityDependsOnExactVendorEndpointAndModelSet() {
+    func testAC04_7_importValidatesModelIdentityLimitsAndProtocolFields() {
+        checkAC05_3_sourceIdentityDependsOnExactVendorEndpointAndModelSet()
+        checkAC04_7_validateProtocolTextAndNumericFields()
+        checkModelLimitSourcesRoundTripOnlyCatalogOrUserAndRejectNull()
+        checkAC04_7_providerAndModelListsEnforceBoundsUniquenessAndEffort()
+    }
+
+    private func checkAC05_3_sourceIdentityDependsOnExactVendorEndpointAndModelSet() {
         let input = Self.validInput()
         let first = ProviderSourceID.make(vendorKey: input.vendorKey, baseUrl: input.baseUrl, modelIds: input.models.map(\.id))
         let second = ProviderSourceID.make(vendorKey: input.vendorKey, baseUrl: input.baseUrl, modelIds: input.models.map(\.id))
@@ -139,7 +161,7 @@ final class ProviderImportPayloadTests: XCTestCase {
 
     // MARK: - 合法载荷通过
 
-    func testAC04_2_schemaAcceptsOptionalDefaultsButRejectsMissingOrUnknownFields() {
+    private func checkAC04_2_schemaAcceptsOptionalDefaultsButRejectsMissingOrUnknownFields() {
         let input = Self.validInput()
         var noThinking = input
         noThinking.models = [ProviderModelSpec(id: "model/plain", contextWindow: 8_000, maxTokens: 1_000, thinkingLevels: [])]
@@ -206,7 +228,7 @@ final class ProviderImportPayloadTests: XCTestCase {
         return ProviderImportValidation.issues(in: ProviderImportPayload.make(inputs: [input]))
     }
 
-    func testAC04_2_authKindControlsSecretPresenceAndByteLimits() {
+    private func checkAC04_2_authKindControlsSecretPresenceAndByteLimits() {
         for authKind in ["azure_api_key", "oauth"] {
             let issues = validationIssues { $0.authKind = authKind }
             XCTAssertTrue(issues.contains { $0.kind == .invalidEnumValue && $0.path.hasSuffix("authKind") }, "\(authKind): \(issues)")
@@ -228,7 +250,7 @@ final class ProviderImportPayloadTests: XCTestCase {
         }
     }
 
-    func testAC04_7_validateProtocolTextAndNumericFields() {
+    private func checkAC04_7_validateProtocolTextAndNumericFields() {
         checkAC04_5_endpoints()
         let issues = validationIssues {
             $0.type = "ollama_native"
@@ -270,7 +292,7 @@ final class ProviderImportPayloadTests: XCTestCase {
         }
     }
 
-    func testModelLimitSourcesRoundTripOnlyCatalogOrUserAndRejectNull() {
+    private func checkModelLimitSourcesRoundTripOnlyCatalogOrUserAndRejectNull() {
         do {
             var input = Self.validInput()
             input.models[0].contextWindowSource = "catalog"
@@ -313,7 +335,7 @@ final class ProviderImportPayloadTests: XCTestCase {
         }
     }
 
-    func testAC04_7_providerAndModelListsEnforceBoundsUniquenessAndEffort() {
+    private func checkAC04_7_providerAndModelListsEnforceBoundsUniquenessAndEffort() {
         let inputs = (0...(ProviderVendorSchema.maxProviders)).map { index in
             var input = Self.validInput()
             input.name = "Custom-\(index)"
@@ -418,7 +440,7 @@ final class ProviderImportPayloadTests: XCTestCase {
 
     // MARK: - 严格模式与端点（AC-04.2 / AC-04.5）
 
-    func testAC04_2_headersEnforceShapeNamesCountsAndByteLimits() {
+    private func checkAC04_2_headersEnforceShapeNamesCountsAndByteLimits() {
         let valid = [
             "X-Request-Id": "request-42", "X-Locale": "zh-CN", "X-Latin-1": "café",
         ]
@@ -506,17 +528,6 @@ final class ProviderImportPayloadTests: XCTestCase {
     }
 
     // MARK: - 回执解析（AC-04.6）
-
-    func testAC04_6_receiptsCheckExitCodeOptionalFieldsAndFailureGuidance() {
-        checkAC04_6_parsesSuccessReceipt()
-        checkAC04_6_explainsEachSkippedReasonWithoutAutoRetry()
-        checkAC04_6_preservesUnknownSkippedReason()
-        checkFix8_successReceiptToleratesMissingOptionalFields()
-        checkAC04_6_parsesKnownAndUnknownFailureCodes()
-        checkAdminUnavailableGuidanceUsesPIAdaptorUnit()
-        checkAC04_6_reportsUnparseableOutput()
-        checkFix7_nonZeroExitCodeWithOnlySuccessMarkerIsNotSuccess()
-    }
 
     private func checkAC04_6_parsesSuccessReceipt() {
         let stdout = """

@@ -15,7 +15,13 @@ final class SkillInstallPhaseTests: XCTestCase {
 
     // MARK: - 请求快照
 
-    func testRequestNormalizesSourceAndPreservesDirectoryOrCommitReference() {
+    func testSkillInstallNormalizesSourcesAndGuardsRetryAndRefreshTransitions() {
+        checkRequestNormalizesSourceAndPreservesDirectoryOrCommitReference()
+        checkOnlyValidIdleRequestsBeginAndTransitionsRejectReentry()
+        checkInstallAndRefreshOutcomesControlRetryNoticeAndSourceRetention()
+    }
+
+    private func checkRequestNormalizesSourceAndPreservesDirectoryOrCommitReference() {
         let request = SkillInstallRequest(
             sourceType: SkillInstallRequest.gitSourceType,
             location: "  https://github.com/example/skills.git  ",
@@ -70,7 +76,7 @@ final class SkillInstallPhaseTests: XCTestCase {
 
     // MARK: - 状态机
 
-    func testOnlyValidIdleRequestsBeginAndTransitionsRejectReentry() {
+    private func checkOnlyValidIdleRequestsBeginAndTransitionsRejectReentry() {
         var machine = SkillInstallMachine()
         XCTAssertEqual(machine.phase, .idle)
         XCTAssertEqual(machine.phase.buttonTitle, "安装 Skill")
@@ -132,7 +138,7 @@ final class SkillInstallPhaseTests: XCTestCase {
         }
     }
 
-    func testInstallAndRefreshOutcomesControlRetryNoticeAndSourceRetention() {
+    private func checkInstallAndRefreshOutcomesControlRetryNoticeAndSourceRetention() {
         var machine = SkillInstallMachine()
         let request = gitRequest()
         XCTAssertTrue(machine.begin(request))

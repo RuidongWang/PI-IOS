@@ -6,7 +6,21 @@ import XCTest
 @testable import PIiOSNet
 
 final class RACPTurnLifecycleTests: XCTestCase {
-    func testReadOnlySessionRejectsSendingUntilAValidatedReopen() async throws {
+    func testReceiptsAndReopenResultsApplyOnlyToTheCurrentWritableTurn() async {
+        await assertAsyncNoThrow(checkReadOnlySessionRejectsSendingUntilAValidatedReopen)
+        await assertAsyncNoThrow(checkLateQueuedResponseDoesNotEnterReplacementSession)
+        await assertAsyncNoThrow(checkSameSessionSnapshotSupersedesPendingTurnReceipts)
+        await assertAsyncNoThrow(checkTurnAdmittedToQueueAfterSnapshotRemainsVisible)
+        await assertAsyncNoThrow(checkRetriedQueuedReceiptUsesCurrentUncertainTurn)
+        await assertAsyncNoThrow(checkUnverifiedLegacyRetryAcknowledgesWithoutOptimisticTurnState)
+        await assertAsyncNoThrow(checkLateSessionReadCannotClearTurnStartedWhileItWasPending)
+        await assertAsyncNoThrow(checkLateRunningStartResponseDoesNotReviveCompletedTurn)
+        await assertAsyncNoThrow(checkCompletedResponseDoesNotEraseNextRunningTurn)
+        await assertAsyncNoThrow(checkFailedTurnStaysVisibleWhenRunningReceiptArrivesLate)
+        await assertAsyncNoThrow(checkSessionGetNilActiveTurnClearsStaleRunningTurnAndActiveItems)
+    }
+
+    private func checkReadOnlySessionRejectsSendingUntilAValidatedReopen() async throws {
         let socket = DeferredTurnSocket()
         let client = RACPClient(testingSocket: socket, subscriptionId: nil, subscribedSessionId: "session_2")
         let pump = socket.forwardInbound(to: client)
@@ -32,12 +46,6 @@ final class RACPTurnLifecycleTests: XCTestCase {
         await socket.close()
     }
 
-    func testQueuedReceiptsRespectCurrentSessionAndSnapshotGeneration() async {
-        await assertAsyncNoThrow(checkLateQueuedResponseDoesNotEnterReplacementSession)
-        await assertAsyncNoThrow(checkSameSessionSnapshotSupersedesPendingTurnReceipts)
-        await assertAsyncNoThrow(checkTurnAdmittedToQueueAfterSnapshotRemainsVisible)
-    }
-
     private func checkLateQueuedResponseDoesNotEnterReplacementSession() async throws {
         let socket = DeferredTurnSocket()
         let client = RACPClient(testingSocket: socket, subscriptionId: nil, subscribedSessionId: "session_1")
@@ -57,11 +65,6 @@ final class RACPTurnLifecycleTests: XCTestCase {
         XCTAssertTrue(current.queuedTurns.isEmpty)
         XCTAssertNil(current.runningTurnId)
         await socket.close()
-    }
-
-    func testRetriesReconcileOnlyVerifiedTurnState() async {
-        await assertAsyncNoThrow(checkRetriedQueuedReceiptUsesCurrentUncertainTurn)
-        await assertAsyncNoThrow(checkUnverifiedLegacyRetryAcknowledgesWithoutOptimisticTurnState)
     }
 
     private func checkRetriedQueuedReceiptUsesCurrentUncertainTurn() async throws {
@@ -95,13 +98,6 @@ final class RACPTurnLifecycleTests: XCTestCase {
         XCTAssertTrue(view.queuedTurns.isEmpty)
         XCTAssertNil(view.runningTurnId)
         await socket.close()
-    }
-
-    func testLateStartAndSessionReadResponsesRespectTerminalAndNextRunningTurns() async {
-        await assertAsyncNoThrow(checkLateSessionReadCannotClearTurnStartedWhileItWasPending)
-        await assertAsyncNoThrow(checkLateRunningStartResponseDoesNotReviveCompletedTurn)
-        await assertAsyncNoThrow(checkCompletedResponseDoesNotEraseNextRunningTurn)
-        await assertAsyncNoThrow(checkFailedTurnStaysVisibleWhenRunningReceiptArrivesLate)
     }
 
     private func checkLateRunningStartResponseDoesNotReviveCompletedTurn() async throws {
@@ -305,7 +301,7 @@ final class RACPTurnLifecycleTests: XCTestCase {
         await socket.close()
     }
 
-    func testSessionGetNilActiveTurnClearsStaleRunningTurnAndActiveItems() async throws {
+    private func checkSessionGetNilActiveTurnClearsStaleRunningTurnAndActiveItems() async throws {
         let socket = DeferredTurnSocket(snapshotActiveTurnID: "turn_stale")
         let client = RACPClient(testingSocket: socket, subscriptionId: "sub_1", subscribedSessionId: "session_1")
         let pump = socket.forwardInbound(to: client)

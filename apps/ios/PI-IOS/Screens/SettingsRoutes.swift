@@ -9,21 +9,25 @@ struct AdaptorUnitRefreshTrigger: Equatable {
     let isOnline: Bool
 }
 
-/// 设置域的**分层**路由（契约 `docs/api/ios-ui-redesign.md` §2、§5.1）。
+/// 设置域的分层路由。
 ///
-/// 之前所有子页平铺在一个 `SettingsRoute` 里，「模型服务」和「全局 Skill」的父页
-/// 被迫是设置根。定稿 IA 要求它们在**服务器**之下，「外观 / 离线缓存上限 / 更新提醒」
-/// 在**本机偏好**之下，因此路由必须能表达层级。
-///
-/// 每个 case 自带它的父级：`servers` 与 `preferences` 是设置根的一级目录，
-/// 其余 case 各自声明自己挂在哪个目录下。压栈与回退都由这层父子关系推导，
-/// 调用点不需要自己拼父链。
+/// 设置根直达所有一级管理页（服务器、模型服务、全局 Skill、会话默认设置、
+/// Token 活动、本机偏好、运行日志）；二级子页各自声明直接父级，压栈与深链恢复
+/// 统一由父链推导，避免调用点手工拼接或返回绕路。
 enum SettingsRoute: Hashable {
     // MARK: 设置根的一级目录
 
-    /// 服务器管理（主机列表 + 当前连接 + 模型服务 + 全局 Skill）。
+    /// 服务器管理（主机列表 + 当前连接控制）。
     case servers
-    /// 本机偏好（外观 / 离线缓存上限 / 更新提醒）。
+    /// 模型服务：本机为当前服务器维护的模型接入配置。
+    case models
+    /// 全局 Skill：服务器上的技能目录。
+    case skills
+    /// 当前服务器上新会话使用的本机默认设置。
+    case sessionDefaults
+    /// 当前服务器的 Token 活动统计。
+    case tokenActivity(UUID)
+    /// 本机偏好（外观 / 离线缓存上限 / 任务提醒）。
     case preferences
     /// 运行日志。
     case logs
@@ -36,14 +40,13 @@ enum SettingsRoute: Hashable {
     case editServer(UUID)
     /// 安装或重装 PI-adaptor。
     case installAdaptor(UUID, directEndpoint: String? = nil)
-    /// 模型服务：本机为当前服务器维护的模型接入配置。
-    case models
+
+    // MARK: 模型服务之下
+
     /// 模型元数据：models.dev 目录的本机副本。
     case modelsCatalog
     /// 模型服务器记录：PI-adaptor 上的 provider 副本。
     case adaptorProviders
-    /// 全局 Skill：服务器上的技能目录。
-    case skills
 
     // MARK: 本机偏好之下
 
@@ -51,21 +54,15 @@ enum SettingsRoute: Hashable {
     case appearance
     /// 离线缓存上限单选。
     case cacheLimit
-    /// 更新提醒开关。
+    /// 任务提醒开关。
     case updateReminders
-    /// 当前服务器上新会话使用的本机默认设置。
-    case sessionDefaults
-    /// 当前服务器的 Token 活动统计。
-    case tokenActivity(UUID)
 
     /// 这个路由的直接父级。`nil` 表示它是设置根的一级目录。
     var parent: SettingsRoute? {
         switch self {
-        case .servers, .preferences, .logs, .sessionDefaults, .tokenActivity:
+        case .servers, .models, .skills, .sessionDefaults, .tokenActivity, .preferences, .logs:
             return nil
         case .addServer, .editServer, .installAdaptor:
-            return .servers
-        case .models, .skills:
             return .servers
         case .modelsCatalog, .adaptorProviders:
             return .models

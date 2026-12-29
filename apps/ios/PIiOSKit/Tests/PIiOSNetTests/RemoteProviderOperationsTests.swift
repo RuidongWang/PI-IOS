@@ -5,9 +5,16 @@ import PIiOSCore
 @testable import PIiOSNet
 
 final class RemoteProviderOperationsTests: XCTestCase {
-    func testDiscoveryUsesActiveRACPAndRetriesOnlyUnsupportedProtocol() async {
+    func testProviderRequestsScopeKeysBindingsAndRetriesToTheMatchingOperation() async {
         await assertAsyncNoThrow(checkDiscoveryUsesActiveRACPAdHocSchemaWithoutIdempotencyOrSSH)
         await checkDiscoveryForwardsProtocolAndRetriesOnlyWhenOldHostRejectsIt()
+        await checkCreateUsesPayloadScopedIdempotencyAndNeverTreatsConflictAsSuccess()
+        await assertAsyncNoThrow(checkDeleteUsesProviderDeleteAndNeverExecutesCLI)
+        await assertAsyncNoThrow(checkDeleteMapsRealClientNotFoundToAbsent)
+        await assertAsyncNoThrow(checkDeleteMapsRealClientServerErrorToFailure)
+        await assertAsyncNoThrow(checkDeleteUsesFreshIdempotencyKeyPerAttempt)
+        await assertAsyncNoThrow(checkBindingUsesV2SessionAndProviderList)
+        await assertAsyncNoThrow(checkBindingSecondRPCUsesRemainingAggregateBudget)
     }
 
     private func checkDiscoveryUsesActiveRACPAdHocSchemaWithoutIdempotencyOrSSH() async throws {
@@ -60,7 +67,7 @@ final class RemoteProviderOperationsTests: XCTestCase {
         }
     }
 
-    func testCreateUsesPayloadScopedIdempotencyAndNeverTreatsConflictAsSuccess() async {
+    private func checkCreateUsesPayloadScopedIdempotencyAndNeverTreatsConflictAsSuccess() async {
         await assertAsyncNoThrow(checkImportUsesProviderCreateWithWriteContext)
         await assertAsyncNoThrow(checkImportIdempotencyKeyFollowsPayloadFingerprint)
         // 同键不同载荷和服务商重名都必须给出可读的冲突提示。
@@ -133,13 +140,6 @@ final class RemoteProviderOperationsTests: XCTestCase {
         )
     }
 
-    func testDeleteUsesFreshWriteContextAndOnlyNotFoundCountsAsAbsent() async {
-        await assertAsyncNoThrow(checkDeleteUsesProviderDeleteAndNeverExecutesCLI)
-        await assertAsyncNoThrow(checkDeleteMapsRealClientNotFoundToAbsent)
-        await assertAsyncNoThrow(checkDeleteMapsRealClientServerErrorToFailure)
-        await assertAsyncNoThrow(checkDeleteUsesFreshIdempotencyKeyPerAttempt)
-    }
-
     private func checkDeleteUsesProviderDeleteAndNeverExecutesCLI() async throws {
         let client = RecordingProviderV2Client()
         let receipt = try await RemoteProviderOperations.removeProvider(
@@ -194,11 +194,6 @@ final class RemoteProviderOperationsTests: XCTestCase {
             return XCTFail("超时不能当作删除成功：\(receipt)")
         }
         XCTAssertEqual(failure, .timeout)
-    }
-
-    func testBindingUsesV2RPCsWithinOneAggregateDeadline() async {
-        await assertAsyncNoThrow(checkBindingUsesV2SessionAndProviderList)
-        await assertAsyncNoThrow(checkBindingSecondRPCUsesRemainingAggregateBudget)
     }
 
     private func checkBindingUsesV2SessionAndProviderList() async throws {

@@ -8,12 +8,12 @@ import NIOSSH
 ///
 /// fixture 全部由 `ssh-keygen` 临时生成（`Tests/PIiOSNetTests/Fixtures/`），
 /// 因此这里断言的是「与 OpenSSH 自己的输出一致」——私钥能被解析、公钥与 `.pub` 逐字节相同。
-final class SSHPrivateKeyParserTests: XCTestCase {
+struct SSHPrivateKeyParserChecks {
     private let passphrase = SSHFixture.passphrase
 
     // MARK: 未加密私钥
 
-    func testKeyMetadataAndPublicBytesMatchOpenSSHAcrossSupportedFormats() {
+    func checkKeyMetadataAndPublicBytesMatchOpenSSHAcrossSupportedFormats() {
         for fixture in [
             "ed25519_none.key", "ecdsa256_none.key", "ecdsa384_none.key", "ecdsa521_none.key",
             "rsa2048_none.key", "rsa3072_none.key",
@@ -58,7 +58,7 @@ final class SSHPrivateKeyParserTests: XCTestCase {
 
     // MARK: 带口令私钥（bcrypt_pbkdf + AES-CTR）
 
-    func testEncryptedKeysDistinguishMissingAndIncorrectPassphrases() throws {
+    func checkEncryptedKeysDistinguishMissingAndIncorrectPassphrases() throws {
         do {
             let text = try SSHFixture.text("ed25519_pass.key")
             XCTAssertThrowsError(try SSHPrivateKeyParser.parse(openSSHPrivateKey: text)) { error in
@@ -80,7 +80,7 @@ final class SSHPrivateKeyParserTests: XCTestCase {
 
     // MARK: 明确拒绝的格式（附修复命令）
 
-    func testUnsupportedFormatsCiphersAndMalformedCheckIntsGiveSpecificErrors() {
+    func checkUnsupportedFormatsCiphersAndMalformedCheckIntsGiveSpecificErrors() {
         checkUnsupportedPrivateKeyFormatsProvideConversionHints()
         XCTAssertNoThrow(try checkUnsupportedCipherIsReportedWithReencryptCommand())
         XCTAssertNoThrow(try checkMismatchedCheckIntOnUnencryptedKeyIsRejected())

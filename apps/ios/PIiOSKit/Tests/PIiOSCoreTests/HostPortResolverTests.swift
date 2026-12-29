@@ -2,8 +2,8 @@ import XCTest
 
 @testable import PIiOSCore
 
-final class HostPortResolverTests: XCTestCase {
-    func testFirstValidPortWinsAndLegacyProbingRequiresOptIn() {
+extension EndpointPolicyTests {
+    func checkFirstValidPortWinsAndLegacyProbingRequiresOptIn() {
         let cases: [(String, Int?)] = [
             ("19445\n44271\n", 19445),
             ("not-a-port\n0\n70000\n 8080 \n", 8080),

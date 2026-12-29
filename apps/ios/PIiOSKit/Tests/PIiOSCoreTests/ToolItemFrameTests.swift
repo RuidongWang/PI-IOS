@@ -9,7 +9,7 @@ import XCTest
 /// `tool.completed {itemId,status,result}`。因此 `toolName` 只在第一帧出现，
 /// 结果正文只在最后一帧的 `result`（Pi 的 `AgentToolResult`）里出现——
 /// 归约器必须把两者都落到同一条 `item.id` 上，否则卡片既丢工具名也丢正文。
-final class ToolItemFrameTests: XCTestCase {
+struct ToolItemFrameChecks {
     private let cursorEpoch = "ep_tool"
 
     private func event(_ json: String) throws -> RACPEvent {
@@ -55,7 +55,7 @@ final class ToolItemFrameTests: XCTestCase {
         return model
     }
 
-    func testCompletedToolFramesExposeResultNameAndCommittedPreviewID() throws {
+    func checkCompletedToolFramesExposeResultNameAndCommittedPreviewID() throws {
         // `tool.completed` 必须把 `result.content[].text` 渲染成卡片正文，并保留工具名与状态。
         do {
             let model = model()
@@ -107,7 +107,7 @@ final class ToolItemFrameTests: XCTestCase {
         XCTAssertEqual(multi.item(id: "call_1")?.text, "ab")
     }
 
-    func testStreamingBodyAccumulatesDeltasAndSurvivesEmptyCompletion() throws {
+    func checkStreamingBodyAccumulatesDeltasAndSurvivesEmptyCompletion() throws {
         // `tool.updated` 的 `delta` 是追加文本（契约 §7.2），必须累计到同一条卡片正文上。
         do {
             let model = model()

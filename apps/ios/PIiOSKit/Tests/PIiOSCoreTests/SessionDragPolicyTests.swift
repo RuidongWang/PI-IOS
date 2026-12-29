@@ -2,8 +2,8 @@ import CoreGraphics
 import XCTest
 @testable import PIiOSCore
 
-final class SessionDragPolicyTests: XCTestCase {
-    func testDragActivationAndDropRespectGesturePinAndProjectBoundaries() {
+extension SessionOrderingPolicyTests {
+    func checkDragActivationAndDropRespectGesturePinAndProjectBoundaries() {
         XCTAssertEqual(SessionDragPolicy.longPressDuration, 0.5)
         XCTAssertEqual(SessionDragPolicy.scrollCancellationDistance, 8)
 

@@ -9,9 +9,15 @@ final class OfflineSessionCacheSchemaTests: XCTestCase {
     private let clientA = UUID(uuidString: "11111111-1111-1111-1111-111111111111")!
     private let base = Date(timeIntervalSince1970: 1_700_000_000)
 
-    func testCurrentAndLegacyDocumentsRoundTripWithoutLoss() {
+    func testDocumentRoundTripEnforcesRetentionScopeAndSafeReadOnlyApprovals() {
         XCTAssertNoThrow(try checkDocumentRoundTripPreservesItemsCursorApprovalsAndDraft())
         XCTAssertNoThrow(try checkLegacyEntriesOnlyFileDecodesAndUpgradesWithoutDataLoss())
+        checkHostIsolationCoversEveryTable()
+        checkCursorAndDraftDeduplicatePerHostAndSession()
+        checkPruningAppliesTwentySessionsAndTwoHundredItemsAcrossSchema()
+        checkCachedApprovalsAreReadOnlyAndFollowAuthoritativeRevisions()
+        checkWriteLeasesRequireMatchingGenerationHostAndSessionBytes()
+        checkDiskProjectionExcludesCredentialsAndRedactsApprovalPayloads()
     }
 
     private func checkDocumentRoundTripPreservesItemsCursorApprovalsAndDraft() throws {
@@ -81,12 +87,6 @@ final class OfflineSessionCacheSchemaTests: XCTestCase {
         XCTAssertEqual(upgraded.version, OfflineSessionCacheDocument.currentVersion)
     }
 
-    func testSchemaAppliesHostIsolationDeduplicationAndRetentionAcrossTables() {
-        checkHostIsolationCoversEveryTable()
-        checkCursorAndDraftDeduplicatePerHostAndSession()
-        checkPruningAppliesTwentySessionsAndTwoHundredItemsAcrossSchema()
-    }
-
     private func checkHostIsolationCoversEveryTable() {
         let snapshot = OfflineSessionCacheSnapshot(
             entries: [
@@ -117,7 +117,7 @@ final class OfflineSessionCacheSchemaTests: XCTestCase {
         XCTAssertNil(snapshot.cachedSession(hostID: nil, sessionID: "ses_1"))
     }
 
-    func testCachedApprovalsAreReadOnlyAndFollowAuthoritativeRevisions() {
+    private func checkCachedApprovalsAreReadOnlyAndFollowAuthoritativeRevisions() {
         let card = approval(
             "ap_1",
             session: "ses_1",
@@ -215,7 +215,7 @@ final class OfflineSessionCacheSchemaTests: XCTestCase {
         })
     }
 
-    func testWriteLeasesRequireMatchingGenerationHostAndSessionBytes() {
+    private func checkWriteLeasesRequireMatchingGenerationHostAndSessionBytes() {
         let lease = OfflineSessionCacheWriteLease(
             clientID: clientA,
             connectionGeneration: 7,
@@ -248,7 +248,7 @@ final class OfflineSessionCacheSchemaTests: XCTestCase {
         XCTAssertTrue(first.isCurrentHost(clientID: clientA, connectionGeneration: 7, hostID: hostA))
     }
 
-    func testDiskProjectionExcludesCredentialsAndRedactsApprovalPayloads() {
+    private func checkDiskProjectionExcludesCredentialsAndRedactsApprovalPayloads() {
         XCTAssertEqual(
             CacheFieldPolicy.violations(inFields: OfflineSessionCacheSchema.allColumns),
             []

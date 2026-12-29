@@ -1,5 +1,6 @@
 import Foundation
 import Combine
+import PIHistoryTestSupport
 import XCTest
 import PIiOSCore
 import PIiOSNet
@@ -7,7 +8,16 @@ import PIiOSNet
 
 @MainActor
 final class SessionExperienceTests: XCTestCase {
-    func testResumingAndSwitchingSessionsClearFeedbackAndFlushOnlyPendingWrites() async {
+    func testSessionNavigationAndTaskDeliveryRespectHostAndSelectionChanges() async {
+        await checkResumingAndSwitchingSessionsClearFeedbackAndFlushOnlyPendingWrites()
+        await assertAsyncNoThrow(checkProjectNavigationCoalescesWritesAndActivityOnlyUpdatesTheCatalog)
+        await assertAsyncNoThrow(checkHostActivityUpdatesUnattachedRowsAndDoesNotResurrectDeletedSessions)
+        await assertAsyncNoThrow(checkDefaultsPersistPerHostAndAutomaticRequiresAnAllowedPolicy)
+        await assertAsyncNoThrow(checkTaskReceiptSurvivesReopenAndRebindingCannotReadIt)
+        await assertAsyncNoThrow(checkTaskResultsRejectStaleEventsAndKeepHostsSeparate)
+    }
+
+    private func checkResumingAndSwitchingSessionsClearFeedbackAndFlushOnlyPendingWrites() async {
         var current = host("A", current: true)
         XCTAssertEqual(LandingRule.initialRoot(hosts: [current], resumableSession: true), .settings)
         current.pairedAt = Date()
@@ -32,7 +42,7 @@ final class SessionExperienceTests: XCTestCase {
         XCTAssertEqual(flushes, 1)
     }
 
-    func testTaskReceiptSurvivesReopenAndRebindingCannotReadIt() async throws {
+    private func checkTaskReceiptSurvivesReopenAndRebindingCannotReadIt() async throws {
         let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
         defer { try? FileManager.default.removeItem(at: directory) }
@@ -69,7 +79,7 @@ final class SessionExperienceTests: XCTestCase {
         XCTAssertTrue(deleted.turns.isEmpty && deleted.accepted.isEmpty)
     }
 
-    func testTaskResultsRejectStaleEventsAndKeepHostsSeparate() async throws {
+    private func checkTaskResultsRejectStaleEventsAndKeepHostsSeparate() async throws {
         let connection = makeConnection()
         let client = makeDisconnectedClient()
         let firstHost = UUID(), secondHost = UUID()
@@ -119,7 +129,7 @@ final class SessionExperienceTests: XCTestCase {
         XCTAssertTrue(model.activeTasks(hostID: current.id).isEmpty)
     }
 
-    func testProjectNavigationCoalescesWritesAndActivityOnlyUpdatesTheCatalog() async throws {
+    private func checkProjectNavigationCoalescesWritesAndActivityOnlyUpdatesTheCatalog() async throws {
         let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: directory) }
         let url = directory.appendingPathComponent("state.json")
@@ -185,7 +195,7 @@ final class SessionExperienceTests: XCTestCase {
         XCTAssertEqual(StateFile.load(from: url).state.projectBrowserPaths[current.id.uuidString], "/work")
     }
 
-    func testHostActivityUpdatesUnattachedRowsAndDoesNotResurrectDeletedSessions() async throws {
+    private func checkHostActivityUpdatesUnattachedRowsAndDoesNotResurrectDeletedSessions() async throws {
         let connection = makeConnection()
         let client = makeDisconnectedClient()
         connection.installConnectionPiecesForTesting(oldClient: client, hostID: UUID())
@@ -215,7 +225,7 @@ final class SessionExperienceTests: XCTestCase {
         XCTAssertEqual(connection.sessionListStatus(legacy), .offline)
     }
 
-    func testDefaultsPersistPerHostAndAutomaticRequiresAnAllowedPolicy() async throws {
+    private func checkDefaultsPersistPerHostAndAutomaticRequiresAnAllowedPolicy() async throws {
         let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
         defer { try? FileManager.default.removeItem(at: directory) }

@@ -7,7 +7,16 @@ import PIiOSNet
 
 @MainActor
 final class InteractionSmoothnessTests: XCTestCase {
-    func testKeystrokesDoNotRepublishTheConversation() {
+    func testComposerAvailabilityTracksTurnControlsAndNavigation() async {
+        checkKeystrokesDoNotRepublishTheConversation()
+        checkComposerOperationDoesNotBlockInterruptAndSwitchInvalidatesTarget()
+        checkOpeningFeedbackIsSynchronousAndBlocksOldSessionWrites()
+        await checkFailedOpenRetainsDestinationAndStopsSpinner()
+        checkCancelOnlyCancelsTheMatchingOpeningTarget()
+        await checkSendAvailabilityTracksBindingFreshnessAndSessionChanges()
+    }
+
+    private func checkKeystrokesDoNotRepublishTheConversation() {
         let session = SessionController()
         var changes = 0
         let subscription = session.objectWillChange.sink { changes += 1 }
@@ -18,7 +27,7 @@ final class InteractionSmoothnessTests: XCTestCase {
         subscription.cancel()
     }
 
-    func testComposerOperationDoesNotBlockInterruptAndSwitchInvalidatesTarget() {
+    private func checkComposerOperationDoesNotBlockInterruptAndSwitchInvalidatesTarget() {
         let session = availableSession()
         session.runningTurnId = "running"
         let token = session.beginBusy()
@@ -27,12 +36,6 @@ final class InteractionSmoothnessTests: XCTestCase {
         session.prepareToOpen(sessionId: "another")
         XCTAssertFalse(session.canInterrupt)
         session.endBusy(token)
-    }
-
-    func testOpenFeedbackTracksDestinationFailureAndMatchingCancellation() async {
-        checkOpeningFeedbackIsSynchronousAndBlocksOldSessionWrites()
-        await checkFailedOpenRetainsDestinationAndStopsSpinner()
-        checkCancelOnlyCancelsTheMatchingOpeningTarget()
     }
 
     private func checkOpeningFeedbackIsSynchronousAndBlocksOldSessionWrites() {
@@ -72,7 +75,7 @@ final class InteractionSmoothnessTests: XCTestCase {
         XCTAssertFalse(session.isAttaching)
     }
 
-    func testSendAvailabilityTracksBindingFreshnessAndSessionChanges() async {
+    private func checkSendAvailabilityTracksBindingFreshnessAndSessionChanges() async {
         await checkSwitchingCancelsFrozenSendAndPreservesDraft()
         checkReselectingCurrentBindingKeepsSendEnabled()
 

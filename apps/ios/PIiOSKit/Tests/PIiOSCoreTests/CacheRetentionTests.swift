@@ -3,12 +3,12 @@ import XCTest
 @testable import PIiOSCore
 
 /// 契约 §6；spec AC-15.1 / AC-15.3。
-final class CacheRetentionTests: XCTestCase {
+struct CacheRetentionChecks {
     private let base = Date(timeIntervalSince1970: 1_700_000_000)
 
     // MARK: - 保留上限（AC-15.1）
 
-    func testAC15_1_itemAndSessionLimitsRetainNewestWithinEachScope() {
+    func checkAC15_1_itemAndSessionLimitsRetainNewestWithinEachScope() {
         checkAC15_1_retentionLimitsMatchContract()
         checkAC15_1_keepsNewestItemsRegardlessOfInputOrder()
         checkAC15_1_prunesEachSessionIndependently()
@@ -129,7 +129,7 @@ final class CacheRetentionTests: XCTestCase {
 
     // MARK: - 完整轮次裁剪
 
-    func testTurnRetentionPreservesGroupsOrderingAndSessionIsolation() {
+    func checkTurnRetentionPreservesGroupsOrderingAndSessionIsolation() {
         let items = [
             CacheItemRecord(id: "old-user", sessionId: "ses_1", createdAt: base, turnId: "turn:old"),
             CacheItemRecord(id: "old-reply", sessionId: "ses_1", createdAt: base.addingTimeInterval(1), turnId: "turn:old"),
@@ -184,7 +184,7 @@ final class CacheRetentionTests: XCTestCase {
 
     // MARK: - 缓存不得含密钥（AC-15.3）
 
-    func testAC15_3_schemaGuardRejectsSecretColumns() {
+    func checkAC15_3_schemaGuardRejectsSecretColumns() {
         checkAC15_3_cacheSchemaContainsNoSecretFields()
         checkAC15_3_secretFieldNamesAreDetected()
         checkAC15_3_assertCleanRejectsSecretColumns()

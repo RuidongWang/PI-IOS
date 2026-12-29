@@ -3,7 +3,13 @@ import XCTest
 @testable import PIiOSCore
 
 final class ProviderSecretDisplayTests: XCTestCase {
-    func testSecretLabelsAndGuidanceReflectStorageAndLocalAvailability() {
+    func testKeyMetadataAndBindingControlSecretDisplayAndAvailability() {
+        checkSecretLabelsAndGuidanceReflectStorageAndLocalAvailability()
+        XCTAssertNoThrow(try RACPV2ProviderKeyStorageChecks().checkDecodesOptionalKeyStorage())
+        checkBindingDistinguishesAvailabilityAndRejectsUnknownFields()
+    }
+
+    private func checkSecretLabelsAndGuidanceReflectStorageAndLocalAvailability() {
         let cases: [(String, Bool, String?, ProviderSecretStatus, String)] = [
             ("none", false, nil, .notRequired, "无需密钥"),
             ("api_key", true, "sk-…1234", .serverManaged(mask: "sk-…1234"), "密钥 sk-…1234"),
@@ -38,7 +44,7 @@ final class ProviderSecretDisplayTests: XCTestCase {
     }
 }
 
-final class RACPV2ProviderKeyStorageTests: XCTestCase {
+struct RACPV2ProviderKeyStorageChecks {
     private let baseJSON = """
     {
       "id": "6f1c2a3e-4b5d-4c7e-8f90-a1b2c3d4e5f6",
@@ -57,7 +63,7 @@ final class RACPV2ProviderKeyStorageTests: XCTestCase {
     }
     """
 
-    func testDecodesOptionalKeyStorage() throws {
+    func checkDecodesOptionalKeyStorage() throws {
         let json = baseJSON.replacingOccurrences(
             of: "\"apiKeyMask\": null,",
             with: "\"apiKeyMask\": null,\n  \"keyStorage\": \"client\","

@@ -8,9 +8,20 @@ import PIiOSNet
 
 @MainActor
 final class ConnectionLifecycleTests: XCTestCase {
-    func testHostReplacementInvalidatesLateConnectionAndCatalogResults() async {
+    func testOnlyCurrentValidationMayCommitOrRestoreRouteTrust() async {
         await checkLatePortFailureCannotDisconnectReplacementHost()
         await checkForegroundCatalogReusesFreshRestoreSnapshotAndRejectsStaleGenerations()
+        checkLocalBacklogKeepsReconnectHintWithoutDisplayingRemoteText()
+        await assertAsyncNoThrow(checkDisconnectInvalidatesActiveAndCandidateBeforeDelayedFlush)
+        await checkCandidateFailureDoesNotForceDroppedOldClientOnline()
+        await assertAsyncNoThrow(checkCancellationAfterCandidatePointerExchangeCannotRestoreOnline)
+        await checkOldSSHFailureBeforePromotionBlocksCandidate()
+        await assertAsyncNoThrow(checkPromotingDirectReplacesPendingSSHCatalogRefresh)
+        await assertAsyncNoThrow(checkRetryBootstrapDirectDoesNotRunInstallOrPair)
+        await assertAsyncNoThrow(checkDirectPinIsCommittedOnlyAfterValidationAndFailurePreservesOldPin)
+        await assertAsyncNoThrow(checkDiscardedDirectRetryCannotOverwriteTheSavedPin)
+        await assertAsyncNoThrow(checkDirectEndpointChangeRequiresReconnectAndSSHOnlyClearsTrustBeforeClose)
+        await checkLeavingPendingDirectClearsOnlyMatchingTrustWithoutConfirmingSSHOnly()
     }
 
     private func checkLatePortFailureCannotDisconnectReplacementHost() async {
@@ -29,7 +40,7 @@ final class ConnectionLifecycleTests: XCTestCase {
         XCTAssertFalse(model.state.isOnline)
     }
 
-    func testLocalBacklogKeepsReconnectHintWithoutDisplayingRemoteText() {
+    private func checkLocalBacklogKeepsReconnectHintWithoutDisplayingRemoteText() {
         let local = ConnectionModel.sanitizedForDisplay(.updateBacklog)
         XCTAssertFalse(local.isOnline)
         XCTAssertEqual(local.detail, "更新积压，请重新连接以同步会话。")
@@ -61,14 +72,6 @@ final class ConnectionLifecycleTests: XCTestCase {
         model.connectionGeneration += 1
         await model.apply(.hostSnapshot(projects: [], sessions: []), client: client, generation: generation)
         XCTAssertFalse(model.hasCurrentCatalog(since: resumeStartedAt))
-    }
-
-    func testCandidatePromotionRespectsDisconnectCancellationAndPriorRouteState() async {
-        await assertAsyncNoThrow(checkDisconnectInvalidatesActiveAndCandidateBeforeDelayedFlush)
-        await checkCandidateFailureDoesNotForceDroppedOldClientOnline()
-        await assertAsyncNoThrow(checkCancellationAfterCandidatePointerExchangeCannotRestoreOnline)
-        await checkOldSSHFailureBeforePromotionBlocksCandidate()
-        await assertAsyncNoThrow(checkPromotingDirectReplacesPendingSSHCatalogRefresh)
     }
 
     private func checkDisconnectInvalidatesActiveAndCandidateBeforeDelayedFlush() async throws {
@@ -257,12 +260,6 @@ final class ConnectionLifecycleTests: XCTestCase {
         XCTAssertEqual(KeychainStore.loadDirectTLSTrustPin(hostID: host.id), original)
     }
 
-    func testDirectRetryCommitsTrustOnlyForSuccessfulCurrentValidation() async {
-        await assertAsyncNoThrow(checkRetryBootstrapDirectDoesNotRunInstallOrPair)
-        await assertAsyncNoThrow(checkDirectPinIsCommittedOnlyAfterValidationAndFailurePreservesOldPin)
-        await assertAsyncNoThrow(checkDiscardedDirectRetryCannotOverwriteTheSavedPin)
-    }
-
     private func checkRetryBootstrapDirectDoesNotRunInstallOrPair() async throws {
         let model = ConnectionModel()
         let host = makeHost()
@@ -331,11 +328,6 @@ final class ConnectionLifecycleTests: XCTestCase {
             KeychainStore.loadDirectTLSTrustPin(hostID: host.id)?.certificateSHA256,
             String(repeating: "b", count: 64)
         )
-    }
-
-    func testRouteChangesAndAbandonedValidationClearOnlyMatchingTrust() async {
-        await assertAsyncNoThrow(checkDirectEndpointChangeRequiresReconnectAndSSHOnlyClearsTrustBeforeClose)
-        await checkLeavingPendingDirectClearsOnlyMatchingTrustWithoutConfirmingSSHOnly()
     }
 
     private func checkDirectEndpointChangeRequiresReconnectAndSSHOnlyClearsTrustBeforeClose() async throws {

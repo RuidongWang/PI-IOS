@@ -32,6 +32,8 @@ final class ConnectionModel: ObservableObject {
     }
     let catalog = HostCatalog()
     let tasks = TaskInbox()
+    let workspaceInbox = WorkspaceInbox()
+    let workspaceChanges = PassthroughSubject<Void, Never>()
     var taskBindingProvider: ((UUID, String?) -> TaskBinding?)?
     var onCatalogChange: (() -> Void)?
     var projects: [RACPProjectSummary] {

@@ -7,7 +7,16 @@ import XCTest
 /// `DirectWebSocketOpenGate` 是 101 升级成功的唯一判据，必须做到：
 /// open / 失败 / 取消 三者只有第一个生效；迟到回调、并发结算与取消都不能让等待者悬挂。
 final class DirectWebSocketOpenGateTests: XCTestCase {
-    func testOpenAndFailureOutcomesPersistForEarlyAndLateWaiters() async throws {
+    func testWebSocketOpeningAndFramingPreserveEventOrder() async {
+        await assertAsyncNoThrow(checkOpenAndFailureOutcomesPersistForEarlyAndLateWaiters)
+        await assertAsyncNoThrow(checkCancellationBeforeOpenSettlesCanceledAndNeverHangs)
+        await checkLateOpenAfterCancellationDoesNotOverrideSettledOutcome()
+        await checkConcurrentSettlementsResolveExactlyOnce()
+        XCTAssertNoThrow(try WebSocketFramerChecks().checkFrameEncodingAndIncrementalDecodingPreserveControlAndFragmentBoundaries())
+        XCTAssertNoThrow(try WebSocketFramerChecks().checkRejectsUnexpectedContinuationAndOversizedLengthsIncludingFragments())
+    }
+
+    private func checkOpenAndFailureOutcomesPersistForEarlyAndLateWaiters() async throws {
         func check(_ gate: DirectWebSocketOpenGate, expected: DirectWebSocketOpenGate.Outcome, opened: Bool) async {
             let first = await gate.wait()
             let second = await gate.wait()
@@ -43,11 +52,6 @@ final class DirectWebSocketOpenGateTests: XCTestCase {
         XCTAssertEqual(outcome, .opened(negotiatedProtocol: RACPWebSocket.subprotocol))
     }
 
-    func testCancellationResumesWaitersAndCannotBeOverwrittenByLateOpen() async {
-        await assertAsyncNoThrow(checkCancellationBeforeOpenSettlesCanceledAndNeverHangs)
-        await checkLateOpenAfterCancellationDoesNotOverrideSettledOutcome()
-    }
-
     private func checkCancellationBeforeOpenSettlesCanceledAndNeverHangs() async throws {
         let gate = DirectWebSocketOpenGate()
         let waiter = Task { () -> DirectWebSocketOpenGate.Outcome in
@@ -75,7 +79,7 @@ final class DirectWebSocketOpenGateTests: XCTestCase {
         XCTAssertTrue(gate.didOpen)
     }
 
-    func testConcurrentSettlementsResolveExactlyOnce() async {
+    private func checkConcurrentSettlementsResolveExactlyOnce() async {
         let gate = DirectWebSocketOpenGate()
         let waiters = (0..<16).map { _ in
             Task { await gate.wait() }
