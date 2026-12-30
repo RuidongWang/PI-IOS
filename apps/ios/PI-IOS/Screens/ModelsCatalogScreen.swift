@@ -14,7 +14,7 @@ struct ModelsCatalogScreen: View {
     @State private var errorMessage: String?
 
     var body: some View {
-        SettingsPage(title: "模型元数据", topPadding: PISpacing.s8) {
+        SettingsPage(title: "模型元数据") {
             overviewSection
             sourceSection
             actionSection
@@ -33,36 +33,21 @@ struct ModelsCatalogScreen: View {
     }
 
     private var overviewSection: some View {
-        PIGroup("目录状态") {
-            PIListRow(
-                title: "来源",
-                value: sourceText,
-                icon: "shippingbox",
-                isReadOnly: true,
-                showsDivider: true
-            )
-            .accessibilityIdentifier("modelsCatalog.source")
-            PIListRow(
-                title: "覆盖范围",
-                value: coverageText,
-                icon: "square.stack.3d.up",
-                isReadOnly: true,
-                showsDivider: true
-            )
-            .accessibilityIdentifier("modelsCatalog.coverage")
-            PIListRow(
-                title: "更新时间",
-                value: updatedText,
-                icon: "clock",
-                isReadOnly: true,
-                showsDivider: false
-            )
-            .accessibilityIdentifier("modelsCatalog.updatedAt")
+        PIGroup {
+            PIKeyValueRow(title: "来源", value: sourceText)
+                .accessibilityElement(children: .combine)
+                .accessibilityIdentifier("modelsCatalog.source")
+            PIKeyValueRow(title: "覆盖范围", value: coverageText)
+                .accessibilityElement(children: .combine)
+                .accessibilityIdentifier("modelsCatalog.coverage")
+            PIKeyValueRow(title: "更新时间", value: updatedText, showsDivider: false)
+                .accessibilityElement(children: .combine)
+                .accessibilityIdentifier("modelsCatalog.updatedAt")
         }
     }
 
     private var sourceSection: some View {
-        PIGroup("数据来源") {
+        PIGroup("更新地址") {
             VStack(alignment: .leading, spacing: PISpacing.s8) {
                 Text(ModelsDevCatalogStore.remoteURL.absoluteString)
                     .font(PIFont.metaMono)
@@ -70,9 +55,7 @@ struct ModelsCatalogScreen: View {
                     .textSelection(.enabled)
                     .fixedSize(horizontal: false, vertical: true)
                     .accessibilityIdentifier("modelsCatalog.sourceURL")
-                Text("更新只影响之后获取或导入模型时的默认参数，不会改写已经保存的模型配置。")
-                    .font(PIFont.caption)
-                    .foregroundStyle(PIColor.text2)
+                Text("更新只影响之后获取或导入模型时的默认参数，不会改写已经保存的模型配置。").piCaption()
                     .fixedSize(horizontal: false, vertical: true)
                 if let warning = catalogStore.snapshot.warning {
                     PIInlineMessage(kind: .warning, text: warning)
@@ -84,24 +67,21 @@ struct ModelsCatalogScreen: View {
     }
 
     private var actionSection: some View {
-        PIGroup {
-            VStack(spacing: PISpacing.s12) {
-                PIPrimaryButton(
-                    title: isWorking ? "正在更新…" : "立即更新",
-                    isEnabled: !isWorking
-                ) {
-                    Task { await update() }
-                }
-                .accessibilityIdentifier("modelsCatalog.update")
-                PISecondaryButton(
-                    title: "恢复内置快照",
-                    isEnabled: !isWorking && catalogStore.snapshot.source == .downloaded
-                ) {
-                    Task { await resetToBundled() }
-                }
-                .accessibilityIdentifier("modelsCatalog.reset")
+        VStack(spacing: PISpacing.s12) {
+            PIPrimaryButton(
+                title: isWorking ? "正在更新…" : "立即更新",
+                isEnabled: !isWorking
+            ) {
+                Task { await update() }
             }
-            .padding(PISpacing.s16)
+            .accessibilityIdentifier("modelsCatalog.update")
+            PISecondaryButton(
+                title: "恢复内置快照",
+                isEnabled: !isWorking && catalogStore.snapshot.source == .downloaded
+            ) {
+                Task { await update(reset: true) }
+            }
+            .accessibilityIdentifier("modelsCatalog.reset")
         }
     }
 
@@ -126,7 +106,7 @@ struct ModelsCatalogScreen: View {
         return date.formatted(date: .abbreviated, time: .shortened)
     }
 
-    private func update() async {
+    private func update(reset: Bool = false) async {
         guard !isWorking else { return }
         isWorking = true
         statusMessage = nil
@@ -134,24 +114,13 @@ struct ModelsCatalogScreen: View {
         defer { isWorking = false }
 
         do {
-            try await catalogStore.refresh()
-            statusMessage = "已更新到 models.dev 最新目录。"
-        } catch {
-            errorMessage = (error as? LocalizedError)?.errorDescription
-                ?? error.localizedDescription
-        }
-    }
-
-    private func resetToBundled() async {
-        guard !isWorking else { return }
-        isWorking = true
-        statusMessage = nil
-        errorMessage = nil
-        defer { isWorking = false }
-
-        do {
-            try await catalogStore.resetToBundled()
-            statusMessage = "已恢复 App 内置快照。"
+            if reset {
+                try await catalogStore.resetToBundled()
+                statusMessage = "已恢复 App 内置快照。"
+            } else {
+                try await catalogStore.refresh()
+                statusMessage = "已更新到 models.dev 最新目录。"
+            }
         } catch {
             errorMessage = (error as? LocalizedError)?.errorDescription
                 ?? error.localizedDescription

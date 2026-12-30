@@ -42,5 +42,4 @@ final class NetworkResult<Value: Sendable>: @unchecked Sendable {
     }
 
     func succeed(_ value: Value) { finish(.success(value)) }
-    func fail(_ error: Error) { finish(.failure(error)) }
 }

@@ -16,43 +16,17 @@ public enum ModelsDevCatalogHTTPError: Error, Equatable, Sendable {
     case invalidResponse
 }
 
+extension ModelsDevCatalogHTTPError: CatalogRequestError {}
+
 public struct URLSessionModelsDevCatalogHTTP: ModelsDevCatalogHTTP {
-    private let session: URLSession
-    private let timeout: TimeInterval
+    private let session: CatalogSession<ModelsDevCatalogHTTPError>
 
     public init(timeout: TimeInterval = 30) {
-        let configuration = URLSessionConfiguration.ephemeral
-        configuration.timeoutIntervalForRequest = timeout
-        configuration.timeoutIntervalForResource = timeout
-        configuration.waitsForConnectivity = false
-        configuration.httpMaximumConnectionsPerHost = 1
-        configuration.requestCachePolicy = .reloadIgnoringLocalCacheData
-        self.session = URLSession(configuration: configuration)
-        self.timeout = timeout
+        session = CatalogSession(timeout: timeout)
     }
 
     public func data(for url: URL) async throws -> (Data, Int) {
-        var request = URLRequest(url: url)
-        request.timeoutInterval = timeout
-        request.setValue("application/json", forHTTPHeaderField: "Accept")
-        request.setValue("PI-IOS", forHTTPHeaderField: "User-Agent")
-
-        do {
-            let (data, response) = try await session.data(for: request)
-            guard let http = response as? HTTPURLResponse else {
-                throw ModelsDevCatalogHTTPError.invalidResponse
-            }
-            return (data, http.statusCode)
-        } catch let error as URLError {
-            switch error.code {
-            case .timedOut:
-                throw ModelsDevCatalogHTTPError.timedOut
-            case .cancelled:
-                throw ModelsDevCatalogHTTPError.cancelled
-            default:
-                throw ModelsDevCatalogHTTPError.network
-            }
-        }
+        try await session.data(for: url, accept: "application/json")
     }
 }
 

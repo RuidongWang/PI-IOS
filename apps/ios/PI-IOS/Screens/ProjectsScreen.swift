@@ -17,55 +17,33 @@ struct ProjectsScreen: View {
 
     var body: some View {
         NavigationStack {
-            ScrollView {
-                VStack(alignment: .leading, spacing: PISpacing.s24) {
-                    if let host = model.currentHost, connection.state.isOnline {
-                        HStack(spacing: 6) {
-                            Circle()
-                                .fill(PIColor.success)
-                                .frame(width: 7, height: 7)
-                                .accessibilityHidden(true)
-                            Image(systemName: "server.rack")
-                                .font(.system(size: 11, weight: .semibold))
-                                .foregroundStyle(PIColor.text3)
-                                .accessibilityHidden(true)
-                            Text(host.name)
-                                .font(PIFont.captionStrong)
-                                .foregroundStyle(PIColor.text2)
-                                .lineLimit(1)
-                        }
-                        .padding(.horizontal, PISpacing.s12)
-                        .padding(.vertical, 6)
-                        .background(PIColor.surface2, in: Capsule())
-                        .overlay(
-                            Capsule()
-                                .strokeBorder(PIColor.separator.opacity(0.6), lineWidth: PIMetrics.hairline)
-                        )
-                        .accessibilityElement(children: .combine)
-                        .accessibilityValue(host.address)
-                        .accessibilityIdentifier("projects.host")
-                    }
-                    content
-                }
-                .padding(.horizontal, PIMetrics.pageMargin)
-                .padding(.top, PISpacing.s8)
-                .padding(.bottom, PISpacing.s32)
-            }
-            .piPageBackground()
+            PIPage(topPadding: PISpacing.s8) { content }
             .piMessageAlert(title: "操作未完成", message: $actionError)
-            .piRootNavBar("项目") {
-                HStack(spacing: PISpacing.s4) {
-                    TaskCenterButton()
-                    if !activeProjects.isEmpty, canOpenProjectBrowser {
-                        Button(action: openProjectBrowser) {
-                            Image(systemName: "plus")
-                                .font(.system(size: 17, weight: .semibold))
-                                .foregroundStyle(PIColor.text)
-                                .frame(width: PIMetrics.minHitTarget, height: PIMetrics.minHitTarget)
-                                .contentShape(Rectangle())
+            .navigationTitle("项目")
+            .navigationBarTitleDisplayMode(.large)
+            .toolbar {
+                ToolbarItem(placement: .topBarLeading) {
+                    if let host = model.currentHost, connection.state.isOnline {
+                        PIHostBadge(name: host.name, statusDot: connection.state.dotTint)
+                            .accessibilityElement(children: .combine)
+                            .accessibilityValue(host.address)
+                            .accessibilityIdentifier("projects.host")
+                    }
+                }
+                ToolbarItem(placement: .topBarTrailing) {
+                    HStack(spacing: PISpacing.s4) {
+                        TaskCenterButton()
+                        if !activeProjects.isEmpty, canOpenProjectBrowser {
+                            Button(action: openProjectBrowser) {
+                                Image(systemName: "plus")
+                                    .font(.system(size: 16, weight: .semibold))
+                                    .foregroundStyle(PIColor.accent)
+                                    .frame(width: PIMetrics.minHitTarget, height: PIMetrics.minHitTarget)
+                                    .contentShape(Rectangle())
+                            }
+                            .accessibilityLabel("添加项目")
+                            .accessibilityIdentifier("projects.add")
                         }
-                        .accessibilityLabel("添加项目")
-                        .accessibilityIdentifier("projects.add")
                     }
                 }
             }
@@ -177,27 +155,21 @@ struct ProjectsScreen: View {
             TaskRecoveryRow()
         } else if let stage = connection.catalogLoadStage {
             ProgressView(value: stage == .projects ? 0 : 1, total: 2) {
-                Text(stage == .projects ? "正在加载服务器项目" : "正在加载会话")
-                    .font(PIFont.captionStrong)
-                    .foregroundStyle(PIColor.text)
+                Text(stage == .projects ? "正在加载服务器项目" : "正在加载会话").piCaptionStrong(PIColor.text)
             }
             .progressViewStyle(.linear)
             // 加载进度不是可交互元素，accent 只留给可交互（quiet-v2 §2）。
             .tint(PIColor.text2)
             .accessibilityIdentifier(stage == .projects ? "projects.catalog.projects" : "projects.catalog.sessions")
         } else if let error = connection.catalogError {
-            VStack(alignment: .leading, spacing: PISpacing.s8) {
-                PIStatusBanner(
-                    kind: connection.hasLoadedCatalog ? .warning : .danger,
-                    text: connection.hasLoadedCatalog ? "项目和会话可能不是最新" : "项目未加载",
-                    detail: error
-                )
-                let canRetry = canRetryCatalog
-                PISecondaryButton(title: canRetry ? "重试" : connection.state.displayText, isEnabled: canRetry) {
-                    Task { await retryCatalog() }
-                }
-                .accessibilityIdentifier("projects.catalog.retry")
-            }
+            PIStatusBanner(
+                kind: connection.hasLoadedCatalog ? .warning : .danger,
+                text: connection.hasLoadedCatalog ? "项目和会话可能不是最新" : "项目未加载",
+                detail: error,
+                actionTitle: canRetryCatalog ? "重试" : nil,
+                action: { Task { await retryCatalog() } },
+                actionIdentifier: "projects.catalog.retry"
+            )
         }
 
         if connection.hasLoadedCatalog, connection.state.isOnline {
@@ -207,7 +179,7 @@ struct ProjectsScreen: View {
             projectsSection(activeProjects: active, archivedProjects: archivedProjects, selected: selected, sessions: sessions)
         } else if model.currentHost == nil {
             PIEmptyState(title: "还没有服务器", actionTitle: "添加服务器", action: { model.showSettings(.addServer) }, actionIdentifier: "projects.openSettings", icon: "server.rack")
-                .padding(.top, 32)
+                .padding(.top, PISpacing.s24)
         }
     }
 
@@ -220,7 +192,7 @@ struct ProjectsScreen: View {
         sessions: [String: ProjectSessions]
     ) -> some View {
         VStack(alignment: .leading, spacing: PISpacing.s8) {
-            if activeProjects.isEmpty {
+            if activeProjects.isEmpty, canOpenProjectBrowser {
                 // R5：一句话 + 一个动作。加号与这里执行同一件事，只保留可见的那个。
                 PIEmptyState(
                     title: "没有项目",
@@ -229,8 +201,8 @@ struct ProjectsScreen: View {
                     actionIdentifier: "projects.add",
                     icon: "folder.badge.plus"
                 )
-                .padding(.top, 32)
-            } else {
+                .padding(.top, PISpacing.s24)
+            } else if !activeProjects.isEmpty {
                 PIGroup {
                     ForEach(Array(activeProjects.enumerated()), id: \.element.id) { index, project in
                         let group = sessions[project.id] ?? ProjectSessions()
@@ -244,7 +216,6 @@ struct ProjectsScreen: View {
                         )
                     }
                 }
-
             }
             if !archivedProjects.isEmpty {
                 PISectionHeader(text: "已归档 · \(archivedProjects.count)")
@@ -546,34 +517,27 @@ private struct ProjectBrowserSheet: View {
                     }
                 }
                 if let directoryError {
-                    VStack(alignment: .leading, spacing: PISpacing.s8) {
-                        PIInlineMessage(kind: .danger, text: directoryError)
-                        if canUseServer, !isLoading {
-                            Button("重试") {
-                                Task { await load(path, useInitialPath: false) }
-                            }
-                            .font(PIFont.captionStrong)
-                            .accessibilityIdentifier("projectBrowser.retry")
-                        }
-                    }
-                }
-                if let registrationError {
-                    PIInlineMessage(kind: .danger, text: registrationError)
+                    PIStatusBanner(
+                        kind: .danger, text: directoryError,
+                        actionTitle: canUseServer && !isLoading ? "重试" : nil,
+                        action: { Task { await load(path, useInitialPath: false) } },
+                        actionIdentifier: "projectBrowser.retry"
+                    )
+                    .listRowInsets(EdgeInsets())
+                    .listRowBackground(Color.clear)
                 }
                 Section {
-                    TextField("项目名称", text: projectNameBinding)
-                        .disabled(isRegistering)
-                        .accessibilityIdentifier("projectBrowser.name")
-                    if let nameIssue {
-                        PIInlineMessage(kind: .danger, text: nameIssue.message)
+                    PIFormField(label: "项目名称", error: nameIssue?.message) {
+                        TextField("项目名称", text: projectNameBinding)
+                            .disabled(isRegistering)
+                            .accessibilityIdentifier("projectBrowser.name")
                     }
+                    .listRowBackground(PIColor.surface)
                 }
 
                 Section {
                     if let path {
-                        Text(path)
-                            .font(PIFont.meta)
-                            .foregroundStyle(PIColor.text2)
+                        Text(path).font(PIFont.metaMono).foregroundStyle(PIColor.text2)
                             .textSelection(.enabled)
                             .fixedSize(horizontal: false, vertical: true)
                             .accessibilityIdentifier("projectBrowser.currentPath")
@@ -581,9 +545,7 @@ private struct ProjectBrowserSheet: View {
                     if isLoading {
                         HStack(spacing: PISpacing.s8) {
                             ProgressView()
-                            Text("正在读取目录")
-                                .font(PIFont.caption)
-                                .foregroundStyle(PIColor.text2)
+                            Text("正在读取目录").piCaption()
                         }
                     }
                     if canUseServer, let parentPath {
@@ -613,9 +575,7 @@ private struct ProjectBrowserSheet: View {
                                         .foregroundStyle(entry.isDirectory ? PIColor.text : PIColor.text3)
                                     Spacer()
                                     if entry.isDirectory {
-                                        Image(systemName: "chevron.right")
-                                            .font(PIFont.meta)
-                                            .foregroundStyle(PIColor.text3)
+                                        PIRowChevron()
                                     }
                                 }
                             }
@@ -624,19 +584,20 @@ private struct ProjectBrowserSheet: View {
                         }
                     }
                     if canUseServer, entries.isEmpty, !isLoading, directoryError == nil {
-                        Text("这个目录没有子目录")
-                            .font(PIFont.caption)
-                            .foregroundStyle(PIColor.text3)
+                        Text("这个目录没有子目录").piCaption(PIColor.text3)
                     }
                 } header: {
-                    Text("当前目录")
+                    Text("当前目录").piCaptionStrong().textCase(nil)
                 }
+                .listRowBackground(PIColor.surface)
 
             }
             // 标识符挂在这个 List 上，不能挂在外层容器上：容器的 accessibilityIdentifier 会渗到
             // 直接子元素（底部「注册项目」按钮），把 PIPrimaryButton 自己的 projectBrowser.register 覆盖掉。
             .accessibilityIdentifier("projectBrowser.sheet")
             .scrollContentBackground(.hidden)
+            .scrollDismissesKeyboard(.interactively)
+            .piDismissKeyboardOnTap()
             .piPageBackground()
             .refreshable {
                 await load(path, useInitialPath: false)
@@ -666,7 +627,8 @@ private struct ProjectBrowserSheet: View {
     }
 
     private var registrationFooter: some View {
-        VStack(alignment: .leading, spacing: PISpacing.s8) {
+        PIBottomActionBar {
+            if let registrationError { PIInlineMessage(kind: .danger, text: registrationError) }
             PIPrimaryButton(
                 title: isRegistering ? "正在注册…" : "注册项目",
                 isEnabled: canRegister,
@@ -674,15 +636,6 @@ private struct ProjectBrowserSheet: View {
             ) {
                 Task { await submit() }
             }
-        }
-        .padding(.horizontal, PIMetrics.pageMargin)
-        .padding(.top, PISpacing.s12)
-        .padding(.bottom, PISpacing.s8)
-        .background(.ultraThinMaterial)
-        .overlay(alignment: .top) {
-            Rectangle()
-                .fill(PIColor.separator.opacity(0.65))
-                .frame(height: PIMetrics.hairline)
         }
     }
 

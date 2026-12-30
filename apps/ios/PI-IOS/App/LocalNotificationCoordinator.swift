@@ -142,7 +142,6 @@ final class LocalNotificationCoordinator: NSObject, ObservableObject, UNUserNoti
         await deliver(
             updatedCount: count,
             approvalCount: 0,
-            sessionID: nil,
             identifier: "foreground-update-\(UUID().uuidString)"
         )
     }
@@ -166,53 +165,16 @@ final class LocalNotificationCoordinator: NSObject, ObservableObject, UNUserNoti
         await deliver(
             updatedCount: updatedSessionCount,
             approvalCount: newApprovalCount,
-            sessionID: nil,
             identifier: "foreground-update-\(id.uuidString)"
         )
-    }
-
-    /// 在收到新的工具审批请求且 App 不在活跃前台时推送可交互本地通知。
-    func notifyApprovalIfNeeded(
-        approvalID: String,
-        sessionID: String,
-        sessionTitle: String,
-        toolName: String?
-    ) async {
-        bootstrap()
-        let status = await authorizationStatus()
-        guard LocalNotificationAuthorizationPolicy.canDeliver(
-            status: status,
-            userEnabled: Self.updatesPreference
-        ) else { return }
-
-        let content = UNMutableNotificationContent()
-        content.title = "需要工具审批"
-        let toolLabel = toolName.map { "请求执行 \($0)" } ?? "等待确认操作"
-        content.body = "\(sessionTitle) · \(toolLabel)"
-        content.sound = .default
-        content.categoryIdentifier = CategoryID.approval
-        content.userInfo = [
-            "kind": "approval",
-            "sessionID": sessionID,
-            "approvalID": approvalID,
-        ]
-        let identifier = "approval-\(approvalID)"
-        let request = UNNotificationRequest(
-            identifier: identifier,
-            content: content,
-            trigger: UNTimeIntervalNotificationTrigger(timeInterval: 0.5, repeats: false)
-        )
-        try? await UNUserNotificationCenter.current().add(request)
     }
 
     private func deliver(
         updatedCount: Int,
         approvalCount: Int,
-        sessionID: String?,
         identifier: String
     ) async {
-        let total = max(updatedCount, approvalCount > 0 ? 1 : 0)
-        guard total > 0 else { return }
+        guard updatedCount > 0 || approvalCount > 0 else { return }
         bootstrap()
         let status = await authorizationStatus()
         guard LocalNotificationAuthorizationPolicy.canDeliver(
@@ -227,12 +189,12 @@ final class LocalNotificationCoordinator: NSObject, ObservableObject, UNUserNoti
                 ? "另有 \(updatedCount) 个会话有新进展"
                 : "点击立即处理工具审批"
             content.categoryIdentifier = CategoryID.approval
-            content.userInfo = ["kind": "approval", "sessionID": sessionID ?? ""]
+            content.userInfo = ["kind": "approval", "sessionID": ""]
         } else {
             content.title = "PI-IOS 任务更新"
-            content.body = total == 1 ? "1 个会话有新进展" : "\(total) 个会话有新进展"
+            content.body = "\(updatedCount) 个会话有新进展"
             content.categoryIdentifier = CategoryID.update
-            content.userInfo = ["kind": "update", "sessionID": sessionID ?? ""]
+            content.userInfo = ["kind": "update", "sessionID": ""]
         }
         content.sound = .default
         let request = UNNotificationRequest(

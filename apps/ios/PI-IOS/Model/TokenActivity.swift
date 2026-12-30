@@ -9,19 +9,36 @@ struct TokenTotals: Equatable, Sendable {
     var cacheRead: Decimal = 0
     var cacheWrite: Decimal = 0
     var turns = 0
+    var botsTotal: Decimal = 0
+    var botsCalls = 0
+    var botsMissing = 0
     var partial = 0
     var missing = 0
+
+    var hasUsage: Bool { turns > 0 || botsCalls > 0 }
+    var hasRecords: Bool { hasUsage || missing > 0 || partial > 0 }
+    var hasBots: Bool { botsCalls > 0 || botsMissing > 0 }
+    var sessionTotal: Decimal { total - botsTotal }
 
     init() {}
 
     init(_ sample: TokenSample) {
-        guard let tokens = sample.tokens else { missing = 1; return }
+        guard let tokens = sample.tokens else {
+            missing = 1
+            if sample.source == .bots { botsMissing = 1 }
+            return
+        }
         total = Decimal(tokens.total)
         input = Decimal(tokens.input)
         output = Decimal(tokens.output)
         cacheRead = Decimal(tokens.cacheRead)
         cacheWrite = Decimal(tokens.cacheWrite)
-        turns = 1
+        if sample.source == .bots {
+            botsTotal = total
+            botsCalls = 1
+        } else {
+            turns = 1
+        }
         partial = sample.partial ? 1 : 0
     }
 
@@ -32,6 +49,9 @@ struct TokenTotals: Equatable, Sendable {
         sum.cacheRead += next.cacheRead
         sum.cacheWrite += next.cacheWrite
         sum.turns += next.turns
+        sum.botsTotal += next.botsTotal
+        sum.botsCalls += next.botsCalls
+        sum.botsMissing += next.botsMissing
         sum.partial += next.partial
         sum.missing += next.missing
     }
@@ -77,7 +97,7 @@ struct TokenActivity: Sendable {
         }
         byDay = days
         total = sum
-        activeDays = days.values.filter { $0.turns > 0 }.count
+        activeDays = days.values.filter(\.hasUsage).count
         let years = Set(days.keys.map { calendar.component(.year, from: $0) })
         self.years = years.union([calendar.component(.year, from: today)]).sorted(by: >)
     }

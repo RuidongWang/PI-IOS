@@ -74,21 +74,34 @@ extension RACPClient {
               !token.contains(where: { $0.isWhitespace }) else {
             throw RACPClientError.protocolMismatch("需要有效的一次性配对令牌且连接必须处于空闲状态")
         }
-        do {
-            try await establish()
+        return try await exchangePairingToken(deviceLabel: deviceLabel)
+    }
+
+    private func exchangePairingToken(deviceLabel: String?) async throws -> RACPPairResult {
+        try await oneShot {
             let result: RACPPairResult = try await request(.pair, params: RACPPairParams(deviceLabel: deviceLabel))
-            guard !result.deviceId.isEmpty,
-                  result.deviceToken.hasPrefix("pdt2.") else {
+            guard !result.deviceId.isEmpty, result.deviceToken.hasPrefix("pdt2.") else {
                 throw RACPClientError.malformedFrame("配对响应缺少有效设备凭证")
             }
-            await teardown(reason: nil)
-            state = .offline(reason: nil)
             return result
+        }
+    }
+
+    private func oneShot<Value: Sendable>(_ operation: () async throws -> Value) async throws -> Value {
+        let result: Result<Value, Error>
+        do {
+            try await establish()
+            result = .success(try await operation())
         } catch {
+            result = .failure(error)
+        }
+        if suppliedTransport != nil {
+            await closeWebSocketPreservingTransport()
+        } else {
             await teardown(reason: nil)
             state = .offline(reason: nil)
-            throw error
         }
+        return try result.get()
     }
 
     /// Runs `connection/initialize` + `connection/pair` on the caller-owned SSH
@@ -111,7 +124,7 @@ extension RACPClient {
             deviceToken: token,
             clientVersion: clientVersion
         )
-        return try await client.pairOnceOnSuppliedTransport(deviceLabel: deviceLabel)
+        return try await client.exchangePairingToken(deviceLabel: deviceLabel)
     }
 
     /// Reconnects RACP with the newly issued device token on the same bootstrap
@@ -122,18 +135,8 @@ extension RACPClient {
         deviceToken: String,
         clientVersion: String = PIAdaptorRelease.clientReleaseVersion
     ) async throws -> RACPServerInfo {
-        guard (1...65_535).contains(hostPort),
-              !deviceToken.isEmpty,
-              !deviceToken.contains(where: \.isWhitespace) else {
-            throw RACPClientError.protocolMismatch("需要有效的 PI-adaptor 端口与设备令牌")
-        }
-        let client = RACPClient(
-            suppliedTransport: transport,
-            hostPort: hostPort,
-            deviceToken: deviceToken,
-            clientVersion: clientVersion
-        )
-        return try await client.verifyDeviceOnSuppliedTransport()
+        let client = try verificationClient(transport, hostPort: hostPort, token: deviceToken, version: clientVersion)
+        return try await client.verifyServerInfo()
     }
 
     /// Bootstrap-only trusted identity proof. Unlike legacy verifyDevice, this
@@ -144,79 +147,36 @@ extension RACPClient {
         deviceToken: String,
         clientVersion: String = PIAdaptorRelease.clientReleaseVersion
     ) async throws -> RACPDeviceIdentity {
-        guard (1...65_535).contains(hostPort),
-              !deviceToken.isEmpty,
-              !deviceToken.contains(where: \.isWhitespace) else {
+        let client = try verificationClient(transport, hostPort: hostPort, token: deviceToken, version: clientVersion)
+        return try await client.verifyIdentityOnSuppliedTransport()
+    }
+
+    private static func verificationClient(
+        _ transport: SSHTransport, hostPort: Int, token: String, version: String
+    ) throws -> RACPClient {
+        guard (1...65_535).contains(hostPort), !token.isEmpty, !token.contains(where: \.isWhitespace) else {
             throw RACPClientError.protocolMismatch("需要有效的 PI-adaptor 端口与设备令牌")
         }
-        let client = RACPClient(
-            suppliedTransport: transport,
-            hostPort: hostPort,
-            deviceToken: deviceToken,
-            clientVersion: clientVersion
-        )
-        return try await client.verifyDeviceIdentityOnSuppliedTransport()
+        return RACPClient(suppliedTransport: transport, hostPort: hostPort, deviceToken: token, clientVersion: version)
     }
 
-    func pairOnceOnSuppliedTransport(
-        deviceLabel: String?
-    ) async throws -> RACPPairResult {
-        guard suppliedTransport != nil,
-              configuration.deviceToken?.hasPrefix("ppt2.") == true else {
-            throw RACPClientError.protocolMismatch("一次性配对需要 bootstrap 提供的 SSH 连接")
-        }
-        do {
-            try await establish()
-            let result: RACPPairResult = try await request(
-                .pair,
-                params: RACPPairParams(deviceLabel: deviceLabel)
-            )
-            guard !result.deviceId.isEmpty,
-                  result.deviceToken.hasPrefix("pdt2.") else {
-                throw RACPClientError.malformedFrame("配对响应缺少有效设备凭证")
-            }
-            await closeWebSocketPreservingTransport()
-            return result
-        } catch {
-            await closeWebSocketPreservingTransport()
-            throw error
-        }
-    }
-
-    func verifyDeviceOnSuppliedTransport() async throws -> RACPServerInfo {
-        guard suppliedTransport != nil else {
-            throw RACPClientError.protocolMismatch("设备校验需要 bootstrap 提供的 SSH 连接")
-        }
-        do {
-            try await establish()
+    private func verifyServerInfo() async throws -> RACPServerInfo {
+        try await oneShot {
             await emitPhase(.authenticating(.ssh))
             await emitPhase(.verifyingIdentity(.ssh))
             try await ping()
             guard let serverInfo else {
                 throw RACPClientError.malformedFrame("设备校验未取得 PI-adaptor 信息")
             }
-            await closeWebSocketPreservingTransport()
             return serverInfo
-        } catch {
-            await closeWebSocketPreservingTransport()
-            throw error
         }
     }
 
-    func verifyDeviceIdentityOnSuppliedTransport() async throws -> RACPDeviceIdentity {
-        guard suppliedTransport != nil else {
-            throw RACPClientError.protocolMismatch("设备身份校验需要 bootstrap 提供的 SSH 连接")
-        }
-        do {
-            try await establish()
+    private func verifyIdentityOnSuppliedTransport() async throws -> RACPDeviceIdentity {
+        try await oneShot {
             await emitPhase(.authenticating(.ssh))
             await emitPhase(.verifyingIdentity(.ssh))
-            let identity = try await authenticatedDeviceIdentity()
-            await closeWebSocketPreservingTransport()
-            return identity
-        } catch {
-            await closeWebSocketPreservingTransport()
-            throw error
+            return try await authenticatedDeviceIdentity()
         }
     }
 
@@ -502,7 +462,7 @@ extension RACPClient {
             params: RACPEmptyParams(),
             timeout: 20
         )
-        let delivery: [RACPServerCapability] = [.taskHistory, .taskReports, .taskNotifications, .tokenUsage]
+        let delivery: [RACPServerCapability] = [.taskHistory, .taskReports, .taskNotifications, .tokenUsage, .botsTokenUsage]
         if configuration.pairedHostID != nil || delivery.contains(where: {
             serverInfo?.supports($0) == true
         }) {
@@ -571,6 +531,19 @@ extension RACPClient {
         await emit(.ready(info))
     }
 
+    private func clearSocketState() {
+        pendingSubscription = nil
+        isHostSubscriptionPending = false
+        pendingHostAckDuringSubscribe = nil
+        hostSubscription.prepareForReconnect()
+        hostAcks = AckQueue()
+        sessionAcks = AckQueue()
+        serverInfo = nil
+        status.activeRoute = nil
+        status.activeGeneration = nil
+        status.candidateGeneration = nil
+    }
+
     func teardown(reason: String?, failing error: Error? = nil) async {
         cancelLiveAcks()
         streamingRefresh?.task.cancel()
@@ -587,21 +560,7 @@ extension RACPClient {
         let oldTransport = transport
         transport = nil
         subscriptionId = nil
-        pendingSessionSubscriptionAttempt = nil
-        pendingSessionSubscriptionSessionId = nil
-        pendingSessionSubscriptionGeneration = nil
-        pendingSessionAckDuringSubscribe = nil
-        isHostSubscriptionPending = false
-        pendingHostAckDuringSubscribe = nil
-        hostSubscription.prepareForReconnect()
-        pendingHostAck = nil
-        isDrainingHostAcks = false
-        pendingSessionAck = nil
-        isDrainingSessionAcks = false
-        serverInfo = nil
-        status.activeRoute = nil
-        status.activeGeneration = nil
-        status.candidateGeneration = nil
+        clearSocketState()
         sessionChangeDelivery.revoke()
         failAllPending(with: error ?? RACPClientError.notConnected)
         if !state.isOnline || reason != nil {
@@ -651,23 +610,9 @@ extension RACPClient {
         self.socket = nil
         subscriptionId = nil
         subscribedSessionId = nil
-        pendingSessionSubscriptionAttempt = nil
-        pendingSessionSubscriptionSessionId = nil
-        pendingSessionSubscriptionGeneration = nil
-        pendingSessionAckDuringSubscribe = nil
-        isHostSubscriptionPending = false
-        pendingHostAckDuringSubscribe = nil
-        hostSubscription.prepareForReconnect()
-        pendingHostAck = nil
-        isDrainingHostAcks = false
-        pendingSessionAck = nil
-        isDrainingSessionAcks = false
-        serverInfo = nil
+        clearSocketState()
         state = .offline(reason: nil)
         status.phase = .offline
-        status.activeRoute = nil
-        status.activeGeneration = nil
-        status.candidateGeneration = nil
         if let oldConnection {
             await oldConnection.closeSocket()
         } else {

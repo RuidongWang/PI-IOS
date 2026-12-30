@@ -225,12 +225,7 @@ final class VisualReviewUITests: XCTestCase {
 
         // 实时重绘：切到暖纸后页面底色立刻变成暖纸的浅灰，而不是冷灰蓝的浅灰。
         XCTAssertNotEqual(before, after, "切换配色方案后页面底色没有立即变化")
-        // 页面底色是**对角渐变**（白 → 方案自己的 `surface2`，见 PIPageBackground），
-        // 取样点拿到的是**合成结果**而不是纯 token，不能硬编码某个色值。
-        //
-        // 判据用**冷暖偏移**：红通道减蓝通道。冷灰蓝的 `surface2` 偏冷（R-B = -4），
-        // 暖纸的 `surface2` 偏暖（R-B = +5）；渐变中段取样点实测冷灰蓝 -3、暖纸 +6。
-        // 所以「切到暖纸后底色明显更暖」= 偏移量至少 -5（相对冷灰蓝抬了 8 以上）。
+        // 只比较两套方案的冷暖偏移，避免依赖设备的颜色空间转换。
         XCTAssertNotNil(before, "取不到切换前的页面底色")
         XCTAssertNotNil(after, "取不到切换后的页面底色")
         if let before, let after {
@@ -261,7 +256,7 @@ final class VisualReviewUITests: XCTestCase {
         capture("16-color-theme-preferences")
     }
 
-    /// 取页面底色：截图左下角（内容区外的页面底）。
+    /// 在页面左侧留白取样，避开导航与底栏。
     private static func samplePageBackground(_ app: XCUIApplication) -> String? {
         let data = app.screenshot().pngRepresentation
         guard let image = UIImage(data: data),
@@ -269,14 +264,6 @@ final class VisualReviewUITests: XCTestCase {
               let provider = cgImage.dataProvider?.data,
               let ptr = CFDataGetBytePtr(provider) else { return nil }
         let bytesPerPixel = cgImage.bitsPerPixel / 8
-        // 取样点：左边缘、页面**中部**。
-        //
-        // 不能取底部：页面底色底部是 `surface2`（见 PIPageBackground），
-        // 那一带被内容压住，四个配色方案取出来几乎一样，切主题看不出差别。
-        // 中部在渐变的中段——冷暖差异在这里最明显（浅色模式实测冷灰蓝 -3、暖纸 +6）。
-        //
-        // 左边缘在卡片列之外（卡片有 16pt 页边距），中部高度也避开了
-        // 顶部分组标题与底部输入条，两处都落在**页面底色**而不是内容上。
         let sampleX = 2
         let sampleY = cgImage.height / 2
         let offset = sampleY * cgImage.bytesPerRow + sampleX * bytesPerPixel

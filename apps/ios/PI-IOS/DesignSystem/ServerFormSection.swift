@@ -115,9 +115,78 @@ struct ServerFormSection<Content: View>: View {
 
     var body: some View {
         if stages?[keyPath: when] ?? true {
-            VStack(alignment: .leading, spacing: PISpacing.s24) {
+            VStack(alignment: .leading, spacing: PISpacing.s16) {
                 content()
             }
+        }
+    }
+}
+
+/// 手动添加和快速接入共用同一组 SSH 字段。向导的服务端口由安装步骤确认。
+struct ServerAddressFields: View {
+    @Binding var draft: HostDraft
+    let errors: HostDraftErrors
+    var includesAdaptorPort = true
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: PISpacing.s12) {
+            PIFormField(label: "名称", error: errors.name) {
+                TextField("可选，默认用地址", text: $draft.name)
+                    .piLiteralInput()
+                    .accessibilityIdentifier("servers.name")
+            }
+            PIFormField(label: "地址", error: errors.host) {
+                TextField("192.168.1.10", text: $draft.host)
+                    .keyboardType(.URL)
+                    .piLiteralInput()
+                    .accessibilityIdentifier("servers.host")
+            }
+            if includesAdaptorPort { username }
+            HStack(alignment: .top, spacing: PISpacing.s12) {
+                if !includesAdaptorPort { username }
+                PIFormField(label: "SSH 端口", error: errors.port) {
+                    TextField("22", text: $draft.port)
+                        .keyboardType(.numberPad)
+                        .accessibilityIdentifier("servers.port")
+                }
+                if includesAdaptorPort {
+                    PIFormField(label: "PI-adaptor 端口", error: errors.hostPort) {
+                        TextField("自动探测", text: $draft.hostPort)
+                            .keyboardType(.numberPad)
+                            .accessibilityIdentifier("servers.adaptorPort")
+                    }
+                }
+            }
+        }
+        .piRowInsets()
+    }
+
+    private var username: some View {
+        PIFormField(label: "用户名", error: errors.username) {
+            TextField("pi", text: $draft.username)
+                .piLiteralInput()
+                .accessibilityIdentifier("servers.username")
+        }
+    }
+}
+
+struct ServerAuthenticationFields<Fields: View>: View {
+    @Binding var selection: AuthKind
+    @ViewBuilder let fields: () -> Fields
+
+    var body: some View {
+        PIGroup("认证方式") {
+            VStack(alignment: .leading, spacing: PISpacing.s12) {
+                Picker("认证方式", selection: $selection) {
+                    ForEach(AuthKind.allCases) { kind in
+                        Text(kind.title).tag(kind)
+                    }
+                }
+                .pickerStyle(.segmented)
+                .accessibilityIdentifier("servers.authKind")
+                fields()
+            }
+            .piRowInsets()
         }
     }
 }

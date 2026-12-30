@@ -172,9 +172,7 @@ extension SessionController {
         permissionMode: RACPPermissionMode?,
         providerId: String?,
         modelId: String?,
-        resolution: ThinkingLevelResolution,
-        nextSupport: ThinkingLevelSupport?,
-        currentThinkingLevel: RACPThinkingLevel?
+        thinkingLevel: RACPThinkingLevel?
     ) -> Bool {
 #if DEBUG
         guard client == nil, var snapshot = fixtureState.snapshots[sessionId] else { return false }
@@ -185,27 +183,12 @@ extension SessionController {
             if let permissionMode { summary.permissionMode = permissionMode }
             if let providerId { summary.providerId = providerId }
             if let modelId { summary.modelId = modelId }
-            summary.thinkingLevel = resolution.level?.rawValue
+            summary.thinkingLevel = thinkingLevel?.rawValue
             attachedSummary = summary
             snapshot.summary = summary
             fixtureState.snapshots[sessionId] = snapshot
             fixtureState.configuredSessions.insert(sessionId)
         }
-        applyConfiguredBinding(
-            providerId: providerId,
-            modelId: modelId,
-            thinkingLevel: resolution.level?.rawValue
-        )
-        if let nextSupport { thinkingSupport = nextSupport }
-        thinkingFallbackNotice = resolution.didFallback
-            ? ThinkingLevelPolicy.fallbackExplanation(
-                from: currentThinkingLevel,
-                to: thinkingLevel,
-                fallbackSource: resolution.fallbackSource
-            )
-            : nil
-        notice = "会话配置已更新"
-        lastError = nil
         return true
 #else
         return false

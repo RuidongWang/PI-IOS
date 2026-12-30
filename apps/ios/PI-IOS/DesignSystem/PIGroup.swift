@@ -1,12 +1,41 @@
 import SwiftUI
 
-/// 分组容器：iOS Inset Grouped。纯 `surface` 底 + 发丝描边 + 12pt 圆角，零投影。
-/// 行之间用 `PIRowDivider` 分隔，最后一行不画分隔线。
+/// 全 App 统一滚动页面容器：统一边距、极简垂直节奏、统一滑动与点空白收键盘。
+struct PIPage<Content: View>: View {
+    var spacing: CGFloat = PISpacing.s16
+    var topPadding: CGFloat = PISpacing.s12
+    var dismissesKeyboard: ScrollDismissesKeyboardMode = .interactively
+    @ViewBuilder let content: () -> Content
+
+    var body: some View {
+        ScrollView {
+            VStack(alignment: .leading, spacing: spacing) {
+                content()
+            }
+            .padding(.horizontal, PIMetrics.pageMargin)
+            .padding(.top, topPadding)
+            .padding(.bottom, PISpacing.s32)
+            .frame(maxWidth: .infinity, alignment: .leading)
+        }
+        .scrollDismissesKeyboard(dismissesKeyboard)
+        .piDismissKeyboardOnTap()
+        .piPageBackground()
+    }
+}
+
+extension View {
+    /// 列表和详情使用同一背景。使用装饰性细线，保留子控件的触摸区域。
+    func piContentSurface(cornerRadius: CGFloat = PIRadius.card) -> some View {
+        let shape = RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
+        return background(PIColor.surface, in: shape)
+            .overlay(shape.strokeBorder(PIColor.separator, lineWidth: PIMetrics.hairline).allowsHitTesting(false))
+    }
+}
+
 struct PIGroup<Content: View>: View {
     let header: String?
     @ViewBuilder let content: () -> Content
 
-    // quiet-v2：没有 footer 参数，是故意的。解释性文字一旦能加，就一定会有。
     init(_ header: String? = nil, @ViewBuilder content: @escaping () -> Content) {
         self.header = header
         self.content = content
@@ -17,36 +46,9 @@ struct PIGroup<Content: View>: View {
             if let header {
                 PISectionHeader(text: header)
             }
-            // 分组是「一叠行」，不是一张卡：行与行靠 `PIRowDivider` 分隔，
-            // 不靠玻璃的厚度。但**表面材质**跟卡片一致——整块走标准液态玻璃，
-            // 页面底色的层次会从行后面透上来，卡片不再是压着底色的白板。
-            //
-            // quiet-v2：卡片边界是**发丝线**，不是硬框。
-            // `separatorStrong` 会渲染成 3px 蓝灰硬边（像输入框），破坏「静」的基调；
-            // 分组靠**留白**（分组之间的间距）区分，不靠加粗描边。
-            VStack(spacing: 0) {
-                content()
-            }
-            // 无障碍容器**必须排在玻璃里面**。
-            //
-            // 实测（iOS 27 模拟器，项目页归档→恢复后）：玻璃容器会把**第一个
-            // 子行**的无障碍帧改成整组的高度（129pt），行与行重叠成一片。
-            // XCUITest 按帧中心点击，于是「P1」的行被点成了「P2」——测试失败
-            // 的真正原因不是元素消失，是**帧错位**。
-            //
-            // 把 `.contain` 放在玻璃**内侧**（先于 `piGlassSurface`），
-            // 帧污染落到内层容器上，行自己的帧保持正确。
-            // 放在玻璃外侧（`piGlassSurface(...).accessibilityElement(children: .contain)`）
-            // 一样会泄漏。
-            //
-            // `.contain` 同时修好「玻璃容器把子行合并成一个无障碍元素」的问题：
-            // 组里只剩第一行可被读屏/XCUITest 找到（实测会话列表只暴露「Beta One」，
-            // 「Alpha Two」整条从无障碍树里消失）。
-            .accessibilityElement(children: .contain)
-            .piGlassSurface(
-                cornerRadius: PIRadius.group,
-                hairline: PIColor.separator
-            )
+            VStack(spacing: 0) { content() }
+                .accessibilityElement(children: .contain)
+                .piContentSurface(cornerRadius: PIRadius.group)
         }
     }
 }
@@ -64,7 +66,7 @@ struct PISectionHeader: View {
     }
 }
 
-/// 组内分隔线，颜色取 `separator`，左右留出安全缩进，避免顶撞玻璃高光边。
+/// 分隔线与行内文字对齐，避开分组圆角。
 struct PIRowDivider: View {
     let leadingInset: CGFloat
     let trailingInset: CGFloat
@@ -83,8 +85,7 @@ struct PIRowDivider: View {
     }
 }
 
-/// 卡片表面档位。默认 `.raised`（和分组同层，走玻璃）；
-/// 「身份摘要」这类需要和下方清单区分的顶部卡片用 `.inset`（数据槽，实底）。
+/// 普通内容与列表同层，路径、指纹等机器数据可使用内嵌底色。
 enum PICardSurface {
     case raised
     case inset
@@ -109,36 +110,15 @@ struct PICard<Content: View>: View {
     }
 }
 
-/// 卡片表面修饰。
-///
-/// `.inset` 是**数据槽**（等宽数字、路径、指纹），保持 `surface2` 实底——
-/// 实底让机器数据更清楚，玻璃会把它糊掉。
-/// `.raised` 走液态玻璃。
 private struct CardSurfaceModifier: ViewModifier {
     let surface: PICardSurface
 
     func body(content: Content) -> some View {
         switch surface {
         case .raised:
-            // 同 PIGroup：无障碍容器排在玻璃**内侧**，
-            // 否则玻璃容器会把第一个子元素的无障碍帧改成整张卡的尺寸。
-            content
-                .accessibilityElement(children: .contain)
-                .piGlassSurface(
-                    cornerRadius: PIRadius.card,
-                    // 同 PIGroup：发丝线，不加粗。
-                    hairline: PIColor.separator
-                )
+            content.accessibilityElement(children: .contain).piContentSurface()
         case .inset:
-            content
-                .background(
-                    PIColor.surface2,
-                    in: RoundedRectangle(cornerRadius: PIRadius.card, style: .continuous)
-                )
-                .overlay(
-                    RoundedRectangle(cornerRadius: PIRadius.card, style: .continuous)
-                        .strokeBorder(PIColor.separator, lineWidth: PIMetrics.hairline)
-                )
+            content.background(PIColor.surface2, in: RoundedRectangle(cornerRadius: PIRadius.control, style: .continuous))
         }
     }
 }
@@ -148,8 +128,6 @@ struct PICardLabel: View {
     let text: String
 
     var body: some View {
-        Text(text)
-            .font(PIFont.caption)
-            .foregroundStyle(PIColor.text2)
+        Text(text).piCaption()
     }
 }

@@ -34,6 +34,7 @@ struct ModelsScreen: View {
     @State private var keyWarning: String?
     @State private var selectedProvider: StoredModelProvider?
     @State private var addingService = false
+    @State private var showsAdvanced = false
     @State private var keyStatus: (hostID: UUID, present: [Data: Bool])?
     @State private var deletionNotice: ProviderDeletionNotice?
     @State private var servicePreset: ProviderProtocolPreset = .openAIChatCompletions
@@ -114,8 +115,6 @@ struct ModelsScreen: View {
         }
     }
 
-    /// 主按钮的可用性必须同时传给 `isEnabled:`：`PIPrimaryButton` 的填充色读的是
-    /// 参数本身，只在外层 `.disabled()` 会让按钮看起来仍可点。
     private var canFetchModels: Bool {
         currentHost != nil && !apiKey.isEmpty && !isFetching && !isImporting
     }
@@ -158,11 +157,6 @@ struct ModelsScreen: View {
             ProviderKeyQuery(hostID: $0.id, ids: providers.map(\.providerId), revision: KeychainStore.changes.providers)
         }
         SettingsPage(title: "模型服务") {
-            if isFetching {
-                PIStatusBanner(kind: .info, text: "正在获取模型")
-            } else if isImporting {
-                PIStatusBanner(kind: .info, text: "正在导入模型服务")
-            }
             if !providers.isEmpty { configuredProviders(providers) }
             if providers.isEmpty || addingService || !modelDrafts.isEmpty || keyWarning != nil || statusMessage != nil || errorMessage != nil {
                 addService
@@ -171,17 +165,21 @@ struct ModelsScreen: View {
                 PISecondaryButton(title: "添加模型服务") { addingService = true }
                     .accessibilityIdentifier("models.addService")
             }
-            PICard {
-                DisclosureGroup("高级设置") {
-                    VStack(spacing: PISpacing.s12) {
-                        catalogEntry
-                        serverRecords
-                    }
-                    .padding(.top, PISpacing.s12)
+            PIGroup {
+                // 展开按钮与导航行同级，避免外层标识覆盖子项的无障碍标识。
+                PIListRow(
+                    title: "高级设置",
+                    showsDivider: showsAdvanced,
+                    action: { withAnimation(PIMotion.quick) { showsAdvanced.toggle() } }
+                ) {
+                    PIRowChevron().rotationEffect(.degrees(showsAdvanced ? 90 : 0))
                 }
-                .font(PIFont.listTitle)
-                .foregroundStyle(PIColor.text)
+                .accessibilityValue(showsAdvanced ? "已展开" : "已收起")
                 .accessibilityIdentifier("models.advanced")
+                if showsAdvanced {
+                    catalogEntry
+                    serverRecords
+                }
             }
         }
         .task(id: query) {
@@ -280,45 +278,36 @@ struct ModelsScreen: View {
     ///
     /// 它和「本机模型清单」是同一域的事，所以收在这一页，而不是设置根页再占一行。
     private var catalogEntry: some View {
-        PIGroup {
-            NavigationLink(value: SettingsRoute.modelsCatalog) {
-                PIListRow(
-                    title: "模型元数据",
-                    subtitle: catalogStore.snapshot.source == .downloaded ? "已更新" : "内置快照",
-                    icon: "arrow.triangle.2.circlepath",
-                    showsChevron: true,
-                    showsDivider: false
-                )
-            }
-            .buttonStyle(PIPressableButtonStyle())
-            .accessibilityIdentifier("models.catalog")
+        NavigationLink(value: SettingsRoute.modelsCatalog) {
+            PIListRow(
+                title: "模型元数据",
+                value: catalogStore.snapshot.source == .downloaded ? "已更新" : "内置快照",
+                icon: "arrow.triangle.2.circlepath",
+                showsChevron: true,
+                showsDivider: showsServerRecords
+            )
         }
+        .buttonStyle(PIPressableButtonStyle())
+        .accessibilityIdentifier("models.catalog")
     }
 
     private var addService: some View {
         PIGroup("添加模型服务") {
-            VStack(alignment: .leading, spacing: PISpacing.s16) {
-                PIFormField(label: "协议") {
-                    Picker("协议", selection: $servicePreset) {
-                        ForEach(ProviderProtocolPreset.allCases) { preset in
-                            Text(preset.rawValue).tag(preset)
-                        }
-                    }
-                    .pickerStyle(.menu)
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                    .accessibilityIdentifier("models.servicePreset")
+            PIPickerRow(title: "协议", selection: $servicePreset, identifier: "models.servicePreset") {
+                ForEach(ProviderProtocolPreset.allCases) { preset in
+                    Text(preset.rawValue).tag(preset)
                 }
+            }
+            VStack(alignment: .leading, spacing: PISpacing.s12) {
                 PIFormField(label: "服务名称") {
                     TextField("localhost", text: $serviceName)
-                        .textInputAutocapitalization(.never)
-                        .autocorrectionDisabled()
+                        .piLiteralInput()
                         .accessibilityIdentifier("models.serviceName")
                 }
                 PIFormField(label: "Base URL") {
                     TextField(ProviderProtocolPreset.defaultBaseURL, text: $baseURL)
                         .keyboardType(.URL)
-                        .textInputAutocapitalization(.never)
-                        .autocorrectionDisabled()
+                        .piLiteralInput()
                         .accessibilityIdentifier("models.baseURL")
                 }
                 if let warning = EndpointPolicy.hostCompatibilityWarning(baseUrl: baseURL) {
@@ -328,16 +317,13 @@ struct ModelsScreen: View {
                 PIFormField(label: "API Key", isPill: false) {
                     VStack(alignment: .leading, spacing: PISpacing.s4) {
                         SecureField("sk-…", text: $apiKey)
-                            .textInputAutocapitalization(.never)
-                            .autocorrectionDisabled()
+                            .piLiteralInput()
                             .piFieldChrome()
                             .accessibilityIdentifier("models.apiKey")
                         // 全 App 唯一一处说明密钥归属：用户第一次输入 API Key 就在这里。
                         // 上一轮只留「只存在本机」是错的：发现/导入确实会把它临时发给
                         // PI-adaptor。一句说清「存哪、会不会离开本机、服务器落不落盘」。
-                        Text("只存本机；发现/导入时临时发给 PI-adaptor，不落盘")
-                            .font(PIFont.meta)
-                            .foregroundStyle(PIColor.text2)
+                        Text("只存本机；发现/导入时临时发给 PI-adaptor，不落盘").piMetadata()
                             .accessibilityIdentifier("models.apiKeyNote")
                     }
                 }
@@ -348,22 +334,11 @@ struct ModelsScreen: View {
                     fetchModels()
                 }
                 .accessibilityIdentifier("models.fetchModels")
-                .disabled(!canFetchModels)
                 if currentHost == nil {
-                    Text("先在「服务器」添加并连接。")
-                        .font(PIFont.caption)
-                        .foregroundStyle(PIColor.text2)
+                    Text("先在「服务器」添加并连接。").piCaption()
                 } else if let importBlocker {
-                    VStack(alignment: .leading, spacing: PISpacing.s8) {
-                        Text("无法导入模型服务")
-                            .font(PIFont.captionStrong)
-                            // 状态由下面的 PIInlineMessage（警告图标 + 弱底色）表达，
-                            // 标题不再重复染状态色——quiet-v2 禁止状态色染正文。
-                            .foregroundStyle(PIColor.text)
-                        PIInlineMessage(kind: .warning, text: importBlocker)
-                    }
-                    .accessibilityElement(children: .combine)
-                    .accessibilityIdentifier("models.importBlocked")
+                    PIInlineMessage(kind: .warning, text: "无法导入模型服务。\(importBlocker)")
+                        .accessibilityIdentifier("models.importBlocked")
                 }
                 status
             }
@@ -375,8 +350,7 @@ struct ModelsScreen: View {
         PIGroup("可用模型（\(modelDrafts.count)）") {
             VStack(alignment: .leading, spacing: PISpacing.s12) {
                 TextField("搜索模型 ID 或名称", text: $filter)
-                    .textInputAutocapitalization(.never)
-                    .autocorrectionDisabled()
+                    .piLiteralInput()
                     .piFieldChrome()
                     .accessibilityIdentifier("models.modelFilter")
                 HStack(spacing: PISpacing.s8) {
@@ -397,10 +371,11 @@ struct ModelsScreen: View {
                 .font(PIFont.caption)
 
                 let visible = visibleDrafts
+                if visible.isEmpty { Text("没有匹配的模型").piCaption() }
                 ForEach(visible) { draft in
                     modelRow(draft)
                     if draft.id != visible.last?.id {
-                        Divider()
+                        PIRowDivider(leadingInset: 0)
                     }
                 }
 
@@ -411,7 +386,6 @@ struct ModelsScreen: View {
                     importModels()
                 }
                 .accessibilityIdentifier("models.importModels")
-                .disabled(!canImportModels)
             }
             .padding(PISpacing.s16)
         }
@@ -439,19 +413,16 @@ struct ModelsScreen: View {
     @ViewBuilder
     private var serverRecords: some View {
         if showsServerRecords {
-            PIGroup {
-                NavigationLink(value: SettingsRoute.adaptorProviders) {
-                    PIListRow(
-                        title: "服务器记录",
-                        icon: "server.rack",
-                        iconTint: PIColor.accent,
-                        showsChevron: true,
-                        showsDivider: false
-                    )
-                }
-                .buttonStyle(PIPressableButtonStyle())
-                .accessibilityIdentifier("models.serverRecords")
+            NavigationLink(value: SettingsRoute.adaptorProviders) {
+                PIListRow(
+                    title: "服务器记录",
+                    icon: "server.rack",
+                    showsChevron: true,
+                    showsDivider: false
+                )
             }
+            .buttonStyle(PIPressableButtonStyle())
+            .accessibilityIdentifier("models.serverRecords")
         }
     }
 
@@ -476,15 +447,13 @@ struct ModelsScreen: View {
                 }
             )) {
                 VStack(alignment: .leading, spacing: PISpacing.s4) {
-                    Text(draft.displayName.isEmpty ? draft.modelId : draft.displayName)
-                        .font(PIFont.listTitle)
-                        .foregroundStyle(PIColor.text)
-                    Text(draft.modelId)
-                        .font(PIFont.metaMono)
-                        .foregroundStyle(PIColor.text2)
-                    Text(summary(draft))
-                        .font(PIFont.meta)
-                        .foregroundStyle(PIColor.text2)
+                    Text(draft.displayName.isEmpty ? draft.modelId : draft.displayName).piRowTitle()
+                    if !draft.displayName.isEmpty && !draft.displayName.utf8.elementsEqual(draft.modelId.utf8) {
+                        Text(draft.modelId)
+                            .font(PIFont.metaMono)
+                            .foregroundStyle(PIColor.text2)
+                    }
+                    Text(summary(draft)).piMetadata()
                         .fixedSize(horizontal: false, vertical: true)
                 }
             }
@@ -494,24 +463,20 @@ struct ModelsScreen: View {
             if selectedDraftIDs.contains(draft.id) {
                 DisclosureGroup("编辑模型参数") {
                     VStack(alignment: .leading, spacing: PISpacing.s8) {
-                        TextField("模型 ID", text: binding.modelId)
-                            .textInputAutocapitalization(.never)
-                            .autocorrectionDisabled()
-                            .piFieldChrome()
-                            .accessibilityIdentifier("models.draft.modelId.\(draft.modelId)")
-                        TextField("显示名称", text: binding.displayName)
-                            .piFieldChrome()
-                            .accessibilityIdentifier("models.draft.displayName.\(draft.modelId)")
-                        HStack(spacing: PISpacing.s8) {
-                            TextField("上下文上限", text: binding.contextWindow)
-                                .keyboardType(.numberPad)
-                                .piFieldChrome()
-                                .accessibilityIdentifier("models.draft.contextWindow.\(draft.modelId)")
-                            TextField("输出上限", text: binding.maxTokens)
-                                .keyboardType(.numberPad)
-                                .piFieldChrome()
-                                .accessibilityIdentifier("models.draft.maxTokens.\(draft.modelId)")
+                        PIFormField(label: "模型 ID") {
+                            TextField("模型 ID", text: binding.modelId)
+                                .piLiteralInput()
+                                .accessibilityIdentifier("models.draft.modelId.\(draft.modelId)")
                         }
+                        PIFormField(label: "显示名") {
+                            TextField("显示名称", text: binding.displayName)
+                                .accessibilityIdentifier("models.draft.displayName.\(draft.modelId)")
+                        }
+                        ModelTokenFields(
+                            contextWindow: binding.contextWindow, maxTokens: binding.maxTokens,
+                            contextIdentifier: "models.draft.contextWindow.\(draft.modelId)",
+                            outputIdentifier: "models.draft.maxTokens.\(draft.modelId)"
+                        )
                         ThinkingLevelFields(
                             levels: binding.thinkingLevels,
                             defaultLevel: binding.defaultThinkingLevel,
@@ -589,7 +554,7 @@ struct ModelsScreen: View {
                     if ECMAScriptString.trim(serviceName).isEmpty {
                         serviceName = ProviderImportComposer.defaultServiceName(for: normalizedBaseURL)
                     }
-                    statusMessage = "已获取 \(resolved.count) 个模型"
+                    statusMessage = resolved.isEmpty ? "未发现可用模型" : nil
                     isFetching = false
                 }
             } catch {

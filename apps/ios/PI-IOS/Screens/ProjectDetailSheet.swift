@@ -1,11 +1,7 @@
 import SwiftUI
 import PIiOSCore
 
-/// 项目行：名称 + 计数/状态数据。
-///
-/// quiet-v2 §10「用布局替代解释」：一行只有一个点击目标——整行进项目详情浮层，
-/// chevron 是唯一的可点提示。详情浮层里再开会话、改名、归档、删除。
-/// 图标单色，不带色块 chip（§2）。
+/// 项目整行进入详情，管理操作集中在详情右上角。
 struct ProjectSummaryRow: View {
     let projectID: String
     let name: String
@@ -15,56 +11,16 @@ struct ProjectSummaryRow: View {
     let action: () -> Void
 
     var body: some View {
-        VStack(spacing: 0) {
-            Button(action: action) {
-                HStack(alignment: .center, spacing: PISpacing.s12) {
-                    Image(systemName: "folder.fill")
-                        .font(.system(size: 17, weight: .regular))
-                        .foregroundStyle(isCurrent ? PIColor.accent : PIColor.text2)
-                        .frame(width: 24)
-                        .accessibilityHidden(true)
-                    VStack(alignment: .leading, spacing: 3) {
-                        Text(name)
-                            .font(PIFont.listTitle)
-                            .foregroundStyle(PIColor.text)
-                            .multilineTextAlignment(.leading)
-                        Text("\(sessionCount) 个会话")
-                            .font(PIFont.caption)
-                            .monospacedDigit()
-                            .foregroundStyle(PIColor.text2)
-                    }
-                    Spacer(minLength: PISpacing.s8)
-                    if isCurrent {
-                        Text("当前")
-                            .font(PIFont.metaSmall.weight(.semibold))
-                            .foregroundStyle(PIColor.accent)
-                            .padding(.horizontal, PISpacing.s8)
-                            .padding(.vertical, 3)
-                            .background(PIColor.surface.opacity(0.85), in: Capsule())
-                    }
-                    Image(systemName: "chevron.right")
-                        .font(.system(size: 12, weight: .semibold))
-                        .foregroundStyle(PIColor.text3.opacity(0.85))
-                        .accessibilityHidden(true)
-                }
-                .padding(.horizontal, isCurrent ? 12 : PISpacing.s16)
-                .padding(.vertical, isCurrent ? 10 : PISpacing.s12)
-                .frame(maxWidth: .infinity, minHeight: PIMetrics.listRowMinHeight)
-                .background(
-                    isCurrent ? PIColor.accentSoft : Color.clear,
-                    in: RoundedRectangle(cornerRadius: PIRadius.innerHighlight, style: .continuous)
-                )
-                .padding(.horizontal, isCurrent ? 4 : 0)
-                .padding(.vertical, isCurrent ? 4 : 0)
-                .contentShape(Rectangle())
-            }
-            .buttonStyle(PIPressableButtonStyle())
-            .accessibilityLabel("\(name)，\(isCurrent ? "当前项目，" : "")\(sessionCount) 个会话")
-            .accessibilityIdentifier("projects.row.\(projectID)")
-            if showsDivider { PIRowDivider(leadingInset: 52) }
+        PIListRow(
+            title: name, subtitle: "\(sessionCount) 个会话", icon: "folder.fill",
+            iconTint: isCurrent ? PIColor.accent : PIColor.text2,
+            showsChevron: true, showsDivider: showsDivider, action: action
+        ) {
+            if isCurrent { PIStatusPill(text: "当前", tone: .accent) }
         }
+        .accessibilityLabel("\(name)，\(isCurrent ? "当前项目，" : "")\(sessionCount) 个会话")
+        .accessibilityIdentifier("projects.row.\(projectID)")
     }
-
 }
 
 struct ProjectDetailSheet: View {
@@ -127,84 +83,70 @@ struct ProjectDetailSheet: View {
     var body: some View {
         let group = model.projectSessions(only: project.id)[project.id] ?? ProjectSessions()
         NavigationStack {
-            ScrollView {
-                VStack(alignment: .leading, spacing: PISpacing.s24) {
-                    if let path = binding?.path {
-                        PICard(surface: .inset, contentPadding: PISpacing.s12) {
-                            HStack(spacing: PISpacing.s8) {
-                                Image(systemName: "folder")
-                                    .font(.system(size: 13, weight: .medium))
-                                    .foregroundStyle(PIColor.text3)
-                                    .accessibilityHidden(true)
-                                Text(path)
-                                    .font(PIFont.metaMono)
-                                    .foregroundStyle(PIColor.text2)
-                                    .textSelection(.enabled)
-                                    .lineLimit(2)
-                                    .truncationMode(.middle)
-                                Spacer(minLength: PISpacing.s4)
-                                Button {
-                                    UIPasteboard.general.string = path
-                                    model.showToast("路径已复制")
-                                } label: {
-                                    Image(systemName: "doc.on.doc")
-                                        .font(.system(size: 13, weight: .medium))
-                                        .foregroundStyle(PIColor.text2)
-                                        .frame(width: 32, height: 32)
-                                        .contentShape(Rectangle())
-                                }
-                                .buttonStyle(PIPressableButtonStyle())
-                                .accessibilityLabel("复制路径")
-                            }
+            PIPage {
+                if let path = binding?.path {
+                    HStack(spacing: PISpacing.s8) {
+                        Image(systemName: "folder").accessibilityHidden(true)
+                        Text(path)
+                            .font(PIFont.metaMono)
+                            .textSelection(.enabled)
+                            .lineLimit(2)
+                            .truncationMode(.middle)
+                        Spacer(minLength: 0)
+                        Button {
+                            UIPasteboard.general.string = path
+                            model.showToast("路径已复制")
+                        } label: {
+                            Image(systemName: "doc.on.doc")
+                                .foregroundStyle(PIColor.accent)
+                                .frame(width: PIMetrics.minHitTarget, height: PIMetrics.minHitTarget)
+                                .contentShape(Rectangle())
                         }
+                        .buttonStyle(PIPressableButtonStyle())
+                        .accessibilityLabel("复制路径")
                     }
+                    .font(PIFont.body)
+                    .foregroundStyle(PIColor.text2)
+                    .padding(.leading, PISpacing.s8)
+                }
 
-                    if !isArchived { WorkspaceEntry(projectID: project.id) }
-                    if !connection.state.isOnline {
-                        TaskRecoveryRow()
-                    } else if let catalogError = connection.catalogError {
-                        VStack(alignment: .leading, spacing: PISpacing.s8) {
-                            PIInlineMessage(
-                                kind: .warning,
-                                text: "数据可能不是最新：\(catalogError)"
-                            )
-                            Button(connection.isRefreshingCatalog ? "正在重试…" : "重试") {
-                                Task { await connection.refreshRemote() }
-                            }
-                            .font(PIFont.captionStrong)
-                            .disabled(connection.isRefreshingCatalog)
-                            .accessibilityIdentifier("projectDetail.retry")
-                        }
-                    }
+                if !isArchived { WorkspaceEntry(projectID: project.id) }
+                if !connection.state.isOnline {
+                    TaskRecoveryRow()
+                } else if let catalogError = connection.catalogError {
+                    PIStatusBanner(
+                        kind: .warning, text: "数据可能不是最新", detail: catalogError,
+                        actionTitle: connection.isRefreshingCatalog ? nil : "重试",
+                        action: { Task { await connection.refreshRemote() } },
+                        actionIdentifier: "projectDetail.retry",
+                        showsSpinner: connection.isRefreshingCatalog
+                    )
+                }
 
-                    if let nameError {
-                        PIInlineMessage(kind: .danger, text: nameError)
-                    }
-                    PIPrimaryButton(title: "新建任务", isEnabled: canCreateSession, identifier: "projectDetail.newSession", action: onNewSession)
-                    PIGroup("会话") {
-                        if !connection.hasLoadedCatalog {
-                            PIListRow(
-                                title: "正在读取会话",
-                                isReadOnly: true,
-                                showsDivider: false
-                            )
-                        } else if group.all.isEmpty {
-                            PIListRow(
-                                title: "没有会话",
-                                isReadOnly: true,
-                                showsDivider: false
-                            )
-                        } else {
-                            ForEach(group.all, id: \.id) { session in
-                                sessionRow(session, showsDivider: session.id != group.all.last?.id)
-                            }
+                if let nameError {
+                    PIInlineMessage(kind: .danger, text: nameError)
+                }
+                PIPrimaryButton(title: "新建任务", isEnabled: canCreateSession, identifier: "projectDetail.newSession", action: onNewSession)
+                PIGroup("会话") {
+                    if !connection.hasLoadedCatalog {
+                        PIListRow(
+                            title: "正在读取会话",
+                            isReadOnly: true,
+                            showsDivider: false
+                        )
+                    } else if group.all.isEmpty {
+                        PIListRow(
+                            title: "没有会话",
+                            isReadOnly: true,
+                            showsDivider: false
+                        )
+                    } else {
+                        ForEach(group.all, id: \.id) { session in
+                            sessionRow(session, showsDivider: session.id != group.all.last?.id)
                         }
                     }
                 }
-                .padding(.horizontal, PIMetrics.pageMargin)
-                .padding(.vertical, PISpacing.s16)
             }
-            .piPageBackground()
             .piDetailNavBar(displayName)
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
@@ -290,20 +232,17 @@ struct ProjectDetailSheet: View {
                     if archived { restoreSession(session) } else { onOpenSession(session) }
                 } label: {
                     HStack(spacing: PISpacing.s12) {
-                        Image(systemName: "bubble.left.and.bubble.right")
-                            .font(.system(size: 17, weight: .regular))
-                            .foregroundStyle(PIColor.text2)
-                            .frame(width: 24)
-                            .accessibilityHidden(true)
+                        PIRowIcon(systemName: "bubble.left.and.bubble.right")
                         VStack(alignment: .leading, spacing: PISpacing.s4) {
-                            Text(title)
-                                .font(PIFont.listTitle)
-                                .foregroundStyle(PIColor.text)
+                            Text(title).piRowTitle()
                             Text(archived ? "已归档" : connection.sessionListStatus(session).text)
                                 .font(PIFont.caption)
                                 .foregroundStyle(archived ? PIColor.text3 : PIColor.text2)
                         }
+                        Spacer(minLength: 0)
+                        if !archived { PIRowChevron() }
                     }
+                    .multilineTextAlignment(.leading)
                     .frame(maxWidth: .infinity, alignment: .leading)
                     .frame(minHeight: PIMetrics.minHitTarget)
                     .contentShape(Rectangle())
@@ -321,8 +260,7 @@ struct ProjectDetailSheet: View {
                         .accessibilityIdentifier("projectDetail.restoreSession.\(session.id)")
                 }
             }
-            .padding(.horizontal, PISpacing.s16)
-            .padding(.vertical, PISpacing.s12)
+            .piRowInsets(vertical: PISpacing.s8)
             if showsDivider { PIRowDivider(leadingInset: 52) }
         }
     }

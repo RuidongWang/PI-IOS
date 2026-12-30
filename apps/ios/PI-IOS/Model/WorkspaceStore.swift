@@ -7,7 +7,7 @@ import PIiOSNet
 enum WorkspaceRoute: Hashable {
     case library, bot(String?), team(String?), templates, topic(String), newTopic(String?, String?)
     case share(String, String), task(String), compose(WorkspaceSeed), memories, memory(String?, String, String)
-    case routines, delegation(String), reflection, taskBudgetDefaults
+    case routines, delegation(String), reflection, taskBudgetDefaults, tokenActivity
 }
 
 struct WorkspaceSeed: Hashable {
@@ -81,6 +81,9 @@ final class WorkspaceStore: ObservableObject {
         self.loadsModels = loadsModels
         generation = connection.currentConnectionGeneration
         client = connection.activeClient
+#if DEBUG
+        if let initial = connection.fixtureState.workspace, initial.projectId == projectID { board = initial }
+#endif
     }
 
 #if DEBUG
@@ -135,18 +138,15 @@ final class WorkspaceStore: ObservableObject {
     func chatModel(_ bot: WorkspaceBoard.Bot) -> WorkspaceTaskModel {
         WorkspaceTaskModel(bot, providerId: providerID, baseUrl: provider?.baseUrl ?? "", modelId: modelID)
     }
-    func chatModelLabel(_ bot: WorkspaceBoard.Bot) -> String {
+    func chatModelLabels(_ bot: WorkspaceBoard.Bot) -> (short: String, full: String) {
         let route = chatModel(bot).binding
         guard let service = providers.first(where: { $0.id == route.providerId && $0.baseUrl == route.baseUrl }),
-              let model = service.models.first(where: { $0.id == route.modelId }) else { return "模型不可用" }
-        return service.name + " · " + WorkspaceBotModelDraft.modelTitle(model, in: service.models)
+              let model = service.models.first(where: { $0.id == route.modelId }) else { return ("模型不可用", "模型不可用") }
+        let title = WorkspaceBotModelDraft.modelTitle(model, in: service.models)
+        return (title, service.name + " · " + title)
     }
-    func chatModelShortLabel(_ bot: WorkspaceBoard.Bot) -> String {
-        let route = chatModel(bot).binding
-        guard let service = providers.first(where: { $0.id == route.providerId && $0.baseUrl == route.baseUrl }),
-              let model = service.models.first(where: { $0.id == route.modelId }) else { return "模型不可用" }
-        return WorkspaceBotModelDraft.modelTitle(model, in: service.models)
-    }
+    func chatModelLabel(_ bot: WorkspaceBoard.Bot) -> String { chatModelLabels(bot).full }
+    func chatModelShortLabel(_ bot: WorkspaceBoard.Bot) -> String { chatModelLabels(bot).short }
     func canSend(to bot: WorkspaceBoard.Bot?) -> Bool {
         guard let bot else { return false }
         return !blocked && chatModel(bot).issue(in: providers) == nil
@@ -249,6 +249,18 @@ final class WorkspaceStore: ObservableObject {
         var command = WorkspaceCommand(.remove, id: id)
         command.target = kind
         return await apply(command) != nil
+    }
+    func earlierSteps(for run: WorkspaceBoard.Run, before: Int) async -> [WorkspaceBoard.Step]? {
+        guard let client, current, before > 0, before <= (run.archivedStepCount ?? 0) else { return nil }
+        do {
+            let steps = try await client.earlierWorkspaceSteps(projectID: projectID, runID: run.id, before: before)
+            guard current, !Task.isCancelled, let latest = board?.runs.first(where: { $0.id == run.id }),
+                  latest.archivedStepCount == run.archivedStepCount else { return nil }
+            return steps
+        } catch {
+            if current && !Task.isCancelled { self.error = "未能加载较早的返工步骤，请刷新后重试。" }
+            return nil
+        }
     }
     func preview(_ data: Data, language: String) async throws -> WorkspaceTemplate {
         guard let client, current else { throw CancellationError() }

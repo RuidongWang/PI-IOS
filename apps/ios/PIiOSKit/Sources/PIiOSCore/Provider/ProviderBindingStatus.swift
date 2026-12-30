@@ -105,9 +105,9 @@ public enum ProviderBindingStatusParser {
 
         return ProviderBindingStatus(
             sessionId: sessionId,
-            pinnedProviderId: nullableString(pinned["providerId"]),
-            pinnedModelId: nullableString(pinned["modelId"]),
-            pinnedThinkingLevel: nullableString(pinned["thinkingLevel"]),
+            pinnedProviderId: pinned["providerId"] as? String,
+            pinnedModelId: pinned["modelId"] as? String,
+            pinnedThinkingLevel: pinned["thinkingLevel"] as? String,
             effectiveProviderId: effectiveProviderId,
             effectiveModelId: effectiveModelId,
             available: available,
@@ -122,10 +122,6 @@ public enum ProviderBindingStatusParser {
         value is NSNull || value is String
     }
 
-    private static func nullableString(_ value: Any?) -> String? {
-        if value is NSNull { return nil }
-        return value as? String
-    }
 }
 
 public enum ProviderBindingReceipt: Equatable, Sendable {
@@ -136,36 +132,14 @@ public enum ProviderBindingReceipt: Equatable, Sendable {
 
 public enum ProviderBindingReceiptParser {
     public static let successPrefix = "PI_HOST_BINDING"
-    public static let failurePrefix = "PI_HOST_FAILED"
+    public static let failurePrefix = ProviderReceiptLine.failurePrefix
 
     public static func parse(stdout: String, exitCode: Int32? = nil) -> ProviderBindingReceipt {
-        let lines = stdout.split(whereSeparator: { $0 == "\n" || $0 == "\r" || $0 == "\r\n" })
-        for line in lines {
-            let text = line.trimmingCharacters(in: .whitespaces)
-            if text.hasPrefix(failurePrefix) {
-                let payload = text.dropFirst(failurePrefix.count).trimmingCharacters(in: .whitespaces)
-                guard let data = payload.data(using: .utf8),
-                      let object = try? JSONSerialization.jsonObject(with: data),
-                      let root = object as? [String: Any],
-                      let code = root["code"] as? String
-                else { return .unparseable(reason: "PI_HOST_FAILED 的 JSON 无法解析") }
-                return .failure(ProviderImportFailureCode(raw: code))
-            }
-            if text.hasPrefix(successPrefix) {
-                if let exitCode, exitCode != 0 {
-                    return .unparseable(reason: "成功标记出现在非零退出码 \(exitCode) 的输出里")
-                }
-                let payload = text.dropFirst(successPrefix.count).trimmingCharacters(in: .whitespaces)
-                guard let data = payload.data(using: .utf8) else {
-                    return .unparseable(reason: "PI_HOST_BINDING 不是 UTF-8")
-                }
-                do {
-                    return .success(try ProviderBindingStatusParser.parse(data))
-                } catch {
-                    return .unparseable(reason: "PI_HOST_BINDING 的 JSON 无法解析：\(error)")
-                }
-            }
-        }
-        return .unparseable(reason: "输出里没有 PI_HOST_BINDING / PI_HOST_FAILED 标记")
+        ProviderReceiptLine.parse(
+            stdout, exitCode: exitCode, prefix: successPrefix,
+            success: { .success(try ProviderBindingStatusParser.parse($0)) },
+            failure: { code, _ in .failure(.init(raw: code)) },
+            unparseable: ProviderBindingReceipt.unparseable
+        )
     }
 }

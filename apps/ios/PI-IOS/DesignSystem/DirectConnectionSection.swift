@@ -26,136 +26,78 @@ struct DirectConnectionSection: View {
     let onRetryDirect: () -> Void
 
     var body: some View {
-        VStack(alignment: .leading, spacing: PISpacing.s24) {
-            statusBanner
-            configurationGroup
-            ServerFormSection(when: \.route) {
-                routeGroup
+        VStack(alignment: .leading, spacing: PISpacing.s16) {
+            PIGroup("连接模式") {
+                configuration
+                ServerFormSection(when: \.route) {
+                    routeStatus
+                }
             }
             ServerFormSection(when: \.authentication) {
                 trustGroup
-                if preference == .directPreferred {
-                    retryGroup
-                }
             }
         }
         .accessibilityElement(children: .contain)
     }
 
-    // MARK: - 配置
-
-    private var configurationGroup: some View {
-        PIGroup("直连") {
-            VStack(alignment: .leading, spacing: PISpacing.s12) {
-                PIFormField(
-                    label: "直连地址",
-                    error: endpointError
-                ) {
-                    TextField("wss://host:9443/v1/racp/ws", text: $endpoint)
-                        .keyboardType(.URL)
-                        .textContentType(.URL)
-                        .textInputAutocapitalization(.never)
-                        .autocorrectionDisabled()
-                        .submitLabel(.done)
-                        .accessibilityIdentifier("directConnection.endpoint")
-                }
-                if let suggestedEndpoint, suggestedEndpoint != endpoint {
-                    Button("使用服务器地址") { endpoint = suggestedEndpoint }
-                        .font(PIFont.captionStrong)
-                        .foregroundStyle(PIColor.accent)
-                        .accessibilityIdentifier("directConnection.autofill")
-                }
+    private var configuration: some View {
+        VStack(alignment: .leading, spacing: PISpacing.s12) {
+            Picker("连接模式", selection: Binding(get: { preference }, set: onPreferenceChange)) {
+                Text("仅 SSH").tag(ConnectionPreference.sshOnly)
+                Text("直连优先").tag(ConnectionPreference.directPreferred)
             }
-            .padding(.horizontal, PISpacing.s16)
-            .padding(.vertical, PISpacing.s12)
-            .disabled(isBusy)
+            .pickerStyle(.segmented)
+            .accessibilityIdentifier("directConnection.preference")
+            PIFormField(
+                label: "直连地址",
+                error: endpointError
+            ) {
+                TextField("wss://host:9443/v1/racp/ws", text: $endpoint)
+                    .keyboardType(.URL)
+                    .textContentType(.URL)
+                    .piLiteralInput()
+                    .submitLabel(.done)
+                    .accessibilityIdentifier("directConnection.endpoint")
+            }
+            if let suggestedEndpoint, suggestedEndpoint != endpoint {
+                Button("使用服务器地址") { endpoint = suggestedEndpoint }
+                    .font(PIFont.captionStrong)
+                    .foregroundStyle(PIColor.accent)
+                    .accessibilityIdentifier("directConnection.autofill")
+            }
+            if let statusMessage {
+                PIInlineMessage(kind: .warning, text: statusMessage)
+                    .accessibilityIdentifier("directConnection.message")
+            }
+        }
+        .piRowInsets()
+        .disabled(isBusy)
+    }
 
+    // 活跃通路和正在尝试的连接可能不同，两者独立标注。
+    private var routeStatus: some View {
+        VStack(spacing: 0) {
             PIRowDivider()
-
-            VStack(alignment: .leading, spacing: PISpacing.s8) {
-                Text("连接模式")
-                    .font(PIFont.caption)
-                    .foregroundStyle(PIColor.text2)
-                Picker(
-                    "连接模式",
-                    selection: Binding(
-                        get: { preference },
-                        set: onPreferenceChange
-                    )
-                ) {
-                    Text("仅 SSH").tag(ConnectionPreference.sshOnly)
-                    Text("直连优先").tag(ConnectionPreference.directPreferred)
-                }
-                .pickerStyle(.segmented)
-                .disabled(isBusy)
-                .accessibilityIdentifier("directConnection.preference")
-                if let statusMessage {
-                    Text(statusMessage)
-                        .font(PIFont.caption)
-                        .foregroundStyle(PIColor.text2)
+            HStack(spacing: PISpacing.s12) {
+                VStack(alignment: .leading, spacing: PISpacing.s4) {
+                    Text("当前通路").piRowTitle()
+                    Text(phaseTitle(status.phase)).piCaption()
                         .fixedSize(horizontal: false, vertical: true)
-                        .accessibilityIdentifier("directConnection.message")
+                        .accessibilityIdentifier("directConnection.phase")
                 }
+                Spacer(minLength: 0)
+                PIStatusPill(text: status.activeRoute.map(routeTitle) ?? "无", tone: phaseTone, showsDot: true)
+                    .accessibilityIdentifier("directConnection.activeRoute")
             }
-            .padding(.horizontal, PISpacing.s16)
-            .padding(.vertical, PISpacing.s12)
-        }
-    }
-
-    // MARK: - 通路与阶段
-
-    @ViewBuilder
-    private var statusBanner: some View {
-        switch status.phase {
-        case .online(let route):
-            PIStatusBanner(kind: .success, text: "在线 · \(routeTitle(route))")
-        case .failed:
-            PIStatusBanner(kind: .danger, text: "连接失败")
-        case .fallingBack:
-            PIStatusBanner(kind: .warning, text: "正在回退到 SSH")
-        case .offline:
-            PIStatusBanner(
-                kind: hasRouteFailures ? .warning : .info,
-                text: hasRouteFailures ? "当前离线" : "尚未连接"
-            )
-        default:
-            PIStatusBanner(
-                kind: .info,
-                text: isBusy ? "正在处理连接操作" : "连接正在推进",
-                detail: phaseTitle(status.phase)
-            )
-        }
-    }
-
-    private var routeGroup: some View {
-        PIGroup("通路") {
-            PIListRow(
-                title: "当前通路",
-                value: status.activeRoute.map(routeTitle) ?? "无",
-                icon: "point.3.connected.trianglepath.dotted",
-                iconTint: status.activeRoute == nil ? PIColor.text3 : PIColor.text2,
-                isEnabled: false,
-                showsDivider: true
-            )
-            .accessibilityIdentifier("directConnection.activeRoute")
-
-            PIListRow(
-                title: "阶段",
-                subtitle: phaseTitle(status.phase),
-                icon: "dot.radiowaves.left.and.right",
-                iconTint: phaseTint,
-                isEnabled: false,
-                showsDivider: status.promotionFenced || hasRouteFailures
-            )
-            .accessibilityIdentifier("directConnection.phase")
-
+            .piRowInsets()
+            if status.promotionFenced || hasRouteFailures { PIRowDivider() }
             if status.promotionFenced {
                 PIListRow(
                     title: "切换保护",
                     value: "进行中",
                     icon: "lock.shield",
                     iconTint: PIColor.warning,
-                    isEnabled: false,
+                    isReadOnly: true,
                     showsDivider: hasRouteFailures
                 )
                 .accessibilityIdentifier("directConnection.promotionFence")
@@ -163,11 +105,11 @@ struct DirectConnectionSection: View {
 
             if let failure = status.directFailure {
                 PIListRow(
-                    title: "Direct 失败",
+                    title: "直连失败",
                     subtitle: failureText(failure),
                     icon: "bolt",
                     iconTint: PIColor.danger,
-                    isEnabled: false,
+                    isReadOnly: true,
                     showsDivider: status.sshFailure != nil
                 )
                 .accessibilityIdentifier("directConnection.directFailure")
@@ -179,7 +121,7 @@ struct DirectConnectionSection: View {
                     subtitle: failureText(failure),
                     icon: "lock.shield",
                     iconTint: PIColor.danger,
-                    isEnabled: false,
+                    isReadOnly: true,
                     showsDivider: false
                 )
                 .accessibilityIdentifier("directConnection.sshFailure")
@@ -187,16 +129,16 @@ struct DirectConnectionSection: View {
         }
     }
 
-    private var phaseTint: Color {
+    private var phaseTone: PIPillTone {
         switch status.phase {
         case .online:
-            return PIColor.success
+            return .success
         case .failed:
-            return PIColor.danger
+            return .danger
         case .offline:
-            return hasRouteFailures ? PIColor.warning : PIColor.text3
+            return hasRouteFailures ? .warning : .neutral
         default:
-            return PIColor.text2
+            return .neutral
         }
     }
 
@@ -216,7 +158,7 @@ struct DirectConnectionSection: View {
 
     private func routeTitle(_ route: ConnectionRoute) -> String {
         switch route {
-        case .direct: return "Direct"
+        case .direct: return "直连"
         case .ssh: return "SSH"
         }
     }
@@ -236,9 +178,9 @@ struct DirectConnectionSection: View {
         case .restoring(let route):
             return "\(routeTitle(route)) 恢复会话"
         case .fallingBack:
-            return "Direct 失败，回退到 SSH"
-        case .online(let route):
-            return "在线 · \(routeTitle(route))"
+            return "直连失败，正在回退到 SSH"
+        case .online:
+            return "已连接"
         case .reconnecting(let route, let attempt, let delay):
             let delayText = delay.formatted(.number.precision(.fractionLength(0...1)))
             return "\(routeTitle(route)) 第 \(attempt) 次重连 · 等待 \(delayText) 秒"
@@ -284,7 +226,7 @@ struct DirectConnectionSection: View {
                 title: state.title,
                 icon: state.icon,
                 iconTint: state.tint,
-                isEnabled: false,
+                isReadOnly: true,
                 showsDivider: true
             )
             .accessibilityIdentifier("directConnection.trustState")
@@ -311,44 +253,35 @@ struct DirectConnectionSection: View {
                     )
                 }
                 if isTrustAuthorized, !hasHostIdentityMismatch, let authorizedAt = trustPin?.authorizedAt {
-                    Text("授权时间 \(authorizedAt.formatted(date: .abbreviated, time: .standard))")
-                        .font(PIFont.caption)
-                        .foregroundStyle(PIColor.text3)
+                    Text("授权时间 \(authorizedAt.formatted(date: .abbreviated, time: .standard))").piCaption(PIColor.text3)
                 }
             }
-            .padding(.horizontal, PISpacing.s16)
-            .padding(.vertical, PISpacing.s12)
+            .piRowInsets()
 
             PIRowDivider()
-
-            VStack(alignment: .leading, spacing: PISpacing.s8) {
-                PISecondaryButton(
-                    title: authorizationButtonTitle,
-                    isEnabled: canPerformAuthorization
-                ) {
-                    onAuthorize()
-                }
-                .accessibilityIdentifier("directConnection.authorize")
-                if !canPerformAuthorization {
-                    Text(authorizationBlockedReason)
-                        .font(PIFont.caption)
-                        .foregroundStyle(PIColor.text3)
-                        .fixedSize(horizontal: false, vertical: true)
-                }
-                if isBusy {
-                    HStack(spacing: PISpacing.s8) {
-                        ProgressView()
-                            .controlSize(.small)
-                            .tint(PIColor.text2)
-                        Text("正在处理连接操作…")
-                            .font(PIFont.caption)
-                            .foregroundStyle(PIColor.text2)
-                    }
-                    .accessibilityElement(children: .combine)
-                }
+            PIListRow(
+                title: authorizationButtonTitle,
+                subtitle: canPerformAuthorization ? nil : authorizationBlockedReason,
+                icon: "key",
+                iconTint: PIColor.accent,
+                isEnabled: canPerformAuthorization,
+                showsChevron: true,
+                showsDivider: preference == .directPreferred,
+                action: onAuthorize
+            )
+            .accessibilityIdentifier("directConnection.authorize")
+            if preference == .directPreferred {
+                PIListRow(
+                    title: "重试直连",
+                    subtitle: canPerformDirectRetry ? nil : retryBlockedReason,
+                    icon: "arrow.clockwise",
+                    iconTint: PIColor.accent,
+                    isEnabled: canPerformDirectRetry,
+                    showsDivider: false,
+                    action: onRetryDirect
+                )
+                .accessibilityIdentifier("directConnection.retry")
             }
-            .padding(.horizontal, PISpacing.s16)
-            .padding(.vertical, PISpacing.s12)
         }
     }
 
@@ -404,9 +337,7 @@ struct DirectConnectionSection: View {
     ) -> some View {
         let visibleValue = value.flatMap { $0.isEmpty ? nil : $0 }
         return VStack(alignment: .leading, spacing: PISpacing.s4) {
-            Text(title)
-                .font(PIFont.caption)
-                .foregroundStyle(PIColor.text2)
+            Text(title).piCaption()
             Text(visibleValue ?? emptyText)
                 .font(PIFont.codeMono)
                 .foregroundStyle(visibleValue == nil ? PIColor.text3 : PIColor.text)
@@ -418,28 +349,6 @@ struct DirectConnectionSection: View {
     }
 
     // MARK: - 手动重试
-
-    private var retryGroup: some View {
-        PIGroup("重试") {
-            VStack(alignment: .leading, spacing: PISpacing.s8) {
-                PIPrimaryButton(
-                    title: "重试直连",
-                    isEnabled: canPerformDirectRetry,
-                    identifier: "directConnection.retry"
-                ) {
-                    onRetryDirect()
-                }
-                if !canPerformDirectRetry {
-                    Text(retryBlockedReason)
-                        .font(PIFont.caption)
-                        .foregroundStyle(PIColor.text3)
-                        .fixedSize(horizontal: false, vertical: true)
-                }
-            }
-            .padding(.horizontal, PISpacing.s16)
-            .padding(.vertical, PISpacing.s12)
-        }
-    }
 
     private var canPerformDirectRetry: Bool {
         canRetryDirect && !isBusy && !hasHostIdentityMismatch
@@ -494,44 +403,36 @@ private struct DirectConnectionSectionDemo: View {
     }
 
     var body: some View {
-        ScrollView {
-            VStack(alignment: .leading, spacing: PISpacing.s16) {
-                PIStatusBanner(
-                    kind: .info,
-                    text: "Demo data · 非实时状态",
-                    detail: "预览未发起网络连接；按钮只记录回调，不修改 ConnectionStatus。"
-                )
-                DirectConnectionSection(
-                    endpoint: $endpoint,
-                    preference: preference,
-                    status: status,
-                    adaptorHostId: adaptorHostId ?? trustPin?.hostId,
-                    trustPin: trustPin,
-                    isTrustAuthorized: isTrustAuthorized,
-                    endpointError: endpointError,
-                    canRetryDirect: canRetryDirect,
-                    onPreferenceChange: { next in
-                        preference = next
-                        lastAction = "模式回调：\(next.rawValue)（仅 demo UI state）"
-                    },
-                    onAuthorize: {
-                        lastAction = "授权回调已记录；未修改 pin、hostId 或在线状态"
-                    },
-                    onRetryDirect: {
-                        lastAction = "重试回调已记录；未修改 route、phase 或在线状态"
-                    }
-                )
-                Text("最近动作：\(lastAction)")
-                    .font(PIFont.caption)
-                    .foregroundStyle(PIColor.text2)
-                    .fixedSize(horizontal: false, vertical: true)
-                    .accessibilityIdentifier("directConnection.demo.lastAction")
-            }
-            .padding(.horizontal, PIMetrics.pageMargin)
-            .padding(.vertical, PISpacing.s16)
+        PIPage {
+            PIStatusBanner(
+                kind: .info,
+                text: "Demo data · 非实时状态",
+                detail: "预览未发起网络连接；按钮只记录回调，不修改 ConnectionStatus。"
+            )
+            DirectConnectionSection(
+                endpoint: $endpoint,
+                preference: preference,
+                status: status,
+                adaptorHostId: adaptorHostId ?? trustPin?.hostId,
+                trustPin: trustPin,
+                isTrustAuthorized: isTrustAuthorized,
+                endpointError: endpointError,
+                canRetryDirect: canRetryDirect,
+                onPreferenceChange: { next in
+                    preference = next
+                    lastAction = "模式回调：\(next.rawValue)（仅 demo UI state）"
+                },
+                onAuthorize: {
+                    lastAction = "授权回调已记录；未修改 pin、hostId 或在线状态"
+                },
+                onRetryDirect: {
+                    lastAction = "重试回调已记录；未修改 route、phase 或在线状态"
+                }
+            )
+            Text("最近动作：\(lastAction)").piCaption()
+                .fixedSize(horizontal: false, vertical: true)
+                .accessibilityIdentifier("directConnection.demo.lastAction")
         }
-        .scrollDismissesKeyboard(.immediately)
-        .piPageBackground()
     }
 }
 

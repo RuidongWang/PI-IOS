@@ -122,10 +122,10 @@ final class WorkspaceInteractionTests: XCTestCase {
         """#.utf8))
     }
 
-    func testThreeUnlimitedTaskBudgetScreens() async throws {
+    func testFourUnlimitedTaskBudgetScreens() async throws {
         let scene = try XCTUnwrap(UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first)
         let provider = try previewProvider()
-        let unlimited = WorkspaceBoard.TaskBudget(maxRequests: 0, maxTokens: 0, maxSeconds: 0)
+        let unlimited = WorkspaceBoard.TaskBudget(maxRequests: 0, maxTokens: 0, maxSeconds: 0, unlimitedRepairs: true)
         for defaults in [WorkspaceBoard.TaskBudget(), unlimited] {
             let library = try fixture(authorized: false, shared: true, library: true, defaults: defaults)
             let store = WorkspaceStore(preview: library, providers: [])
@@ -147,7 +147,9 @@ final class WorkspaceInteractionTests: XCTestCase {
         try await capture("single-task", scene: scene, store: store, budget: draft)
         store.open(.task("pending"))
         let run = try XCTUnwrap(project.runs.first)
-        XCTAssertGreaterThanOrEqual(run.report.components(separatedBy: "不限").count, 4)
+        XCTAssertGreaterThanOrEqual(run.report.components(separatedBy: "不限").count, 5)
+        XCTAssertTrue(run.canRepair)
+        XCTAssertEqual(run.repairUsage, "7/不限")
         try await capture("task-usage", scene: scene, store: store)
     }
 
@@ -551,11 +553,20 @@ final class WorkspaceInteractionTests: XCTestCase {
         }
         if let defaults {
             board["supportsUnlimitedTaskBudget"] = true
+            board["supportsUnlimitedRepairs"] = true
             board["taskBudgetDefaults"] = ["maxRequests": defaults.maxRequests, "maxTokens": defaults.maxTokens,
-                                           "maxSeconds": defaults.maxSeconds, "maxRepairs": defaults.maxRepairs]
+                                           "maxSeconds": defaults.maxSeconds, "maxRepairs": defaults.maxRepairs,
+                                           "unlimitedRepairs": defaults.unlimitedRepairs] as Object
             pending["maxRequests"] = defaults.maxRequests
             pending["maxTokens"] = defaults.maxTokens
             pending["maxSeconds"] = defaults.maxSeconds
+            pending["maxRepairs"] = defaults.maxRepairs
+            pending["unlimitedRepairs"] = defaults.unlimitedRepairs
+            if defaults.unlimitedRepairs {
+                pending["repairs"] = 7
+                pending["attempt"] = 7
+                pending["requests"] = 25
+            }
             board["runs"] = [pending]
         }
         if library {

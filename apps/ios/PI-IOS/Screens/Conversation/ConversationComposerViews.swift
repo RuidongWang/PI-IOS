@@ -1,6 +1,5 @@
 import SwiftUI
 import UIKit
-import QuartzCore
 import PhotosUI
 import CoreTransferable
 import ImageIO
@@ -11,7 +10,9 @@ extension ConversationScreen {
     // MARK: - 输入栏
 
     var composer: some View {
-        VStack(alignment: .leading, spacing: PISpacing.s4) {
+        let supportsPersistent = supports(.persistentMode)
+        let persistentTurn = supportsPersistent && session.openingSessionID == nil ? connection.tasks.persistentTurn(for: session) : nil
+        return VStack(alignment: .leading, spacing: PISpacing.s4) {
             if session.pendingApprovals.isEmpty && !session.isTurnRunning { composerModelAvailabilityNotice }
             if let review = session.submissionReview, review.intent == session.makeSendIntent() {
                 Button("已核对记录，允许下次作为新指令发送") {
@@ -24,9 +25,7 @@ extension ConversationScreen {
             if enhancementID != nil {
                 HStack(spacing: PISpacing.s8) {
                     ProgressView().controlSize(.small)
-                    Text("正在优化提示词…")
-                        .font(PIFont.caption)
-                        .foregroundStyle(PIColor.text2)
+                    Text("正在优化提示词…").piCaption()
                 }
                 .padding(.horizontal, PISpacing.s4)
             }
@@ -36,9 +35,10 @@ extension ConversationScreen {
             if canSteerCurrentDraft {
                 runningSteerStrip
             }
-            if supports(.persistentMode) {
+            if supportsPersistent {
                 PersistentStatus(session: session, isSubmitting: isSubmitting, showingPersistent: $showingPersistent,
-                                 persistentTarget: $persistentTarget, answer: { openPersistentInput(for: $0, fromSend: false) })
+                                 persistentTarget: $persistentTarget, answer: { openPersistentInput(for: $0, fromSend: false) },
+                                 persistentTurn: persistentTurn)
                     .id(session.attachmentSelectionGeneration)
             }
             referenceAndBudgetBar
@@ -54,9 +54,7 @@ extension ConversationScreen {
                         .font(PIFont.meta)
                         .foregroundStyle(PIColor.warning)
                         .accessibilityHidden(true)
-                    Text(notice)
-                        .font(PIFont.meta)
-                        .foregroundStyle(PIColor.text2)
+                    Text(notice).piMetadata()
                         .fixedSize(horizontal: false, vertical: true)
                         .accessibilityIdentifier("composer.photoReadFailure")
                     Spacer(minLength: PISpacing.s4)
@@ -99,10 +97,7 @@ extension ConversationScreen {
                             .font(PIFont.meta)
                             .padding(.horizontal, PISpacing.s8)
                             .padding(.vertical, PISpacing.s4)
-                            .piGlassCapsule(
-                                fallback: AnyShapeStyle(PIColor.surface),
-                                hairline: PIColor.separator
-                            )
+                            .piGlassCapsule()
                         }
                     }
                 }
@@ -240,10 +235,12 @@ extension ConversationScreen {
             .padding(.vertical, 5)
             .accessibilityElement(children: .contain)
             .piGlassInputSurface(cornerRadius: 26)
-            .shadow(color: PIColor.floatingShadow, radius: 14, y: 4)
             // 模型入口压在输入框下面：输入区是这一屏的操作焦点，
             // 会话模型只是补充信息，排在最后一行，不抢输入框上方的位置。
-            if session.pendingApprovals.isEmpty { composerConfiguration }
+            if session.pendingApprovals.isEmpty {
+                // 运行中的持续任务只在上方状态栏显示，普通任务仍可配置下一轮。
+                composerConfiguration(showPersistentToggle: supportsPersistent && !(session.isTurnRunning && persistentTurn != nil))
+            }
         }
         .padding(.horizontal, PIMetrics.pageMargin)
         .padding(.top, PISpacing.s4)
@@ -390,7 +387,7 @@ extension ConversationScreen {
         return selectedModelLabel
     }
 
-    var composerConfiguration: some View {
+    func composerConfiguration(showPersistentToggle: Bool) -> some View {
         let record = selectedModelRecord
         let levels = record?.thinkingLevels ?? []
         let hasQuickThinking = !levels.isEmpty
@@ -401,7 +398,7 @@ extension ConversationScreen {
             .joined(separator: " · ")
 
         return HStack(spacing: PISpacing.s8) {
-            if supports(.persistentMode) { PersistentToggle(session: session, isSubmitting: isSubmitting) }
+            if showPersistentToggle { PersistentToggle(session: session, model: model, isSubmitting: isSubmitting) }
             Spacer(minLength: 0)
             if hasQuickThinking, let record, let providerId = record.providerId {
                 let declaredLevels = levels.compactMap(RACPThinkingLevel.init(rawValue:))
@@ -440,13 +437,7 @@ extension ConversationScreen {
                             .font(PIFont.metaSmall.weight(.semibold))
                             .foregroundStyle(PIColor.text2)
                     }
-                    .padding(.horizontal, 9)
-                    .padding(.vertical, 6)
-                    .piGlassCapsule(
-                        isInteractive: true,
-                        fallback: AnyShapeStyle(PIColor.surface),
-                        hairline: PIColor.separator
-                    )
+                    .padding(.horizontal, PISpacing.s8)
                     .frame(minHeight: PIMetrics.minHitTarget)
                     .contentShape(Rectangle())
                 }
@@ -460,10 +451,6 @@ extension ConversationScreen {
                 showingConfig = true
             } label: {
                 HStack(spacing: 5) {
-                    Image(systemName: "slider.horizontal.3")
-                        .font(.system(size: 11, weight: .medium))
-                        .foregroundStyle(PIColor.text3)
-                        .accessibilityHidden(true)
                     Text(label).lineLimit(1).truncationMode(.middle)
                     Image(systemName: "chevron.up.chevron.down")
                         .font(.system(size: 9, weight: .semibold))
@@ -472,13 +459,7 @@ extension ConversationScreen {
                 }
                 .font(PIFont.captionStrong)
                 .foregroundStyle(PIColor.text2)
-                .padding(.horizontal, 10)
-                .padding(.vertical, 6)
-                .piGlassCapsule(
-                    isInteractive: true,
-                    fallback: AnyShapeStyle(PIColor.surface),
-                    hairline: PIColor.separator
-                )
+                .padding(.horizontal, PISpacing.s8)
                 .frame(minHeight: PIMetrics.minHitTarget)
                 .contentShape(Rectangle())
             }
@@ -517,12 +498,7 @@ extension ConversationScreen {
                 }
             }
             .foregroundStyle(canRequestEnhancement ? PIColor.accent : PIColor.text3)
-            .frame(width: 34, height: 34)
-            .background(
-                canRequestEnhancement ? PIColor.accentSoft : Color.clear,
-                in: Circle()
-            )
-            .frame(minWidth: 36, minHeight: PIMetrics.minHitTarget)
+            .frame(minWidth: PIMetrics.minHitTarget, minHeight: PIMetrics.minHitTarget)
             .contentShape(Rectangle())
         }
         .buttonStyle(PIPressableButtonStyle())
@@ -539,9 +515,7 @@ extension ConversationScreen {
                 .frame(width: 2.5, height: 18)
                 .clipShape(Capsule())
                 .accessibilityHidden(true)
-            Text(excerpt)
-                .font(PIFont.meta)
-                .foregroundStyle(PIColor.text2)
+            Text(excerpt).piMetadata()
                 .lineLimit(1)
                 .frame(maxWidth: .infinity, alignment: .leading)
             Button {
@@ -551,18 +525,14 @@ extension ConversationScreen {
                 Image(systemName: "xmark")
                     .font(.system(size: 11, weight: .semibold))
                     .foregroundStyle(PIColor.text3)
-                    .frame(width: 28, height: 28)
+                    .frame(width: PIMetrics.minHitTarget, height: PIMetrics.minHitTarget)
+                    .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
             .accessibilityLabel("取消引用")
         }
-        .padding(.horizontal, PISpacing.s12)
-        .padding(.vertical, 6)
-        .piGlassSurface(
-            cornerRadius: PIRadius.control,
-            fallback: AnyShapeStyle(PIColor.surface),
-            hairline: PIColor.separator
-        )
+        .padding(.leading, PISpacing.s12)
+        .piContentSurface(cornerRadius: PIRadius.control)
         .accessibilityIdentifier("composer.quotedReply")
     }
 
@@ -580,12 +550,7 @@ extension ConversationScreen {
                 .foregroundStyle(PIColor.accent)
                 .padding(.horizontal, PISpacing.s12)
                 .padding(.vertical, 7)
-                .piGlassCapsule(
-                    isInteractive: true,
-                    tint: PIColor.accentSoft,
-                    fallback: AnyShapeStyle(PIColor.accentSoft),
-                    hairline: PIColor.accent.opacity(0.28)
-                )
+                .piGlassCapsule(isInteractive: true, accented: true)
             }
             .buttonStyle(PIPressableButtonStyle())
             .accessibilityIdentifier("conversation.steerTurn")
@@ -617,18 +582,12 @@ extension ConversationScreen {
                     .accessibilityLabel("离线暂存草稿")
                     .accessibilityIdentifier("conversation.offlineDraftComposer")
                 if !offlineDraftText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-                    Text("已暂存")
-                        .font(PIFont.metaSmall.weight(.semibold))
-                        .foregroundStyle(PIColor.accent)
-                        .padding(.horizontal, PISpacing.s8)
-                        .padding(.vertical, 4)
-                        .background(PIColor.accentSoft, in: Capsule())
+                    PIStatusPill(text: "已暂存", tone: .accent)
                 }
             }
             .padding(.horizontal, 10)
             .padding(.vertical, 4)
-            .piGlassInputSurface(cornerRadius: 24)
-            .shadow(color: PIColor.floatingShadow, radius: 12, y: 3)
+            .piGlassInputSurface(cornerRadius: 26)
         }
         .padding(.horizontal, PIMetrics.pageMargin)
         .padding(.top, PISpacing.s4)
@@ -657,10 +616,6 @@ extension ConversationScreen {
             from: nil,
             for: nil
         )
-    }
-
-    var selectedModelDeclaresThinking: Bool {
-        !(selectedModelRecord?.thinkingLevels.isEmpty ?? true)
     }
 
     /// 新建会话的首条指令发出后，让服务器用当前模型生成一个短标题。
@@ -808,9 +763,7 @@ struct AttachmentThumbnailView: View {
                         .font(.system(size: 12, weight: .semibold))
                         .foregroundStyle(PIColor.danger)
                         .accessibilityHidden(true)
-                    Text("图片加载失败")
-                        .font(PIFont.meta)
-                        .foregroundStyle(PIColor.text2)
+                    Text("图片加载失败").piMetadata()
                 }
                     .accessibilityIdentifier("conversation.attachment.\(attachment.id).error")
             } else {

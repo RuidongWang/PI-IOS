@@ -3,6 +3,82 @@ import PIiOSCore
 @testable import PI_IOS
 
 final class WorkspaceUnlimitedTokensTests: XCTestCase {
+    func testRepairBudgetCanBeUnlimitedIndependentlyOfTheOtherThreeLimits() throws {
+        func board(unlimited: Bool = false, automatic: Bool = false, supported: Bool = true) throws -> WorkspaceBoard {
+            let body = #"""
+            {"projectId":"p","revision":8,"supportsUnlimitedTaskBudget":true,"supportsUnlimitedRepairs":\#(supported),
+             "taskBudgetDefaults":{"maxRequests":15,"maxTokens":64000,"maxSeconds":900,"maxRepairs":4,"unlimitedRepairs":true},
+             "bots":[],"teams":[],"topics":[],"routines":[],"memories":[],"delegations":[],
+             "runs":[{"id":"r","goal":"Write","originalGoal":"Write","criteria":["done"],"originalCriteria":["done"],
+              "providerId":"local","modelId":"m","baseUrl":"https://local.invalid","teamId":"t","topicId":"","path":"",
+              "coordinator":"dev","members":[],"steps":[],"status":"running","stage":"write","note":"","artifact":"",
+              "digest":"","baseline":"document","plan":"plan","feedback":"","routineId":"","parallel":false,
+              "automatic":\#(automatic),"planOnly":false,"maxRequests":9,"maxTokens":124000,"maxSeconds":540,
+              "maxRepairs":0,"unlimitedRepairs":\#(unlimited),"taskRevision":2,"attempt":7,"requests":8,
+              "tokens":735,"elapsed":1250,"repairs":7,"createdAt":1,"startedAt":0}]}
+            """#
+            return try JSONDecoder().decode(WorkspaceBoard.self, from: Data(body.utf8))
+        }
+        let finite = try board()
+        let legacy = try board(supported: false)
+        let delegated = try board(automatic: true)
+        let expanded = try board(unlimited: true)
+        let automatic = try board(unlimited: true, automatic: true)
+        func edit(_ snapshot: WorkspaceBoard) -> WorkspaceTaskDraft {
+            WorkspaceTaskDraft(seed: .init(runID: "r"), board: snapshot, provider: nil, model: "")
+        }
+        for mask in 0..<16 {
+            var draft = edit(finite)
+            draft.unlimitedRequests = mask & 1 != 0
+            draft.unlimitedTokens = mask & 2 != 0
+            draft.unlimitedSeconds = mask & 4 != 0
+            draft.unlimitedRepairs = mask & 8 != 0
+            let command = draft.command(provider: nil)
+            XCTAssertEqual([command.maxRequests, command.maxTokens, command.maxSeconds, command.maxRepairs],
+                           [mask & 1 != 0 ? 0 : 9, mask & 2 != 0 ? 0 : 124_000, mask & 4 != 0 ? 0 : 540, 0])
+            XCTAssertEqual(command.unlimitedRepairs, mask & 8 != 0 ? true : nil)
+            XCTAssertEqual(draft.allUnlimited, mask == 15)
+            XCTAssertEqual(draft.budgetChanged, mask != 0)
+            XCTAssertNil(draft.issue(board: finite, provider: nil))
+            XCTAssertEqual(draft.issue(board: legacy, provider: nil) != nil, mask & 8 != 0)
+            XCTAssertEqual(draft.issue(board: delegated, provider: nil) != nil, mask != 0)
+            XCTAssertNil(command.goal)
+            XCTAssertNil(command.providerId)
+        }
+        for seed in [WorkspaceSeed(dispatch: "direct"), .init(dispatch: "chief"), .init(teamID: "t"), .init(teamID: "t", routine: true)] {
+            var draft = WorkspaceTaskDraft(seed: seed, board: finite, provider: nil, model: "")
+            XCTAssertTrue(draft.unlimitedRepairs)
+            XCTAssertEqual(draft.repairs, 4)
+            XCTAssertFalse(draft.allUnlimited)
+            draft.allUnlimited = true
+            XCTAssertTrue(draft.budget.unlimitedRepairs)
+            draft.allUnlimited = false
+            XCTAssertEqual(draft.budget, .init(maxRepairs: 4))
+            draft.applyBudget(try XCTUnwrap(finite.taskBudgetDefaults))
+            var save = WorkspaceCommand(.taskBudgetDefaults)
+            save.setBudget(draft.budget)
+            let payload = try XCTUnwrap(JSONSerialization.jsonObject(with: JSONEncoder().encode(save)) as? [String: Any])
+            XCTAssertEqual(payload["unlimitedRepairs"] as? Bool, true)
+            XCTAssertEqual(payload["maxRepairs"] as? Int, 4)
+        }
+        var restored = edit(automatic)
+        XCTAssertTrue(restored.unlimitedRepairs)
+        XCTAssertFalse(restored.budgetChanged)
+        restored.unlimitedRepairs = false
+        restored.repairs = 3
+        XCTAssertNil(restored.issue(board: automatic, provider: nil))
+        XCTAssertNotNil(restored.issue(board: finite, provider: nil))
+        let run = try XCTUnwrap(expanded.runs.first)
+        XCTAssertTrue(run.canRepair)
+        XCTAssertEqual(run.repairUsage, "7/不限")
+        XCTAssertTrue(run.budgetSummary.contains("返工不限"))
+        XCTAssertTrue(run.report.contains("返工 7/不限"))
+        let disabled = try XCTUnwrap(finite.runs.first)
+        XCTAssertFalse(disabled.canRepair)
+        XCTAssertTrue(disabled.repairUsage.contains("已关闭"))
+        XCTAssertTrue(disabled.budgetSummary.contains("不返工"))
+    }
+
     func testThreeUnlimitedLimitsAndRestoringFiniteValues() throws {
         func board(_ limits: [Int], automatic: Bool = false, full: Bool = true,
                    defaults: [Int] = [18, 92_000, 1_800, 3]) throws -> WorkspaceBoard {

@@ -147,20 +147,15 @@ public final class OfflineSessionCacheSQLite {
         lock.lock()
         defer { lock.unlock() }
         try requireDatabase()
-        try execute("BEGIN IMMEDIATE")
-        do {
+        try transaction {
             for table in ["sessions", "items", "cursors", "approvals", "drafts"] {
                 try execute("DELETE FROM \(table)")
             }
-            try insertSessions(snapshot.sessions)
-            try insertItems(snapshot.entries)
-            try insertCursors(snapshot.cursors)
-            try insertApprovals(snapshot.approvals)
-            try insertDrafts(snapshot.drafts)
-            try execute("COMMIT")
-        } catch {
-            try? execute("ROLLBACK")
-            throw error
+            try snapshot.sessions.forEach(insertSession)
+            try snapshot.entries.forEach(insertItem)
+            try snapshot.cursors.forEach(insertCursor)
+            try snapshot.approvals.forEach(insertApproval)
+            try snapshot.drafts.forEach(insertDraft)
         }
     }
 
@@ -191,17 +186,12 @@ public final class OfflineSessionCacheSQLite {
         defer { lock.unlock() }
         try requireDatabase()
         if !sessions.isEmpty || !items.isEmpty || !cursors.isEmpty || !approvals.isEmpty || !drafts.isEmpty {
-            try execute("BEGIN IMMEDIATE")
-            do {
-                try apply(sessions, table: "sessions", columns: ["host_id", "id"], insert: insertSessions, statistics: &statistics)
-                try apply(items, table: "items", columns: ["host_id", "session_id", "id"], insert: insertItems, statistics: &statistics)
-                try apply(cursors, table: "cursors", columns: ["host_id", "session_id"], insert: insertCursors, statistics: &statistics)
-                try apply(approvals, table: "approvals", columns: ["host_id", "session_id", "id"], insert: insertApprovals, statistics: &statistics)
-                try apply(drafts, table: "drafts", columns: ["host_id", "session_id"], insert: insertDrafts, statistics: &statistics)
-                try execute("COMMIT")
-            } catch {
-                try? execute("ROLLBACK")
-                throw error
+            try transaction {
+                try apply(sessions, table: "sessions", columns: ["host_id", "id"], insert: insertSession, statistics: &statistics)
+                try apply(items, table: "items", columns: ["host_id", "session_id", "id"], insert: insertItem, statistics: &statistics)
+                try apply(cursors, table: "cursors", columns: ["host_id", "session_id"], insert: insertCursor, statistics: &statistics)
+                try apply(approvals, table: "approvals", columns: ["host_id", "session_id", "id"], insert: insertApproval, statistics: &statistics)
+                try apply(drafts, table: "drafts", columns: ["host_id", "session_id"], insert: insertDraft, statistics: &statistics)
             }
         }
         let elapsed = started.duration(to: clock.now).components
@@ -243,7 +233,7 @@ public final class OfflineSessionCacheSQLite {
 
     private func apply<Row>(
         _ delta: Delta<Row>, table: String, columns: [String],
-        insert: ([Row]) throws -> Void, statistics: inout WriteStatistics
+        insert: (Row) throws -> Void, statistics: inout WriteStatistics
     ) throws {
         guard !delta.isEmpty else { return }
         statistics.changedTables.append(table)
@@ -254,7 +244,7 @@ public final class OfflineSessionCacheSQLite {
         }
         // Each insert helper executes one INSERT per row, without REPLACE side effects.
         for row in delta.inserted {
-            try insert([row])
+            try insert(row)
             statistics.insertedRows += Int(sqlite3_changes(database))
         }
     }
@@ -264,15 +254,10 @@ public final class OfflineSessionCacheSQLite {
         defer { lock.unlock() }
         try requireDatabase()
         let host = hostID.uuidString
-        try execute("BEGIN IMMEDIATE")
-        do {
+        try transaction {
             for table in ["sessions", "items", "cursors", "approvals", "drafts", "task_index", "token_usage"] {
                 try execute("DELETE FROM \(table) WHERE host_id = ?", bindings: [.text(host)])
             }
-            try execute("COMMIT")
-        } catch {
-            try? execute("ROLLBACK")
-            throw error
         }
     }
 
@@ -306,8 +291,7 @@ public final class OfflineSessionCacheSQLite {
         lock.lock()
         defer { lock.unlock() }
         let key = Binding.text(hostID.uuidString)
-        try execute("BEGIN IMMEDIATE")
-        do {
+        try transaction {
             if let data {
                 guard let payload = String(data: data, encoding: .utf8) else { throw CocoaError(.fileWriteInapplicableStringEncoding) }
                 try execute("INSERT OR REPLACE INTO task_index(host_id, payload) VALUES(?, ?)", bindings: [key, .text(try seal(payload))])
@@ -324,10 +308,6 @@ public final class OfflineSessionCacheSQLite {
                 try execute("DELETE FROM task_index WHERE host_id = ?", bindings: [key])
                 try execute("DELETE FROM token_usage WHERE host_id = ?", bindings: [key])
             }
-            try execute("COMMIT")
-        } catch {
-            try? execute("ROLLBACK")
-            throw error
         }
     }
 
@@ -424,22 +404,20 @@ public final class OfflineSessionCacheSQLite {
 
     // MARK: - Reads
 
+    private func decrypted(_ value: String) throws -> String {
+        guard let result = OfflineCacheCipher.openOrNil(value) else {
+            throw OfflineSessionCacheSQLiteError.decryptionFailed
+        }
+        return result
+    }
+
     private func loadSessions() throws -> [OfflineSessionCacheSession] {
         try query("""
             SELECT host_id, id, title, project_id, mode, permission_mode,
                    model_id, provider_id, epoch, sequence, updated_at
             FROM sessions
             """) { statement in
-            let rawTitle = text(statement, 2)
-            let title: String?
-            if let rawTitle {
-                guard let decrypted = OfflineCacheCipher.openOrNil(rawTitle) else {
-                    throw OfflineSessionCacheSQLiteError.decryptionFailed
-                }
-                title = decrypted
-            } else {
-                title = nil
-            }
+            let title = try text(statement, 2).map(decrypted)
             return OfflineSessionCacheSession(
                 hostID: Self.hostID(text(statement, 0)),
                 id: text(statement, 1) ?? "",
@@ -462,15 +440,9 @@ public final class OfflineSessionCacheSQLite {
                    status, epoch, sequence, created_at, turn_id, payload_json
             FROM items
             """) { statement in
-            let rawText = text(statement, 5) ?? ""
-            guard let itemText = OfflineCacheCipher.openOrNil(rawText) else {
-                throw OfflineSessionCacheSQLiteError.decryptionFailed
-            }
-            let payload = try text(statement, 12).map { ciphertext -> JSONValue in
-                guard let json = OfflineCacheCipher.openOrNil(ciphertext) else {
-                    throw OfflineSessionCacheSQLiteError.decryptionFailed
-                }
-                return try JSONDecoder().decode(JSONValue.self, from: Data(json.utf8))
+            let itemText = try decrypted(text(statement, 5) ?? "")
+            let payload = try text(statement, 12).map { ciphertext in
+                try JSONDecoder().decode(JSONValue.self, from: Data(decrypted(ciphertext).utf8))
             }
             return OfflineSessionCacheEntry(
                 id: text(statement, 1) ?? "",
@@ -509,14 +481,8 @@ public final class OfflineSessionCacheSQLite {
                    decision, created_at
             FROM approvals
             """) { statement in
-            let rawPayload = text(statement, 3) ?? "null"
-            guard let payloadText = OfflineCacheCipher.openOrNil(rawPayload) else {
-                throw OfflineSessionCacheSQLiteError.decryptionFailed
-            }
-            let payload = (try? JSONDecoder().decode(
-                JSONValue.self,
-                from: Data(payloadText.utf8)
-            )) ?? .null
+            let payloadText = try decrypted(text(statement, 3) ?? "null")
+            let payload = (try? JSONDecoder().decode(JSONValue.self, from: Data(payloadText.utf8))) ?? .null
             return OfflineSessionApproval(
                 id: text(statement, 1) ?? "",
                 sessionId: text(statement, 2) ?? "",
@@ -534,10 +500,7 @@ public final class OfflineSessionCacheSQLite {
         try query("""
             SELECT host_id, session_id, text, idempotency_key, updated_at FROM drafts
             """) { statement in
-            let rawDraft = text(statement, 2) ?? ""
-            guard let draftText = OfflineCacheCipher.openOrNil(rawDraft) else {
-                throw OfflineSessionCacheSQLiteError.decryptionFailed
-            }
+            let draftText = try decrypted(text(statement, 2) ?? "")
             return OfflineSessionDraft(
                 hostID: Self.hostID(text(statement, 0)),
                 sessionId: text(statement, 1) ?? "",
@@ -550,118 +513,117 @@ public final class OfflineSessionCacheSQLite {
 
     // MARK: - Writes
 
-    private func insertSessions(_ sessions: [OfflineSessionCacheSession]) throws {
-        for session in sessions {
-            try execute("""
-                INSERT INTO sessions
-                    (host_id, id, title, project_id, mode, permission_mode,
-                     model_id, provider_id, epoch, sequence, updated_at)
-                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-                """, bindings: [
-                    .text(Self.hostID(session.hostID)),
-                    .text(session.id),
-                    .optionalText(try session.title.map(seal)),
-                    .optionalText(session.projectID),
-                    .optionalText(session.mode),
-                    .optionalText(session.permissionMode),
-                    .optionalText(session.modelID),
-                    .optionalText(session.providerID),
-                    .optionalText(session.epoch),
-                    .optionalInt(session.sequence),
-                    .real(session.updatedAt.timeIntervalSince1970),
-                ])
-        }
+    private func insertSession(_ session: OfflineSessionCacheSession) throws {
+        try execute("""
+            INSERT INTO sessions
+                (host_id, id, title, project_id, mode, permission_mode,
+                 model_id, provider_id, epoch, sequence, updated_at)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            """, bindings: [
+                .text(Self.hostID(session.hostID)),
+                .text(session.id),
+                .text(try session.title.map(seal)),
+                .text(session.projectID),
+                .text(session.mode),
+                .text(session.permissionMode),
+                .text(session.modelID),
+                .text(session.providerID),
+                .text(session.epoch),
+                .integer(session.sequence),
+                .real(session.updatedAt.timeIntervalSince1970),
+            ])
     }
 
-    private func insertItems(_ entries: [OfflineSessionCacheEntry]) throws {
-        for entry in entries {
-            try execute("""
-                INSERT INTO items
-                    (host_id, id, session_id, kind, role, text, tool_name,
-                     status, epoch, sequence, created_at, turn_id, payload_json)
-                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-                """, bindings: [
-                    .text(Self.hostID(entry.hostID)),
-                    .text(entry.id),
-                    .text(entry.sessionId),
-                    .optionalText(entry.kind),
-                    .optionalText(entry.role),
-                    .text(try seal(entry.text)),
-                    .optionalText(entry.toolName),
-                    .optionalText(entry.status),
-                    .optionalText(entry.epoch),
-                    .optionalInt(entry.sequence),
-                    .real(entry.createdAt.timeIntervalSince1970),
-                    .optionalText(entry.turnId),
-                    .optionalText(try entry.payload.map { value in
-                        let json = try JSONEncoder().encode(CacheFieldPolicy.redactedForCache(value))
-                        return try seal(String(decoding: json, as: UTF8.self))
-                    }),
-                ])
-        }
+    private func insertItem(_ entry: OfflineSessionCacheEntry) throws {
+        try execute("""
+            INSERT INTO items
+                (host_id, id, session_id, kind, role, text, tool_name,
+                 status, epoch, sequence, created_at, turn_id, payload_json)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            """, bindings: [
+                .text(Self.hostID(entry.hostID)),
+                .text(entry.id),
+                .text(entry.sessionId),
+                .text(entry.kind),
+                .text(entry.role),
+                .text(try seal(entry.text)),
+                .text(entry.toolName),
+                .text(entry.status),
+                .text(entry.epoch),
+                .integer(entry.sequence),
+                .real(entry.createdAt.timeIntervalSince1970),
+                .text(entry.turnId),
+                .text(try entry.payload.map { value in
+                    let json = try JSONEncoder().encode(CacheFieldPolicy.redactedForCache(value))
+                    return try seal(String(decoding: json, as: UTF8.self))
+                }),
+            ])
     }
 
-    private func insertCursors(_ cursors: [OfflineSessionCursor]) throws {
-        for cursor in cursors {
-            try execute("""
-                INSERT INTO cursors
-                    (host_id, session_id, epoch, sequence, updated_at)
-                VALUES (?, ?, ?, ?, ?)
-                """, bindings: [
-                    .text(Self.hostID(cursor.hostID)),
-                    .text(cursor.sessionId),
-                    .text(cursor.epoch),
-                    .integer(cursor.sequence),
-                    .real(cursor.updatedAt.timeIntervalSince1970),
-                ])
-        }
+    private func insertCursor(_ cursor: OfflineSessionCursor) throws {
+        try execute("""
+            INSERT INTO cursors
+                (host_id, session_id, epoch, sequence, updated_at)
+            VALUES (?, ?, ?, ?, ?)
+            """, bindings: [
+                .text(Self.hostID(cursor.hostID)),
+                .text(cursor.sessionId),
+                .text(cursor.epoch),
+                .integer(cursor.sequence),
+                .real(cursor.updatedAt.timeIntervalSince1970),
+            ])
     }
 
-    private func insertApprovals(_ approvals: [OfflineSessionApproval]) throws {
-        for approval in approvals {
-            let payloadData = try JSONEncoder().encode(approval.payload)
-            let payload = String(decoding: payloadData, as: UTF8.self)
-            try execute("""
-                INSERT INTO approvals
-                    (host_id, id, session_id, payload, status, revision,
-                     decision, created_at)
-                VALUES (?, ?, ?, ?, ?, ?, ?, ?)
-                """, bindings: [
-                    .text(Self.hostID(approval.hostID)),
-                    .text(approval.id),
-                    .text(approval.sessionId),
-                    .text(try seal(payload)),
-                    .text(approval.status),
-                    .optionalInt(approval.revision),
-                    .optionalText(approval.decision),
-                    .real(approval.createdAt.timeIntervalSince1970),
-                ])
-        }
+    private func insertApproval(_ approval: OfflineSessionApproval) throws {
+        let payloadData = try JSONEncoder().encode(approval.payload)
+        let payload = String(decoding: payloadData, as: UTF8.self)
+        try execute("""
+            INSERT INTO approvals
+                (host_id, id, session_id, payload, status, revision,
+                 decision, created_at)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+            """, bindings: [
+                .text(Self.hostID(approval.hostID)),
+                .text(approval.id),
+                .text(approval.sessionId),
+                .text(try seal(payload)),
+                .text(approval.status),
+                .integer(approval.revision),
+                .text(approval.decision),
+                .real(approval.createdAt.timeIntervalSince1970),
+            ])
     }
 
-    private func insertDrafts(_ drafts: [OfflineSessionDraft]) throws {
-        for draft in drafts {
-            try execute("""
-                INSERT INTO drafts
-                    (host_id, session_id, text, idempotency_key, updated_at)
-                VALUES (?, ?, ?, ?, ?)
-                """, bindings: [
-                    .text(Self.hostID(draft.hostID)),
-                    .text(draft.sessionId),
-                    .text(try seal(draft.text)),
-                    .text(draft.idempotencyKey),
-                    .real(draft.updatedAt.timeIntervalSince1970),
-                ])
-        }
+    private func insertDraft(_ draft: OfflineSessionDraft) throws {
+        try execute("""
+            INSERT INTO drafts
+                (host_id, session_id, text, idempotency_key, updated_at)
+            VALUES (?, ?, ?, ?, ?)
+            """, bindings: [
+                .text(Self.hostID(draft.hostID)),
+                .text(draft.sessionId),
+                .text(try seal(draft.text)),
+                .text(draft.idempotencyKey),
+                .real(draft.updatedAt.timeIntervalSince1970),
+            ])
     }
 
     // MARK: - SQLite helpers
 
+    private func transaction(_ work: () throws -> Void) throws {
+        try execute("BEGIN IMMEDIATE")
+        do {
+            try work()
+            try execute("COMMIT")
+        } catch {
+            try? execute("ROLLBACK")
+            throw error
+        }
+    }
+
     private enum Binding {
-        case text(String)
-        case optionalText(String?)
-        case integer(Int)
-        case optionalInt(Int?)
+        case text(String?)
+        case integer(Int?)
         case real(TimeInterval)
     }
 
@@ -671,45 +633,39 @@ public final class OfflineSessionCacheSQLite {
         }
     }
 
-    private func execute(_ sql: String, bindings: [Binding] = []) throws {
+    private func withStatement<Value>(
+        _ sql: String, bindings: [Binding], perform: (OpaquePointer) throws -> Value
+    ) throws -> Value {
         guard let database else { throw DatabaseError(message: "database is closed") }
         var statement: OpaquePointer?
-        guard sqlite3_prepare_v2(database, sql, -1, &statement, nil) == SQLITE_OK,
-              let statement
-        else {
+        guard sqlite3_prepare_v2(database, sql, -1, &statement, nil) == SQLITE_OK, let statement else {
             throw DatabaseError(message: String(cString: sqlite3_errmsg(database)))
         }
         defer { sqlite3_finalize(statement) }
         try bind(bindings, to: statement, database: database)
-        let result = sqlite3_step(statement)
-        guard result == SQLITE_DONE || result == SQLITE_ROW else {
-            throw DatabaseError(message: String(cString: sqlite3_errmsg(database)))
+        return try perform(statement)
+    }
+
+    private func execute(_ sql: String, bindings: [Binding] = []) throws {
+        try withStatement(sql, bindings: bindings) { statement in
+            let result = sqlite3_step(statement)
+            guard result == SQLITE_DONE || result == SQLITE_ROW else {
+                throw DatabaseError(message: String(cString: sqlite3_errmsg(database)))
+            }
         }
     }
 
-    private func query<T>(
-        _ sql: String,
-        bindings: [Binding] = [],
-        _ row: (OpaquePointer) throws -> T
-    ) throws -> [T] {
-        guard let database else { throw DatabaseError(message: "database is closed") }
-        var statement: OpaquePointer?
-        guard sqlite3_prepare_v2(database, sql, -1, &statement, nil) == SQLITE_OK,
-              let statement
-        else {
-            throw DatabaseError(message: String(cString: sqlite3_errmsg(database)))
-        }
-        defer { sqlite3_finalize(statement) }
-        try bind(bindings, to: statement, database: database)
-        var rows: [T] = []
-        while true {
-            switch sqlite3_step(statement) {
-            case SQLITE_ROW:
-                rows.append(try row(statement))
-            case SQLITE_DONE:
-                return rows
-            default:
-                throw DatabaseError(message: String(cString: sqlite3_errmsg(database)))
+    private func query<Row>(
+        _ sql: String, bindings: [Binding] = [], _ row: (OpaquePointer) throws -> Row
+    ) throws -> [Row] {
+        try withStatement(sql, bindings: bindings) { statement in
+            var rows: [Row] = []
+            while true {
+                switch sqlite3_step(statement) {
+                case SQLITE_ROW: rows.append(try row(statement))
+                case SQLITE_DONE: return rows
+                default: throw DatabaseError(message: String(cString: sqlite3_errmsg(database)))
+                }
             }
         }
     }
@@ -723,17 +679,12 @@ public final class OfflineSessionCacheSQLite {
             let index = Int32(offset + 1)
             let result: Int32
             switch binding {
-            case .text(let value):
+            case .text(.some(let value)):
                 result = Self.bindText(value, at: index, to: statement)
-            case .optionalText(let value):
-                result = value.map { Self.bindText($0, at: index, to: statement) }
-                    ?? sqlite3_bind_null(statement, index)
-            case .integer(let value):
+            case .integer(.some(let value)):
                 result = sqlite3_bind_int64(statement, index, sqlite3_int64(value))
-            case .optionalInt(let value):
-                result = value.map {
-                    sqlite3_bind_int64(statement, index, sqlite3_int64($0))
-                } ?? sqlite3_bind_null(statement, index)
+            case .text(nil), .integer(nil):
+                result = sqlite3_bind_null(statement, index)
             case .real(let value):
                 result = sqlite3_bind_double(statement, index, value)
             }

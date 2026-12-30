@@ -1,9 +1,6 @@
 import SwiftUI
 import UIKit
 import QuartzCore
-import PhotosUI
-import CoreTransferable
-import ImageIO
 import PIiOSCore
 import PIiOSNet
 
@@ -26,14 +23,9 @@ extension ConversationScreen {
                         }
                         .font(PIFont.captionStrong)
                         .foregroundStyle(PIColor.text2)
-                        .padding(.horizontal, PISpacing.s16)
-                        .padding(.vertical, 10)
+                        .piRowInsets(vertical: 10)
                         .frame(maxWidth: .infinity)
-                        .piGlassCapsule(
-                            isInteractive: true,
-                            fallback: AnyShapeStyle(PIColor.surface2),
-                            hairline: PIColor.separator
-                        )
+                        .piGlassSurface(in: Capsule(), isInteractive: true, fallback: AnyShapeStyle(PIColor.surface2))
                     }
                     .buttonStyle(PIPressableButtonStyle())
                     .disabled(!session.isOnline || session.isAttaching || session.isLoadingEarlierHistory || historyPagingID != nil || isRestoringReadingPosition)
@@ -90,7 +82,6 @@ extension ConversationScreen {
                             }
                     }
                 }
-                .scrollTargetLayout()
             }
             // 运行状态已经常驻在 `sessionStatusStrip`，线程末尾不再重复一条同样的文案。
         }
@@ -188,18 +179,10 @@ extension ConversationScreen {
         recordReadingPosition()
     }
 
-    /// `scrollPosition` also writes the row that happens to be on top while the
-    /// user scrolls. Feeding that back would fight the restore/paging offset, so
-    /// only the screen writes this state; layout feedback is ignored.
-    var trackedScrollPosition: Binding<String?> {
-        Binding(get: { isReadingCurrentContext ? scrollPositionID : nil }, set: { _ in })
-    }
-
     func cancelReadingPositionRestore() {
         readingRestoreGeneration &+= 1
         readingRestoreRequestID &+= 1
         readingRestoreTargetItemID = nil
-        scrollPositionID = nil
         readingRestoreFailed = false
         readingRestoreRetryAvailable = false
         readingPositionHoldAnchorID = nil
@@ -211,7 +194,6 @@ extension ConversationScreen {
         historyPositionRestoreID = nil
         historyReadingAnchorID = nil
         viewportMeasurement.cancel()
-        scrollPositionID = nil
     }
 
     func cancelHistoryPaging() {
@@ -285,9 +267,6 @@ extension ConversationScreen {
             // A prepend may merge the old row into a new tool group outside the
             // lazy window. Materialize that new row before applying its old Y.
             let target = rowIndex.anchorItemID(for: anchorID)
-            if viewportMeasurement.itemID != target {
-                scrollPositionID = target
-            }
             proxy.scrollTo(target, anchor: .top)
             await Task.yield()
             guard viewportMeasurement.requestID == requestID,
@@ -300,7 +279,6 @@ extension ConversationScreen {
                 if viewportMeasurement.appliedRequestID == requestID {
                     // The pixel baseline is back; stop pinning the row to the top.
                     outcome = .applied
-                    scrollPositionID = nil
                     break
                 }
                 try? await Task.sleep(for: .milliseconds(50))
@@ -352,7 +330,6 @@ extension ConversationScreen {
             if readingRestoreGeneration == generation, isRestoringReadingPosition {
                 isRestoringReadingPosition = false
                 readingRestoreTargetItemID = nil
-                scrollPositionID = nil
             }
         }
         // 日志：阅读位置恢复的开始/结束（耗时、条数），只记 debug，不记录消息内容。
@@ -389,11 +366,6 @@ extension ConversationScreen {
            let anchorID = rowIndex.anchors[itemID] {
             isNearBottom = false
             hasNewBelow = newMessagesDuringRestore
-            // LazyVStack does not register off-screen rows with ScrollViewReader,
-            // so scrollTo alone can silently do nothing and leave the restored
-            // view at the content top. Pinning the anchor through scrollPosition
-            // makes SwiftUI instantiate that row before the pixel correction.
-            //
             // Arm the target before the scroll. If the scroll settles in the
             // same run loop, assigning the target afterwards produces no new
             // frame preference and the restore times out even though the row is
@@ -406,7 +378,6 @@ extension ConversationScreen {
             let confirmed = frameSnapshot.contextKey == contextKey
                 && confirmReadingRestoreIfAligned(in: frameSnapshot.frames)
             if !confirmed {
-                scrollPositionID = anchorID
                 proxy.scrollTo(anchorID, anchor: .top)
                 let retries = [100, 150, 250, 500, 1_000, 1_000]
                 for (attempt, delay) in retries.enumerated() {
@@ -421,14 +392,12 @@ extension ConversationScreen {
                         continue
                     }
                     // The lazy stack's content height grows as rows realize. Re-arm
-                    // the pinned target so scrollPosition resolves it again against
-                    // the new layout instead of keeping the first clamped offset.
-                    scrollPositionID = nil
+                    // the target so ScrollViewReader resolves it against the new
+                    // layout instead of keeping the first clamped offset.
                     await Task.yield()
                     guard !Task.isCancelled, readingRestoreGeneration == generation,
                           liveReadingContext == contextKey,
                           isRestoringReadingPosition else { return }
-                    scrollPositionID = currentAnchor
                     // The row may only have become real after the first scroll
                     // request; retry now that scrollTo can resolve it.
                     proxy.scrollTo(currentAnchor, anchor: .top)
@@ -486,7 +455,6 @@ extension ConversationScreen {
               )
         else { return false }
         readingRestoreTargetItemID = nil
-        scrollPositionID = nil
         readingRestoreFailed = false
         readingRestoreRetryAvailable = false
         topVisibleItemID = target
@@ -540,7 +508,7 @@ extension ConversationScreen {
             defer { connection.endSessionAction() }
             guard model.currentHost?.id == hostID, connection.currentCatalogHostID == hostID else { return }
             do {
-                try await connection.archiveSession(sessionId: sessionID, archived: true)
+                _ = try await connection.archiveSession(sessionId: sessionID, archived: true)
                 model.setSessionArchived(hostID: hostID, sessionID: sessionID, archived: true)
                 let next = connection.sessions
                     .filter {
@@ -638,7 +606,7 @@ private struct ConversationRowContentView: View {
         } else if item.isToolItem {
             ToolItemCard(item: item)
         } else if item.role == "user" {
-            // 用户消息：右对齐、短文本自然贴合宽度、accentSoft 柔底 + 细润边。
+            // 用户消息右对齐，短文本自然贴合宽度。
             HStack(alignment: .top, spacing: 0) {
                 Spacer(minLength: 48)
                 VStack(alignment: .leading, spacing: PISpacing.s8) {
@@ -652,21 +620,11 @@ private struct ConversationRowContentView: View {
                     SelectableUserMessage(item: item)
                         .fixedSize(horizontal: false, vertical: true)
                     if let status = item.status {
-                        Text(status)
-                            .font(PIFont.meta)
-                            .foregroundStyle(PIColor.text3)
+                        Text(status).piMetadata(PIColor.text3)
                     }
                 }
-                .padding(.horizontal, 15)
-                .padding(.vertical, 10)
-                .background(
-                    PIColor.accentSoft,
-                    in: RoundedRectangle(cornerRadius: 18, style: .continuous)
-                )
-                .overlay(
-                    RoundedRectangle(cornerRadius: 18, style: .continuous)
-                        .strokeBorder(PIColor.accent.opacity(0.14), lineWidth: PIMetrics.hairline)
-                )
+                .piRowInsets(vertical: 10)
+                .background(PIColor.accentSoft, in: RoundedRectangle(cornerRadius: PIRadius.card, style: .continuous))
             }
         } else {
             // Agent / 系统消息：直接排在页面上，无气泡、无头像、无角色标签。
@@ -684,9 +642,7 @@ private struct ConversationRowContentView: View {
                     // `*`、`_` 当成语法解释。
                     ConversationAssistantMarkdown(item: item)
                     if let status = item.status {
-                        Text(status)
-                            .font(PIFont.meta)
-                            .foregroundStyle(PIColor.text3)
+                        Text(status).piMetadata(PIColor.text3)
                     }
                 }
                 Spacer(minLength: 0)
@@ -727,14 +683,14 @@ struct ConversationOpeningThreadView: View, Equatable {
                     .font(PIFont.meta)
                     .accessibilityIdentifier("conversation.sessionOpening")
             } else {
-                PIInlineMessage(kind: .danger, text: lastError ?? "会话尚未同步")
-                    .accessibilityIdentifier("conversation.sessionOpenError")
-                Button("重试同步", action: onRetry)
-                    .accessibilityIdentifier("conversation.retrySessionOpen")
+                PIStatusBanner(
+                    kind: .danger, text: lastError ?? "会话尚未同步",
+                    actionTitle: "重试同步", action: onRetry,
+                    actionIdentifier: "conversation.retrySessionOpen", textIdentifier: "conversation.sessionOpenError"
+                )
             }
             if !rows.isEmpty {
-                Text("本机历史 · 同步完成后更新")
-                    .font(PIFont.meta).foregroundStyle(PIColor.text2)
+                Text("本机历史 · 同步完成后更新").piMetadata()
                 if rows.count < entries.count {
                     Button("加载更多本机历史") {
                         onLoadMore(previewRows.first?.anchorItemID)
@@ -806,12 +762,8 @@ struct ConversationOfflineThreadView: View, Equatable {
                !draft.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
                 PICard {
                     VStack(alignment: .leading, spacing: PISpacing.s4) {
-                        Text("未发送草稿")
-                            .font(PIFont.captionStrong)
-                            .foregroundStyle(PIColor.text2)
-                        Text(draft.text)
-                            .font(PIFont.body)
-                            .foregroundStyle(PIColor.text)
+                        Text("未发送草稿").piCaptionStrong()
+                        Text(draft.text).piBody()
                             .fixedSize(horizontal: false, vertical: true)
                     }
                 }
@@ -842,16 +794,12 @@ struct ConversationOfflineThreadView: View, Equatable {
                     PICard(contentPadding: PISpacing.s12) {
                         HStack(alignment: .top, spacing: PISpacing.s8) {
                             VStack(alignment: .leading, spacing: PISpacing.s4) {
-                                Text(presentation.preview)
-                                    .font(PIFont.body)
-                                    .foregroundStyle(PIColor.text)
+                                Text(presentation.preview).piBody()
                                     .fixedSize(horizontal: false, vertical: true)
                                     .textSelection(.enabled)
                                     .accessibilityIdentifier("conversation.offlineMessage.\(entry.id)")
                                 if let notice = presentation.truncationNotice {
-                                    Text(notice)
-                                        .font(PIFont.meta)
-                                        .foregroundStyle(PIColor.text2)
+                                    Text(notice).piMetadata()
                                 }
                                 Text(entry.createdAt.formatted(date: .abbreviated, time: .shortened))
                                     // 离线缓存里每条消息都带一个时间戳（可达数百条），
@@ -877,9 +825,7 @@ struct ConversationOfflineThreadView: View, Equatable {
         return PICard {
             VStack(alignment: .leading, spacing: PISpacing.s8) {
                 HStack {
-                    Text(contract ? "计划契约" : "权限请求")
-                        .font(PIFont.captionStrong)
-                        .foregroundStyle(PIColor.text2)
+                    Text(contract ? "计划契约" : "权限请求").piCaptionStrong()
                     Spacer()
                     // 状态由图标表达，文案走中性色（quiet-v2：状态色不染正文）。
                     HStack(spacing: PISpacing.s4) {
@@ -887,14 +833,10 @@ struct ConversationOfflineThreadView: View, Equatable {
                             .font(.system(size: 10, weight: .semibold))
                             .foregroundStyle(PIColor.warning)
                             .accessibilityHidden(true)
-                        Text(approval.offlineStatusText)
-                            .font(PIFont.meta)
-                            .foregroundStyle(PIColor.text2)
+                        Text(approval.offlineStatusText).piMetadata()
                     }
                 }
-                Text(cachedApprovalSummary(approval))
-                    .font(PIFont.body)
-                    .foregroundStyle(PIColor.text)
+                Text(cachedApprovalSummary(approval)).piBody()
                     .fixedSize(horizontal: false, vertical: true)
             }
         }
@@ -996,18 +938,35 @@ private struct SelectableUserMessage: UIViewRepresentable {
 
     func sizeThatFits(_ proposal: ProposedViewSize, uiView: UITextView, context: Context) -> CGSize? {
         guard let maxWidth = proposal.width, maxWidth > 0 else { return nil }
+        let text = uiView.text ?? ""
+        let fontSize = uiView.font?.pointSize ?? 0
+        if let cached = context.coordinator.cachedSize,
+           context.coordinator.cachedText == text,
+           context.coordinator.cachedWidth == maxWidth,
+           context.coordinator.cachedFontSize == fontSize {
+            return cached
+        }
         let unconstrained = uiView.sizeThatFits(
             CGSize(width: CGFloat.greatestFiniteMagnitude, height: .greatestFiniteMagnitude)
         )
         let targetWidth = min(ceil(unconstrained.width) + 1, maxWidth)
         let fitted = uiView.sizeThatFits(CGSize(width: targetWidth, height: .greatestFiniteMagnitude))
-        return CGSize(width: min(ceil(fitted.width), targetWidth), height: ceil(fitted.height))
+        let size = CGSize(width: min(ceil(fitted.width), targetWidth), height: ceil(fitted.height))
+        context.coordinator.cachedText = text
+        context.coordinator.cachedWidth = maxWidth
+        context.coordinator.cachedFontSize = fontSize
+        context.coordinator.cachedSize = size
+        return size
     }
 
     func makeCoordinator() -> Coordinator { Coordinator(message: self) }
 
     final class Coordinator: NSObject, UITextViewDelegate {
         var message: SelectableUserMessage
+        var cachedText: String?
+        var cachedWidth: CGFloat?
+        var cachedFontSize: CGFloat?
+        var cachedSize: CGSize?
 
         init(message: SelectableUserMessage) { self.message = message }
 
@@ -1137,9 +1096,7 @@ private struct CompactionCard: View {
                         )
                         .textSelection(.enabled)
                     } else {
-                        Text("服务器没有提供压缩摘要正文。")
-                            .font(PIFont.caption)
-                            .foregroundStyle(PIColor.text2)
+                        Text("服务器没有提供压缩摘要正文。").piCaption()
                             .accessibilityIdentifier("compaction.\(item.id).emptySummary")
                     }
                 }
@@ -1153,11 +1110,7 @@ private struct CompactionCard: View {
         }
         .padding(.horizontal, PISpacing.s12)
         .accessibilityElement(children: .contain)
-        .piGlassSurface(
-            cornerRadius: PIRadius.innerHighlight,
-            fallback: AnyShapeStyle(PIColor.surface),
-            hairline: PIColor.separator
-        )
+        .piContentSurface(cornerRadius: PIRadius.innerHighlight)
         .animation(.easeInOut(duration: 0.22), value: expanded)
     }
 
@@ -1243,16 +1196,12 @@ private struct ToolItemCard: View {
                             resultText
                         }
                         if let notice = presentation.truncationNotice {
-                            Text(notice)
-                                .font(PIFont.meta)
-                                .foregroundStyle(PIColor.text2)
+                            Text(notice).piMetadata()
                                 .accessibilityIdentifier("toolCard.\(item.id).truncation")
                         }
                     }
                     if let emptyBodyNotice {
-                        Text(emptyBodyNotice)
-                            .font(PIFont.caption)
-                            .foregroundStyle(PIColor.text2)
+                        Text(emptyBodyNotice).piCaption()
                             .accessibilityIdentifier("toolCard.\(item.id).emptyBody")
                     }
                 }
@@ -1436,12 +1385,7 @@ private struct ToolRunCard: View {
             }
         }
         .padding(.horizontal, PISpacing.s12)
-        .accessibilityElement(children: .contain)
-        .piGlassSurface(
-            cornerRadius: PIRadius.innerHighlight,
-            fallback: AnyShapeStyle(PIColor.surface),
-            hairline: PIColor.separator
-        )
+        .piContentSurface(cornerRadius: PIRadius.innerHighlight)
         .animation(.easeInOut(duration: 0.22), value: expanded)
     }
 
@@ -1522,18 +1466,14 @@ private struct ToolCardSurfaceModifier: ViewModifier {
         if isStandalone {
             content
                 .accessibilityElement(children: .contain)
-                .piGlassSurface(
-                    cornerRadius: PIRadius.innerHighlight,
-                    fallback: AnyShapeStyle(PIColor.surface),
-                    hairline: PIColor.separator
-                )
+                .piContentSurface(cornerRadius: PIRadius.innerHighlight)
         } else {
             content
         }
     }
 }
 
-/// 工具行标题：圆形微底图标 + 工具名/数量 + 状态与结果摘要，紧凑有序。
+/// 工具行标题，窄屏与辅助字号下将结果摘要放到下一行。
 private struct ToolRowHeader: View {
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
 
@@ -1556,7 +1496,7 @@ private struct ToolRowHeader: View {
                     chevron
                 }
                 summaryContent
-                    .padding(.leading, 32)
+                    .padding(.leading, 26)
             }
             .padding(.vertical, PISpacing.s4)
             .frame(minHeight: PIMetrics.minHitTarget, alignment: .leading)
@@ -1581,17 +1521,11 @@ private struct ToolRowHeader: View {
     private var leadingContent: some View {
         HStack(spacing: PISpacing.s8) {
             Image(systemName: icon)
-                .font(.system(size: 11, weight: .semibold))
+                .font(.system(size: 13, weight: .medium))
                 .foregroundStyle(iconTint)
-                .frame(width: 24, height: 24)
-                .background(
-                    iconTint == PIColor.danger ? PIColor.dangerSoft : PIColor.surface2,
-                    in: Circle()
-                )
+                .frame(width: 18)
                 .accessibilityHidden(true)
-            Text(title)
-                .font(PIFont.captionStrong)
-                .foregroundStyle(PIColor.text)
+            Text(title).piCaptionStrong(PIColor.text)
                 .lineLimit(dynamicTypeSize.isAccessibilitySize ? 2 : 1)
                 .fixedSize(horizontal: false, vertical: dynamicTypeSize.isAccessibilitySize)
                 .layoutPriority(2)
@@ -1756,7 +1690,7 @@ final class ConversationViewportMeasurement {
     }
 }
 
-/// SwiftUI's item-level `ScrollViewReader.scrollTo`/`scrollPosition` can keep the
+/// SwiftUI's item-level `ScrollViewReader.scrollTo` can keep the
 /// previous offset when session content is swapped in place. This anchor applies
 /// the restore directly to the enclosing UIScrollView, then the measured frame is
 /// used by `ConversationScreen` to confirm success.

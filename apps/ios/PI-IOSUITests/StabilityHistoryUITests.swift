@@ -251,10 +251,10 @@ final class StabilityHistoryUITests: XCTestCase {
                                       file: StaticString = #filePath, line: UInt = #line) {
         // Observe several settled layout passes so a momentarily aligned frame
         // cannot conceal a delayed restore loop.
-        for _ in 0..<4 {
+        for pass in 0..<4 {
             RunLoop.current.run(until: Date().addingTimeInterval(0.3))
-            XCTAssertTrue(item.exists && item.isHittable, file: file, line: line)
-            XCTAssertLessThanOrEqual(abs(item.frame.minY - expectedY), 8, file: file, line: line)
+            XCTAssertTrue(item.exists && item.isHittable, "布局稳定校验 \(pass): exists=\(item.exists) hittable=\(item.isHittable) frame=\(item.frame)", file: file, line: line)
+            XCTAssertLessThanOrEqual(abs(item.frame.minY - expectedY), 8, "布局稳定校验 \(pass): frame=\(item.frame) expectedY=\(expectedY)", file: file, line: line)
         }
     }
 

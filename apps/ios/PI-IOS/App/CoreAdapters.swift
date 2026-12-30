@@ -14,15 +14,6 @@ extension RACPPermissionMode {
         case .auto: return "全自动"
         }
     }
-
-    /// 语义色：ask 灰、accept-edits 蓝、auto 橙（design-system.md §3）。
-    var tint: Color {
-        switch self {
-        case .ask: return PIColor.text2
-        case .acceptEdits: return PIColor.accent
-        case .auto: return PIColor.warning
-        }
-    }
 }
 
 extension RACPSessionMode {
@@ -42,28 +33,11 @@ extension RACPErrorCode {
         case .unauthorized: return "设备令牌已失效：重新配对后再连"
         case .forbidden: return "没有权限：这台服务器不允许该操作"
         case .protocolMismatch: return "版本不兼容：已停止连接"
-        case .invalidArgument: return "参数不合法"
-        case .notFound: return "内容已不存在，列表已刷新"
-        case .methodNotFound: return "这台服务器不支持该操作"
         case .agentUnavailable: return "PI-adaptor 暂不可用：稍后重试"
-        case .agentBusy: return "PI-adaptor 正忙"
-        case .sessionBusy, .queueFull, .agentRestarted, .providerNotConfigured, .providerSecretMissing,
-             .providerInUse, .skillSourceUnavailable, .skillConflict, .attachmentInvalid, .attachmentIncomplete, .deviceNotFound:
-            return ConnectionFailureClassifier.userMessage(forRACPCode: self)
-        case .sessionReadOnly: return "会话暂时只读，请检查 Host 上的会话文件后重新打开"
-        case .conflict: return "状态已变化：重新加载后再试"
-        case .idempotencyConflict: return "这次提交与上次不同：确认后再发"
-        case .cursorExpired: return "内容有缺口：已重新加载"
-        case .clientTooSlow: return "内容太多：已重新加载"
-        case .approvalExpired: return "审批已过期"
-        case .approvalStale: return "审批已失效"
-        case .payloadTooLarge: return "内容太长：缩短后重试"
         case .rateLimited: return "请求太频繁：稍后重试"
-        case .pairingFailed: return "配对失败"
-        case .pairingTokenExpired: return "配对令牌已过期：重启 PI-adaptor 取新令牌"
-        case .capabilityUnavailable: return "服务器不支持这个操作"
         case .serverInternal: return "服务器出错：稍后重试"
         case .unknown: return "服务器返回了未知错误：稍后重试"
+        default: return ConnectionFailureClassifier.userMessage(forRACPCode: self)
         }
     }
 }

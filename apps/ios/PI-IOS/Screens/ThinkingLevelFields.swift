@@ -54,28 +54,45 @@ struct ThinkingLevelFields: View {
         @ViewBuilder content: () -> Content
     ) -> some View {
         let text = value.isEmpty ? placeholder : value
-        let border = RoundedRectangle(cornerRadius: PIRadius.control, style: .continuous)
         return Menu(content: content) {
-            Text(title)
-                .font(PIFont.caption)
-                .foregroundStyle(PIColor.text2)
-                .frame(maxWidth: .infinity, alignment: .leading)
-            HStack(spacing: PISpacing.s8) {
-                Text(text)
-                    .font(PIFont.body)
-                    .foregroundStyle(value.isEmpty ? PIColor.text3 : PIColor.text)
-                    .lineLimit(lineLimit)
-                Spacer(minLength: PISpacing.s4)
-                Image(systemName: "chevron.down")
-                    .font(.system(size: 11, weight: .semibold))
-                    .foregroundStyle(PIColor.text3)
+            PIFormField(label: title) {
+                HStack(spacing: PISpacing.s8) {
+                    Text(text)
+                        .foregroundStyle(value.isEmpty ? PIColor.text3 : PIColor.text)
+                        .lineLimit(lineLimit)
+                        .multilineTextAlignment(.leading)
+                    Spacer(minLength: PISpacing.s4)
+                    Image(systemName: "chevron.down")
+                        .font(.system(size: 11, weight: .semibold))
+                        .foregroundStyle(PIColor.text3)
+                        .accessibilityHidden(true)
+                }
             }
-            .padding(.horizontal, PISpacing.s12)
-            .frame(minHeight: PIMetrics.minHitTarget)
-            .background(PIColor.surface2, in: border)
-            .overlay(border.strokeBorder(PIColor.separator.opacity(0.65), lineWidth: PIMetrics.hairline))
         }
         .buttonStyle(.plain)
         .accessibilityLabel("\(title)：\(text)")
+    }
+}
+
+/// 首次导入和后续编辑始终显示相同的输入标签，避免预填的两个数值失去含义。
+struct ModelTokenFields: View {
+    @Binding var contextWindow: String
+    @Binding var maxTokens: String
+    let contextIdentifier: String
+    let outputIdentifier: String
+
+    var body: some View {
+        HStack(alignment: .top, spacing: PISpacing.s12) {
+            PIFormField(label: "上下文上限") {
+                TextField("128000", text: $contextWindow)
+                    .keyboardType(.numberPad)
+                    .accessibilityIdentifier(contextIdentifier)
+            }
+            PIFormField(label: "输出上限") {
+                TextField("16384", text: $maxTokens)
+                    .keyboardType(.numberPad)
+                    .accessibilityIdentifier(outputIdentifier)
+            }
+        }
     }
 }

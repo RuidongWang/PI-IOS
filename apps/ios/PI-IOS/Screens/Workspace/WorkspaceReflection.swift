@@ -65,7 +65,7 @@ struct WorkspaceReflectionScreen: View {
     }
 
     var body: some View {
-        WorkspacePage(spacing: PISpacing.s16) {
+        WorkspacePage {
             if let board = store.board {
                 if board.reviewStorageLimited == true {
                     PIInlineMessage(kind: .warning, text: "剩余空间不足，已暂停派发复盘。请先清理不需要的讨论或任务记录。")
@@ -104,17 +104,20 @@ struct WorkspaceReflectionScreen: View {
     @ViewBuilder
     private func targets(_ board: WorkspaceBoard) -> some View {
         let granted = board.idleReview != nil
-        PICard(contentPadding: PISpacing.s16) {
+        PICard {
             HStack(spacing: PISpacing.s8) {
                 PIStatusPill(text: granted ? "已授权" : "未授权", icon: "moon.stars.fill", tone: granted ? .success : .neutral)
                 Spacer()
-                Button(granted ? "查看或撤销授权" : "去配置并授权", systemImage: "slider.horizontal.3") { page = 1 }
-                    .font(PIFont.captionStrong).foregroundStyle(PIColor.accent)
-                    .accessibilityIdentifier("workspace.reflection.configure")
+                Button { page = 1 } label: {
+                    Text(granted ? "查看或撤销授权" : "配置并授权").piCaptionStrong(PIColor.accent)
+                        .frame(minHeight: PIMetrics.minHitTarget)
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(PIPressableButtonStyle())
+                .accessibilityIdentifier("workspace.reflection.configure")
             }
-            Text(coverage(board)).font(PIFont.captionStrong).foregroundStyle(PIColor.text)
-            Text("复盘只分析历史任务。开启持续进化后，还会提炼经验、按需生成改进稿。" + (granted ? "" : "授权后才会运行。"))
-                .font(PIFont.caption).foregroundStyle(PIColor.text2)
+            Text(coverage(board)).piCaptionStrong(PIColor.text)
+            Text("复盘分析已结束的任务。持续进化会提炼经验并按需生成改进稿。" + (granted ? "" : "授权后才会运行。")).piCaption()
         }
         WorkspaceReviewScopeList(board: board)
     }
@@ -140,14 +143,14 @@ struct WorkspaceReflectionScreen: View {
             WorkspaceFieldNote(text: coverage(board) + "复盘包括已交付、已人工接收或失败的历史任务，以及授权期间新结束的任务。")
             WorkspaceModelPickerGroup(title: "复盘模型")
             PIGroup("触发条件与额度") {
-                WorkspacePickerRow(title: "空闲时长", selection: $limits.idleMinutes) {
+                PIPickerRow(title: "空闲时长", selection: $limits.idleMinutes) {
                     ForEach([5, 15, 30, 60], id: \.self) { Text("\($0) 分钟").tag($0) }
                 }
-                WorkspacePickerRow(title: "授权时长", selection: $limits.hours) {
+                PIPickerRow(title: "授权时长", selection: $limits.hours) {
                     ForEach([1, 6, 12, 24], id: \.self) { Text("\($0) 小时").tag($0) }
                     if unlimited { Text("不限").tag(0) }
                 }
-                WorkspacePickerRow(title: "复盘次数", selection: $limits.count) {
+                PIPickerRow(title: "复盘次数", selection: $limits.count) {
                     ForEach(1...10, id: \.self) { Text("\($0) 次").tag($0) }
                     if unlimited { Text("不限").tag(0) }
                 }
@@ -173,23 +176,22 @@ struct WorkspaceReflectionScreen: View {
         let until = grant.until == 0 ? nil : Date(timeIntervalSince1970: Double(grant.until) / 1000)
         let tokens = grant.maxTokens == 0 ? "单次 Token 不限" : "单次最多 \(grant.maxTokens.formatted()) Token"
         return VStack(alignment: .leading, spacing: PISpacing.s12) {
-            PICard(contentPadding: PISpacing.s16) {
+            PICard {
                 TimelineView(.explicit([Date.now, until].compactMap { $0 }.sorted())) { context in
                     let expired = until.map { context.date >= $0 } ?? false
                     HStack(spacing: PISpacing.s8) {
                         PIStatusPill(text: expired ? "授权已到期" : "已授权", icon: "clock", tone: expired ? .neutral : .success)
                         Spacer(minLength: 0)
-                        PIStatusPill(text: grant.unlimitedCount == true ? "次数不限" : "剩余 \(expired ? 0 : grant.remaining) 次", tone: .neutral)
+                        Text(grant.unlimitedCount == true ? "次数不限" : "剩余 \(expired ? 0 : grant.remaining) 次").piCaptionStrong().monospacedDigit()
                     }
                 }
-                Text(until.map { "到期时间 " + $0.formatted(date: .abbreviated, time: .shortened) } ?? "授权时长不限")
-                    .font(PIFont.listTitle).foregroundStyle(PIColor.text)
-                Text("空闲 \(grant.intervalMinutes) 分钟 · " + tokens).font(PIFont.caption).foregroundStyle(PIColor.text2)
+                Text(until.map { "到期时间 " + $0.formatted(date: .abbreviated, time: .shortened) } ?? "授权时长不限").piRowTitle()
+                Text("空闲 \(grant.intervalMinutes) 分钟 · " + tokens).piCaption()
                 Text("\(grant.modelId) · \(grant.baseUrl)").font(PIFont.metaMono).foregroundStyle(PIColor.text2)
                 if grant.remaining == 0 && grant.unlimitedCount != true {
                     WorkspaceFieldNote(text: "次数已用完。仍可撤销正在进行的复盘。")
                 }
-                PIDangerOutlineButton(title: "撤销闲时复盘授权", isEnabled: !store.blocked) {
+                PIDecisionButton(kind: .danger, title: "撤销闲时复盘授权", isEnabled: !store.blocked) {
                     var command = WorkspaceCommand(.idleReview, id: grant.id)
                     command.enabled = false
                     Task { await store.apply(command, snapshot: board) }
@@ -246,7 +248,7 @@ struct WorkspaceReflectionCard: View {
         if let reflection = run.reflection {
             VStack(alignment: .leading, spacing: PISpacing.s8) {
                 PISectionHeader(text: "闲时复盘")
-                PICard(contentPadding: PISpacing.s16) {
+                PICard {
                     HStack(spacing: PISpacing.s8) {
                         reflection.badge
                         Spacer(minLength: 0)
@@ -276,9 +278,7 @@ struct WorkspaceReflectionCard: View {
         if !reflection.lesson.isEmpty {
             PIRowDivider(leadingInset: 0)
             PICardLabel(text: "可复用的经验")
-            Text(reflection.lesson)
-                .font(PIFont.body)
-                .foregroundStyle(PIColor.text)
+            Text(reflection.lesson).piBody()
                 .textSelection(.enabled)
             if canEvolve {
                 PISecondaryButton(title: "编辑经验并保存为记忆") {
@@ -314,9 +314,7 @@ struct WorkspaceReflectionCard: View {
                         PISegmentedItem(value: true, title: "改进稿")
                     ], selection: $showRevision)
                 }
-                Text(verbatim: showRevision || !hasOriginal ? revision : run.artifact)
-                    .font(PIFont.body)
-                    .foregroundStyle(PIColor.text)
+                Text(verbatim: showRevision || !hasOriginal ? revision : run.artifact).piBody()
                     .textSelection(.enabled)
                     .frame(maxWidth: .infinity, alignment: .leading)
             }

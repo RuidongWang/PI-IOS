@@ -16,6 +16,48 @@ struct ActiveTaskRow: Identifiable {
     var id: Data { Data(session.id.utf8) }
 }
 
+extension SessionStatusDisplay {
+    var sessionIcon: String {
+        switch self {
+        case .pending: "hand.raised.fill"
+        case .running: "bolt.fill"
+        case .queued: "clock"
+        case .offline: "wifi.slash"
+        case .idle: "bubble.left"
+        }
+    }
+
+    var activityTint: Color? {
+        switch self {
+        case .pending, .queued: PIColor.warning
+        case .running: PIColor.success
+        case .offline, .idle: nil
+        }
+    }
+}
+
+/// 工作台与任务中心展示同一会话时，使用相同的状态、图标和项目名。
+struct ActiveTaskList: View {
+    @EnvironmentObject private var model: AppModel
+    let rows: [ActiveTaskRow]
+    let hostID: UUID?
+    let identifier: String
+    var isEnabled = true
+    let open: (RACPSessionSummary) -> Void
+
+    var body: some View {
+        ForEach(rows) { row in
+            PIListRow(
+                title: model.sessionDisplayTitle(for: row.session, hostID: hostID),
+                subtitle: row.project, value: row.status.text,
+                icon: row.status.sessionIcon, iconTint: row.status.activityTint ?? PIColor.text2,
+                isEnabled: isEnabled, showsChevron: true, showsDivider: row.id != rows.last?.id
+            ) { open(row.session) }
+            .accessibilityIdentifier("\(identifier).\(row.session.id)")
+        }
+    }
+}
+
 extension AppModel {
     var pendingTaskCount: Int {
         pendingTaskCount(excluding: nil)
@@ -123,7 +165,8 @@ struct ActiveTasksSection: View {
                         if tasks.isEmpty {
                             PIListRow(title: emptyText, isReadOnly: true, showsDivider: false)
                         } else {
-                            activeRows(tasks)
+                            ActiveTaskList(rows: tasks, hostID: hostID, identifier: "tasks.center.open",
+                                           isEnabled: !connection.sessionActionInFlight, open: open)
                         }
                     }
                     if let hostID, !connection.supportsTaskHistory { recentTasks(hostID: hostID) }
@@ -132,20 +175,6 @@ struct ActiveTasksSection: View {
                 }
             }
             .refreshable { await connection.refreshTasks() }
-        }
-    }
-
-    private func activeRows(_ rows: [ActiveTaskRow]) -> some View {
-        ForEach(rows) { row in
-            PIListRow(
-                title: model.sessionDisplayTitle(for: row.session, hostID: hostID),
-                subtitle: row.project, value: row.status.text,
-                icon: row.status == .pending ? "hand.raised" : row.status == .running ? "play.circle" : "clock",
-                iconTint: row.status == .pending ? PIColor.warning : PIColor.text2,
-                isEnabled: !connection.sessionActionInFlight, showsChevron: true,
-                showsDivider: row.id != rows.last?.id
-            ) { open(row.session) }
-            .accessibilityIdentifier("tasks.center.open.\(row.session.id)")
         }
     }
 
@@ -211,44 +240,20 @@ struct TaskRecoveryRow: View {
             let untrusted = category == .hostIdentity || category == .hostKey || category == .tlsTrust
             let repair = host.pairedAt == nil || category == .deviceRevoked || category == .authentication
             let label = untrusted ? "核对身份" : repair ? "检查配对" : "重新连接"
-            HStack(spacing: PISpacing.s12) {
-                Image(systemName: "wifi.slash")
-                    .font(.system(size: 14, weight: .semibold))
-                    .foregroundStyle(PIColor.warning)
-                    .accessibilityHidden(true)
-                VStack(alignment: .leading, spacing: 2) {
-                    if model.hosts.count > 1 {
-                        Text(host.name).font(PIFont.captionStrong).foregroundStyle(PIColor.text).lineLimit(1).truncationMode(.middle)
-                    }
-                    Text(canReconnect ? "离线只读 · 缓存可能已过期" : connection.state.displayText)
-                        .font(PIFont.caption).foregroundStyle(PIColor.text2)
-                        .accessibilityIdentifier("conversation.offlineNotice")
-                }
-                Spacer(minLength: 0)
-                if canReconnect {
-                    Button(label) {
-                        if untrusted || repair {
-                            model.navigation.taskSheet = nil
-                            model.showSettings(.editServer(host.id))
-                        } else { Task { await model.setCurrentHost(id: host.id) } }
-                    }
-                    .font(PIFont.captionStrong)
-                    .foregroundStyle(PIColor.accent)
-                    .padding(.horizontal, PISpacing.s12)
-                    .padding(.vertical, 6)
-                    .background(PIColor.surface.opacity(0.85), in: Capsule())
-                    .frame(minHeight: PIMetrics.minHitTarget)
-                    .accessibilityIdentifier("tasks.reconnect")
-                } else { ProgressView().controlSize(.small) }
-            }
-            .padding(.horizontal, PISpacing.s12)
-            .padding(.vertical, 6)
-            .accessibilityElement(children: .contain)
-            .piGlassSurface(
-                cornerRadius: PIRadius.card,
-                tint: PIColor.warningSoft,
-                fallback: AnyShapeStyle(PIColor.warningSoft),
-                hairline: PIColor.warning.opacity(0.24)
+            PIStatusBanner(
+                kind: .warning,
+                text: canReconnect ? "离线只读 · 缓存可能已过期" : connection.state.displayText,
+                detail: model.hosts.count > 1 ? host.name : nil,
+                actionTitle: canReconnect ? label : nil,
+                action: {
+                    if untrusted || repair {
+                        model.navigation.taskSheet = nil
+                        model.showSettings(.editServer(host.id))
+                    } else { Task { await model.setCurrentHost(id: host.id) } }
+                },
+                actionIdentifier: "tasks.reconnect",
+                textIdentifier: "conversation.offlineNotice",
+                showsSpinner: !canReconnect
             )
         }
     }
@@ -272,14 +277,12 @@ private struct TurnHistoryView: View {
         let decisions = index.turns.filter(\.needsDecision)
         let recent = index.turns.filter(\.isFinished)
         ScrollView {
-            LazyVStack(alignment: .leading, spacing: PISpacing.s24) {
+            LazyVStack(alignment: .leading, spacing: PISpacing.s16) {
                 TokenActivityLink(hostID: index.binding.hostID)
                 if !connection.state.isOnline { TaskRecoveryRow() }
                 else if let error = connection.tasks.error { PIInlineMessage(kind: .warning, text: error) }
                 if !connection.state.isOnline || connection.tasks.error != nil, let date = index.lastSync {
-                    Text("上次同步 \(date.formatted(date: .abbreviated, time: .shortened))")
-                        .font(PIFont.caption)
-                        .foregroundStyle(PIColor.text2)
+                    Text("上次同步 \(date.formatted(date: .abbreviated, time: .shortened))").piCaption()
                         .padding(.horizontal, PISpacing.s8)
                 }
                 if !decisions.isEmpty || !index.submissions.isEmpty {
@@ -318,14 +321,12 @@ private struct TurnHistoryView: View {
                 if recent.count > recentLimit {
                     PISecondaryButton(title: "查看更多记录") { recentLimit += 20 }
                 } else if let retention = index.retention, recent.count >= retention {
-                    Text("仅保留最近 \(retention) 项结果")
-                        .font(PIFont.caption)
-                        .foregroundStyle(PIColor.text2)
+                    Text("仅保留最近 \(retention) 项结果").piCaption()
                         .padding(.horizontal, PISpacing.s8)
                 }
             }
             .padding(.horizontal, PIMetrics.pageMargin)
-            .padding(.top, PISpacing.s16)
+            .padding(.top, PISpacing.s12)
             .padding(.bottom, PISpacing.s32)
         }
         .piPageBackground()

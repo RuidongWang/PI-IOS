@@ -131,8 +131,7 @@ struct ServerOnboardingWizard: View {
                 }
             }
             .piPageBackground()
-            .navigationTitle("接入服务器")
-            .navigationBarTitleDisplayMode(.inline)
+            .piDetailNavBar("接入服务器")
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
                     Button("关闭") { dismiss() }
@@ -172,143 +171,60 @@ struct ServerOnboardingWizard: View {
     }
 
     private var stepIndicator: some View {
-        HStack(spacing: PISpacing.s8) {
-            ForEach(Step.allCases, id: \.rawValue) { item in
-                let isDone = item.rawValue < step.rawValue
-                let isActive = item == step
-                HStack(spacing: 6) {
-                    ZStack {
-                        Circle()
-                            .fill(isDone ? PIColor.success : (isActive ? PIColor.accent : PIColor.surface2))
-                            .frame(width: 22, height: 22)
-                        if isDone {
-                            Image(systemName: "checkmark")
-                                .font(.system(size: 10, weight: .bold))
-                                .foregroundStyle(PIColor.onAccent)
-                        } else {
-                            Text("\(item.rawValue)")
-                                .font(PIFont.metaSmall.weight(.bold))
-                                .monospacedDigit()
-                                .foregroundStyle(isActive ? PIColor.onAccent : PIColor.text3)
-                        }
-                    }
-                    Text(item.title)
-                        .font(PIFont.captionStrong)
-                        .foregroundStyle(isActive || isDone ? PIColor.text : PIColor.text3)
-                        .lineLimit(1)
-                }
-                if item != .model {
-                    Rectangle()
-                        .fill(isDone ? PIColor.success.opacity(0.5) : PIColor.separator)
-                        .frame(height: 1)
-                }
-            }
+        HStack(spacing: PISpacing.s12) {
+            Text(step.title).piRowTitle()
+            Spacer(minLength: 0)
+            Text("\(step.rawValue) / \(Step.allCases.count)").piCaption()
+                .monospacedDigit()
         }
         .padding(.horizontal, PIMetrics.pageMargin)
-        .padding(.vertical, PISpacing.s12)
+        .padding(.vertical, PISpacing.s8)
         .accessibilityElement(children: .combine)
+        .accessibilityLabel("第 \(step.rawValue) 步，共 \(Step.allCases.count) 步，\(step.title)")
         .accessibilityIdentifier("onboarding.stepIndicator")
     }
 
     // MARK: - Step 1: 连接主机
 
     private var connectStep: some View {
-        ScrollView {
-            VStack(alignment: .leading, spacing: PISpacing.s16) {
-                Button {
-                    pasteSSHFromClipboard()
-                } label: {
-                    HStack(spacing: PISpacing.s8) {
-                        Image(systemName: "doc.on.clipboard")
-                            .font(.system(size: 13, weight: .semibold))
-                            .foregroundStyle(PIColor.accent)
-                        Text("从剪贴板解析 SSH 命令")
-                            .font(PIFont.captionStrong)
-                            .foregroundStyle(PIColor.accent)
-                        Spacer()
-                        Text("ssh user@host")
-                            .font(PIFont.metaMono)
-                            .foregroundStyle(PIColor.text3)
-                    }
-                    .padding(.horizontal, PISpacing.s16)
-                    .padding(.vertical, PISpacing.s12)
-                    .piGlassSurface(
-                        cornerRadius: PIRadius.innerHighlight,
-                        isInteractive: true,
-                        tint: PIColor.accentSoft.opacity(0.55),
-                        fallback: AnyShapeStyle(PIColor.accentSoft),
-                        hairline: PIColor.accent.opacity(0.24)
-                    )
-                }
-                .buttonStyle(PIPressableButtonStyle())
+        PIPage {
+            PIGroup {
+                PIListRow(
+                    title: "粘贴 SSH 命令",
+                    value: "ssh user@host",
+                    icon: "doc.on.clipboard",
+                    iconTint: PIColor.accent,
+                    action: pasteSSHFromClipboard
+                )
                 .accessibilityIdentifier("onboarding.pasteSSH")
-
-                PIGroup("SSH 连接") {
-                    VStack(spacing: PISpacing.s12) {
-                        PIFormField(label: "名称（可选）", error: errors.name) {
-                            TextField("如：开发机", text: $draft.name)
-                                .textFieldStyle(.plain)
-                        }
-                        PIFormField(label: "主机地址", error: errors.host) {
-                            TextField("192.168.1.10 或域名", text: $draft.host)
-                                .textFieldStyle(.plain)
-                                .keyboardType(.URL)
-                                .textInputAutocapitalization(.never)
-                                .autocorrectionDisabled()
-                        }
-                        HStack(alignment: .top, spacing: PISpacing.s12) {
-                            PIFormField(label: "用户名", error: errors.username) {
-                                TextField("ubuntu", text: $draft.username)
-                                    .textFieldStyle(.plain)
-                                    .textInputAutocapitalization(.never)
-                                    .autocorrectionDisabled()
-                            }
-                            PIFormField(label: "端口", error: errors.port) {
-                                TextField("22", text: $draft.port)
-                                    .textFieldStyle(.plain)
-                                    .keyboardType(.numberPad)
-                            }
-                            .frame(width: 96)
-                        }
-                        Picker("认证方式", selection: $draft.authKind) {
-                            Text("密码").tag(AuthKind.password)
-                            Text("私钥").tag(AuthKind.privateKey)
-                        }
-                        .pickerStyle(.segmented)
-
-                        if draft.authKind == .password {
-                            PIFormField(label: "SSH 密码", error: errors.secret) {
-                                SecureField("输入密码", text: $draft.secret)
-                                    .textFieldStyle(.plain)
-                            }
-                        } else {
-                            PIFormField(label: "SSH 私钥", error: errors.secret) {
-                                TextField("粘贴 PEM / OpenSSH 私钥", text: $draft.secret, axis: .vertical)
-                                    .lineLimit(2...5)
-                                    .textFieldStyle(.plain)
-                                    .textInputAutocapitalization(.never)
-                                    .autocorrectionDisabled()
-                            }
-                        }
+                ServerAddressFields(draft: $draft, errors: errors, includesAdaptorPort: false)
+            }
+            .disabled(isTesting)
+            ServerAuthenticationFields(selection: $draft.authKind) {
+                if draft.authKind == .password {
+                    PIFormField(label: "密码", error: errors.secret) {
+                        SecureField("服务器登录密码", text: $draft.secret)
+                            .textContentType(.oneTimeCode)
                     }
-                    .padding(PISpacing.s16)
-                }
-
-                if let statusText {
-                    PIInlineMessage(kind: statusText.contains("成功") ? .success : .danger, text: statusText)
-                }
-
-                PIPrimaryButton(
-                    title: isTesting ? "正在验证 SSH…" : "测试连接并继续",
-                    isEnabled: !isTesting,
-                    identifier: "onboarding.testAndSave"
-                ) {
-                    Task { await saveAndTestHost() }
+                } else {
+                    PIFormField(label: "SSH 私钥", error: errors.secret) {
+                        TextField("粘贴 PEM / OpenSSH 私钥", text: $draft.secret, axis: .vertical)
+                            .lineLimit(2...5)
+                            .piLiteralInput()
+                    }
                 }
             }
-            .padding(.horizontal, PIMetrics.pageMargin)
-            .padding(.top, PISpacing.s8)
-            .padding(.bottom, PISpacing.s32)
+            .disabled(isTesting)
+            if let statusText {
+                PIInlineMessage(kind: .danger, text: statusText)
+            }
+            PIPrimaryButton(
+                title: isTesting ? "正在验证 SSH…" : "测试连接并继续",
+                isEnabled: !isTesting,
+                identifier: "onboarding.testAndSave"
+            ) {
+                Task { await saveAndTestHost() }
+            }
         }
     }
 
@@ -354,7 +270,7 @@ struct ServerOnboardingWizard: View {
             return
         }
 
-        let account = KeychainStore.account(username: hostRecord.username, host: hostRecord.host, port: hostRecord.port)
+        let account = hostRecord.sshAccount
         let saveStatus = KeychainStore.saveCredentialStatus(credential, kind: hostRecord.authKind, account: account)
         guard saveStatus == errSecSuccess else {
             PIHaptics.error()
@@ -377,82 +293,43 @@ struct ServerOnboardingWizard: View {
     // MARK: - Step 2: 部署并配对 PI-adaptor
 
     private var deployStep: some View {
-        ScrollView {
-            VStack(alignment: .leading, spacing: PISpacing.s16) {
-                PICard(contentPadding: PISpacing.s16) {
-                    VStack(alignment: .leading, spacing: PISpacing.s12) {
-                        HStack(spacing: PISpacing.s8) {
-                            Image(systemName: connection.state.isOnline ? "checkmark.circle.fill" : "shippingbox")
-                                .font(.system(size: 20, weight: .semibold))
-                                .foregroundStyle(connection.state.isOnline ? PIColor.success : PIColor.accent)
-                            Text(connection.state.isOnline ? "PI-adaptor 已在线" : "部署 PI-adaptor 服务")
-                                .font(PIFont.compactTitle.weight(.semibold))
-                                .foregroundStyle(PIColor.text)
-                        }
-                        Text(connection.state.isOnline ? "连接已就绪，可以继续配置模型。" : "自动在主机安装并配对 PI-adaptor。")
-                            .font(PIFont.caption)
-                            .foregroundStyle(PIColor.text2)
-
-                        if connection.state.isOnline {
-                            PIPrimaryButton(title: "下一步：配置模型", identifier: "onboarding.toModelStep") {
-                                PIHaptics.light()
-                                withAnimation(PIMotion.standard) { step = .model }
-                            }
-                        } else {
-                            PIPrimaryButton(title: "一键安装并配对", identifier: "onboarding.openInstaller") {
-                                PIHaptics.medium()
-                                showingInstall = true
-                            }
-                        }
-                    }
+        PIPage {
+            if connection.state.isOnline {
+                PIStatusBanner(kind: .success, text: "PI-adaptor 已在线")
+                PIPrimaryButton(title: "配置模型", identifier: "onboarding.toModelStep") {
+                    PIHaptics.light()
+                    withAnimation(PIMotion.standard) { step = .model }
                 }
-
-                if !connection.state.isOnline {
-                    PIGroup {
-                        Button {
-                            withAnimation(PIMotion.quick) { showingManualPair.toggle() }
-                        } label: {
-                            HStack {
-                                Text("主机已安装服务？输入配对令牌")
-                                    .font(PIFont.captionStrong)
-                                    .foregroundStyle(PIColor.text2)
-                                Spacer()
-                                Image(systemName: showingManualPair ? "chevron.up" : "chevron.down")
-                                    .font(.system(size: 11, weight: .semibold))
-                                    .foregroundStyle(PIColor.text3)
+            } else {
+                PIPrimaryButton(title: "安装并配对 PI-adaptor", isEnabled: !isPairing, identifier: "onboarding.openInstaller") {
+                    PIHaptics.medium()
+                    showingInstall = true
+                }
+                PICard {
+                    DisclosureGroup("已安装，使用令牌配对", isExpanded: $showingManualPair) {
+                        VStack(spacing: PISpacing.s12) {
+                            PIFormField(label: "一次性配对令牌", error: pairingError) {
+                                SecureField("粘贴配对令牌", text: $pairingToken)
+                                    .piLiteralInput()
+                                    .disabled(isPairing)
                             }
-                            .padding(PISpacing.s16)
-                        }
-                        .buttonStyle(.plain)
-
-                        if showingManualPair {
-                            PIRowDivider()
-                            VStack(alignment: .leading, spacing: PISpacing.s12) {
-                                PIFormField(label: "一次性配对令牌", error: pairingError) {
-                                    TextField("粘贴配对令牌", text: $pairingToken)
-                                        .textFieldStyle(.plain)
-                                        .textInputAutocapitalization(.never)
-                                        .autocorrectionDisabled()
-                                }
-                                PIPrimaryButton(title: isPairing ? "配对中…" : "配对并连接", isEnabled: !isPairing && !pairingToken.piTrimmed.isEmpty) {
-                                    Task { await pairExistingHost() }
-                                }
+                            PIPrimaryButton(title: isPairing ? "正在配对…" : "配对并连接", isEnabled: !isPairing && !pairingToken.piTrimmed.isEmpty) {
+                                Task { await pairExistingHost() }
                             }
-                            .padding(PISpacing.s16)
                         }
+                        .padding(.top, PISpacing.s12)
                     }
+                    .font(PIFont.listTitle)
+                    .foregroundStyle(PIColor.text)
                 }
             }
-            .padding(.horizontal, PIMetrics.pageMargin)
-            .padding(.top, PISpacing.s8)
-            .padding(.bottom, PISpacing.s32)
         }
     }
 
     private func pairExistingHost() async {
         guard let hostID = createdHostID,
               let host = model.hosts.first(where: { $0.id == hostID }) else { return }
-        let account = KeychainStore.account(username: host.username, host: host.host, port: host.port)
+        let account = host.sshAccount
         guard let credential = KeychainStore.loadCredential(account: account) else {
             pairingError = "缺少已保存的 SSH 凭证"
             return
@@ -477,16 +354,14 @@ struct ServerOnboardingWizard: View {
     private var modelStep: some View {
         VStack(spacing: 0) {
             ModelsScreen()
-            HStack(spacing: PISpacing.s12) {
-                PISecondaryButton(title: "稍后配置") {
-                    finishOnboarding()
-                }
-                PIPrimaryButton(title: "进入工作台", identifier: "onboarding.finish") {
+            PIBottomActionBar {
+                PIPrimaryButton(
+                    title: model.currentModelProviders.isEmpty ? "稍后配置，进入工作台" : "进入工作台",
+                    identifier: "onboarding.finish"
+                ) {
                     finishOnboarding()
                 }
             }
-            .padding(.horizontal, PIMetrics.pageMargin)
-            .padding(.vertical, PISpacing.s12)
         }
     }
 

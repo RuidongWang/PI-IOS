@@ -144,11 +144,8 @@ extension RACPClient {
         viewModel.resetForSession()
         sessionEventsSuspended = true
         if historyRequest?.attach == attachGeneration { historyRequest = nil }
-        pendingSessionSubscriptionAttempt = nil
-        pendingSessionSubscriptionSessionId = nil
-        pendingSessionSubscriptionGeneration = nil
-        pendingSessionAckDuringSubscribe = nil
-        pendingSessionAck = nil
+        pendingSubscription = nil
+        sessionAcks.pending = nil
         isRebuildingSnapshot = false
         bufferedSessionEventsDuringAttach.removeAll()
         rebuildingSnapshots.removeAll()
@@ -244,11 +241,11 @@ extension RACPClient {
     public func subscribeSession(sessionId: String, after: RACPCursor?) async throws {
         let attachGeneration = sessionAttachGeneration
         guard let socket else { throw RACPClientError.notConnected }
-        let subscribeAttempt = UUID()
-        pendingSessionSubscriptionAttempt = subscribeAttempt
-        pendingSessionSubscriptionSessionId = nil
-        pendingSessionSubscriptionGeneration = nil
-        pendingSessionAckDuringSubscribe = nil
+        let attempt = SessionSubscriptionAttempt(sessionID: sessionId, generation: attachGeneration)
+        pendingSubscription = attempt
+        func ownsAttempt() -> Bool {
+            pendingSubscription?.id == attempt.id && sessionAttachGeneration == attachGeneration && self.sessionId == sessionId
+        }
         if let previousSubscriptionId = subscriptionId {
             subscriptionId = nil
             do {
@@ -258,10 +255,7 @@ extension RACPClient {
                     timeout: 10
                 )
             } catch {
-                let ownsAttempt = pendingSessionSubscriptionAttempt == subscribeAttempt
-                    && attachGeneration == sessionAttachGeneration
-                    && self.sessionId == sessionId
-                if ownsAttempt {
+                if ownsAttempt() {
                     // A live old subscription could keep delivering unscoped
                     // frames. Drop the whole socket rather than risk applying
                     // them to a replacement subscription on the same socket.
@@ -271,36 +265,23 @@ extension RACPClient {
                 return
             }
         }
-        guard attachGeneration == sessionAttachGeneration, self.sessionId == sessionId else { return }
+        guard ownsAttempt() else { return }
         // Replay frames may arrive before `events/subscribe` returns its new
         // subscription id. Apply them from the durable cursor and remember the
         // highest watermark so it can be ACKed once the id is installed.
         sessionEventsSuspended = false
-        pendingSessionSubscriptionSessionId = sessionId
-        pendingSessionSubscriptionGeneration = attachGeneration
-        pendingSessionAckDuringSubscribe = nil
+        pendingSubscription?.receivingReplay = true
         let params = RACPEventsSubscribeParams(scope: .session, sessionId: sessionId, after: after)
         let value: JSONValue
         do {
             value = try await requestJSON(
                 .eventsSubscribe,
                 params: params,
-                timeout: 20,
-                recoveryScope: .session
+                timeout: 20
             )
         } catch {
-            let ownsAttempt = pendingSessionSubscriptionAttempt == subscribeAttempt
-                && pendingSessionSubscriptionGeneration == attachGeneration
-                && pendingSessionSubscriptionSessionId == sessionId
-                && attachGeneration == sessionAttachGeneration
-                && self.sessionId == sessionId
-            if ownsAttempt {
-                pendingSessionSubscriptionAttempt = nil
-                pendingSessionSubscriptionSessionId = nil
-                pendingSessionSubscriptionGeneration = nil
-                pendingSessionAckDuringSubscribe = nil
-            }
-            guard ownsAttempt else { return }
+            guard ownsAttempt() else { return }
+            pendingSubscription = nil
             guard Self.requiresCursorReset(error) else {
                 // The server may have installed the subscription even though
                 // the response timed out. Drop the uncertain socket so a new
@@ -321,57 +302,31 @@ extension RACPClient {
         do {
             result = try RACPEventsSubscribeResult.decoded(from: value)
         } catch {
-            let ownsAttempt = pendingSessionSubscriptionAttempt == subscribeAttempt
-                && pendingSessionSubscriptionGeneration == attachGeneration
-                && pendingSessionSubscriptionSessionId == sessionId
-                && attachGeneration == sessionAttachGeneration
-                && self.sessionId == sessionId
-            if ownsAttempt {
-                pendingSessionSubscriptionAttempt = nil
-                pendingSessionSubscriptionSessionId = nil
-                pendingSessionSubscriptionGeneration = nil
-                pendingSessionAckDuringSubscribe = nil
-                await socket.abort(.transportAborted)
-                throw error
+            guard ownsAttempt() else { return }
+            pendingSubscription = nil
+            await socket.abort(.transportAborted)
+            throw error
+        }
+        guard ownsAttempt() else {
+            if !result.subscriptionId.isEmpty {
+                _ = try? await requestJSON(
+                    .eventsUnsubscribe,
+                    params: RACPEventsUnsubscribeParams(subscriptionId: result.subscriptionId),
+                    timeout: 10
+                )
             }
             return
         }
-        let ownsPendingAttempt = pendingSessionSubscriptionAttempt == subscribeAttempt
-            && pendingSessionSubscriptionGeneration == attachGeneration
-            && pendingSessionSubscriptionSessionId == sessionId
-            && attachGeneration == sessionAttachGeneration
-            && self.sessionId == sessionId
-        let replayAck = ownsPendingAttempt
-            ? pendingSessionAckDuringSubscribe
-            : nil
-        if ownsPendingAttempt {
-            pendingSessionSubscriptionAttempt = nil
-            pendingSessionSubscriptionSessionId = nil
-            pendingSessionSubscriptionGeneration = nil
-            pendingSessionAckDuringSubscribe = nil
-        }
+        let replayAck = pendingSubscription?.replayAck
+        pendingSubscription = nil
         guard !result.subscriptionId.isEmpty else {
-            if ownsPendingAttempt {
-                await socket.abort(.transportAborted)
-                throw RACPClientError.malformedFrame("events/subscribe 未返回 subscriptionId")
-            }
-            return
-        }
-        guard ownsPendingAttempt,
-              attachGeneration == sessionAttachGeneration,
-              self.sessionId == sessionId
-        else {
-            _ = try? await requestJSON(
-                .eventsUnsubscribe,
-                params: RACPEventsUnsubscribeParams(subscriptionId: result.subscriptionId),
-                timeout: 10
-            )
-            return
+            await socket.abort(.transportAborted)
+            throw RACPClientError.malformedFrame("events/subscribe 未返回 subscriptionId")
         }
         subscriptionId = result.subscriptionId
         subscribedSessionId = sessionId
         if result.replayComplete == true, let replayAck {
-            await queueSessionAck(
+            await queueAck(.session,
                 RACPEventsAckParams(subscriptionId: result.subscriptionId, sequence: replayAck),
                 from: socket
             )
@@ -416,7 +371,7 @@ extension RACPClient {
             // Release the buffer before yielding: arriving frames now reduce normally.
             if let ack = [replayAck, sequence].compactMap({ $0 }).max(),
                ack <= (viewModel.cursor?.sequence ?? 0) {
-                await queueSessionAck(.init(subscriptionId: result.subscriptionId, sequence: ack), from: socket)
+                await queueAck(.session, .init(subscriptionId: result.subscriptionId, sequence: ack), from: socket)
             }
             await emit(.sessionChanged)
         }
@@ -444,8 +399,7 @@ extension RACPClient {
                 let value = try await requestJSON(
                     .eventsSubscribe,
                     params: RACPEventsSubscribeParams(scope: .host, after: hostSubscription.cursor),
-                    timeout: 20,
-                    recoveryScope: .host
+                    timeout: 20
                 )
                 let result = try RACPEventsSubscribeResult.decoded(from: value)
                 guard !result.subscriptionId.isEmpty else {
@@ -460,7 +414,7 @@ extension RACPClient {
                     starting: result.starting
                 )
                 if let replayAck {
-                    await queueHostAck(
+                    await queueAck(.host,
                         RACPEventsAckParams(
                             subscriptionId: result.subscriptionId,
                             sequence: replayAck
@@ -468,19 +422,10 @@ extension RACPClient {
                         from: socket
                     )
                 }
-                await drainHostAcks(from: socket)
+                await drainAcks(.host, from: socket)
 
                 if result.replayComplete != true {
-                    await emit(.hostChanged(
-                        RACPHostChange(
-                            reason: .replayIncomplete,
-                            kind: nil,
-                            sessionId: nil,
-                            revision: nil,
-                            cursor: hostSubscription.cursor,
-                            payload: .null
-                        )
-                    ))
+                    await emit(.hostChanged(.init(reason: .replayIncomplete, cursor: hostSubscription.cursor)))
                     // initialize/订阅建立不等于可用：目录快照必须先成功取得并交付，
                     // runLoop 才能在下一步发布 online；读取失败会留在 restoring/failed。
                     let (projects, sessions) = try await loadHostCatalog { stage in
@@ -494,18 +439,7 @@ extension RACPClient {
                 pendingHostAckDuringSubscribe = nil
                 guard !didResetExpiredCursor, Self.requiresCursorReset(error) else { throw error }
                 didResetExpiredCursor = true
-                hostSubscription.resetAfterCursorExpired()
-                pendingHostAck = nil
-                await emit(.hostChanged(
-                    RACPHostChange(
-                        reason: .replayIncomplete,
-                        kind: nil,
-                        sessionId: nil,
-                        revision: nil,
-                        cursor: nil,
-                        payload: .null
-                    )
-                ))
+                await resetExpiredHostCursor()
             }
         }
     }
@@ -1175,17 +1109,14 @@ extension RACPClient {
         } else {
             hostSubscription.resetAfterCursorExpired()
         }
-        pendingHostAck = nil
+        hostAcks.pending = nil
         pendingHostAckDuringSubscribe = nil
 
         sessionAttachGeneration &+= 1
         subscriptionId = nil
         subscribedSessionId = nil
-        pendingSessionAck = nil
-        pendingSessionAckDuringSubscribe = nil
-        pendingSessionSubscriptionAttempt = nil
-        pendingSessionSubscriptionSessionId = nil
-        pendingSessionSubscriptionGeneration = nil
+        sessionAcks.pending = nil
+        pendingSubscription = nil
         viewModel.resetForSession()
         attachedSession = nil
         sessionId = nil
@@ -1242,7 +1173,6 @@ extension RACPClient {
         _ method: RACPMethod,
         params: P,
         timeout: TimeInterval,
-        recoveryScope: RequestRecoveryScope? = nil,
         allowReceiveProgress: Bool = false
     ) async throws -> JSONValue {
         if configuration.deviceToken?.hasPrefix("ppt2.") == true,
@@ -1258,7 +1188,7 @@ extension RACPClient {
             throw RACPClientError.malformedFrame("请求编码失败")
         }
         // 先登记再发送：响应可能比登记更快到达，反序会丢响应并等到超时。
-        let box = PendingRequest(recoveryScope: recoveryScope, method: method.rawValue)
+        let box = PendingRequest(method: method.rawValue)
         pending[id] = box
         do {
             // SSH 的同一字节流中，大响应会把后面的 pong 一起挡住。仅历史读取与

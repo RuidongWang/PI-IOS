@@ -31,12 +31,16 @@ final class UIRegressionSuiteTests: XCTestCase {
     func testG01EmptyState() {
         launch("empty-state")
         expect("G-01", app.navigationBars["设置"].waitForExistence(timeout: 8), "首屏为设置")
-        expect("G-01", app.tabBars.buttons["工作台"].exists && app.tabBars.buttons["项目"].exists && app.tabBars.buttons["设置"].exists, "底部三标签导航可见")
+        expect("G-01", ["工作台", "Bots", "项目", "设置"].allSatisfy { app.tabBars.buttons[$0].exists }, "四个主标签可见")
         expect("G-01", text("未连接服务器"), "服务器空态")
         expect("G-01", app.buttons["settings.onboarding"].exists, "3 步快速接入向导入口")
         expect("G-01", app.buttons["settings.addServer"].exists, "手动添加服务器入口")
         expect("G-01", !app.descendants(matching: .any)["servers.revokePairing"].exists, "空态不出现撤销配对行")
+        expect("G-01", !app.buttons["settings.models"].exists, "未添加主机时隐藏主机级模型配置")
         snapshot("G-01", step: 1)
+        // 模型目录需要当前主机，空态保留两个接入入口。
+        launch("online-model-config")
+        openSettings()
         checkModelCatalogSettingsEntry()
     }
 
@@ -680,7 +684,12 @@ final class UIRegressionSuiteTests: XCTestCase {
         expect("MDL-05", app.navigationBars["模型服务详情"].exists, "取消后停留详情")
         app.buttons["models.provider.delete"].tap()
         app.buttons["model.delete.confirm"].firstMatch.tap()
-        expect("MDL-05", text("删除未完成") || text("模型服务已清理"), "删除结果可见")
+        let deleteResult = app.staticTexts["删除未完成"].firstMatch
+        expect(
+            "MDL-05",
+            deleteResult.waitForExistence(timeout: 3) || text("模型服务已清理"),
+            "删除结果可见"
+        )
         expect("MDL-05", app.buttons.matching(NSPredicate(format: "label CONTAINS %@", "Alpha Models")).firstMatch.exists, "夹具无传输时 alpha 仍在")
         snapshot("MDL-05", step: 1)
 
@@ -892,7 +901,16 @@ final class UIRegressionSuiteTests: XCTestCase {
         let interruptedAt = Date()
         interrupt.tap()
         let terminal = app.staticTexts["已中止"]
-        expect("CNV-04", terminal.waitForExistence(timeout: 2), "两秒内显示中止结果")
+        let deadline = interruptedAt.addingTimeInterval(2)
+        var appeared = false
+        while Date() < deadline {
+            if terminal.exists {
+                appeared = true
+                break
+            }
+            RunLoop.current.run(until: Date().addingTimeInterval(0.05))
+        }
+        expect("CNV-04", appeared, "两秒内显示中止结果")
         expect("CNV-04", Date().timeIntervalSince(interruptedAt) < 2, "中止反馈延迟小于两秒")
         expect("CNV-04", app.staticTexts["conversation.notice"].exists, "中止反馈短暂显示")
         expect(

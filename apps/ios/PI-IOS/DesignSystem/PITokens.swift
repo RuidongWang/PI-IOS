@@ -174,7 +174,6 @@ enum PIRadius {
 enum PIMotion {
     static let quick = Animation.easeOut(duration: 0.18)
     static let standard = Animation.easeInOut(duration: 0.22)
-    static let gentleSpring = Animation.spring(response: 0.30, dampingFraction: 0.86)
 }
 
 /// 尺寸与安全区 token。
@@ -189,70 +188,40 @@ enum PIMetrics {
     static let minHitTarget: CGFloat = 44
     /// 列表行最小高度 50pt。
     static let listRowMinHeight: CGFloat = 50
-    /// 侧边栏宽度。
-    static let sidebarWidth: CGFloat = 316
     static let hairline: CGFloat = 1
 }
 
 // MARK: - 页面容器
 
-/// 页面背景：不是一块死板的纯色，而是一层**有方向的场**。
-///
-/// 两个职责：
-/// 1. 给液态玻璃提供可折射的内容——背后没东西，玻璃只是半透明白块。
-/// 2. 给整页一个从亮到沉的纵深，让页面底色本身有层次。
-///
-/// 浅色模式：从 `surface`（纯白，左上）渐变到 `surface2`（方案自己的浅灰，右下）。
-/// 深色模式：从 `surface2`（方案自己的深灰，左上）渐变到 `page`（近黑，右下）。
-///
-/// 端点**只用方案自己的 surface/page 家族**，不用 `accentSoft`：
-/// `accentSoft` 是 accent 的浅色版，而四套方案的 accent 都是同一个蓝
-/// （`#315FD5`），拿它当底色端点等于四套方案共用同一片染色场——「暖纸」
-/// 方案在页底上读不出暖意来（实测暖纸 accentSoft `#E9ECF5` 反而是冷蓝灰）。
-/// `surface2` 才是逐方案不同的那一档：冷灰蓝 `#EDF1F5`、暖纸 `#F0EBE3`。
-///
-/// 最暗处等于 page token 原值，所以对比度天然守住门槛；
-/// 整页又有可见的明暗层次，不是「没改」。
-///
-/// 渐变收尾用**同色 0 透明度**而不是 `.clear`：`.clear` 是透明黑，
-/// SwiftUI 按非预乘插值时中段会被拉向深灰，页面底色会莫名其妙变脏。
-///
-/// 为什么不用饱和的 `accent` 做场：`accent` 是**深**色场，压在浅色页底上
-/// 会把 `text3` 的对比度往下拉（实测 0.18 透明度时降到 3.9:1，跌破 4.5 门槛）。
-/// 这里只用 surface 家族与 page，四套配色方案 × 明暗模式全部 ≥ 4.5:1。
-struct PIPageBackground: ViewModifier {
-    @Environment(\.colorScheme) private var colorScheme
+extension Text {
+    func piCaption(_ color: Color = PIColor.text2) -> Text {
+        font(PIFont.caption).foregroundStyle(color)
+    }
 
-    func body(content: Content) -> some View {
-        content
-            .background {
-                ZStack {
-                    // 底色是一条柔和的对角渐变，再叠加右上角极克制的方案色微光，
-                    // 给 iOS 26/27 液态玻璃提供可折射的细腻层次，同时所有对比度保持 ≥ 4.5:1。
-                    LinearGradient(
-                        colors: colorScheme == .dark
-                            ? [PIColor.surface2, PIColor.page]
-                            : [PIColor.surface, PIColor.surface2],
-                        startPoint: UnitPoint(x: 0.08, y: 0),
-                        endPoint: UnitPoint(x: 0.92, y: 1)
-                    )
-                    RadialGradient(
-                        colors: [
-                            PIColor.accentSoft.opacity(colorScheme == .dark ? 0.28 : 0.45),
-                            PIColor.accentSoft.opacity(0),
-                        ],
-                        center: UnitPoint(x: 0.92, y: 0.06),
-                        startRadius: 24,
-                        endRadius: 360
-                    )
-                }
-                .ignoresSafeArea()
-            }
+    func piCaptionStrong(_ color: Color = PIColor.text2) -> Text {
+        font(PIFont.captionStrong).foregroundStyle(color)
+    }
+
+    func piRowTitle() -> Text {
+        font(PIFont.listTitle).foregroundStyle(PIColor.text)
+    }
+
+    func piBody(_ color: Color = PIColor.text) -> Text {
+        font(PIFont.body).foregroundStyle(color)
+    }
+
+    func piMetadata(_ color: Color = PIColor.text2) -> Text {
+        font(PIFont.meta).foregroundStyle(color)
     }
 }
 
 extension View {
-    func piPageBackground() -> some View { modifier(PIPageBackground()) }
+    func piRowInsets(vertical: CGFloat = PISpacing.s12) -> some View {
+        padding(.horizontal, PISpacing.s16)
+            .padding(.vertical, vertical)
+    }
+
+    func piPageBackground() -> some View { background(PIColor.page.ignoresSafeArea()) }
 }
 
 // 导航栏沿用系统外观：大标题与玻璃工具栏已经足够克制，自绘会和大标题布局冲突。

@@ -70,10 +70,12 @@ public enum RACPMethod: String, CaseIterable, Sendable {
     case workspaceInbox = "workspace/inbox"
     case workspacePreview = "workspace/preview"
     case workspaceRead = "workspace/read"
+    case workspaceSteps = "workspace/steps"
 }
 
 public enum RACPServerCapability: String, CaseIterable, Sendable {
     case attachments
+    case botsTokenUsage
     case directTransport
     case extensionInventory
     case extensionManagement

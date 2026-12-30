@@ -221,63 +221,86 @@ public enum ProviderImportReceipt: Equatable, Sendable {
     case unparseable(reason: String)
 }
 
+enum ProviderReceiptLine {
+    case success(String)
+    case failure(String)
+    case missing
+
+    static let failurePrefix = "PI_HOST_FAILED"
+
+    static func first(in stdout: String, successPrefix: String) -> Self {
+        for line in stdout.split(whereSeparator: { $0 == "\n" || $0 == "\r" || $0 == "\r\n" }) {
+            let text = line.trimmingCharacters(in: .whitespaces)
+            if text.hasPrefix(failurePrefix) {
+                return .failure(text.dropFirst(failurePrefix.count).trimmingCharacters(in: .whitespaces))
+            }
+            if text.hasPrefix(successPrefix) {
+                return .success(text.dropFirst(successPrefix.count).trimmingCharacters(in: .whitespaces))
+            }
+        }
+        return .missing
+    }
+
+    static func parse<Receipt>(
+        _ stdout: String, exitCode: Int32?, prefix: String,
+        success: (Data) throws -> Receipt,
+        failure: (String, [String: Any]) -> Receipt,
+        unparseable: (String) -> Receipt
+    ) -> Receipt {
+        switch first(in: stdout, successPrefix: prefix) {
+        case .missing:
+            return unparseable("输出里没有 \(prefix) / \(failurePrefix) 标记")
+        case .failure(let payload):
+            guard let root = try? JSONSerialization.jsonObject(with: Data(payload.utf8)) as? [String: Any],
+                  let code = root["code"] as? String else { return unparseable("\(failurePrefix) 的 JSON 无法解析") }
+            return failure(code, root)
+        case .success(let payload):
+            if let exitCode, exitCode != 0 {
+                return unparseable("成功标记出现在非零退出码 \(exitCode) 的输出里")
+            }
+            do {
+                return try success(Data(payload.utf8))
+            } catch {
+                return unparseable("\(prefix) 的 JSON 无法解析：\(error)")
+            }
+        }
+    }
+}
+
 /// `provider-import` 的单行 stdout 解析器（契约 §4.6）。
 public enum ProviderImportReceiptParser {
     public static let successPrefix = "PI_HOST_PROVIDERS"
-    public static let failurePrefix = "PI_HOST_FAILED"
+    public static let failurePrefix = ProviderReceiptLine.failurePrefix
 
     /// - Parameters:
     ///   - stdout: `provider-import` 的完整 stdout（可能含无关的告警行）。
     ///   - exitCode: 进程退出码。非 0 时不得判成功：PI-adaptor 可能只打印了成功标记就异常退出，
     ///     因此成功标记会降级为 `unparseable` 并说明退出码，交由调用方按失败处理。
     public static func parse(stdout: String, exitCode: Int32? = nil) -> ProviderImportReceipt {
-        let lines = stdout.split(whereSeparator: { $0 == "\n" || $0 == "\r" || $0 == "\r\n" })
-
-        for line in lines {
-            let text = line.trimmingCharacters(in: .whitespaces)
-            if text.hasPrefix(failurePrefix) {
-                let payload = text.dropFirst(failurePrefix.count).trimmingCharacters(in: .whitespaces)
-                return parseFailure(payload)
+        switch ProviderReceiptLine.first(in: stdout, successPrefix: successPrefix) {
+        case .missing:
+            let suffix = exitCode.map { "，退出码 \($0)" } ?? ""
+            return .unparseable(reason: "输出里没有 \(successPrefix) / \(failurePrefix) 标记\(suffix)")
+        case .failure(let payload):
+            return decode(payload, prefix: failurePrefix, as: FailureBody.self) {
+                .failure(ProviderImportFailure(rawCode: $0.code))
             }
-            if text.hasPrefix(successPrefix) {
-                if let exitCode, exitCode != 0 {
-                    // 非零退出码 + 只有成功行：不能当成功（AC-04.6）。
-                    return .unparseable(
-                        reason: "\(successPrefix) 成功标记出现在非零退出码（\(exitCode)）的输出里，按失败处理，不当成功"
-                    )
-                }
-                let payload = text.dropFirst(successPrefix.count).trimmingCharacters(in: .whitespaces)
-                return parseSuccess(payload)
+        case .success(let payload):
+            if let exitCode, exitCode != 0 {
+                return .unparseable(reason: "\(successPrefix) 成功标记出现在非零退出码（\(exitCode)）的输出里，按失败处理，不当成功")
             }
-        }
-
-        let codeSuffix = exitCode.map { "，退出码 \($0)" } ?? ""
-        return .unparseable(
-            reason: "输出里没有 \(successPrefix) / \(failurePrefix) 标记\(codeSuffix)"
-        )
-    }
-
-    static func parseSuccess(_ payload: String) -> ProviderImportReceipt {
-        guard let data = payload.data(using: .utf8), !payload.isEmpty else {
-            return .unparseable(reason: "\(successPrefix) 后面没有 JSON 主体")
-        }
-        do {
-            let body = try JSONDecoder().decode(ProviderImportSuccess.self, from: data)
-            return .success(body)
-        } catch {
-            return .unparseable(reason: "\(successPrefix) 的 JSON 无法解析：\(error)")
+            return decode(payload, prefix: successPrefix, as: ProviderImportSuccess.self, wrap: ProviderImportReceipt.success)
         }
     }
 
-    static func parseFailure(_ payload: String) -> ProviderImportReceipt {
-        guard let data = payload.data(using: .utf8), !payload.isEmpty else {
-            return .unparseable(reason: "\(failurePrefix) 后面没有 JSON 主体")
-        }
+    private static func decode<Body: Decodable>(
+        _ payload: String, prefix: String, as type: Body.Type, wrap: (Body) -> ProviderImportReceipt
+    ) -> ProviderImportReceipt {
+        guard !payload.isEmpty else { return .unparseable(reason: "\(prefix) 后面没有 JSON 主体") }
         do {
-            let body = try JSONDecoder().decode(FailureBody.self, from: data)
-            return .failure(ProviderImportFailure(rawCode: body.code))
+            return wrap(try JSONDecoder().decode(type, from: Data(payload.utf8)))
         } catch {
-            return .unparseable(reason: "\(failurePrefix) 的 JSON 无法解析：\(error)")
+            return .unparseable(reason: "\(prefix) 的 JSON 无法解析：\(error)")
         }
     }
 

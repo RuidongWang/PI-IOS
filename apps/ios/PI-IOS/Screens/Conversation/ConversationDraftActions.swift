@@ -68,8 +68,6 @@ extension ConversationScreen {
             Image(systemName: "plus")
                 .font(.system(size: 16, weight: .semibold))
                 .foregroundStyle(PIColor.text)
-                .frame(width: 34, height: 34)
-                .background(PIColor.surface2, in: Circle())
                 .frame(width: PIMetrics.minHitTarget, height: PIMetrics.minHitTarget)
                 .contentShape(Rectangle())
         }
@@ -117,35 +115,26 @@ extension ConversationScreen {
 
     func enhancementPreview(_ suggestion: EnhancedComposerDraft) -> some View {
         NavigationStack {
-            ScrollView {
-                VStack(alignment: .leading, spacing: PISpacing.s16) {
-                    Text("采用后只替换输入框里的文字，不会发送，附件保持不变。")
-                        .font(PIFont.meta)
-                        .foregroundStyle(PIColor.text2)
-                    Text(suggestion.text)
-                        .font(PIFont.body)
-                        .foregroundStyle(PIColor.text)
-                        .fixedSize(horizontal: false, vertical: true)
-                        .textSelection(.enabled)
-                        .accessibilityIdentifier("conversation.enhancedDraft")
-                }
-                .frame(maxWidth: .infinity, alignment: .leading)
-                .padding(PIMetrics.pageMargin)
+            PIPage {
+                Text(suggestion.text).piBody()
+                    .fixedSize(horizontal: false, vertical: true)
+                    .textSelection(.enabled)
+                    .accessibilityIdentifier("conversation.enhancedDraft")
             }
-            .safeAreaInset(edge: .bottom) {
-                PIPrimaryButton(title: "替换草稿", identifier: "conversation.applyEnhancedDraft") {
-                    guard session.matchesComposerDraft(suggestion.intent, original: suggestion.original) else {
+            .safeAreaInset(edge: .bottom, spacing: 0) {
+                PIBottomActionBar {
+                    Text("仅替换草稿文字，保留附件。确认后仍需手动发送。").piCaption()
+                    PIPrimaryButton(title: "替换草稿", identifier: "conversation.applyEnhancedDraft") {
+                        guard session.matchesComposerDraft(suggestion.intent, original: suggestion.original) else {
+                            enhancedDraft = nil
+                            return
+                        }
+                        session.draftText = suggestion.text
                         enhancedDraft = nil
-                        return
                     }
-                    session.draftText = suggestion.text
-                    enhancedDraft = nil
                 }
-                .padding(PIMetrics.pageMargin)
             }
-            .piPageBackground()
-            .navigationTitle("提示词增强")
-            .navigationBarTitleDisplayMode(.inline)
+            .piDetailNavBar("提示词增强")
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
                     Button("保留原文") { enhancedDraft = nil }

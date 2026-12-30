@@ -6,6 +6,28 @@ import PIiOSNet
 
 typealias AdaptorUnitSnapshot = PIiOSCore.AdaptorUnitSnapshot
 
+extension HostRecord {
+    var sshAccount: String { KeychainStore.account(username: username, host: host, port: port) }
+
+    func sshRequest(credential: SSHCredential, pinned: SSHHostKey?) -> SSHConnectionRequest {
+        SSHConnectionRequest(host: host, port: port, username: username, credential: credential, pinnedHostKey: pinned)
+    }
+}
+
+extension DirectTLSTrustPin {
+    func configuration(endpoint: URL) -> DirectRACPConfiguration {
+        DirectRACPConfiguration(endpoint: endpoint, certificateSHA256: certificateSHA256, adaptorHostId: hostId)
+    }
+
+    func client(endpoint: URL, token: String, confirmer: HostKeyPromptBroker) -> RACPClient {
+        let configuration = RACPConfiguration(
+            ssh: nil, hostPort: nil, deviceToken: token,
+            connectionPreference: .directPreferred, direct: configuration(endpoint: endpoint)
+        )
+        return RACPClient(configuration: configuration, confirmer: confirmer)
+    }
+}
+
 enum ConnectionPairingError: LocalizedError {
     case missingCredential
     case missingHostPort
@@ -139,33 +161,11 @@ struct AdaptorInstallRunOutcome: Sendable {
     let releaseVersion: String
     let attemptId: String
     let releaseSource: AdaptorReleaseResolutionSource?
-    let adaptorHostId: String?
-    let directEndpoint: String?
-    let directVerified: Bool
-    let directError: String?
-    let requiresSSHOnlyConfirmation: Bool
-
-    init(
-        result: BootstrapRunResult,
-        releaseVersion: String,
-        attemptId: String,
-        releaseSource: AdaptorReleaseResolutionSource?,
-        adaptorHostId: String? = nil,
-        directEndpoint: String? = nil,
-        directVerified: Bool = false,
-        directError: String? = nil,
-        requiresSSHOnlyConfirmation: Bool = false
-    ) {
-        self.result = result
-        self.releaseVersion = releaseVersion
-        self.attemptId = attemptId
-        self.releaseSource = releaseSource
-        self.adaptorHostId = adaptorHostId
-        self.directEndpoint = directEndpoint
-        self.directVerified = directVerified
-        self.directError = directError
-        self.requiresSSHOnlyConfirmation = requiresSSHOnlyConfirmation
-    }
+    var adaptorHostId: String?
+    var directEndpoint: String?
+    var directVerified = false
+    var directError: String?
+    var requiresSSHOnlyConfirmation = false
 }
 
 

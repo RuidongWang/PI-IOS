@@ -23,7 +23,7 @@ struct LogsScreen: View {
     @State private var pendingClearRequest: PIDestructiveRequest?
 
     var body: some View {
-        SettingsPage(title: "运行日志", topPadding: PISpacing.s8) {
+        SettingsPage(title: "运行日志") {
             statusSection
             levelSection
             timeFormatSection
@@ -64,37 +64,20 @@ struct LogsScreen: View {
     // MARK: - 日志状态
 
     private var statusSection: some View {
-        PIGroup("日志状态") {
-            PIFormRow {
+        PIGroup {
+            PIFormRow(showsDivider: false) {
                 Toggle("启用日志", isOn: loggingEnabledBinding)
-                    .font(PIFont.body)
+                    .font(PIFont.listTitle)
                     .tint(PIColor.accent)
                     .accessibilityIdentifier("logs.toggleEnabled")
             }
-            // 关闭后不是「没有日志」，而是「不再新增、历史仍可看可导出」：
-            // 这条提示放在开关下方，避免用户把「不再记录」误解成「记录被清空」。
             if !model.logConfiguration.isEnabled {
-                PIFormRow {
-                    Text("已关闭：不再新增，已有记录保留且可导出")
-                        .font(PIFont.caption)
-                        .foregroundStyle(PIColor.text2)
-                        .fixedSize(horizontal: false, vertical: true)
-                        .frame(maxWidth: .infinity, alignment: .leading)
-                        .accessibilityIdentifier("logs.disabledNotice")
-                }
-            }
-            PIFormRow(showsDivider: false) {
-                HStack(spacing: PISpacing.s8) {
-                    Text("最近记录")
-                        .font(PIFont.listTitle)
-                        .foregroundStyle(PIColor.text)
-                    Spacer(minLength: PISpacing.s8)
-                    Text("\(records.count) 条")
-                        .font(PIFont.caption)
-                        .monospacedDigit()
-                        .foregroundStyle(PIColor.text2)
-                        .accessibilityIdentifier("logs.countText")
-                }
+                Text("已关闭：不再新增，已有记录保留且可导出").piCaption()
+                    .fixedSize(horizontal: false, vertical: true)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .padding(.horizontal, PISpacing.s16)
+                    .padding(.bottom, PISpacing.s12)
+                    .accessibilityIdentifier("logs.disabledNotice")
             }
         }
     }
@@ -144,19 +127,19 @@ struct LogsScreen: View {
     // MARK: - 最近日志
 
     private var recentSection: some View {
-        PIGroup("最近日志") {
-            Text("日志不按条数截断；较早记录可能因容量轮转被淘汰。")
-                .font(PIFont.caption)
-                .foregroundStyle(PIColor.text2)
+        VStack(alignment: .leading, spacing: PISpacing.s8) {
+            HStack {
+                PISectionHeader(text: "最近日志")
+                Spacer()
+                Text("\(records.count) 条").piCaption().monospacedDigit()
+                    .padding(.trailing, PISpacing.s8)
+                    .accessibilityIdentifier("logs.countText")
+            }
+            Text("日志不按条数截断；较早记录可能因容量轮转被淘汰。").piCaption()
                 .fixedSize(horizontal: false, vertical: true)
-                .frame(maxWidth: .infinity, alignment: .leading)
-                .padding(.horizontal, PISpacing.s16)
-                .padding(.top, PISpacing.s12)
+                .padding(.horizontal, PISpacing.s8)
                 .accessibilityIdentifier("logs.capacityNotice")
             previewContainer
-                .padding(.horizontal, PISpacing.s16)
-                .padding(.top, PISpacing.s12)
-                .padding(.bottom, PISpacing.s12)
         }
     }
 
@@ -165,9 +148,7 @@ struct LogsScreen: View {
     private var previewContainer: some View {
         ScrollView {
             if records.isEmpty {
-                Text("暂无日志")
-                    .font(PIFont.caption)
-                    .foregroundStyle(PIColor.text2)
+                Text("暂无日志").piCaption()
                     .frame(maxWidth: .infinity, minHeight: 320, alignment: .center)
                     .accessibilityIdentifier("logs.emptyState")
             } else {
@@ -175,12 +156,8 @@ struct LogsScreen: View {
             }
         }
         .frame(height: 320)
-        .background(PIColor.surface2, in: RoundedRectangle(cornerRadius: PIRadius.control, style: .continuous))
         .clipShape(RoundedRectangle(cornerRadius: PIRadius.control, style: .continuous))
-        .overlay(
-            RoundedRectangle(cornerRadius: PIRadius.control, style: .continuous)
-                .strokeBorder(PIColor.separator, lineWidth: PIMetrics.hairline)
-        )
+        .piContentSurface(cornerRadius: PIRadius.control)
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier("logs.preview")
     }
@@ -250,21 +227,17 @@ struct LogsScreen: View {
     // MARK: - 导出
 
     private var exportSection: some View {
-        PIGroup("导出") {
-            PIFormRow {
-                PIPrimaryButton(
-                    title: "导出日志",
-                    isEnabled: !isExporting,
-                    identifier: "logs.export"
-                ) {
-                    Task { await exportLogs() }
-                }
+        HStack(spacing: PISpacing.s12) {
+            PISecondaryButton(title: "复制全部日志", isEnabled: !isExporting) {
+                Task { await copyAllLogs() }
             }
-            PIFormRow(showsDivider: false) {
-                PISecondaryButton(title: "复制全部日志", isEnabled: !isExporting) {
-                    Task { await copyAllLogs() }
-                }
-                .accessibilityIdentifier("logs.copyAll")
+            .accessibilityIdentifier("logs.copyAll")
+            PIPrimaryButton(
+                title: "导出日志",
+                isEnabled: !isExporting,
+                identifier: "logs.export"
+            ) {
+                Task { await exportLogs() }
             }
         }
     }
@@ -303,7 +276,7 @@ struct LogsScreen: View {
     // MARK: - 清空
 
     private var clearSection: some View {
-        PIGroup("清空") {
+        PIGroup {
             PIDangerRow(title: "清空日志") {
                 pendingClearRequest = PIDestructiveRequest(
                     id: "logs.clear",

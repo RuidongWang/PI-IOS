@@ -2,7 +2,7 @@ import ActivityKit
 import WidgetKit
 import SwiftUI
 
-/// 本地灵动岛与锁屏实时活动：零 3D、零粒子，纯 Apple 原生排版与系统托管计时器。
+/// 灵动岛和锁屏共享任务状态，运行时由系统维护计时。
 struct PITaskLiveActivityWidget: Widget {
     var body: some WidgetConfiguration {
         ActivityConfiguration(for: PITaskActivityAttributes.self) { context in
@@ -12,9 +12,7 @@ struct PITaskLiveActivityWidget: Widget {
             DynamicIsland {
                 DynamicIslandExpandedRegion(.leading) {
                     HStack(spacing: 6) {
-                        Image(systemName: iconName(for: context.state.phase))
-                            .font(.system(size: 13, weight: .semibold))
-                            .foregroundStyle(accentColor(for: context.state.phase))
+                        phaseIcon(context.state.phase)
                         Text(context.attributes.hostName)
                             .font(.caption2.weight(.semibold))
                             .foregroundStyle(.secondary)
@@ -27,10 +25,8 @@ struct PITaskLiveActivityWidget: Widget {
                             .font(.caption.monospacedDigit().weight(.semibold))
                             .foregroundStyle(.primary)
                             .multilineTextAlignment(.trailing)
-                    } else {
-                        Text(context.state.statusLabel)
-                            .font(.caption2.weight(.semibold))
-                            .foregroundStyle(accentColor(for: context.state.phase))
+                    } else if context.state.toolCount > 0 {
+                        stepCount(context.state.toolCount)
                     }
                 }
                 DynamicIslandExpandedRegion(.bottom) {
@@ -49,19 +45,16 @@ struct PITaskLiveActivityWidget: Widget {
                                     .lineLimit(1)
                             }
                             Spacer(minLength: 0)
-                            if context.state.toolCount > 0 {
-                                Text("\(context.state.toolCount) 步")
-                                    .font(.caption2.monospacedDigit().weight(.medium))
-                                    .foregroundStyle(.secondary)
+                            // 运行中标签已含步数，结束后步数在右上角显示。
+                            if context.state.phase == .awaitingApproval, context.state.toolCount > 0 {
+                                stepCount(context.state.toolCount)
                             }
                         }
                     }
                     .padding(.top, 2)
                 }
             } compactLeading: {
-                Image(systemName: iconName(for: context.state.phase))
-                    .font(.system(size: 12, weight: .semibold))
-                    .foregroundStyle(accentColor(for: context.state.phase))
+                phaseIcon(context.state.phase)
             } compactTrailing: {
                 if context.state.phase == .awaitingApproval {
                     Text("审批")
@@ -77,9 +70,7 @@ struct PITaskLiveActivityWidget: Widget {
                         .foregroundStyle(accentColor(for: context.state.phase))
                 }
             } minimal: {
-                Image(systemName: iconName(for: context.state.phase))
-                    .font(.system(size: 12, weight: .semibold))
-                    .foregroundStyle(accentColor(for: context.state.phase))
+                phaseIcon(context.state.phase)
             }
             .widgetURL(deepLinkURL(for: context.attributes.sessionID))
         }
@@ -87,14 +78,8 @@ struct PITaskLiveActivityWidget: Widget {
 
     private func lockScreenBanner(context: ActivityViewContext<PITaskActivityAttributes>) -> some View {
         HStack(spacing: 12) {
-            ZStack {
-                Circle()
-                    .fill(accentColor(for: context.state.phase).opacity(0.16))
-                    .frame(width: 36, height: 36)
-                Image(systemName: iconName(for: context.state.phase))
-                    .font(.system(size: 15, weight: .semibold))
-                    .foregroundStyle(accentColor(for: context.state.phase))
-            }
+            phaseIcon(context.state.phase, font: .headline)
+                .frame(width: 24)
 
             VStack(alignment: .leading, spacing: 3) {
                 Text(context.attributes.sessionTitle)
@@ -103,7 +88,8 @@ struct PITaskLiveActivityWidget: Widget {
                 HStack(spacing: 6) {
                     Text(context.state.statusLabel)
                         .font(.caption.weight(.medium))
-                        .foregroundStyle(accentColor(for: context.state.phase))
+                        .foregroundStyle(.primary)
+                        .lineLimit(2)
                     Text("· \(context.attributes.hostName)")
                         .font(.caption)
                         .foregroundStyle(.secondary)
@@ -118,15 +104,25 @@ struct PITaskLiveActivityWidget: Widget {
                     .font(.callout.monospacedDigit().weight(.semibold))
                     .foregroundStyle(.primary)
             } else if context.state.toolCount > 0 {
-                Text("\(context.state.toolCount) 步")
-                    .font(.caption.monospacedDigit())
-                    .foregroundStyle(.secondary)
+                stepCount(context.state.toolCount)
             }
         }
         .padding(.horizontal, 16)
         .padding(.vertical, 14)
-        .activityBackgroundTint(.black.opacity(0.78))
-        .activitySystemActionForegroundColor(.white)
+        .activityBackgroundTint(Color(uiColor: .secondarySystemBackground))
+        .activitySystemActionForegroundColor(.primary)
+    }
+
+    private func phaseIcon(_ phase: PITaskActivityAttributes.Phase, font: Font = .caption.weight(.semibold)) -> some View {
+        Image(systemName: iconName(for: phase))
+            .font(font)
+            .foregroundStyle(accentColor(for: phase))
+    }
+
+    private func stepCount(_ count: Int) -> some View {
+        Text("\(count) 步")
+            .font(.caption.monospacedDigit())
+            .foregroundStyle(.secondary)
     }
 
     private func iconName(for phase: PITaskActivityAttributes.Phase) -> String {
@@ -140,9 +136,9 @@ struct PITaskLiveActivityWidget: Widget {
 
     private func accentColor(for phase: PITaskActivityAttributes.Phase) -> Color {
         switch phase {
-        case .running: .green
+        case .running: .blue
         case .awaitingApproval: .orange
-        case .completed: .blue
+        case .completed: .green
         case .failed: .red
         }
     }

@@ -6,6 +6,7 @@ import PIiOSNet
 struct ConnectionFixtureState {
     var isActive = false
     var tasks: TaskIndex?
+    var workspace: WorkspaceBoard?
     var providerBindingStatuses: [String: ProviderBindingStatus] = [:]
     var adaptorUnitSnapshot: AdaptorUnitSnapshot?
     var updatableProviders: [RACPV2Provider] = []
@@ -77,6 +78,7 @@ extension ConnectionModel {
         fixtureState = ConnectionFixtureState(
             isActive: true,
             tasks: fixture.tasks,
+            workspace: fixture.workspace,
             providerBindingStatuses: fixture.providerBindingStatuses,
             adaptorUnitSnapshot: fixture.adaptorUnitSnapshot,
             updatableProviders: fixture.updatableProviders,
@@ -204,16 +206,7 @@ extension ConnectionModel {
 #endif
     }
 
-    func fixtureWaitUntilOnlineResult() -> Bool? {
-#if DEBUG
-        guard fixtureState.isActive else { return nil }
-        return state.isOnline
-#else
-        nil
-#endif
-    }
-
-    func fixtureVerifyConnectionLivenessResult() -> Bool? {
+    func fixtureOnlineResult() -> Bool? {
 #if DEBUG
         guard fixtureState.isActive else { return nil }
         return state.isOnline

@@ -161,6 +161,10 @@ public struct RACPHostChange: Equatable, Sendable {
         return Set(entities.compactMap(\.stringValue))
     }
 
+    init(reason: RACPHostChangeReason, cursor: RACPCursor? = nil) {
+        self.init(reason: reason, kind: nil, sessionId: nil, revision: nil, cursor: cursor, payload: .null)
+    }
+
     public init(
         reason: RACPHostChangeReason,
         kind: String?,
@@ -497,13 +501,6 @@ struct SuppliedTransportHostKeyConfirmer: HostKeyConfirming {
 
 // MARK: - 客户端
 
-/// RACP 客户端最小闭环（契约 §2.2 / §2.3 / §3）：
-/// SSH 隧道 → `direct-tcpip` → WebSocket（子协议 `pi-racp.v2.jsonrpc`）→ 握手 → 请求/事件。
-enum RequestRecoveryScope: Sendable {
-    case session
-    case host
-}
-
 enum SnapshotRebuildOutcome: Equatable {
     case rebuilt
     case inProgress
@@ -681,8 +678,7 @@ func sendRACPMessageWithDeadline(
 
 /// 一次请求-响应的等待者：按 JSON-RPC `id` 关联，不按到达顺序（契约 §3 请求-响应关联）。
 final class PendingRequest: @unchecked Sendable {
-    let recoveryScope: RequestRecoveryScope?
-    let method: String?
+    let method: String
     private let lock = NSLock()
     private var continuation: CheckedContinuation<JSONValue, Error>?
     private var settled: Result<JSONValue, Error>?
@@ -692,14 +688,13 @@ final class PendingRequest: @unchecked Sendable {
     private var sentBytes: UInt64?
     private var abandonSend: (@Sendable () -> Void)?
 
-    init(recoveryScope: RequestRecoveryScope? = nil, method: String? = nil) {
-        self.recoveryScope = recoveryScope
+    init(method: String) {
         self.method = method
     }
 
 #if DEBUG
     static func testing(method: String) -> PendingRequest {
-        PendingRequest(recoveryScope: nil, method: method)
+        PendingRequest(method: method)
     }
 #endif
 

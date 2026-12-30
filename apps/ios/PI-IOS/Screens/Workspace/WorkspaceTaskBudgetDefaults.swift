@@ -18,10 +18,7 @@ struct WorkspaceTaskBudgetDefaults: View {
     }
 
     private var latest: WorkspaceBoard.TaskBudget { board.taskBudgetDefaults ?? .init() }
-    private var proposed: WorkspaceBoard.TaskBudget {
-        .init(maxRequests: draft.requestLimit, maxTokens: draft.tokenLimit,
-              maxSeconds: draft.secondsLimit, maxRepairs: draft.repairs)
-    }
+    private var proposed: WorkspaceBoard.TaskBudget { draft.budget }
     private var issue: String? { draft.budgetIssue(board: board) }
     private var dirty: Bool { issue != nil || proposed != baseline }
     private var conflict: Bool { baseline != latest }
@@ -31,10 +28,8 @@ struct WorkspaceTaskBudgetDefaults: View {
     }
 
     var body: some View {
-        WorkspacePage(spacing: PISpacing.s16) {
+        WorkspacePage {
             if board.supportsUnlimitedTaskBudget == true {
-                PIStatusBanner(kind: .info, text: "当前主机 · 所有项目",
-                               detail: "默认预算按配对设备保存。其他设备可以使用各自的设置。")
                 if conflict { conflictNotice }
                 WorkspaceTaskBudgetFields(draft: $draft, supportsUnlimited: true,
                                           supportsUnlimitedTaskBudget: true, isDefaults: true)
@@ -90,7 +85,7 @@ struct WorkspaceTaskBudgetDefaults: View {
 
     private func summary(_ value: WorkspaceBoard.TaskBudget) -> String {
         WorkspaceBudgetText.limits(requests: value.maxRequests, tokens: value.maxTokens,
-                                   seconds: value.maxSeconds, repairs: value.maxRepairs)
+                                   seconds: value.maxSeconds, repairs: value.maxRepairs, unlimitedRepairs: value.unlimitedRepairs)
     }
 
     private var conflictNotice: some View {
@@ -111,10 +106,7 @@ struct WorkspaceTaskBudgetDefaults: View {
         guard canSave else { return }
         let value = proposed
         var command = WorkspaceCommand(.taskBudgetDefaults)
-        command.maxRequests = value.maxRequests
-        command.maxTokens = value.maxTokens
-        command.maxSeconds = value.maxSeconds
-        command.maxRepairs = value.maxRepairs
+        command.setBudget(value)
         Task {
             guard let result = await store.apply(command, snapshot: board), result.taskBudgetDefaults == value,
                   store.board?.taskBudgetDefaults == value else { return }

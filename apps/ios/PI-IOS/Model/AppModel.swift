@@ -129,7 +129,6 @@ final class AppModel: ObservableObject {
     var afterPersistBarrierHookForTesting: (() -> Void)?
 #endif
     var foregroundResumeTracker = ForegroundResumeTracker()
-    var root: Root { navigation.root }
     @Published var toast: PIToast?
     /// 离线草稿暂存（key = "<hostID>:<sessionID>"），联网附着后自动带入输入栏。
     @Published var offlineDrafts: [String: String] = [:]
@@ -290,9 +289,7 @@ final class AppModel: ObservableObject {
     /// letting a second PI-adaptor inherit the first PI-adaptor's token.
     func migrateLegacyDeviceTokens() {
         var changed = false
-        let groups = Dictionary(grouping: hosts) { host in
-            KeychainStore.account(username: host.username, host: host.host, port: host.port)
-        }
+        let groups = Dictionary(grouping: hosts, by: \.sshAccount)
         for (legacyAccount, group) in groups {
             let unscoped = group.filter { !KeychainStore.hasScopedDeviceToken(hostID: $0.id) }
             if group.count == 1,

@@ -42,6 +42,72 @@ final class SessionExperienceTests: XCTestCase {
         XCTAssertEqual(flushes, 1)
     }
 
+    func testPersistentDefaultsPersistPerHostAndResolveForSelection() throws {
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let url = directory.appendingPathComponent("state.json")
+        let hostA = host("A", current: true), hostB = host("B", current: false)
+        let providerA = provider(hostA.id, defaultModelID: nil)
+        let connection = makeConnection()
+        let model = AppModel(seed: PersistedState(hosts: [hostA, hostB], modelProviders: [providerA]),
+                             stateFileURL: url, connectionOverride: connection)
+        connection.info = RACPServerInfo(
+            protocolVersion: "2.0.0", serverName: "test", serverVersion: "test",
+            hostId: "fixture", connectionId: "test", roles: ["owner"],
+            capabilities: .object([
+                "persistentMode": .bool(true), "persistentEditing": .bool(true),
+                "persistentAutoPlan": .bool(true), "persistentUnlimitedBudget": .bool(true)
+            ])
+        )
+        let defaults = PersistentDefaults(
+            budget: RACPTurnBudget(maxRequests: 0, maxTokens: 5000),
+            plannerModelId: "model", review: false, reviewModelId: "model",
+            textOnly: true, nativeReasoning: true, adaptiveThinking: false,
+            acceptanceCriteria: [" tests pass "], requiredText: ["done"]
+        )
+        XCTAssertTrue(model.setPersistentDefaults(defaults, hostID: hostA.id))
+        XCTAssertFalse(model.setPersistentDefaults(defaults, hostID: hostB.id))
+        let persisted = StateFile.load(from: url).state
+        let stored = try XCTUnwrap(persisted.hosts.first(where: { $0.id == hostA.id })?.persistentDefaults)
+        XCTAssertEqual(stored.budget, RACPTurnBudget(maxRequests: 0, maxTokens: 5000))
+        XCTAssertEqual(stored.plannerModelId, "model")
+        XCTAssertEqual(stored.review, false)
+        XCTAssertNil(stored.reviewModelId)
+        XCTAssertEqual(stored.textOnly, true)
+        XCTAssertEqual(stored.nativeReasoning, true)
+        XCTAssertEqual(stored.adaptiveThinking, false)
+        XCTAssertEqual(stored.acceptanceCriteria, ["tests pass"])
+        XCTAssertEqual(stored.requiredText, ["done"])
+        XCTAssertNil(persisted.hosts.first(where: { $0.id == hostB.id })?.persistentDefaults)
+
+        connection.session.selectedProviderId = "provider"
+        connection.session.selectedModelId = "model"
+        let resolved = model.resolvedPersistentDefaults(for: connection.session)
+        XCTAssertEqual(resolved.options.plannerModelId, "model")
+        XCTAssertEqual(resolved.options.review, false)
+        XCTAssertNil(resolved.options.reviewModelId)
+        XCTAssertEqual(resolved.options.textOnly, true)
+        XCTAssertNil(resolved.options.nativeReasoning, "chat_completions does not support native persistent reasoning")
+        XCTAssertEqual(resolved.options.adaptiveThinking, false)
+        XCTAssertEqual(resolved.budget, RACPTurnBudget(maxRequests: 0, maxTokens: 5000))
+
+        connection.info = RACPServerInfo(
+            protocolVersion: "2.0.0", serverName: "test", serverVersion: "test",
+            hostId: "fixture", connectionId: "test", roles: ["owner"],
+            capabilities: .object(["persistentMode": .bool(true), "persistentAutoPlan": .bool(true)])
+        )
+        XCTAssertEqual(model.resolvedPersistentDefaults(for: connection.session).budget,
+                       RACPTurnBudget(maxTokens: 5000), "legacy hosts drop unlimited limits")
+        connection.session.selectedProviderId = "other-provider"
+        XCTAssertNil(model.resolvedPersistentDefaults(for: connection.session).options.plannerModelId)
+
+        let serverDefault = PersistentDefaults(review: true, textOnly: false, nativeReasoning: false, adaptiveThinking: true)
+        XCTAssertTrue(serverDefault.isEmpty)
+        XCTAssertTrue(model.setPersistentDefaults(serverDefault, hostID: hostA.id))
+        XCTAssertNil(StateFile.load(from: url).state.hosts.first(where: { $0.id == hostA.id })?.persistentDefaults)
+    }
+
     private func checkTaskReceiptSurvivesReopenAndRebindingCannotReadIt() async throws {
         let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)

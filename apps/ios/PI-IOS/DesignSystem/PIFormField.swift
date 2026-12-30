@@ -12,9 +12,7 @@ struct PIFormField<Field: View>: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: PISpacing.s8) {
-            Text(label)
-                .font(PIFont.captionStrong)
-                .foregroundStyle(PIColor.text2)
+            Text(label).piCaptionStrong()
             if isPill {
                 field()
                     .piFieldChrome()
@@ -29,9 +27,7 @@ struct PIFormField<Field: View>: View {
                         .font(.system(size: 12, weight: .regular))
                         .foregroundStyle(PIColor.danger)
                         .accessibilityHidden(true)
-                    Text(error)
-                        .font(PIFont.caption)
-                        .foregroundStyle(PIColor.text2)
+                    Text(error).piCaption()
                         .fixedSize(horizontal: false, vertical: true)
                 }
             }
@@ -43,13 +39,16 @@ struct PIFormField<Field: View>: View {
 /// 分组内的表单行：统一左右 16pt、上下 12pt，并可选分隔线。
 struct PIFormRow<Content: View>: View {
     var showsDivider: Bool = true
+    var verticalPadding = PISpacing.s12
+    var minHeight: CGFloat?
     @ViewBuilder let content: () -> Content
 
     var body: some View {
         VStack(spacing: 0) {
             content()
                 .padding(.horizontal, PISpacing.s16)
-                .padding(.vertical, PISpacing.s12)
+                .padding(.vertical, verticalPadding)
+                .frame(minHeight: minHeight)
             if showsDivider {
                 PIRowDivider()
             }
@@ -57,7 +56,64 @@ struct PIFormRow<Content: View>: View {
     }
 }
 
-/// 裸输入框的统一外观：次级表面 + 44pt 热区；禁用时保留细描边。
+struct PIControlRow<Control: View>: View {
+    let title: String
+    var showsDivider = true
+    var verticalPadding = PISpacing.s8
+    @ViewBuilder let control: () -> Control
+
+    var body: some View {
+        PIFormRow(showsDivider: showsDivider, verticalPadding: verticalPadding, minHeight: PIMetrics.listRowMinHeight) {
+            HStack(spacing: PISpacing.s12) {
+                Text(title).piRowTitle()
+                Spacer(minLength: PISpacing.s8)
+                control()
+            }
+        }
+    }
+}
+
+struct PIPickerRow<SelectionValue: Hashable, Content: View>: View {
+    let title: String
+    @Binding var selection: SelectionValue
+    var showsDivider = true
+    var identifier: String?
+    @ViewBuilder let options: () -> Content
+
+    var body: some View {
+        PIControlRow(title: title, showsDivider: showsDivider, verticalPadding: 6) {
+            Picker(title, selection: $selection, content: options)
+                .labelsHidden()
+                .pickerStyle(.menu)
+                .tint(PIColor.accent)
+                .modifier(OptionalAccessibilityIdentifier(identifier: identifier))
+        }
+    }
+}
+
+struct PIKeyValueRow: View {
+    let title: String
+    let value: String
+    var isMonospaced: Bool = false
+    var valueTint: Color = PIColor.text
+    var showsDivider: Bool = true
+
+    var body: some View {
+        PIFormRow(showsDivider: showsDivider, minHeight: PIMetrics.minHitTarget) {
+            HStack(alignment: .firstTextBaseline, spacing: PISpacing.s12) {
+                Text(title).piBody(PIColor.text2)
+                Spacer(minLength: PISpacing.s8)
+                Text(value)
+                    .font(isMonospaced ? PIFont.metaMono : PIFont.body.monospacedDigit())
+                    .foregroundStyle(valueTint)
+                    .multilineTextAlignment(.trailing)
+                    .textSelection(.enabled)
+            }
+        }
+    }
+}
+
+/// 裸输入框的统一外观：全 App 统一液态玻璃输入表面 + 44pt 触达高度；旧系统回退次级表面与发丝描边。
 struct PIFieldChrome: ViewModifier {
     @Environment(\.isEnabled) private var isEnabled
 
@@ -68,22 +124,16 @@ struct PIFieldChrome: ViewModifier {
             .padding(.horizontal, PISpacing.s12)
             .padding(.vertical, PISpacing.s8)
             .frame(minHeight: PIMetrics.minHitTarget)
-            .background(
-                PIColor.surface2,
-                in: RoundedRectangle(cornerRadius: PIRadius.control, style: .continuous)
-            )
-            // 柔和内描边让输入框在液态玻璃表面上清晰立住，不引入硬框感。
-            .overlay {
-                RoundedRectangle(cornerRadius: PIRadius.control, style: .continuous)
-                    .strokeBorder(
-                        isEnabled ? PIColor.separator.opacity(0.55) : PIColor.separator,
-                        lineWidth: PIMetrics.hairline
-                    )
-            }
+            .piGlassInputSurface(isInteractive: isEnabled, inset: true)
     }
 }
 
 extension View {
     /// 给没有包在 `PIFormField` 里的输入框套同一套外观。
     func piFieldChrome() -> some View { modifier(PIFieldChrome()) }
+
+    func piLiteralInput() -> some View {
+        textInputAutocapitalization(.never)
+            .autocorrectionDisabled()
+    }
 }

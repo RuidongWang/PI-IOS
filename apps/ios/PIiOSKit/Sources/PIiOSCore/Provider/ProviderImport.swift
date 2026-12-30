@@ -192,11 +192,7 @@ public struct ProviderModelSpec: Codable, Equatable, Sendable {
         try container.encode(maxTokens, forKey: .maxTokens)
         try container.encode(thinkingLevels, forKey: .thinkingLevels)
         // The host requires this key to exist and accepts JSON null.
-        if let defaultThinkingLevel {
-            try container.encode(defaultThinkingLevel, forKey: .defaultThinkingLevel)
-        } else {
-            try container.encodeNil(forKey: .defaultThinkingLevel)
-        }
+        try container.encode(defaultThinkingLevel, forKey: .defaultThinkingLevel)
         try container.encodeIfPresent(alias, forKey: .alias)
         try container.encodeIfPresent(contextWindowSource, forKey: .contextWindowSource)
         try container.encodeIfPresent(maxTokensSource, forKey: .maxTokensSource)
@@ -521,507 +517,265 @@ public struct ProviderImportValidationFailure: Error, Equatable, Sendable, Custo
 
 /// 契约 §4.2/§4.3/§4.4/§4.6 的载荷校验：所有规则在**提交前**本地执行（AC-04.2 / AC-04.7）。
 public enum ProviderImportValidation {
-    // MARK: 入口
+    private typealias Schema = ProviderVendorSchema
 
-    /// 校验已构建的载荷。
     public static func issues(in payload: ProviderImportPayload) -> [ProviderImportIssue] {
-        var issues: [ProviderImportIssue] = []
-
-        if payload.version != ProviderImportPayload.supportedVersion {
-            issues.append(
-                .init(
-                    kind: .versionMismatch,
-                    path: "version",
-                    message: "载荷 version 必须严格等于 \(ProviderImportPayload.supportedVersion)，当前是 \(payload.version)"
-                )
-            )
-        }
-        if payload.providers.isEmpty {
-            issues.append(.init(kind: .tooFewProviders, path: "providers", message: "载荷里至少需要一个 provider"))
-        }
-        if payload.providers.count > ProviderVendorSchema.maxProviders {
-            issues.append(
-                .init(
-                    kind: .tooManyProviders,
-                    path: "providers",
-                    message: "一次最多导入 \(ProviderVendorSchema.maxProviders) 个 provider，当前 \(payload.providers.count) 个"
-                )
-            )
-        }
-        issues.append(contentsOf: payloadSizeIssues(payload))
-        var seenSourceIds = Set<String>()
-        for (index, entry) in payload.providers.enumerated() {
-            let path = "providers[\(index)]"
-            issues.append(contentsOf: textIssues(
-                entry.sourceId,
-                path: "\(path).sourceId",
-                label: "sourceId"
-            ))
-            if !entry.sourceId.isEmpty, !seenSourceIds.insert(entry.sourceId).inserted {
-                issues.append(
-                    .init(kind: .duplicateValue, path: "\(path).sourceId", message: "sourceId 在批次内重复：\(entry.sourceId)")
-                )
-            }
-            let expected = entry.input.computedSourceId
-            if !entry.sourceId.isEmpty, entry.sourceId != expected {
-                issues.append(
-                    .init(
-                        kind: .sourceIdNotDeterministic,
-                        path: "\(path).sourceId",
-                        message: "sourceId 必须由 vendorKey + baseUrl + 排序后的模型 id 确定性生成（期望 \(expected)，实际 \(entry.sourceId)）；禁止随机值，否则重装后无法复用 providerId"
-                    )
-                )
-            }
-            issues.append(contentsOf: inputIssues(entry.input, path: "\(path).input"))
-        }
-
-        if let defaultModel = payload.defaultModel {
-            if !payload.providers.contains(where: { $0.sourceId == defaultModel.sourceId }) {
-                issues.append(
-                    .init(
-                        kind: .defaultNotInList,
-                        path: "defaultModel.sourceId",
-                        message: "defaultModel.sourceId 不在本次 providers 中：\(defaultModel.sourceId)"
-                    )
-                )
-            } else if let provider = payload.providers.first(where: { $0.sourceId == defaultModel.sourceId }),
-                      !provider.input.models.contains(where: { $0.id.utf8.elementsEqual(defaultModel.modelId.utf8) }) {
-                issues.append(
-                    .init(
-                        kind: .defaultNotInList,
-                        path: "defaultModel.modelId",
-                        message: "defaultModel.modelId 不属于该 provider 的模型列表：\(defaultModel.modelId)"
-                    )
-                )
-            }
-        }
-
-        return issues
+        var validator = Validator()
+        validator.check(payload)
+        return validator.issues
     }
 
-    /// 校验原始 JSON：先按契约 §4.3「严格模式」拦截未列出的字段，再解码后按同一套规则校验。
     public static func issues(in raw: JSONValue) -> [ProviderImportIssue] {
-        var issues = unknownFieldIssues(in: raw)
+        var validator = Validator()
+        validator.checkFields(in: raw)
         do {
-            let payload = try ProviderImportPayload.decoded(from: raw)
-            issues.append(contentsOf: Self.issues(in: payload))
+            try validator.check(ProviderImportPayload.decoded(from: raw))
         } catch {
-            issues.append(
-                .init(
-                    kind: .undecodablePayload,
-                    path: "$",
-                    message: "载荷无法解码为 provider-import 结构（缺少必填字段或类型不符）：\(error)"
-                )
-            )
+            validator.report(.undecodablePayload, "$", "载荷无法解码为 provider-import 结构（缺少必填字段或类型不符）：\(error)")
         }
-        return issues
+        return validator.issues
     }
 
-    /// 契约 §4.1：整份 stdin 载荷 ≤ 1 MiB，超限给字段级错误（不等到 PI-adaptor 返回 `PAYLOAD_TOO_LARGE`）。
-    static func payloadSizeIssues(_ payload: ProviderImportPayload) -> [ProviderImportIssue] {
-        let limit = ProviderVendorSchema.maxPayloadBytes
-        guard let encoded = try? ProviderImportEncoder.encode(payload), encoded.count > limit else { return [] }
-        return [
-            .init(
-                kind: .payloadTooLarge,
-                path: "providers",
-                message: "载荷 \(encoded.count) 字节，超过契约 §4.1 的 \(limit) 字节（1 MiB）上限，请减少 provider 或模型数量"
-            )
-        ]
-    }
-
-    /// 校验并抛错；无问题时返回载荷本身。
     @discardableResult
     public static func validate(_ payload: ProviderImportPayload) throws -> ProviderImportPayload {
         let issues = issues(in: payload)
-        if !issues.isEmpty {
-            throw ProviderImportValidationFailure(issues: issues)
-        }
+        guard issues.isEmpty else { throw ProviderImportValidationFailure(issues: issues) }
         return payload
     }
 
-    // MARK: input 级规则
-
-    static func inputIssues(_ input: ProviderCreateInput, path: String) -> [ProviderImportIssue] {
+    private struct Validator {
         var issues: [ProviderImportIssue] = []
-        let providerPath = path
 
-        issues.append(contentsOf: textIssues(input.name, path: "\(providerPath).name", label: "name"))
-        issues.append(contentsOf: textIssues(input.vendorKey, path: "\(providerPath).vendorKey", label: "vendorKey"))
-        issues.append(contentsOf: textIssues(input.`protocol`, path: "\(providerPath).protocol", label: "protocol"))
-        issues.append(contentsOf: textIssues(input.authKind, path: "\(providerPath).authKind", label: "authKind"))
-        if !ProviderVendorSchema.types.contains(input.type) {
-            issues.append(
-                .init(
-                    kind: .invalidEnumValue,
-                    path: "\(providerPath).type",
-                    message: "type 只能取 \(ProviderVendorSchema.types.joined(separator: " / "))，当前是「\(input.type)」"
-                )
-            )
-        }
-        if !ProviderVendorSchema.protocols.contains(input.`protocol`) {
-            issues.append(
-                .init(
-                    kind: .invalidEnumValue,
-                    path: "\(providerPath).protocol",
-                    message: "protocol 只能取 \(ProviderVendorSchema.protocols.joined(separator: " / "))，当前是「\(input.`protocol`)」"
-                )
-            )
-        }
-        // `none` is a valid Host provider type: editing such a provider must be
-        // possible without inventing a secret. Other unsupported kinds still fail.
-        if !ProviderVendorSchema.p0AuthKinds.contains(input.authKind) && input.authKind != "none" {
-            issues.append(
-                .init(
-                    kind: .invalidEnumValue,
-                    path: "\(providerPath).authKind",
-                    message: "authKind 首版只支持 \(ProviderVendorSchema.p0AuthKinds.joined(separator: " / ")) 或 none，当前是「\(input.authKind)」"
-                )
-            )
+        mutating func report(_ kind: ProviderImportIssue.Kind, _ path: String, _ message: String) {
+            issues.append(.init(kind: kind, path: path, message: message))
         }
 
-        // secretValue：P0 恒必填，≤16384 字节（契约 §4.1 / §4.3，AC-04.2）。
-        let secret = input.secretValue ?? ""
-        if input.authKind == "none" {
-            if input.secretValue != nil {
-                issues.append(
-                    .init(
-                        kind: .secretNotAllowed,
-                        path: "\(providerPath).secretValue",
-                        message: "authKind=none 时不得传 secretValue"
-                    )
-                )
+        mutating func checkFields(in raw: JSONValue) {
+            guard let root = raw.objectValue else {
+                report(.undecodablePayload, "$", "载荷必须是 JSON 对象")
+                return
             }
-        } else if ECMAScriptString.trim(secret).isEmpty {
-            issues.append(
-                .init(kind: .missingRequiredField, path: "\(providerPath).secretValue", message: "secretValue（API Key）必填")
-            )
-        } else {
-            issues.append(contentsOf: textIssues(
-                secret,
-                path: "\(providerPath).secretValue",
-                label: "secretValue",
-                maxLength: nil
-            ))
-            if secret.utf8.count > ProviderVendorSchema.maxSecretBytes {
-                issues.append(
-                    .init(
-                        kind: .tooLong,
-                        path: "\(providerPath).secretValue",
-                        message: "secretValue 上限 \(ProviderVendorSchema.maxSecretBytes) 字节，当前 \(secret.utf8.count) 字节"
-                    )
-                )
+            unknown(root, allowed: Keys.payload, label: "载荷")
+            for (index, value) in (root["providers"]?.arrayValue ?? []).enumerated() {
+                let path = "providers[\(index)]"
+                guard let entry = value.objectValue else {
+                    report(.undecodablePayload, path, "provider 条目必须是 JSON 对象")
+                    continue
+                }
+                unknown(entry, allowed: Keys.entry, label: "provider 条目", at: path)
+                guard let input = entry["input"]?.objectValue else { continue }
+                unknown(input, allowed: Keys.input, label: "input ", at: "\(path).input")
+                for (offset, item) in (input["models"]?.arrayValue ?? []).enumerated() {
+                    let modelPath = "\(path).input.models[\(offset)]"
+                    guard let model = item.objectValue else {
+                        report(.undecodablePayload, modelPath, "模型必须是 JSON 对象")
+                        continue
+                    }
+                    unknown(model, allowed: Keys.model, label: "模型", at: modelPath)
+                }
+            }
+            if let selection = root["defaultModel"]?.objectValue {
+                unknown(selection, allowed: Keys.defaultModel, label: "defaultModel ", at: "defaultModel")
             }
         }
 
-        if let baseUrl = input.baseUrl {
-            issues.append(contentsOf: textIssues(
-                baseUrl,
-                path: "\(providerPath).baseUrl",
-                label: "baseUrl",
-                maxLength: ProviderVendorSchema.maxBaseURLLength
-            ))
-        }
-
-        // 端点策略（契约 §4.5）：命中即拒绝并给出中文原因，不发起导入。
-        let endpoint = EndpointPolicy.validate(baseUrl: input.baseUrl, vendorKey: input.vendorKey)
-        if let rejection = endpoint.rejection {
-            issues.append(
-                .init(kind: .endpointRejected, path: "\(providerPath).baseUrl", message: rejection.message)
-            )
-        }
-
-        if let apiStyle = input.apiStyle, !ProviderVendorSchema.apiStyles.contains(apiStyle) {
-            issues.append(
-                .init(
-                    kind: .invalidEnumValue,
-                    path: "\(providerPath).apiStyle",
-                    message: "apiStyle 只能取 \(ProviderVendorSchema.apiStyles.joined(separator: " / "))，当前是「\(apiStyle)」"
-                )
-            )
-        }
-
-        if let levels = input.supportedThinkingLevels {
-            for (offset, level) in levels.enumerated() where !ProviderVendorSchema.thinkingLevels.contains(level) {
-                issues.append(
-                    .init(
-                        kind: .invalidEnumValue,
-                        path: "\(providerPath).supportedThinkingLevels[\(offset)]",
-                        message: "档位「\(level)」不在 \(ProviderVendorSchema.thinkingLevels.joined(separator: "/")) 中"
-                    )
-                )
-            }
-            if Set(levels).count != levels.count {
-                issues.append(
-                    .init(
-                        kind: .duplicateValue,
-                        path: "\(providerPath).supportedThinkingLevels",
-                        message: "supportedThinkingLevels 不能重复"
-                    )
-                )
+        private mutating func unknown(_ fields: [String: JSONValue], allowed: Set<String>, label: String, at path: String? = nil) {
+            for key in fields.keys where !allowed.contains(key) {
+                report(.unknownField, path.map { "\($0).\(key)" } ?? key, "\(label)里出现了未定义的字段「\(key)」")
             }
         }
 
-        issues.append(contentsOf: nonNegativeIntegerIssues(input.contextWindow, path: "\(providerPath).contextWindow", label: "contextWindow"))
-        issues.append(contentsOf: nonNegativeIntegerIssues(input.maxOutputTokens, path: "\(providerPath).maxOutputTokens", label: "maxOutputTokens"))
-
-        if let temperature = input.temperature, temperature < 0 {
-            issues.append(
-                .init(kind: .negativeNumber, path: "\(providerPath).temperature", message: "temperature 不能为负（允许 0）")
-            )
+        mutating func check(_ payload: ProviderImportPayload) {
+            if payload.version != ProviderImportPayload.supportedVersion {
+                report(.versionMismatch, "version", "载荷 version 必须严格等于 \(ProviderImportPayload.supportedVersion)，当前是 \(payload.version)")
+            }
+            if payload.providers.isEmpty {
+                report(.tooFewProviders, "providers", "载荷里至少需要一个 provider")
+            } else if payload.providers.count > Schema.maxProviders {
+                report(.tooManyProviders, "providers", "一次最多导入 \(Schema.maxProviders) 个 provider，当前 \(payload.providers.count) 个")
+            }
+            if let encoded = try? ProviderImportEncoder.encode(payload), encoded.count > Schema.maxPayloadBytes {
+                report(.payloadTooLarge, "providers",
+                       "载荷 \(encoded.count) 字节，超过契约 §4.1 的 \(Schema.maxPayloadBytes) 字节（1 MiB）上限，请减少 provider 或模型数量")
+            }
+            var seenSourceIds = Set<String>()
+            for (index, entry) in payload.providers.enumerated() {
+                let path = "providers[\(index)]"
+                let source = entry.sourceId
+                text(source, at: path, field: "sourceId")
+                if !source.isEmpty {
+                    if !seenSourceIds.insert(source).inserted {
+                        report(.duplicateValue, "\(path).sourceId", "sourceId 在批次内重复：\(source)")
+                    }
+                    let expected = entry.input.computedSourceId
+                    if source != expected {
+                        report(.sourceIdNotDeterministic, "\(path).sourceId",
+                               "sourceId 必须由 vendorKey + baseUrl + 排序后的模型 id 确定性生成（期望 \(expected)，实际 \(source)）；禁止随机值，否则重装后无法复用 providerId")
+                    }
+                }
+                check(entry.input, at: "\(path).input")
+            }
+            guard let selection = payload.defaultModel else { return }
+            guard let provider = payload.providers.first(where: { $0.sourceId == selection.sourceId }) else {
+                report(.defaultNotInList, "defaultModel.sourceId", "defaultModel.sourceId 不在本次 providers 中：\(selection.sourceId)")
+                return
+            }
+            if !provider.input.models.contains(where: { $0.id.utf8.elementsEqual(selection.modelId.utf8) }) {
+                report(.defaultNotInList, "defaultModel.modelId", "defaultModel.modelId 不属于该 provider 的模型列表：\(selection.modelId)")
+            }
         }
 
-        if let headers = input.headers {
-            issues.append(contentsOf: headerIssues(headers, path: "\(providerPath).headers"))
+        private mutating func check(_ input: ProviderCreateInput, at path: String) {
+            text(input.name, at: path, field: "name")
+            text(input.vendorKey, at: path, field: "vendorKey")
+            text(input.protocol, at: path, field: "protocol")
+            text(input.authKind, at: path, field: "authKind")
+            choice(input.type, in: Schema.types, at: path, field: "type")
+            choice(input.protocol, in: Schema.protocols, at: path, field: "protocol")
+            if input.authKind == "none" {
+                if input.secretValue != nil {
+                    report(.secretNotAllowed, "\(path).secretValue", "authKind=none 时不得传 secretValue")
+                }
+            } else {
+                if !Schema.p0AuthKinds.contains(input.authKind) {
+                    report(.invalidEnumValue, "\(path).authKind",
+                           "authKind 首版只支持 \(Schema.p0AuthKinds.joined(separator: " / ")) 或 none，当前是「\(input.authKind)」")
+                }
+                let secret = input.secretValue ?? ""
+                if text(secret, at: path, field: "secretValue", maxLength: nil, requiredSecret: true),
+                   secret.utf8.count > Schema.maxSecretBytes {
+                    report(.tooLong, "\(path).secretValue", "secretValue 上限 \(Schema.maxSecretBytes) 字节，当前 \(secret.utf8.count) 字节")
+                }
+            }
+            if let baseUrl = input.baseUrl {
+                text(baseUrl, at: path, field: "baseUrl", maxLength: Schema.maxBaseURLLength)
+            }
+            if let rejection = EndpointPolicy.validate(baseUrl: input.baseUrl, vendorKey: input.vendorKey).rejection {
+                report(.endpointRejected, "\(path).baseUrl", rejection.message)
+            }
+            choice(input.apiStyle, in: Schema.apiStyles, at: path, field: "apiStyle")
+            if let supported = input.supportedThinkingLevels {
+                levels(supported, at: "\(path).supportedThinkingLevels", duplicate: "supportedThinkingLevels 不能重复")
+            }
+            integer(input.contextWindow, at: path, field: "contextWindow")
+            integer(input.maxOutputTokens, at: path, field: "maxOutputTokens")
+            if let temperature = input.temperature, temperature < 0 {
+                report(.negativeNumber, "\(path).temperature", "temperature 不能为负（允许 0）")
+            }
+            if let headers = input.headers { check(headers, at: "\(path).headers") }
+            if input.models.count < Schema.minModels {
+                report(.outOfRange, "\(path).models", "至少需要 1 个模型")
+            } else if input.models.count > Schema.maxModels {
+                report(.outOfRange, "\(path).models", "模型数量上限 \(Schema.maxModels)，当前 \(input.models.count) 个")
+            }
+            var identifiers = Set<Data>()
+            for (index, model) in input.models.enumerated() {
+                check(model, at: "\(path).models[\(index)]", seen: &identifiers)
+            }
+            if let model = input.defaultModelId, !identifiers.contains(Data(model.utf8)) {
+                report(.defaultNotInList, "\(path).defaultModelId", "defaultModelId「\(model)」不在 models 的 id 中")
+            }
         }
 
-        // models
-        if input.models.count < ProviderVendorSchema.minModels {
-            issues.append(
-                .init(kind: .outOfRange, path: "\(providerPath).models", message: "至少需要 1 个模型")
-            )
-        }
-        if input.models.count > ProviderVendorSchema.maxModels {
-            issues.append(
-                .init(
-                    kind: .outOfRange,
-                    path: "\(providerPath).models",
-                    message: "模型数量上限 \(ProviderVendorSchema.maxModels)，当前 \(input.models.count) 个"
-                )
-            )
-        }
-
-        var seenModelIds = Set<Data>()
-        for (offset, model) in input.models.enumerated() {
-            let modelPath = "\(providerPath).models[\(offset)]"
-            issues.append(contentsOf: textIssues(
-                model.id,
-                path: "\(modelPath).id",
-                label: "模型 id"
-            ))
-            if !model.id.isEmpty, !seenModelIds.insert(Data(model.id.utf8)).inserted {
-                issues.append(
-                    .init(kind: .duplicateValue, path: "\(modelPath).id", message: "模型 id 在批次内重复：\(model.id)")
-                )
+        private mutating func check(_ model: ProviderModelSpec, at path: String, seen: inout Set<Data>) {
+            text(model.id, at: path, field: "id", label: "模型 id")
+            if !model.id.isEmpty, !seen.insert(Data(model.id.utf8)).inserted {
+                report(.duplicateValue, "\(path).id", "模型 id 在批次内重复：\(model.id)")
             }
-            if let alias = model.alias {
-                issues.append(contentsOf: textIssues(
-                    alias,
-                    path: "\(modelPath).alias",
-                    label: "alias",
-                    maxLength: ProviderVendorSchema.maxAliasLength
-                ))
-            }
-            issues.append(contentsOf: nonNegativeIntegerIssues(model.contextWindow, path: "\(modelPath).contextWindow", label: "contextWindow"))
-            issues.append(contentsOf: nonNegativeIntegerIssues(model.maxTokens, path: "\(modelPath).maxTokens", label: "maxTokens"))
-            issues.append(contentsOf: modelLimitSourceIssues(
-                model.contextWindowSource,
-                path: "\(modelPath).contextWindowSource",
-                label: "contextWindowSource"
-            ))
-            issues.append(contentsOf: modelLimitSourceIssues(
-                model.maxTokensSource,
-                path: "\(modelPath).maxTokensSource",
-                label: "maxTokensSource"
-            ))
-
-            for (levelOffset, level) in model.thinkingLevels.enumerated()
-            where !ProviderVendorSchema.thinkingLevels.contains(level) {
-                issues.append(
-                    .init(
-                        kind: .invalidEnumValue,
-                        path: "\(modelPath).thinkingLevels[\(levelOffset)]",
-                        message: "档位「\(level)」不在 \(ProviderVendorSchema.thinkingLevels.joined(separator: "/")) 中"
-                    )
-                )
-            }
-            if Set(model.thinkingLevels).count != model.thinkingLevels.count {
-                issues.append(
-                    .init(kind: .duplicateValue, path: "\(modelPath).thinkingLevels", message: "thinkingLevels 必须去重")
-                )
-            }
-            if let level = model.defaultThinkingLevel,
-               level != ProviderVendorSchema.defaultThinkingLevelOmit,
+            if let alias = model.alias { text(alias, at: path, field: "alias", maxLength: Schema.maxAliasLength) }
+            integer(model.contextWindow, at: path, field: "contextWindow")
+            integer(model.maxTokens, at: path, field: "maxTokens")
+            choice(model.contextWindowSource, in: Schema.modelLimitSources, at: path, field: "contextWindowSource")
+            choice(model.maxTokensSource, in: Schema.modelLimitSources, at: path, field: "maxTokensSource")
+            levels(model.thinkingLevels, at: "\(path).thinkingLevels", duplicate: "thinkingLevels 必须去重")
+            if let level = model.defaultThinkingLevel, level != Schema.defaultThinkingLevelOmit,
                !model.thinkingLevels.contains(level) {
-                issues.append(
-                    .init(
-                        kind: .defaultNotInList,
-                        path: "\(modelPath).defaultThinkingLevel",
-                        message: "defaultThinkingLevel「\(level)」不在该模型声明的档位 \(model.thinkingLevels) 中"
-                    )
-                )
+                report(.defaultNotInList, "\(path).defaultThinkingLevel",
+                       "defaultThinkingLevel「\(level)」不在该模型声明的档位 \(model.thinkingLevels) 中")
             }
-            if let thinkingProtocol = model.thinkingProtocol,
-               !ProviderVendorSchema.thinkingProtocols.contains(thinkingProtocol) {
-                issues.append(
-                    .init(
-                        kind: .invalidEnumValue,
-                        path: "\(modelPath).thinkingProtocol",
-                        message: "thinkingProtocol 只能取 \(ProviderVendorSchema.thinkingProtocols.joined(separator: " / "))，当前是「\(thinkingProtocol)」"
-                    )
-                )
+            choice(model.thinkingProtocol, in: Schema.thinkingProtocols, at: path, field: "thinkingProtocol")
+        }
+
+        private mutating func choice(_ value: String?, in allowed: [String], at path: String, field: String) {
+            guard let value, !allowed.contains(value) else { return }
+            report(.invalidEnumValue, "\(path).\(field)", "\(field) 只能取 \(allowed.joined(separator: " / "))，当前是「\(value)」")
+        }
+
+        private mutating func levels(_ values: [String], at path: String, duplicate: String) {
+            for (index, level) in values.enumerated() where !Schema.thinkingLevels.contains(level) {
+                report(.invalidEnumValue, "\(path)[\(index)]", "档位「\(level)」不在 \(Schema.thinkingLevels.joined(separator: "/")) 中")
+            }
+            if Set(values).count != values.count { report(.duplicateValue, path, duplicate) }
+        }
+
+        @discardableResult
+        private mutating func text(
+            _ value: String, at path: String, field: String, label: String? = nil,
+            maxLength: Int? = Schema.maxTextLength, requiredSecret: Bool = false
+        ) -> Bool {
+            let trimmed = ECMAScriptString.trim(value)
+            let label = label ?? field
+            if trimmed.isEmpty {
+                if requiredSecret { report(.missingRequiredField, "\(path).\(field)", "secretValue（API Key）必填") }
+                else { report(.emptyField, "\(path).\(field)", "\(label) 必须是非空文本") }
+                return false
+            }
+            if let maxLength, value.utf16.count > maxLength {
+                report(.tooLong, "\(path).\(field)", "\(label) 上限 \(maxLength) 字符，当前 \(value.utf16.count) 字符")
+            }
+            if trimmed != value {
+                report(.invalidTextValue, "\(path).\(field)", "\(label) 不能以空白或换行开头/结尾")
+            }
+            if value.unicodeScalars.contains(where: { $0.value <= 0x1F || $0.value == 0x7F }) {
+                report(.invalidTextValue, "\(path).\(field)", "\(label) 不能包含换行、制表符或其他控制字符")
+            }
+            return true
+        }
+
+        private mutating func integer(_ value: Int?, at path: String, field: String) {
+            guard let value else { return }
+            if value < 0 {
+                report(.negativeNumber, "\(path).\(field)", "\(field) 不能为负")
+            } else if value > Schema.maxSafeInteger {
+                report(.notSafeInteger, "\(path).\(field)", "\(field) 必须是安全整数（≤ \(Schema.maxSafeInteger)）")
             }
         }
 
-        if let defaultModelId = input.defaultModelId,
-           !seenModelIds.contains(Data(defaultModelId.utf8)) {
-            issues.append(
-                .init(
-                    kind: .defaultNotInList,
-                    path: "\(providerPath).defaultModelId",
-                    message: "defaultModelId「\(defaultModelId)」不在 models 的 id 中"
-                )
-            )
+        private mutating func check(_ headers: [String: String], at path: String) {
+            if headers.count > Schema.maxHeaders {
+                report(.outOfRange, path, "headers 上限 \(Schema.maxHeaders) 项，当前 \(headers.count) 项")
+            }
+            var seenNames = Set<String>()
+            for (name, value) in headers.sorted(by: { $0.key < $1.key }) {
+                let headerPath = "\(path)[\"\(name)\"]"
+                let foldedName = name.lowercased()
+                if !isValidHeaderName(name) {
+                    report(.invalidHeaderName, headerPath, "请求头名称「\(name)」不合法（要求 [0-9A-Za-z][0-9A-Za-z-]{0,255}）")
+                }
+                if !seenNames.insert(foldedName).inserted {
+                    report(.duplicateValue, headerPath, "请求头名称「\(name)」忽略大小写后重复")
+                }
+                if Schema.reservedHeaderNames.contains(foldedName) {
+                    report(.reservedHeaderName, headerPath, "请求头「\(name)」是保留名，不能自定义")
+                }
+                if value.utf8.count > Schema.maxHeaderValueBytes {
+                    report(.tooLong, headerPath, "请求头「\(name)」的值上限 \(Schema.maxHeaderValueBytes) 字节，当前 \(value.utf8.count) 字节")
+                }
+                if !isValidHeaderValue(value) {
+                    report(.invalidHeaderValue, headerPath, "请求头「\(name)」的值只能包含制表符、可打印 ASCII 或 Latin-1 字符，不能包含换行或其他控制字符")
+                }
+            }
         }
-
-        return issues
     }
 
-    // MARK: 细项
-
-    /// 镜像上游 `text()`：必须非空、无首尾空白、无控制字符，并受长度上限约束。
-    static func textIssues(
-        _ value: String,
-        path: String,
-        label: String,
-        maxLength: Int? = ProviderVendorSchema.maxTextLength
-    ) -> [ProviderImportIssue] {
-        var issues: [ProviderImportIssue] = []
-        if ECMAScriptString.trim(value).isEmpty {
-            issues.append(.init(kind: .emptyField, path: path, message: "\(label) 必须是非空文本"))
-            return issues
-        }
-        if let maxLength, value.utf16.count > maxLength {
-            issues.append(
-                .init(
-                    kind: .tooLong,
-                    path: path,
-                    message: "\(label) 上限 \(maxLength) 字符，当前 \(value.utf16.count) 字符"
-                )
-            )
-        }
-        if !ECMAScriptString.isTrimmed(value) {
-            issues.append(
-                .init(
-                    kind: .invalidTextValue,
-                    path: path,
-                    message: "\(label) 不能以空白或换行开头/结尾"
-                )
-            )
-        }
-        if value.unicodeScalars.contains(where: { $0.value <= 0x1F || $0.value == 0x7F }) {
-            issues.append(
-                .init(
-                    kind: .invalidTextValue,
-                    path: path,
-                    message: "\(label) 不能包含换行、制表符或其他控制字符"
-                )
-            )
-        }
-        return issues
-    }
-
-    static func nonNegativeIntegerIssues(_ value: Int?, path: String, label: String) -> [ProviderImportIssue] {
-        guard let value else { return [] }
-        var issues: [ProviderImportIssue] = []
-        if value < 0 {
-            issues.append(.init(kind: .negativeNumber, path: path, message: "\(label) 不能为负"))
-        }
-        if value > ProviderVendorSchema.maxSafeInteger {
-            issues.append(
-                .init(
-                    kind: .notSafeInteger,
-                    path: path,
-                    message: "\(label) 必须是安全整数（≤ \(ProviderVendorSchema.maxSafeInteger)）"
-                )
-            )
-        }
-        return issues
-    }
-
-    static func modelLimitSourceIssues(_ source: String?, path: String, label: String) -> [ProviderImportIssue] {
-        guard let source, !ProviderVendorSchema.modelLimitSources.contains(source) else { return [] }
-        return [
-            .init(
-                kind: .invalidEnumValue,
-                path: path,
-                message: "\(label) 只能取 \(ProviderVendorSchema.modelLimitSources.joined(separator: " / "))，当前是「\(source)」"
-            )
-        ]
-    }
-
-    static func headerIssues(_ headers: [String: String], path: String) -> [ProviderImportIssue] {
-        var issues: [ProviderImportIssue] = []
-        if headers.count > ProviderVendorSchema.maxHeaders {
-            issues.append(
-                .init(
-                    kind: .outOfRange,
-                    path: path,
-                    message: "headers 上限 \(ProviderVendorSchema.maxHeaders) 项，当前 \(headers.count) 项"
-                )
-            )
-        }
-        var seenNames = Set<String>()
-        for (name, value) in headers.sorted(by: { $0.key < $1.key }) {
-            let headerPath = "\(path)[\"\(name)\"]"
-            let foldedName = name.lowercased()
-            if !isValidHeaderName(name) {
-                issues.append(
-                    .init(
-                        kind: .invalidHeaderName,
-                        path: headerPath,
-                        message: "请求头名称「\(name)」不合法（要求 [0-9A-Za-z][0-9A-Za-z-]{0,255}）"
-                    )
-                )
-            }
-            if !seenNames.insert(foldedName).inserted {
-                issues.append(
-                    .init(
-                        kind: .duplicateValue,
-                        path: headerPath,
-                        message: "请求头名称「\(name)」忽略大小写后重复"
-                    )
-                )
-            }
-            if ProviderVendorSchema.reservedHeaderNames.contains(foldedName) {
-                issues.append(
-                    .init(
-                        kind: .reservedHeaderName,
-                        path: headerPath,
-                        message: "请求头「\(name)」是保留名，不能自定义"
-                    )
-                )
-            }
-            if value.utf8.count > ProviderVendorSchema.maxHeaderValueBytes {
-                issues.append(
-                    .init(
-                        kind: .tooLong,
-                        path: headerPath,
-                        message: "请求头「\(name)」的值上限 \(ProviderVendorSchema.maxHeaderValueBytes) 字节，当前 \(value.utf8.count) 字节"
-                    )
-                )
-            }
-            if !isValidHeaderValue(value) {
-                issues.append(
-                    .init(
-                        kind: .invalidHeaderValue,
-                        path: headerPath,
-                        message: "请求头「\(name)」的值只能包含制表符、可打印 ASCII 或 Latin-1 字符，不能包含换行或其他控制字符"
-                    )
-                )
-            }
-        }
-        return issues
-    }
-
-    static func isValidHeaderName(_ name: String) -> Bool {
+    private static func isValidHeaderName(_ name: String) -> Bool {
         guard (1...256).contains(name.count) else { return false }
-        let scalars = Array(name.unicodeScalars)
+        let scalars = name.unicodeScalars
         guard let first = scalars.first, first.isASCIIAlphanumeric else { return false }
         return scalars.dropFirst().allSatisfy { $0.isASCIIAlphanumeric || $0 == "-" }
     }
 
-    static func isValidHeaderValue(_ value: String) -> Bool {
+    private static func isValidHeaderValue(_ value: String) -> Bool {
         value.unicodeScalars.allSatisfy { scalar in
             scalar.value == 0x09
                 || (0x20...0x7E).contains(scalar.value)
@@ -1031,7 +785,7 @@ public enum ProviderImportValidation {
 
     // MARK: 严格模式（未知字段）
 
-    enum Keys {
+    private enum Keys {
         static let payload: Set<String> = ["version", "providers", "defaultModel"]
         static let entry: Set<String> = ["sourceId", "input"]
         static let input: Set<String> = [
@@ -1045,48 +799,6 @@ public enum ProviderImportValidation {
             "supportsImages", "supportsDocuments", "availableForSubagents", "nativeWebSearch",
         ]
         static let defaultModel: Set<String> = ["sourceId", "modelId"]
-    }
-
-    /// 契约 §4.3「严格模式」：出现未列出的字段即 `INVALID_ARGUMENT`。
-    static func unknownFieldIssues(in raw: JSONValue) -> [ProviderImportIssue] {
-        var issues: [ProviderImportIssue] = []
-        guard let root = raw.objectValue else {
-            return [.init(kind: .undecodablePayload, path: "$", message: "载荷必须是 JSON 对象")]
-        }
-        for key in root.keys where !Keys.payload.contains(key) {
-            issues.append(.init(kind: .unknownField, path: key, message: "载荷里出现了未定义的字段「\(key)」"))
-        }
-        for (index, entryValue) in (root["providers"]?.arrayValue ?? []).enumerated() {
-            let path = "providers[\(index)]"
-            guard let entry = entryValue.objectValue else {
-                issues.append(.init(kind: .undecodablePayload, path: path, message: "provider 条目必须是 JSON 对象"))
-                continue
-            }
-            for key in entry.keys where !Keys.entry.contains(key) {
-                issues.append(.init(kind: .unknownField, path: "\(path).\(key)", message: "provider 条目里出现了未定义的字段「\(key)」"))
-            }
-            if let input = entry["input"]?.objectValue {
-                for key in input.keys where !Keys.input.contains(key) {
-                    issues.append(.init(kind: .unknownField, path: "\(path).input.\(key)", message: "input 里出现了未定义的字段「\(key)」"))
-                }
-                for (modelIndex, modelValue) in (input["models"]?.arrayValue ?? []).enumerated() {
-                    let modelPath = "\(path).input.models[\(modelIndex)]"
-                    guard let model = modelValue.objectValue else {
-                        issues.append(.init(kind: .undecodablePayload, path: modelPath, message: "模型必须是 JSON 对象"))
-                        continue
-                    }
-                    for key in model.keys where !Keys.model.contains(key) {
-                        issues.append(.init(kind: .unknownField, path: "\(modelPath).\(key)", message: "模型里出现了未定义的字段「\(key)」"))
-                    }
-                }
-            }
-        }
-        if let defaultModel = root["defaultModel"]?.objectValue {
-            for key in defaultModel.keys where !Keys.defaultModel.contains(key) {
-                issues.append(.init(kind: .unknownField, path: "defaultModel.\(key)", message: "defaultModel 里出现了未定义的字段「\(key)」"))
-            }
-        }
-        return issues
     }
 }
 

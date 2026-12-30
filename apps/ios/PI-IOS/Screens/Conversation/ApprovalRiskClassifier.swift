@@ -39,6 +39,14 @@ enum ApprovalRiskLevel: String, Equatable, Sendable {
         case .highRisk: PIColor.dangerSoft
         }
     }
+
+    var pillTone: PIPillTone {
+        switch self {
+        case .readOnly: .accent
+        case .standard: .warning
+        case .highRisk: .danger
+        }
+    }
 }
 
 struct ApprovalRiskAssessment: Equatable, Sendable {

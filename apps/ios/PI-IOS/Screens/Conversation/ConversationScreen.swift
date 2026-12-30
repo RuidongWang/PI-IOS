@@ -1,9 +1,5 @@
 import SwiftUI
-import UIKit
-import QuartzCore
 import PhotosUI
-import CoreTransferable
-import ImageIO
 import PIiOSCore
 import PIiOSNet
 
@@ -42,7 +38,6 @@ struct ConversationScreen: View {
     @State var renameDraft = ""
     @State var isNearBottom = true
     @Environment(\.accessibilityReduceMotion) var reduceMotion
-    @Environment(\.dynamicTypeSize) var dynamicTypeSize
     @State var hasNewBelow = false
     @State var scrollToBottomRequest = 0
     @State var modelAvailabilityGeneration = 0
@@ -73,11 +68,6 @@ struct ConversationScreen: View {
     @State var frameSnapshot = ConversationFrameSnapshot()
     @State var laidOutReadingContext: HostSessionReference?
     var rowIndex: ConversationRowIndex { session.timeline.index }
-    /// Programmatic scroll target. `ScrollViewReader.scrollTo` cannot reach a
-    /// `LazyVStack` row that has never been laid out, so restore/paging pin the
-    /// anchor through `scrollPosition` first; the UIKit anchor then corrects the
-    /// exact pixel offset once that row exists.
-    @State var scrollPositionID: String?
 #if DEBUG
     @State var activeAnchorCount = 0
     @State var measuredTopY: CGFloat = 0
@@ -191,7 +181,6 @@ struct ConversationScreen: View {
                         }
                         .coordinateSpace(name: "conversation-scroll")
                         .accessibilityIdentifier("conversation.timeline")
-                        .scrollPosition(id: trackedScrollPosition, anchor: .top)
                         .scrollDismissesKeyboard(.immediately)
                         // 点消息区任意空白处收起键盘；输入框在滚动区之外，不受影响。
                         .simultaneousGesture(TapGesture().onEnded { dismissKeyboard() })
@@ -214,6 +203,9 @@ struct ConversationScreen: View {
                         )
                         .onPreferenceChange(ConversationItemFrameKey.self) { frames in
                             guard let context, context == liveReadingContext else { return }
+                            if frameSnapshot.contextKey == context, frameSnapshot.frames == frames {
+                                return
+                            }
                             frameSnapshot.contextKey = context
                             frameSnapshot.frames = frames
                             let visibleItemID = ConversationViewportGeometry.firstVisibleItemID(
@@ -585,12 +577,7 @@ struct ConversationScreen: View {
                 .foregroundStyle(hasNewBelow ? PIColor.accent : PIColor.text)
                 .padding(.horizontal, PISpacing.s12)
                 .padding(.vertical, PISpacing.s8)
-                .piGlassCapsule(
-                    isInteractive: true,
-                    tint: hasNewBelow ? PIColor.accentSoft : nil,
-                    fallback: AnyShapeStyle(hasNewBelow ? PIColor.accentSoft : PIColor.surface),
-                    hairline: hasNewBelow ? PIColor.accent.opacity(0.28) : PIColor.separator
-                )
+                .piGlassCapsule(isInteractive: true, accented: hasNewBelow)
                 .shadow(color: PIColor.floatingShadow, radius: 12, y: 4)
             }
             .buttonStyle(PIPressableButtonStyle())
@@ -668,20 +655,8 @@ struct ConversationScreen: View {
         } else if currentStatus != nil || model.hosts.count > 1 {
             HStack(spacing: PISpacing.s8) {
                 if model.hosts.count > 1, let currentHost {
-                    HStack(spacing: PISpacing.s4) {
-                        Image(systemName: "server.rack")
-                            .font(.system(size: 10, weight: .semibold))
-                            .foregroundStyle(PIColor.text3)
-                            .accessibilityHidden(true)
-                        Text(currentHost.name)
-                            .foregroundStyle(PIColor.text2)
-                            .lineLimit(1)
-                            .truncationMode(.middle)
-                            .accessibilityIdentifier("conversation.host")
-                    }
-                    .padding(.horizontal, PISpacing.s8)
-                    .padding(.vertical, 3)
-                    .background(PIColor.surface2, in: Capsule())
+                    PIStatusPill(text: currentHost.name, icon: "server.rack", tone: .neutral)
+                        .accessibilityIdentifier("conversation.host")
                 }
                 if let line = currentStatus {
                     HStack(spacing: 6) {

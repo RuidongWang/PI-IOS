@@ -23,8 +23,13 @@ public extension RACPTurnRef {
     }
 }
 
-/// 和服务器账本使用相同的轮次键，保留结算时间和模型计数，不保存会话、项目或消息。
+public enum TokenUsageSource: String, Codable, Sendable {
+    case session, bots
+}
+
+/// 旧账本与会话回执省略来源。Bots 摘要对应单次模型调用，不能从任务预算推导。
 public struct TokenSample: Codable, Equatable, Sendable {
+    public let source: TokenUsageSource?
     public let digest: String
     public let settledAt: String
     public let tokens: RACPTurnProgress.Tokens?
@@ -44,6 +49,7 @@ public struct TokenSample: Codable, Equatable, Sendable {
         guard turn.isFinished, turn.status != "canceled", !turn.id.isEmpty,
               let timestamp = [turn.settledAt, turn.startedAt, turn.createdAt].compactMap({ $0 })
                 .first(where: { RACPTurnRef.timestamp($0) != nil }) else { return nil }
+        source = nil
         digest = SHA256.hash(data: Data(turn.id.utf8)).map { String(format: "%02x", $0) }.joined()
         settledAt = timestamp
         partial = turn.progress?.missingUsage == true
@@ -51,7 +57,7 @@ public struct TokenSample: Codable, Equatable, Sendable {
     }
 }
 
-public struct RACPTurnBudget: Codable, Equatable, Sendable {
+public struct RACPTurnBudget: Codable, Equatable, Hashable, Sendable {
     public var maxRequests: Int?
     public var maxTokens: Int?
     public var maxSeconds: Int?

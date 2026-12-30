@@ -117,7 +117,7 @@ struct WorkspaceBotModelEditor: View {
                 if supportsPinning { providerPicker }
                 if !supportsPinning || provider != nil { modelPicker }
                 if !levels.isEmpty || !draft.thinking.isEmpty {
-                    WorkspacePickerRow(title: "思考强度", selection: $draft.thinking, showsDivider: false) {
+                    PIPickerRow(title: "思考强度", selection: $draft.thinking, showsDivider: false) {
                         Text("跟随模型").tag("")
                         if !draft.thinking.isEmpty && !levels.contains(draft.thinking) {
                             Text("当前不可用 · " + draft.thinking).tag(draft.thinking)
@@ -139,17 +139,17 @@ struct WorkspaceBotModelEditor: View {
             } else if !supportsPinning {
                 WorkspaceFieldNote(text: "当前主机只支持在默认服务内指定模型。更新 PI-adaptor 后可独立选择服务。")
             } else if draft.legacyModel {
-                WorkspaceFieldNote(text: "已保留原有模型 ID，服务跟随对话或任务。选择服务商后可固定服务与模型。")
+                WorkspaceFieldNote(text: "沿用 \(draft.modelID)，服务跟随对话或任务。选择服务商可固定模型。")
             } else if draft.followsDefault {
-                WorkspaceFieldNote(text: "当前跟随默认模型，选择服务商即可单独指定。")
+                WorkspaceFieldNote(text: "选择服务商可单独指定模型。")
             } else {
-                WorkspaceFieldNote(text: "修改仅作用于新消息与新任务，已有任务保留原配置。")
+                WorkspaceFieldNote(text: "修改仅用于新消息和新任务。")
             }
         }
     }
 
     private var providerPicker: some View {
-        WorkspacePickerRow(title: "服务商", selection: Binding(
+        PIPickerRow(title: "服务商", selection: Binding(
             get: { draft.legacyModel ? nil : draft.providerID },
             set: { (id: String?) in
                 guard let id else { return }
@@ -169,7 +169,7 @@ struct WorkspaceBotModelEditor: View {
     }
 
     private var modelPicker: some View {
-        WorkspacePickerRow(title: "模型", selection: Binding(get: { draft.modelID }, set: { draft.chooseModel($0) }),
+        PIPickerRow(title: "模型", selection: Binding(get: { draft.modelID }, set: { draft.chooseModel($0) }),
                            showsDivider: !levels.isEmpty || !draft.thinking.isEmpty) {
             if !supportsPinning { Text("跟随默认").tag("") }
             else if draft.modelID.isEmpty { Text("请选择").tag("") }

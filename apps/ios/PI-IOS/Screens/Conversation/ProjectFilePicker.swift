@@ -48,31 +48,26 @@ struct ProjectFileSuggestions: View {
 
     var body: some View {
         HStack(spacing: PISpacing.s8) {
-            ProjectMatches(session: session, target: target, query: query, inline: true) { path in
+            ProjectMatches(session: session, target: target, query: query, inline: true) { path, _ in
                 Button { preview(path) } label: {
                     Label(path, systemImage: "doc.text")
                         .font(PIFont.metaSmall.weight(.semibold))
                         .lineLimit(1)
                         .truncationMode(.middle)
-                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .frame(maxWidth: .infinity, minHeight: PIMetrics.minHitTarget, alignment: .leading)
+                        .contentShape(Rectangle())
                 }
                 .accessibilityLabel("预览 \(path)")
                 .accessibilityIdentifier("composer.previewFile")
             }
             Spacer(minLength: 0)
             Button("全部文件") { preview(nil) }
-                .font(PIFont.metaSmall.weight(.semibold))
+                .font(PIFont.captionStrong)
+                .frame(minHeight: PIMetrics.minHitTarget)
         }
         .foregroundStyle(PIColor.accent)
         .padding(.horizontal, PISpacing.s12)
-        .padding(.vertical, 8)
-        .piGlassSurface(
-            cornerRadius: PIRadius.control,
-            isInteractive: true,
-            tint: PIColor.accentSoft,
-            fallback: AnyShapeStyle(PIColor.accentSoft),
-            hairline: PIColor.accent.opacity(0.28)
-        )
+        .piContentSurface(cornerRadius: PIRadius.control)
     }
 }
 
@@ -81,7 +76,7 @@ private struct ProjectMatches<Row: View>: View {
     let target: ProjectFilePickerTarget
     let query: String
     let inline: Bool
-    @ViewBuilder var row: (String) -> Row
+    @ViewBuilder var row: (String, Bool) -> Row
     @State private var matches: RACPProjectFiles?
     @State private var loadedKey: SearchKey?
     @State private var error: String?
@@ -95,16 +90,24 @@ private struct ProjectMatches<Row: View>: View {
             if loadedKey != searchKey {
                 ProgressView().controlSize(.small)
             } else if let error {
-                Text(error).font(PIFont.caption).foregroundStyle(PIColor.text2)
+                Text(error).piCaption()
             } else if let matches {
                 if matches.paths.isEmpty {
-                    Text("没有匹配的项目文件").font(PIFont.caption).foregroundStyle(PIColor.text2)
+                    Text("没有匹配的项目文件").piCaption()
                 } else {
-                    ForEach(Array(matches.paths.prefix(inline ? 1 : 40).enumerated()), id: \.offset) { _, path in row(path) }
+                    if inline, let first = matches.paths.first {
+                        row(first, false)
+                    } else {
+                        PIGroup {
+                            let paths = matches.paths.prefix(40)
+                            ForEach(Array(paths.enumerated()), id: \.offset) { index, path in
+                                row(path, index < paths.count - 1)
+                            }
+                        }
+                    }
                 }
                 if matches.truncated && !inline {
-                    Text("仅显示部分结果，请缩小搜索范围。")
-                        .font(PIFont.meta).foregroundStyle(PIColor.text2)
+                    Text("仅显示部分结果，请缩小搜索范围。").piMetadata()
                 }
             }
         }
@@ -149,25 +152,16 @@ struct ProjectFilePicker: View {
 
     var body: some View {
         NavigationStack(path: $paths) {
-            List {
-                Section {
-                    ProjectMatches(session: session, target: target, query: query, inline: false) { path in
-                        Button { paths.append(path) } label: {
-                            Label(path, systemImage: "doc.text").font(PIFont.body)
-                                .frame(maxWidth: .infinity, minHeight: PIMetrics.minHitTarget, alignment: .leading)
-                                .contentShape(Rectangle())
-                        }
-                        .buttonStyle(.plain)
+            PIPage(spacing: PISpacing.s8) {
+                ProjectMatches(session: session, target: target, query: query, inline: false) { path, showsDivider in
+                    PIListRow(title: path, icon: "doc.text", showsChevron: true, showsDivider: showsDivider) {
+                        paths.append(path)
                     }
-                } footer: {
-                    Text("点开可预览。引用只会把相对路径插入草稿；Agent 读取文件时仍遵循会话权限。")
                 }
+                WorkspaceFieldNote(text: "引用仅插入相对路径。读取文件仍需会话权限。")
             }
-            .scrollContentBackground(.hidden)
-            .piPageBackground()
             .searchable(text: $query, prompt: "搜索文件名或相对路径")
-            .navigationTitle("项目文件")
-            .navigationBarTitleDisplayMode(.inline)
+            .piDetailNavBar("项目文件")
             .toolbar { ToolbarItem(placement: .cancellationAction) { Button("取消") { dismiss() } } }
             .navigationDestination(for: String.self) { path in
                 FilePreview(session: session, target: target, path: path) {
@@ -193,26 +187,21 @@ private struct FilePreview: View {
             Text(verbatim: path).font(PIFont.captionStrong).padding(.horizontal)
             if let preview {
                 if preview.truncated {
-                    Text("仅预览前 64 KiB").font(PIFont.caption).foregroundStyle(PIColor.text2).padding(.horizontal)
+                    Text("仅预览前 64 KiB").piCaption().padding(.horizontal)
                 }
                 ScrollView([.horizontal, .vertical]) {
                     Text(verbatim: preview.text.isEmpty ? "（空文件）" : preview.text)
                         .font(PIFont.metaMono).textSelection(.enabled).padding()
                 }
             } else if failed {
-                VStack(spacing: PISpacing.s12) {
-                    PIEmptyState(title: "无法预览", icon: "doc.questionmark")
-                    WorkspaceFieldNote(text: "只支持项目内可读取的 UTF-8 文本文件。")
-                }
-                .padding(.horizontal, PIMetrics.pageMargin)
-                .padding(.top, PISpacing.s24)
+                PIEmptyState(title: "无法预览", detail: "只支持项目内可读取的 UTF-8 文本文件。", icon: "doc.questionmark")
             } else {
                 ProgressView().frame(maxWidth: .infinity, maxHeight: .infinity)
             }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
         .piPageBackground()
-        .navigationTitle("文件预览")
+        .piDetailNavBar("文件预览")
         .toolbar {
             Button("引用", action: insert).disabled(!target.valid(for: session) || session.isBusy)
                 .accessibilityIdentifier("composer.insertFile")

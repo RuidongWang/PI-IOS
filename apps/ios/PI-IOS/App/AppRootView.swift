@@ -125,16 +125,13 @@ struct AppRootView: View {
             if case let .workspace(host, scope, project, task) = route.kind,
                let binding = connection.onlineTaskBinding, binding.hostID == host, binding.usageScope == scope,
                connection.info?.supports(.workspace) == true {
-                WorkspacePicker(hostID: host, preferred: project, destination: .task(task))
+                WorkspaceSheet(hostID: host, preferred: project, destination: .task(task))
             } else {
                 NavigationStack {
-                    WorkspacePage {
-                        PIEmptyState(title: "无法打开此任务", icon: "lock")
-                            .padding(.top, PISpacing.s24)
-                        WorkspaceFieldNote(text: "请连接通知对应的主机并核对设备身份。")
+                    PIPage {
+                        PIEmptyState(title: "无法打开此任务", detail: "请连接通知对应的主机并核对设备身份。", icon: "lock")
                     }
-                    .navigationTitle("团队任务")
-                    .navigationBarTitleDisplayMode(.inline)
+                    .piDetailNavBar("团队任务")
                     .toolbar {
                         ToolbarItem(placement: .confirmationAction) {
                             Button("完成") { workspaceTarget = nil }
@@ -274,9 +271,7 @@ struct AppRootView: View {
     private var notificationPromptBanner: some View {
         if showingNotificationPrompt {
             VStack(alignment: .leading, spacing: PISpacing.s12) {
-                Text(NotificationPromptPolicy.explanationTitle)
-                    .font(PIFont.captionStrong)
-                    .foregroundStyle(PIColor.text)
+                Text(NotificationPromptPolicy.explanationTitle).piCaptionStrong(PIColor.text)
                     .fixedSize(horizontal: false, vertical: true)
                 HStack(spacing: PISpacing.s8) {
                     PISecondaryButton(title: "稍后") {
@@ -290,11 +285,7 @@ struct AppRootView: View {
                 }
             }
             .padding(PISpacing.s16)
-            .piGlassSurface(
-                cornerRadius: PIRadius.card,
-                fallback: AnyShapeStyle(PIColor.surface),
-                hairline: PIColor.separator
-            )
+            .piGlassSurface(cornerRadius: PIRadius.card)
             .shadow(color: PIColor.floatingShadow, radius: 14, y: 5)
             .padding(.horizontal, PIMetrics.pageMargin)
             .padding(.top, PISpacing.s8)

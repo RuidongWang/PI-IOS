@@ -38,21 +38,18 @@ extension WorkspaceBoard.Run {
         return WorkspaceTaskModel.description(provider: provider, model: model, thinking: step.thinking)
     }
     var stateTitle: String { runLabel(status, running: (repairs > 0 ? "返工 · " : "") + WorkspaceTaskDetail.stage(stage)) }
-    var stateColor: Color {
-        switch status {
-        case "completed", "accepted": PIColor.success
-        case "failed": PIColor.danger
-        case "canceled": PIColor.text2
-        default: active ? PIColor.accent : PIColor.warning
-        }
+    var statusDetail: String? {
+        note.isEmpty || note == stateTitle ? nil : note
     }
     var budgetSummary: String {
-        let limits = WorkspaceBudgetText.limits(requests: maxRequests, tokens: maxTokens, seconds: maxSeconds, repairs: maxRepairs)
+        let limits = WorkspaceBudgetText.limits(requests: maxRequests, tokens: maxTokens, seconds: maxSeconds,
+                                                repairs: maxRepairs, unlimitedRepairs: unlimitedRepairs == true)
         let usage = "已请求 \(requests.formatted()) 次，已用 \(tokens.formatted()) Token，已结算 \((elapsed / 1000).formatted()) 秒，已返工 \(repairs) 次。"
-        return limits + "。" + usage + (maxRequests == 0 || maxTokens == 0 || maxSeconds == 0 ? "请留意模型费用。" : "")
+        return limits + "。" + usage + (maxRequests == 0 || maxTokens == 0 || maxSeconds == 0 || unlimitedRepairs == true ? "请留意模型费用。" : "")
     }
-    var report: String {
-        var lines = ["# " + goal, stateTitle, note,
+    var report: String { report(including: []) }
+    func report(including earlier: [WorkspaceBoard.Step]) -> String {
+        var lines = ["# " + goal, stateTitle, statusDetail ?? "",
                      "请求 \(requestUsage) · Token \(WorkspaceTokenBudget.usage(tokens, limit: maxTokens)) · 已结算时长 \(durationUsage) · 返工 \(repairUsage)",
                      "验收条件："] + criteria
         lines.append(dispatchTitle + " · " + member(coordinator))
@@ -66,7 +63,9 @@ extension WorkspaceBoard.Run {
         }
         if !destination.isEmpty { lines.append("交付目标：" + destination) }
         lines.append("当前内容标识：" + digest)
-        for step in steps {
+        let remaining = (archivedStepCount ?? 0) - earlier.count
+        if remaining > 0 { lines.append("还有 \(remaining) 条较早的步骤未载入，可在任务详情中查看。") }
+        for step in earlier + steps {
             lines.append("第 \(step.taskRevision + 1) 版 / 第 \(step.attempt + 1) 次 / " + member(step.author) + " · " + WorkspaceTaskDetail.stage(step.kind))
             if let model = recordedModel(step) { lines.append(model) }
             lines += [step.digest, step.text] + step.evidence
@@ -85,6 +84,8 @@ struct WorkspaceTaskDetail: View {
     @State private var copiedDigest = false
     @State private var revisionTarget: RevisionTarget?
     @State private var revisionNote = ""
+    @State private var earlierSteps: [WorkspaceBoard.Step] = []
+    @State private var loadingSteps = false
 
     private struct RevisionTarget: Identifiable {
         let snapshot: WorkspaceBoard
@@ -106,18 +107,19 @@ struct WorkspaceTaskDetail: View {
 
     var body: some View {
         if let task = store.board?.runs.first(where: { $0.id == id }) {
-            WorkspacePage(spacing: PISpacing.s24) {
+            WorkspacePage {
                 overviewCard(task)
-                if task.reflection != nil { WorkspaceReflectionCard(run: task) }
-                if task.assignment != nil { assignmentGroup(task) }
-                if !task.plan.isEmpty { planCard(task) }
                 if !task.artifact.isEmpty && task.stage != "merge" { artifactCard(task) }
+                if task.reflection != nil { WorkspaceReflectionCard(run: task) }
+                if !task.plan.isEmpty { planCard(task) }
+                if task.assignment != nil { assignmentGroup(task) }
                 criteriaGroup(task)
                 if !task.steps.isEmpty { historyGroup(task) }
                 configurationGroup(task)
                 footerGroup(task)
             }
             .refreshable { await store.refresh(models: true) }
+            .onChange(of: task.archivedStepCount) { _, _ in earlierSteps = [] }
             .safeAreaInset(edge: .bottom, spacing: 0) {
                 if !task.terminal {
                     decisionBar(task)
@@ -195,7 +197,7 @@ struct WorkspaceTaskDetail: View {
     // MARK: - 概览卡
 
     private func overviewCard(_ task: WorkspaceBoard.Run) -> some View {
-        PICard(contentPadding: PISpacing.s16) {
+        PICard {
             VStack(alignment: .leading, spacing: PISpacing.s12) {
                 HStack(spacing: PISpacing.s8) {
                     WorkspaceRunStatusPill(run: task)
@@ -206,7 +208,10 @@ struct WorkspaceTaskDetail: View {
                         PIStatusPill(text: "限时委托", icon: "clock", tone: .warning)
                     }
                     Spacer(minLength: PISpacing.s4)
-                    PIStatusPill(text: "第 \(task.taskRevision + 1) 版", tone: .neutral)
+                    Text("第 \(task.taskRevision + 1) 版")
+                        .font(PIFont.metaSmall)
+                        .monospacedDigit()
+                        .foregroundStyle(PIColor.text3)
                 }
 
                 Text(task.goal)
@@ -218,15 +223,13 @@ struct WorkspaceTaskDetail: View {
                 if let lead = task.members.first(where: { $0.id == task.coordinator }) {
                     HStack(spacing: PISpacing.s8) {
                         WorkspaceBotIcon(name: lead.name, prompt: lead.prompt, id: lead.id, size: 24)
-                        Text(lead.name)
-                            .font(PIFont.captionStrong)
-                            .foregroundStyle(PIColor.text)
-                        PIStatusPill(text: task.dispatchTitle, tone: .accent)
+                        Text(lead.name).piCaptionStrong(PIColor.text)
+                        Text(task.dispatchTitle).piCaption()
                     }
                 }
                 if task.dispatch == "direct" {
                     if let model = task.taskModels().first {
-                        Text(model.label(store.providers)).font(PIFont.captionStrong).foregroundStyle(PIColor.text2)
+                        Text(model.label(store.providers)).piCaptionStrong()
                     }
                     WorkspaceFieldNote(text: "单人执行，仅自动核对文本规则。请在交付前人工审核。")
                 }
@@ -235,21 +238,16 @@ struct WorkspaceTaskDetail: View {
                     PIInlineMessage(kind: .warning, text: "修改意见 · \(step.text)")
                 }
 
-                if !task.note.isEmpty {
+                if let detail = task.statusDetail {
                     if ["conflict", "budget", "uncertain", "failed"].contains(task.status) {
-                        PIInlineMessage(kind: task.status == "failed" ? .danger : .warning, text: task.note)
+                        PIInlineMessage(kind: task.status == "failed" ? .danger : .warning, text: detail)
                     } else {
-                        Text(task.note)
-                            .font(PIFont.body)
-                            .foregroundStyle(PIColor.text2)
+                        Text(detail).piBody(PIColor.text2)
                             .fixedSize(horizontal: false, vertical: true)
                     }
                 }
 
-                PIRowDivider(leadingInset: 0, trailingInset: 0)
-
                 WorkspaceStagePipeline(run: task)
-
                 WorkspaceBudgetBar(run: task)
             }
         }
@@ -278,32 +276,27 @@ struct WorkspaceTaskDetail: View {
             WorkspaceBotIcon(name: task.member(botID), prompt: bot?.prompt ?? "", id: botID, size: 30)
             VStack(alignment: .leading, spacing: PISpacing.s8) {
                 HStack(spacing: PISpacing.s8) {
-                    Text(task.member(botID))
-                        .font(PIFont.listTitle)
-                        .foregroundStyle(PIColor.text)
+                    Text(task.member(botID)).piRowTitle()
                     Spacer(minLength: 0)
                     PIStatusPill(text: title, tone: tone)
                 }
                 if !note.isEmpty {
-                    Text(note)
-                        .font(PIFont.body)
-                        .foregroundStyle(PIColor.text2)
+                    Text(note).piBody(PIColor.text2)
                         .textSelection(.enabled)
                 }
                 if let bot {
                     let model = WorkspaceTaskModel(bot, providerId: task.providerId, baseUrl: task.baseUrl, modelId: task.modelId)
-                    Text(model.label(store.providers)).font(PIFont.caption).foregroundStyle(PIColor.text2)
+                    Text(model.label(store.providers)).piCaption()
                 }
             }
         }
-        .padding(.horizontal, PISpacing.s16)
-        .padding(.vertical, PISpacing.s12)
+        .piRowInsets()
     }
 
     private func planCard(_ task: WorkspaceBoard.Run) -> some View {
         VStack(alignment: .leading, spacing: PISpacing.s8) {
             PISectionHeader(text: "执行计划")
-            PICard(contentPadding: PISpacing.s16) {
+            PICard {
                 PIMarkdownView(text: task.plan)
             }
         }
@@ -314,116 +307,76 @@ struct WorkspaceTaskDetail: View {
     private func artifactCard(_ task: WorkspaceBoard.Run) -> some View {
         let isDraft = task.digest.isEmpty || task.status == "draft"
         let draftTitle = task.sourceRunId?.isEmpty == false ? "改进草稿" : "待修改文稿"
-        let fileTitle = task.destination.isEmpty ? (isDraft ? draftTitle : "交付文稿") : task.destination
-        let isStructuredCode = fileTitle.hasSuffix(".json") || fileTitle.hasSuffix(".swift") || fileTitle.hasSuffix(".ts") || fileTitle.hasSuffix(".py")
+        let title = isDraft ? draftTitle : "交付文稿"
+        let isStructuredCode = [".json", ".swift", ".ts", ".py"].contains { task.destination.hasSuffix($0) }
         let useRaw = showsRawArtifact || isStructuredCode
 
         return VStack(alignment: .leading, spacing: PISpacing.s8) {
-            HStack(spacing: PISpacing.s8) {
-                PISectionHeader(text: isDraft ? draftTitle : "交付物")
-                Spacer(minLength: 0)
-                if !isStructuredCode {
-                    Button {
-                        PIHaptics.selection()
-                        showsRawArtifact.toggle()
-                    } label: {
-                        Text(showsRawArtifact ? "切换预览" : "查看原文")
-                            .font(PIFont.metaSmall.weight(.semibold))
-                            .foregroundStyle(PIColor.accent)
-                            .padding(.horizontal, PISpacing.s8)
-                            .padding(.vertical, 4)
-                    }
-                    .buttonStyle(.plain)
+            if isStructuredCode {
+                PISectionHeader(text: title)
+            } else {
+                WorkspaceSectionAction(title: title, actionTitle: showsRawArtifact ? "切换预览" : "查看原文") {
+                    PIHaptics.selection()
+                    showsRawArtifact.toggle()
                 }
             }
-
-            PICard(contentPadding: PISpacing.s16) {
-                VStack(alignment: .leading, spacing: PISpacing.s12) {
-                    HStack(spacing: PISpacing.s8) {
-                        Image(systemName: task.destination.isEmpty ? "doc.text" : "doc.text.fill")
-                            .font(.system(size: 14, weight: .semibold))
-                            .foregroundStyle(PIColor.accent)
-                            .accessibilityHidden(true)
-                        Text(fileTitle)
-                            .font(task.destination.isEmpty ? PIFont.navTitle : PIFont.metaMono.weight(.semibold))
-                            .foregroundStyle(PIColor.text)
-                            .lineLimit(1)
-                            .truncationMode(.middle)
-                        Spacer(minLength: PISpacing.s4)
-                        if !task.digest.isEmpty {
-                            Button {
-                                UIPasteboard.general.string = task.digest
-                                PIHaptics.selection()
-                                copiedDigest = true
-                                Task {
-                                    try? await Task.sleep(for: .seconds(1.5))
-                                    copiedDigest = false
-                                }
-                            } label: {
-                                HStack(spacing: 4) {
-                                    Image(systemName: copiedDigest ? "checkmark" : "number")
-                                        .font(.system(size: 10, weight: .semibold))
-                                    Text(copiedDigest ? "已复制" : String(task.digest.prefix(10)))
-                                        .font(PIFont.metaMono)
-                                }
-                                .foregroundStyle(copiedDigest ? PIColor.success : PIColor.text2)
-                                .padding(.horizontal, 8)
-                                .padding(.vertical, 4)
-                                .background(PIColor.surface2, in: Capsule())
-                            }
-                            .buttonStyle(.plain)
-                            .accessibilityLabel("复制内容摘要 \(task.digest.prefix(12))")
-                        }
-                    }
-
-                    Group {
-                        if useRaw {
-                            Text(task.artifact)
-                                .font(PIFont.codeMono)
-                                .foregroundStyle(PIColor.text)
-                                .textSelection(.enabled)
-                                .frame(maxWidth: .infinity, alignment: .leading)
-                        } else {
-                            PIMarkdownView(text: task.artifact)
-                        }
-                    }
-                    .padding(PISpacing.s12)
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                    .background(
-                        PIColor.surface2,
-                        in: RoundedRectangle(cornerRadius: PIRadius.control, style: .continuous)
-                    )
-                    .overlay(
-                        RoundedRectangle(cornerRadius: PIRadius.control, style: .continuous)
-                            .strokeBorder(PIColor.separator.opacity(0.6), lineWidth: PIMetrics.hairline)
-                    )
-
-                    HStack(spacing: PISpacing.s8) {
-                        ShareLink(item: task.artifact) {
-                            Label("分享文本", systemImage: "square.and.arrow.up")
-                                .font(PIFont.captionStrong)
-                                .foregroundStyle(PIColor.text)
-                                .frame(maxWidth: .infinity)
-                                .frame(minHeight: 40)
-                                .background(PIColor.surface2, in: RoundedRectangle(cornerRadius: PIRadius.control, style: .continuous))
-                        }
-                        .buttonStyle(PIPressableButtonStyle())
-
-                        Button {
-                            store.open(.memory(nil, task.artifact, id))
-                        } label: {
-                            Label("记到项目记忆", systemImage: "bookmark")
-                                .font(PIFont.captionStrong)
-                                .foregroundStyle(PIColor.accent)
-                                .frame(maxWidth: .infinity)
-                                .frame(minHeight: 40)
-                                .background(PIColor.accentSoft, in: RoundedRectangle(cornerRadius: PIRadius.control, style: .continuous))
-                        }
-                        .buttonStyle(PIPressableButtonStyle())
-                    }
+            PICard {
+                if !task.destination.isEmpty {
+                    Label(task.destination, systemImage: "doc.text")
+                        .font(PIFont.metaMono)
+                        .foregroundStyle(PIColor.text2)
+                        .textSelection(.enabled)
                 }
+                if useRaw {
+                    Text(task.artifact)
+                        .font(PIFont.codeMono)
+                        .foregroundStyle(PIColor.text)
+                        .textSelection(.enabled)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                } else {
+                    PIMarkdownView(text: task.artifact)
+                }
+                PIRowDivider(leadingInset: 0)
+                artifactActions(task)
             }
         }
+    }
+
+    private func artifactActions(_ task: WorkspaceBoard.Run) -> some View {
+        HStack(spacing: PISpacing.s12) {
+            if !task.digest.isEmpty {
+                Button {
+                    UIPasteboard.general.string = task.digest
+                    PIHaptics.selection()
+                    copiedDigest = true
+                    Task {
+                        try? await Task.sleep(for: .seconds(1.5))
+                        copiedDigest = false
+                    }
+                } label: {
+                    Label(copiedDigest ? "已复制" : String(task.digest.prefix(10)), systemImage: copiedDigest ? "checkmark" : "number")
+                        .font(PIFont.metaMono)
+                        .foregroundStyle(copiedDigest ? PIColor.success : PIColor.text2)
+                        .frame(minHeight: PIMetrics.minHitTarget)
+                        .contentShape(Rectangle())
+                }
+                .accessibilityLabel("复制内容摘要 \(task.digest.prefix(12))")
+            }
+            Spacer(minLength: 0)
+            ShareLink(item: task.artifact) {
+                Text("分享文本")
+                    .frame(minWidth: PIMetrics.minHitTarget, minHeight: PIMetrics.minHitTarget)
+                    .contentShape(Rectangle())
+            }
+            Button { store.open(.memory(nil, task.artifact, id)) } label: {
+                Text("记到项目记忆")
+                    .frame(minWidth: PIMetrics.minHitTarget, minHeight: PIMetrics.minHitTarget)
+                    .contentShape(Rectangle())
+            }
+        }
+        .font(PIFont.captionStrong)
+        .foregroundStyle(PIColor.accent)
+        .buttonStyle(PIPressableButtonStyle())
     }
 
     // MARK: - 验收条件
@@ -439,9 +392,10 @@ struct WorkspaceTaskDetail: View {
     // MARK: - 步骤与证据
 
     private func historyGroup(_ task: WorkspaceBoard.Run) -> some View {
-        let reversedSteps = Array(task.steps.reversed())
+        let remaining = (task.archivedStepCount ?? 0) - earlierSteps.count
+        let reversedSteps = Array((earlierSteps + task.steps).reversed())
         return VStack(alignment: .leading, spacing: PISpacing.s8) {
-            PIGroup("步骤与证据 · \(reversedSteps.count)") {
+            PIGroup("步骤与证据 · \(reversedSteps.count + remaining)") {
                 ForEach(Array(reversedSteps.enumerated()), id: \.element.id) { index, step in
                     let expired = step.taskRevision != task.taskRevision || step.attempt != task.attempt
                     let stepTone: PIPillTone = expired ? .neutral : (step.passed ? .success : .warning)
@@ -454,14 +408,10 @@ struct WorkspaceTaskDetail: View {
                                         .foregroundStyle(PIColor.text2)
                                         .textSelection(.enabled)
                                 }
-                                Text(step.text)
-                                    .font(PIFont.body)
-                                    .foregroundStyle(PIColor.text)
+                                Text(step.text).piBody()
                                     .textSelection(.enabled)
                                 ForEach(Array(step.evidence.enumerated()), id: \.offset) { _, value in
-                                    Text(value)
-                                        .font(PIFont.caption)
-                                        .foregroundStyle(PIColor.text2)
+                                    Text(value).piCaption()
                                         .padding(.horizontal, PISpacing.s12)
                                         .padding(.vertical, 8)
                                         .frame(maxWidth: .infinity, alignment: .leading)
@@ -497,72 +447,76 @@ struct WorkspaceTaskDetail: View {
                                         .accessibilityHidden(true)
                                 }
                                 VStack(alignment: .leading, spacing: 3) {
-                                    Text("\(Self.stage(step.kind)) · \(authorName)")
-                                        .font(PIFont.listTitle)
-                                        .foregroundStyle(PIColor.text)
+                                    Text("\(Self.stage(step.kind)) · \(authorName)").piRowTitle()
                                     Text("第 \(step.taskRevision + 1) 版 · 尝试 \(step.attempt + 1)" + (expired ? " · 历史记录" : step.passed ? "" : " · 未通过"))
                                         .font(PIFont.metaSmall)
                                         .foregroundStyle(expired ? PIColor.text3 : (step.passed ? PIColor.text2 : PIColor.warning))
                                 }
                             }
                         }
-                        .padding(.horizontal, PISpacing.s16)
-                        .padding(.vertical, PISpacing.s12)
+                        .piRowInsets()
                         if index < reversedSteps.count - 1 {
                             PIRowDivider(leadingInset: 58)
                         }
                     }
                 }
             }
-            WorkspaceFieldNote(text: "自动核对仅针对交付文本，不执行仓库命令；变更前的结论仅用于追溯。")
+            if remaining > 0 {
+                PISecondaryButton(title: loadingSteps ? "正在加载…" : "加载更早步骤（剩余 \(remaining) 条）", isEnabled: !loadingSteps) {
+                    loadingSteps = true
+                    Task {
+                        defer { loadingSteps = false }
+                        guard let page = await store.earlierSteps(for: task, before: remaining),
+                              earlierSteps.count + remaining == task.archivedStepCount else { return }
+                        earlierSteps.insert(contentsOf: page, at: 0)
+                    }
+                }
+            }
+            WorkspaceFieldNote(text: "自动核对仅针对交付文本，不执行仓库命令。变更前的结论仅用于追溯。")
         }
     }
 
     // MARK: - 执行配置
 
+    @ViewBuilder
     private func configurationGroup(_ task: WorkspaceBoard.Run) -> some View {
-        let candidates = task.dispatch == "chief" && (task.assignment == nil || task.status == "conflict")
-        return PIGroup(candidates ? "执行配置 · 候选成员" : "执行配置 · 成员模型") {
-            WorkspaceTaskModelRows(models: task.taskModels(), providers: store.providers)
-            WorkspaceKeyValueRow(title: "模型请求", value: task.requestUsage)
-            WorkspaceKeyValueRow(title: "Token", value: WorkspaceTokenBudget.usage(task.tokens, limit: task.maxTokens), showsDivider: true)
-            WorkspaceKeyValueRow(title: "已结算时长", value: task.durationUsage)
-            WorkspaceKeyValueRow(title: "返工", value: task.repairUsage, showsDivider: !task.path.isEmpty || task.taskRevision > 0 || task.dispatch == nil)
-            if !task.path.isEmpty {
-                WorkspaceKeyValueRow(title: "交付文件", value: task.path, isMonospaced: true, showsDivider: task.taskRevision > 0 || task.dispatch == nil)
-            }
-            if task.taskRevision > 0 {
-                VStack(spacing: 0) {
-                    DisclosureGroup("最初的要求") {
-                        VStack(alignment: .leading, spacing: PISpacing.s8) {
-                            Text(task.originalGoal)
-                                .font(PIFont.body)
-                                .foregroundStyle(PIColor.text)
-                            ForEach(task.originalCriteria, id: \.self) { item in
-                                Text("• \(item)")
-                                    .font(PIFont.caption)
-                                    .foregroundStyle(PIColor.text2)
-                            }
-                        }
-                        .frame(maxWidth: .infinity, alignment: .leading)
-                        .padding(.top, PISpacing.s8)
-                    }
-                    .font(PIFont.listTitle)
-                    .foregroundStyle(PIColor.text)
-                    .padding(.horizontal, PISpacing.s16)
-                    .padding(.vertical, PISpacing.s12)
-                    if task.dispatch == nil { PIRowDivider() }
+        let models = task.taskModels()
+        let hasExtraRows = !task.path.isEmpty || task.taskRevision > 0 || task.dispatch == nil
+        if !models.isEmpty || hasExtraRows {
+            let candidates = task.dispatch == "chief" && (task.assignment == nil || task.status == "conflict")
+            PIGroup(candidates ? "执行配置 · 候选成员" : "执行配置 · 成员模型") {
+                WorkspaceTaskModelRows(models: models, providers: store.providers, showsTrailingDivider: hasExtraRows)
+                if !task.path.isEmpty {
+                    WorkspaceKeyValueRow(title: "交付文件", value: task.path, isMonospaced: true, showsDivider: task.taskRevision > 0 || task.dispatch == nil)
                 }
-            }
-            if task.dispatch == nil {
-                PIListRow(
-                    title: "保存为例行任务",
-                    icon: "calendar.badge.plus",
-                    iconTint: PIColor.accent,
-                    showsChevron: true,
-                    showsDivider: false
-                ) {
-                    store.open(.compose(.init(runID: task.id, routine: true)))
+                if task.taskRevision > 0 {
+                    VStack(spacing: 0) {
+                        DisclosureGroup("最初的要求") {
+                            VStack(alignment: .leading, spacing: PISpacing.s8) {
+                                Text(task.originalGoal).piBody()
+                                ForEach(task.originalCriteria, id: \.self) { item in
+                                    Text("• \(item)").piCaption()
+                                }
+                            }
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                            .padding(.top, PISpacing.s8)
+                        }
+                        .font(PIFont.listTitle)
+                        .foregroundStyle(PIColor.text)
+                        .piRowInsets()
+                        if task.dispatch == nil { PIRowDivider() }
+                    }
+                }
+                if task.dispatch == nil {
+                    PIListRow(
+                        title: "保存为例行任务",
+                        icon: "calendar.badge.plus",
+                        iconTint: PIColor.accent,
+                        showsChevron: true,
+                        showsDivider: false
+                    ) {
+                        store.open(.compose(.init(runID: task.id, routine: true)))
+                    }
                 }
             }
         }
@@ -575,25 +529,24 @@ struct WorkspaceTaskDetail: View {
         let expired = store.board?.revision != snapshot.revision
         let valid = !note.isEmpty && note.utf16.count <= 2048 && !expired && !store.blocked
         return NavigationStack {
-            WorkspacePage(spacing: PISpacing.s16) {
+            WorkspacePage {
                 Text(task.goal)
                     .font(PIFont.navTitle)
                     .foregroundStyle(PIColor.text)
                     .lineLimit(3)
-                PIGroup("修改意见 · \(note.utf16.count)/2048") {
+                PIFormField(label: "修改意见 · \(note.utf16.count)/2048") {
                     TextField("需要修改哪些地方？", text: $revisionNote, axis: .vertical)
-                        .font(PIFont.body)
                         .lineLimit(4...12)
-                        .padding(PISpacing.s16)
                         .accessibilityIdentifier("workspace.revisionNote")
                 }
-                WorkspaceFieldNote(text: "本次退回将使用 1 次返工额度，保留原分工。之后点「开始执行」才会重新撰写。")
+                WorkspaceFieldNote(text: task.unlimitedRepairs == true
+                    ? "返工不限，本次退回仍计入返工次数。保留原分工，点「开始执行」后重新撰写。"
+                    : "本次退回将使用 1 次返工额度，保留原分工。之后点「开始执行」才会重新撰写。")
                 if expired {
                     PIInlineMessage(kind: .warning, text: "工作空间已变化，请返回核对交付物后再退回。")
                 }
             }
-            .navigationTitle("退回修改")
-            .navigationBarTitleDisplayMode(.inline)
+            .piDetailNavBar("退回修改")
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
                     Button("取消") { revisionTarget = nil }
@@ -619,9 +572,10 @@ struct WorkspaceTaskDetail: View {
     private func footerGroup(_ task: WorkspaceBoard.Run) -> some View {
         if task.terminal {
             PIGroup {
-                ShareLink(item: task.report) {
+                ShareLink(item: task.report(including: earlierSteps)) {
                     PIListRow(
                         title: "分享任务报告",
+                        subtitle: earlierSteps.count < (task.archivedStepCount ?? 0) ? "含已加载步骤。如需全部记录，请先加载更早步骤。" : nil,
                         icon: "square.and.arrow.up",
                         iconTint: PIColor.accent,
                         showsChevron: false,
@@ -663,13 +617,13 @@ struct WorkspaceTaskDetail: View {
             }
         case "approval":
             PIBottomActionBar {
-                if store.board?.chiefId != nil && task.repairs >= task.maxRepairs {
+                if store.board?.chiefId != nil && !task.canRepair {
                     WorkspaceFieldNote(text: task.maxRepairs == 0
                         ? "返工已关闭。如需退回，请在编辑中提高返工上限。"
                         : "返工次数已用尽。如需退回，请在编辑中调整预算或修改目标。")
                 }
                 HStack(spacing: PISpacing.s12) {
-                    if store.board?.chiefId != nil && task.repairs < task.maxRepairs {
+                    if store.board?.chiefId != nil && task.canRepair {
                         PISecondaryButton(title: "退回修改", isEnabled: !store.blocked) {
                             if let snapshot = store.board, let original = snapshot.runs.first(where: { $0.id == id }),
                                original.status == "approval", original.digest == task.digest {

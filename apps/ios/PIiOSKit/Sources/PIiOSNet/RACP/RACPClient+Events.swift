@@ -138,13 +138,10 @@ extension RACPClient {
                 if let sessionLease, let durableSequence = event.durableSequence {
                     scheduleLiveAck(.session, subscription: sessionLease, sequence: durableSequence, from: socket)
                 } else if let durableSequence = event.durableSequence,
-                          pendingSessionSubscriptionAttempt != nil,
-                          pendingSessionSubscriptionSessionId == subscribedSessionId,
-                          pendingSessionSubscriptionGeneration == sessionAttachGeneration {
-                    pendingSessionAckDuringSubscribe = max(
-                        pendingSessionAckDuringSubscribe ?? 0,
-                        durableSequence
-                    )
+                          let attempt = pendingSubscription, attempt.receivingReplay,
+                          attempt.sessionID == subscribedSessionId,
+                          attempt.generation == sessionAttachGeneration {
+                    pendingSubscription?.replayAck = max(attempt.replayAck ?? 0, durableSequence)
                 }
             case .requiresSnapshotRebuild:
                 // Freeze further session frames before yielding to the rebuild
@@ -186,7 +183,7 @@ extension RACPClient {
         _ scope: RACPSubscriptionScope, subscription: String, sequence: Int, from socket: any RACPSocket
     ) {
         guard self.socket === socket,
-              (scope == .host ? hostSubscription.subscriptionID : subscriptionId) == subscription else { return }
+              subscriptionID(for: scope) == subscription else { return }
         if let previous = liveAcks[scope], previous.subscriptionId == subscription, previous.sequence >= sequence { return }
         liveAcks[scope] = RACPEventsAckParams(subscriptionId: subscription, sequence: sequence)
         guard liveAckTimer == nil else { return }
@@ -203,11 +200,9 @@ extension RACPClient {
     private func flushLiveAcks(from socket: any RACPSocket) {
         guard self.socket === socket, !Task.isCancelled else { return }
         liveAckTimer = nil
-        if let ack = liveAcks.removeValue(forKey: .session) {
-            Task { [weak self] in await self?.queueSessionAck(ack, from: socket) }
-        }
-        if let ack = liveAcks.removeValue(forKey: .host) {
-            Task { [weak self] in await self?.queueHostAck(ack, from: socket) }
+        for scope in [RACPSubscriptionScope.session, .host] {
+            guard let ack = liveAcks.removeValue(forKey: scope) else { continue }
+            Task { [weak self] in await self?.queueAck(scope, ack, from: socket) }
         }
     }
 
@@ -217,45 +212,47 @@ extension RACPClient {
         liveAcks.removeAll()
     }
 
-    func queueSessionAck(_ ack: RACPEventsAckParams, from socket: any RACPSocket) async {
-        guard self.socket === socket, subscriptionId == ack.subscriptionId else { return }
-        if let pending = pendingSessionAck,
-           pending.subscriptionId == ack.subscriptionId {
-            pendingSessionAck = RACPEventsAckParams(
-                subscriptionId: ack.subscriptionId,
-                sequence: max(pending.sequence, ack.sequence)
-            )
-        } else {
-            pendingSessionAck = ack
+    private subscript(acks scope: RACPSubscriptionScope) -> AckQueue {
+        get { scope == .host ? hostAcks : sessionAcks }
+        set {
+            if scope == .host { hostAcks = newValue }
+            else { sessionAcks = newValue }
         }
-        await drainSessionAcks(from: socket)
+    }
+
+    private func subscriptionID(for scope: RACPSubscriptionScope) -> String? {
+        scope == .host ? hostSubscription.subscriptionID : subscriptionId
+    }
+
+    func queueAck(_ scope: RACPSubscriptionScope, _ ack: RACPEventsAckParams, from socket: any RACPSocket) async {
+        guard self.socket === socket, subscriptionID(for: scope) == ack.subscriptionId else { return }
+        let pending = self[acks: scope].pending
+        if pending?.subscriptionId != ack.subscriptionId || (pending?.sequence ?? 0) < ack.sequence {
+            self[acks: scope].pending = ack
+        }
+        await drainAcks(scope, from: socket)
     }
 
     /// Serialize ACKs so a later event cannot overtake an earlier durable
     /// sequence. While an ACK is in flight the receive loop can still consume
     /// its response; later events simply raise the pending watermark.
-    func drainSessionAcks(from socket: any RACPSocket) async {
-        guard !isDrainingSessionAcks else { return }
-        isDrainingSessionAcks = true
-        defer { if self.socket === socket { isDrainingSessionAcks = false } }
+    func drainAcks(_ scope: RACPSubscriptionScope, from socket: any RACPSocket) async {
+        guard !self[acks: scope].draining else { return }
+        self[acks: scope].draining = true
+        defer { if self.socket === socket { self[acks: scope].draining = false } }
 
-        while let ack = pendingSessionAck, self.socket === socket {
-            pendingSessionAck = nil
+        while let ack = self[acks: scope].pending, self.socket === socket {
+            self[acks: scope].pending = nil
             // A delayed task for an old subscription must never acknowledge
             // events from the replacement subscription.
-            guard subscriptionId == ack.subscriptionId else { continue }
+            guard subscriptionID(for: scope) == ack.subscriptionId else { continue }
             do {
-                let _: JSONValue? = try await requestJSON(
-                    .eventsAck,
-                    params: ack,
-                    timeout: 10,
-                    recoveryScope: .session
-                )
+                _ = try await requestJSON(.eventsAck, params: ack, timeout: 10)
             } catch {
                 guard self.socket === socket else { break }
                 // The subscription changed while the request was in flight;
                 // this result cannot poison the replacement subscription.
-                guard subscriptionId == ack.subscriptionId else { continue }
+                guard subscriptionID(for: scope) == ack.subscriptionId else { continue }
                 guard Self.requiresCursorReset(error) else {
                     if case let RACPClientError.server(code, message) = error,
                        !code.isRetryable {
@@ -266,7 +263,15 @@ extension RACPClient {
                     await socket.abort(.transportAborted)
                     break
                 }
-                if await rebuildFromSnapshot(from: socket) == .failed {
+                if scope == .host {
+                    await resetExpiredHostCursor()
+                    do {
+                        try await subscribeHost()
+                    } catch {
+                        await socket.abort(.transportAborted)
+                        break
+                    }
+                } else if await rebuildFromSnapshot(from: socket) == .failed {
                     await socket.abort(.transportAborted)
                     break
                 }
@@ -288,7 +293,7 @@ extension RACPClient {
             let code = subscriptionError.normalizedCode
             if code == .clientTooSlow, closesSession {
                 subscriptionId = nil
-                pendingSessionAck = nil
+                sessionAcks.pending = nil
                 if await rebuildFromSnapshot(from: socket) == .failed { await socket.abort(.transportAborted) }
                 return
             }
@@ -308,17 +313,8 @@ extension RACPClient {
             if let cursor = notice.lastSafeCursor {
                 hostSubscription.restoreCursor(cursor)
             }
-            pendingHostAck = nil
-            await emit(.hostChanged(
-                RACPHostChange(
-                    reason: .resyncRequired,
-                    kind: nil,
-                    sessionId: nil,
-                    revision: nil,
-                    cursor: hostSubscription.cursor,
-                    payload: .null
-                )
-            ))
+            hostAcks.pending = nil
+            await emit(.hostChanged(.init(reason: .resyncRequired, cursor: hostSubscription.cursor)))
             guard self.socket === socket else { return }
             do {
                 try await subscribeHost()
@@ -329,7 +325,7 @@ extension RACPClient {
         }
 
         subscriptionId = nil
-        pendingSessionAck = nil
+        sessionAcks.pending = nil
         guard let sessionId = subscribedSessionId else { return }
         let after = notice.lastSafeCursor ?? viewModel.cursor
         do {
@@ -355,71 +351,10 @@ extension RACPClient {
         await socket.abort(.transportAborted)
     }
 
-    func queueHostAck(_ ack: RACPEventsAckParams, from socket: any RACPSocket) async {
-        guard self.socket === socket,
-              hostSubscription.subscriptionID == ack.subscriptionId
-        else { return }
-        if let pending = pendingHostAck,
-           pending.subscriptionId == ack.subscriptionId {
-            pendingHostAck = RACPEventsAckParams(
-                subscriptionId: ack.subscriptionId,
-                sequence: max(pending.sequence, ack.sequence)
-            )
-        } else {
-            pendingHostAck = ack
-        }
-        await drainHostAcks(from: socket)
-    }
-
-    /// 一批重放事件只发一次 `events/ack`，避免每条事件都制造一次请求风暴。
-    func drainHostAcks(from socket: any RACPSocket) async {
-        guard !isDrainingHostAcks else { return }
-        isDrainingHostAcks = true
-        defer { if self.socket === socket { isDrainingHostAcks = false } }
-
-        while let ack = pendingHostAck, self.socket === socket {
-            pendingHostAck = nil
-            guard hostSubscription.subscriptionID == ack.subscriptionId else { continue }
-            do {
-                let _: JSONValue? = try await requestJSON(
-                    .eventsAck,
-                    params: ack,
-                    timeout: 10,
-                    recoveryScope: .host
-                )
-            } catch {
-                guard self.socket === socket else { break }
-                guard hostSubscription.subscriptionID == ack.subscriptionId else { continue }
-                guard Self.requiresCursorReset(error) else {
-                    if case let RACPClientError.server(code, message) = error,
-                       !code.isRetryable {
-                        let reason = RACPClientError.server(code: code, message: message).description
-                        subscriptionTerminalReason = reason
-                        await emit(.error(code: code, message: message))
-                    }
-                    await socket.abort(.transportAborted)
-                    break
-                }
-                hostSubscription.resetAfterCursorExpired()
-                pendingHostAck = nil
-                await emit(.hostChanged(
-                    RACPHostChange(
-                        reason: .replayIncomplete,
-                        kind: nil,
-                        sessionId: nil,
-                        revision: nil,
-                        cursor: nil,
-                        payload: .null
-                    )
-                ))
-                do {
-                    try await subscribeHost()
-                } catch {
-                    await socket.abort(.transportAborted)
-                    break
-                }
-            }
-        }
+    func resetExpiredHostCursor() async {
+        hostSubscription.resetAfterCursorExpired()
+        hostAcks.pending = nil
+        await emit(.hostChanged(.init(reason: .replayIncomplete)))
     }
 
     /// `CURSOR_EXPIRED` / `CLIENT_TOO_SLOW` / epoch 变化 → 重新 attach 拿快照整体替换。

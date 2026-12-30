@@ -33,19 +33,10 @@ private struct RecoveryHostKeyConfirmer: HostKeyConfirming {
 extension ConnectionModel {
     func completeInstallSSHOnly(hostID: UUID, attemptId: String) async {
         guard await discardBootstrapDirect(hostID: hostID, attemptId: attemptId) else { return }
-        if let old = installOutcomes[hostID], old.attemptId == attemptId {
-            installOutcomes[hostID] = AdaptorInstallRunOutcome(
-                result: old.result,
-                releaseVersion: old.releaseVersion,
-                attemptId: old.attemptId,
-                releaseSource: old.releaseSource,
-                adaptorHostId: old.adaptorHostId,
-                directEndpoint: old.directEndpoint,
-                directVerified: false,
-                directError: old.directError,
-                requiresSSHOnlyConfirmation: false
-            )
-        }
+        guard var outcome = installOutcomes[hostID], outcome.attemptId == attemptId else { return }
+        outcome.directVerified = false
+        outcome.requiresSSHOnlyConfirmation = false
+        installOutcomes[hostID] = outcome
     }
 
     @discardableResult
@@ -77,51 +68,30 @@ extension ConnectionModel {
         attemptId: String
     ) async -> AdaptorInstallRunOutcome? {
         guard let pending = pendingBootstrapTransports[record.id], pending.attemptId == attemptId,
-              let old = installOutcomes[record.id], old.attemptId == attemptId,
-              let endpoint = old.directEndpoint,
-              let adaptorHostId = old.adaptorHostId,
+              var outcome = installOutcomes[record.id], outcome.attemptId == attemptId,
+              let endpoint = outcome.directEndpoint,
+              let adaptorHostId = outcome.adaptorHostId,
               activeAdaptorInstalls.insert(record.id).inserted
         else { return nil }
         defer { activeAdaptorInstalls.remove(record.id) }
         let preferenceRevision = directPreferenceRevisions[record.id, default: 0]
-        let verification: (verified: Bool, error: String?)
+        func verify() async -> (verified: Bool, error: String?) {
 #if DEBUG
-        if let retryBootstrapDirectHandlerForTesting {
-            verification = await retryBootstrapDirectHandlerForTesting(record, pending.trust, adaptorHostId)
-        } else {
-            verification = await attemptBootstrapDirect(
-                record: record,
-                endpoint: endpoint,
-                trust: pending.trust,
-                expectedHostId: adaptorHostId,
-                preferenceRevision: preferenceRevision,
-                retryAttemptId: attemptId
+            if let retryBootstrapDirectHandlerForTesting {
+                return await retryBootstrapDirectHandlerForTesting(record, pending.trust, adaptorHostId)
+            }
+#endif
+            return await attemptBootstrapDirect(
+                record: record, endpoint: endpoint, trust: pending.trust, expectedHostId: adaptorHostId,
+                preferenceRevision: preferenceRevision, retryAttemptId: attemptId
             )
         }
-#else
-        verification = await attemptBootstrapDirect(
-            record: record,
-            endpoint: endpoint,
-            trust: pending.trust,
-            expectedHostId: adaptorHostId,
-            preferenceRevision: preferenceRevision,
-            retryAttemptId: attemptId
-        )
-#endif
+        let verification = await verify()
         guard pendingBootstrapTransports[record.id]?.attemptId == attemptId,
               directPreferenceRevisions[record.id, default: 0] == preferenceRevision else { return nil }
-        let requiresConfirmation = !verification.verified && verification.error != nil
-        let outcome = AdaptorInstallRunOutcome(
-            result: old.result,
-            releaseVersion: old.releaseVersion,
-            attemptId: old.attemptId,
-            releaseSource: old.releaseSource,
-            adaptorHostId: old.adaptorHostId,
-            directEndpoint: old.directEndpoint,
-            directVerified: verification.verified,
-            directError: verification.error,
-            requiresSSHOnlyConfirmation: requiresConfirmation
-        )
+        outcome.directVerified = verification.verified
+        outcome.directError = verification.error
+        outcome.requiresSSHOnlyConfirmation = !verification.verified && verification.error != nil
         installOutcomes[record.id] = outcome
         if verification.verified {
             await discardBootstrapDirect(hostID: record.id, attemptId: attemptId)
@@ -164,7 +134,7 @@ extension ConnectionModel {
     func testConnection(record: HostRecord, credential: SSHCredential) async -> String {
         isTesting = true
         defer { isTesting = false }
-        let account = KeychainStore.account(username: record.username, host: record.host, port: record.port)
+        let account = record.sshAccount
         let pinned = KeychainStore.loadHostKey(account: account)
         let (operationID, promptBroker) = makeHostKeyBroker(
             account: account,
@@ -172,13 +142,7 @@ extension ConnectionModel {
         )
         defer { releaseHostKeyBroker(operationID) }
 
-        let request = SSHConnectionRequest(
-            host: record.host,
-            port: record.port,
-            username: record.username,
-            credential: credential,
-            pinnedHostKey: pinned
-        )
+        let request = record.sshRequest(credential: credential, pinned: pinned)
         do {
             let transport = try await SSHTransport.connect(request, confirmer: promptBroker)
             let result = try await transport.exec("true", timeout: 15)
@@ -210,7 +174,7 @@ extension ConnectionModel {
         }
         await disconnect()
 
-        let account = KeychainStore.account(username: record.username, host: record.host, port: record.port)
+        let account = record.sshAccount
         let pinned = KeychainStore.loadHostKey(account: account)
         guard let hostPort = await resolveHostPort(
             record: record,
@@ -228,13 +192,7 @@ extension ConnectionModel {
 
         let client = RACPClient(
             configuration: RACPConfiguration(
-                ssh: SSHConnectionRequest(
-                    host: record.host,
-                    port: record.port,
-                    username: record.username,
-                    credential: credential,
-                    pinnedHostKey: pinned
-                ),
+                ssh: record.sshRequest(credential: credential, pinned: pinned),
                 hostPort: hostPort,
                 deviceToken: token
             ),
@@ -635,24 +593,11 @@ extension ConnectionModel {
             return result
         }
 #endif
-        let account = KeychainStore.account(username: record.username, host: record.host, port: record.port)
+        let account = record.sshAccount
         let (operationID, promptBroker) = makeHostKeyBroker(account: account, address: record.address)
         defer { releaseHostKeyBroker(operationID) }
         guard let url = URL(string: endpoint) else { return (false, "direct endpoint 不合法") }
-        let client = RACPClient(
-            configuration: RACPConfiguration(
-                ssh: nil,
-                hostPort: nil,
-                deviceToken: token,
-                connectionPreference: .directPreferred,
-                direct: DirectRACPConfiguration(
-                    endpoint: url,
-                    certificateSHA256: trust.certificateSHA256,
-                    adaptorHostId: expectedHostId
-                )
-            ),
-            confirmer: promptBroker
-        )
+        let client = pin.client(endpoint: url, token: token, confirmer: promptBroker)
         do {
             let updates = await client.start()
             for await update in updates {
@@ -738,11 +683,7 @@ extension ConnectionModel {
             return await bootstrapRevocationHandlerForTesting(port, deviceId, deviceToken, expectedAdaptorHostId)
         }
 #endif
-        let account = KeychainStore.account(
-            username: record.username,
-            host: record.host,
-            port: record.port
-        )
+        let account = record.sshAccount
         guard expectedSSHAccount == nil || expectedSSHAccount == account,
               let credential = KeychainStore.loadCredential(account: account),
               let pinned = KeychainStore.loadHostKey(account: account),
@@ -750,13 +691,7 @@ extension ConnectionModel {
 
         let client = RACPClient(
             configuration: RACPConfiguration(
-                ssh: SSHConnectionRequest(
-                    host: record.host,
-                    port: record.port,
-                    username: record.username,
-                    credential: credential,
-                    pinnedHostKey: pinned
-                ),
+                ssh: record.sshRequest(credential: credential, pinned: pinned),
                 hostPort: port,
                 deviceToken: deviceToken
             ),

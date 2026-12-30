@@ -46,17 +46,38 @@ public struct WorkspaceBoard: Decodable, Sendable {
     public static let libraryProjectID = ""
     public let sharedLibrary, supportsUnlimitedTaskTokens: Bool?
     public let supportsUnlimitedTaskBudget: Bool?
+    public let supportsUnlimitedRepairs: Bool?
     public let taskBudgetDefaults: TaskBudget?
 
-    /// Zero removes a usage cap. Zero repairs disables automatic rework.
     public struct TaskBudget: Decodable, Equatable, Sendable {
         public let maxRequests, maxTokens, maxSeconds, maxRepairs: Int
+        public let unlimitedRepairs: Bool
 
-        public init(maxRequests: Int = 15, maxTokens: Int = 64_000, maxSeconds: Int = 900, maxRepairs: Int = 2) {
+        public init(maxRequests: Int = 15, maxTokens: Int = 64_000, maxSeconds: Int = 900, maxRepairs: Int = 2,
+                    unlimitedRepairs: Bool = false) {
             self.maxRequests = maxRequests
             self.maxTokens = maxTokens
             self.maxSeconds = maxSeconds
             self.maxRepairs = maxRepairs
+            self.unlimitedRepairs = unlimitedRepairs
+        }
+
+        private enum CodingKeys: CodingKey { case maxRequests, maxTokens, maxSeconds, maxRepairs, unlimitedRepairs }
+
+        public init(from decoder: Decoder) throws {
+            let values = try decoder.container(keyedBy: CodingKeys.self)
+            maxRequests = try values.decode(Int.self, forKey: .maxRequests)
+            maxTokens = try values.decode(Int.self, forKey: .maxTokens)
+            maxSeconds = try values.decode(Int.self, forKey: .maxSeconds)
+            maxRepairs = try values.decode(Int.self, forKey: .maxRepairs)
+            unlimitedRepairs = try values.decodeIfPresent(Bool.self, forKey: .unlimitedRepairs) ?? false
+        }
+
+        public func increases(_ previous: Self) -> Bool {
+            func raises(_ old: Int, _ next: Int) -> Bool { old > 0 && (next == 0 || next > old) }
+            return raises(previous.maxRequests, maxRequests) || raises(previous.maxTokens, maxTokens) ||
+                raises(previous.maxSeconds, maxSeconds) ||
+                (!previous.unlimitedRepairs && (unlimitedRepairs || maxRepairs > previous.maxRepairs))
         }
     }
     public let projectId: String
@@ -116,6 +137,7 @@ public struct WorkspaceBoard: Decodable, Sendable {
         public let members: [Bot]
         public let criteria: [String]
         public let maxRequests, maxTokens, maxSeconds, maxRepairs: Int
+        public let unlimitedRepairs: Bool?
         public let parallel: Bool
         public var modelMembers: [Bot] { parallel ? members : Array(members.prefix(3)) }
     }
@@ -187,8 +209,15 @@ public struct WorkspaceBoard: Decodable, Sendable {
         public let members: [Bot]
         public let criteria, originalCriteria: [String]
         public let maxRequests, maxTokens, maxSeconds, maxRepairs: Int
+        public let unlimitedRepairs: Bool?
+        public var canRepair: Bool { unlimitedRepairs == true || repairs < maxRepairs }
+        public var budget: TaskBudget {
+            TaskBudget(maxRequests: maxRequests, maxTokens: maxTokens, maxSeconds: maxSeconds,
+                       maxRepairs: maxRepairs, unlimitedRepairs: unlimitedRepairs == true)
+        }
         public let taskRevision, attempt, requests, tokens, elapsed, repairs, createdAt, startedAt: Int
         public let steps: [Step]
+        public let archivedStepCount: Int?
         public var active: Bool { status == "running" || status == "planning" }
         public func modelMembers(planningOnly: Bool) -> [Bot] {
             if planningOnly || dispatch == "direct" { return members.filter { $0.id == coordinator } }
@@ -227,12 +256,21 @@ public struct WorkspaceCommand: Encodable, Sendable {
     public var prompt, skill, thinking, providerId, modelId, baseUrl, digest, timeZone, archive, language: String?
     public var members, criteria: [String]?
     public var enabled, parallel: Bool?
+    public var unlimitedRepairs: Bool?
     public var maxRequests, maxTokens, maxSeconds, maxRepairs, intervalMinutes, nextAt, minutes, count: Int?
 
     public init(_ action: Action, id: String? = nil, key: String = UUID().uuidString) {
         self.action = action
         self.id = id
         self.key = key
+    }
+
+    public mutating func setBudget(_ budget: WorkspaceBoard.TaskBudget) {
+        maxRequests = budget.maxRequests
+        maxTokens = budget.maxTokens
+        maxSeconds = budget.maxSeconds
+        maxRepairs = budget.maxRepairs
+        unlimitedRepairs = budget.unlimitedRepairs ? true : nil
     }
 }
 

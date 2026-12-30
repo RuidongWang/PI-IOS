@@ -62,38 +62,16 @@ struct PersistentConfigurationSummary: View {
     }
 
     var body: some View {
+        let items = rows
         VStack(alignment: .leading, spacing: 0) {
-            ForEach(Array(rows.enumerated()), id: \.element.id) { index, row in
+            ForEach(Array(items.enumerated()), id: \.element.id) { index, row in
                 VStack(alignment: .leading, spacing: PISpacing.s8) {
-                    Text(row.id)
-                        .font(PIFont.captionStrong)
-                        .foregroundStyle(PIColor.text2)
+                    Text(row.id).piCaptionStrong()
                     if let previous = row.previous {
-                        VStack(alignment: .leading, spacing: 6) {
-                            PIStatusPill(text: "修改前", tone: .neutral)
-                            Text(previous)
-                                .font(PIFont.body)
-                                .foregroundStyle(PIColor.text2)
-                                .frame(maxWidth: .infinity, alignment: .leading)
-                                .textSelection(.enabled)
-                        }
-                        .padding(PISpacing.s12)
-                        .background(PIColor.surface2, in: RoundedRectangle(cornerRadius: PIRadius.control, style: .continuous))
-
-                        VStack(alignment: .leading, spacing: 6) {
-                            PIStatusPill(text: "修改后", tone: .accent)
-                            Text(row.text)
-                                .font(PIFont.body)
-                                .foregroundStyle(PIColor.text)
-                                .frame(maxWidth: .infinity, alignment: .leading)
-                                .textSelection(.enabled)
-                        }
-                        .padding(PISpacing.s12)
-                        .background(PIColor.accentSoft, in: RoundedRectangle(cornerRadius: PIRadius.control, style: .continuous))
+                        change("修改前", value: previous, previous: true)
+                        change("修改后", value: row.text, previous: false)
                     } else {
-                        Text(row.text)
-                            .font(PIFont.body)
-                            .foregroundStyle(PIColor.text)
+                        Text(row.text).piBody()
                             .frame(maxWidth: .infinity, alignment: .leading)
                             .textSelection(.enabled)
                     }
@@ -102,10 +80,20 @@ struct PersistentConfigurationSummary: View {
                 .frame(maxWidth: .infinity, alignment: .leading)
                 .fixedSize(horizontal: false, vertical: true)
                 .padding(.vertical, PISpacing.s12)
-                if index < rows.count - 1 {
+                if index < items.count - 1 {
                     PIRowDivider(leadingInset: 0, trailingInset: 0)
                 }
             }
+        }
+    }
+
+    private func change(_ label: String, value: String, previous: Bool) -> some View {
+        HStack(alignment: .firstTextBaseline, spacing: PISpacing.s12) {
+            Text(label).piCaptionStrong(previous ? PIColor.text2 : PIColor.accent)
+                .fixedSize()
+            Text(value).piBody(previous ? PIColor.text2 : PIColor.text)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .textSelection(.enabled)
         }
     }
 }

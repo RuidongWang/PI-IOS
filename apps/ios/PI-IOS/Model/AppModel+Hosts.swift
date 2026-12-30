@@ -1,6 +1,5 @@
 import Foundation
 import Combine
-import SwiftUI
 import UIKit
 import PIiOSCore
 import PIiOSNet
@@ -135,6 +134,7 @@ extension AppModel {
             edited.installReceipt = nil
             edited.adaptorHostId = nil
             edited.defaultSessionPermission = nil
+            edited.persistentDefaults = nil
         }
 
         var next = snapshot
@@ -142,7 +142,7 @@ extension AppModel {
         if pairingChanged {
             next.removeHostDerivedData(id, wasCurrent: wasCurrent)
             var cleanup = pendingHostCredentialCleanup
-            cleanup[id] = KeychainStore.account(username: previous.username, host: previous.host, port: previous.port)
+            cleanup[id] = previous.sshAccount
             next.pendingHostCredentialCleanup = cleanup
         }
         let invalidatesDirectPin = pairingChanged || endpointChanged
@@ -183,7 +183,7 @@ extension AppModel {
         next.hosts.removeAll { $0.id == id }
         if wasCurrent, !next.hosts.isEmpty { next.hosts[0].isCurrent = true }
         next.removeHostDerivedData(id, wasCurrent: wasCurrent)
-        let account = KeychainStore.account(username: host.username, host: host.host, port: host.port)
+        let account = host.sshAccount
         var pending = pendingHostCredentialCleanup
         pending[id] = account
         next.pendingHostCredentialCleanup = pending
@@ -203,7 +203,7 @@ extension AppModel {
         var remaining = pendingHostCredentialCleanup
         for (id, account) in pendingHostCredentialCleanup {
             if let record = hosts.first(where: { $0.id == id }), record.pairedAt != nil { continue }
-            let shared = hosts.contains { KeychainStore.account(username: $0.username, host: $0.host, port: $0.port) == account }
+            let shared = hosts.contains { $0.sshAccount == account }
             guard shared || (KeychainStore.deleteCredential(account: account) && KeychainStore.deleteHostKey(account: account)),
                   KeychainStore.deleteDeviceToken(hostID: id, legacyAccount: account, deleteLegacy: !shared),
                   KeychainStore.deleteDirectTLSTrustPin(hostID: id),
@@ -762,14 +762,10 @@ extension AppModel {
             showToast(stale)
             return stale
         }
-        let account = KeychainStore.account(username: host.username, host: host.host, port: host.port)
+        let account = host.sshAccount
         let anotherHostUsesAccount = hosts.contains { other in
             other.id != hostID
-                && KeychainStore.account(
-                    username: other.username,
-                    host: other.host,
-                    port: other.port
-                ) == account
+                && other.sshAccount == account
         }
         // 主机指纹属于服务器身份，撤销配对不删它（否则会静默失去 TOFU 保护）。
         // SSH 凭证按服务器端点共享；撤销某台 PI-adaptor 的配对不能删除其他 hostPort

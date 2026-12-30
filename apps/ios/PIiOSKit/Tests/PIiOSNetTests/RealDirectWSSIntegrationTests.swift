@@ -60,13 +60,11 @@ final class RealDirectWSSIntegrationTests: XCTestCase {
             let libraryID = WorkspaceBoard.libraryProjectID
             let library = try await client.workspace(projectID: libraryID)
             XCTAssertEqual(library.supportsUnlimitedTaskBudget, true)
+            XCTAssertEqual(library.supportsUnlimitedRepairs, true)
             XCTAssertEqual(library.taskBudgetDefaults, WorkspaceBoard.TaskBudget())
-            let unlimited = WorkspaceBoard.TaskBudget(maxRequests: 0, maxTokens: 0, maxSeconds: 0, maxRepairs: 1)
+            let unlimited = WorkspaceBoard.TaskBudget(maxRequests: 0, maxTokens: 0, maxSeconds: 0, maxRepairs: 0, unlimitedRepairs: true)
             var defaults = WorkspaceCommand(.taskBudgetDefaults)
-            defaults.maxRequests = 0
-            defaults.maxTokens = 0
-            defaults.maxSeconds = 0
-            defaults.maxRepairs = 1
+            defaults.setBudget(unlimited)
             let saved = try await client.applyWorkspace(defaults, to: library)
             XCTAssertEqual(saved.taskBudgetDefaults, unlimited)
             let repeated = try await client.applyWorkspace(defaults, to: library)
@@ -103,6 +101,7 @@ final class RealDirectWSSIntegrationTests: XCTestCase {
             board = try await client.applyWorkspace(oneOff, to: board)
             let custom = try XCTUnwrap(board.runs.first)
             XCTAssertEqual([custom.maxRequests, custom.maxTokens, custom.maxSeconds, custom.maxRepairs], [5, 0, 0, 0])
+            XCTAssertFalse(custom.canRepair)
 
             // Omit all four values so the host must apply the saved defaults before executing.
             board = try await client.applyWorkspace(draft(), to: board)
@@ -115,7 +114,8 @@ final class RealDirectWSSIntegrationTests: XCTestCase {
                 try await Task.sleep(for: .milliseconds(80))
             }
             let run = try XCTUnwrap(board.runs.first { $0.id == id })
-            XCTAssertEqual([run.maxRequests, run.maxTokens, run.maxSeconds, run.maxRepairs], [0, 0, 0, 1])
+            XCTAssertEqual(run.budget, unlimited)
+            XCTAssertTrue(run.canRepair)
             XCTAssertEqual(run.status, "approval", run.note)
             XCTAssertEqual(run.artifact, "B")
             XCTAssertEqual(run.steps.map(\.kind), ["plan", "write", "write"])
@@ -123,6 +123,13 @@ final class RealDirectWSSIntegrationTests: XCTestCase {
             XCTAssertEqual(run.repairs, 1)
             XCTAssertGreaterThan(run.tokens, 0)
             XCTAssertEqual(run.tokens, run.steps.reduce(0) { $0 + $1.tokens })
+            var cap = WorkspaceCommand(.edit, id: id)
+            cap.setBudget(.init(maxRequests: 0, maxTokens: 0, maxSeconds: 0, maxRepairs: 0))
+            board = try await client.applyWorkspace(cap, to: board)
+            let capped = try XCTUnwrap(board.runs.first { $0.id == id })
+            XCTAssertFalse(capped.canRepair)
+            XCTAssertEqual(capped.digest, run.digest)
+            XCTAssertEqual(capped.repairs, run.repairs)
             let final = try await client.workspace(projectID: libraryID)
             XCTAssertEqual(final.taskBudgetDefaults, unlimited)
             XCTAssertTrue(final.runs.isEmpty)
@@ -240,6 +247,7 @@ final class RealDirectWSSIntegrationTests: XCTestCase {
             let project = try await client.registerProject(path: fixture.projectPath)
             let info = await client.info()
             XCTAssertTrue(info?.supports(.workspace) == true)
+            XCTAssertTrue(info?.supports(.botsTokenUsage) == true)
             let p = project.id
             struct Providers: Decodable, Sendable { let providers: [RACPV2Provider] }
             let result: Providers = try await client.request(.providerList, params: .object([:]))
@@ -272,6 +280,9 @@ final class RealDirectWSSIntegrationTests: XCTestCase {
                 board = try await waitFor(client) { $0.topics.first?.pending == nil }
                 XCTAssertEqual(board.topics.first?.messages.last?.text, isPrivate ? "private reply" : "group reply")
             }
+            let chats = try await client.tokenUsage(after: nil, source: .bots)
+            XCTAssertEqual(chats.entries.count, 2)
+            XCTAssertTrue(chats.entries.allSatisfy { $0.source == .bots && $0.tokens?.total == 17 })
             var draft = WorkspaceCommand(.draft)
             draft.goal = "Write B"
             draft.criteria = ["contains:B"]
@@ -315,6 +326,13 @@ final class RealDirectWSSIntegrationTests: XCTestCase {
                 XCTAssertEqual(replay.revision, board.revision)
                 XCTAssertEqual(replay.runs.first?.requests, run.requests)
                 XCTAssertEqual(board.runs.first?.status, "completed")
+                let steps = try await client.tokenUsage(after: chats.cursor, source: .bots)
+                XCTAssertEqual(steps.entries.count, run.requests)
+                XCTAssertEqual(steps.entries.reduce(0) { $0 + ($1.tokens?.total ?? 0) }, run.requests * 17)
+                let repeatedUsage = try await client.tokenUsage(after: steps.cursor, source: .bots)
+                XCTAssertTrue(repeatedUsage.entries.isEmpty)
+                let sessions = try await client.tokenUsage(after: nil)
+                XCTAssertTrue(sessions.entries.isEmpty)
                 let completed = try await client.workspaceInbox()
                 XCTAssertEqual(completed.items.first?.status, "completed")
                 XCTAssertEqual(try String(contentsOf: file, encoding: .utf8), "B")

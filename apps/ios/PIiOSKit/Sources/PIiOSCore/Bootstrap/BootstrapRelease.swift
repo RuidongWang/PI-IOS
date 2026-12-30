@@ -4,12 +4,12 @@ import Foundation
 ///
 /// Production callers use `patched`, which always pins a checksum.
 public struct PIAdaptorRelease: Equatable, Sendable {
-    public static let clientReleaseVersion = "0.4.1"
+    public static let clientReleaseVersion = "0.4.2"
     public static let defaultRepository = "RuidongWang/PI-adaptor"
     public static let releaseRepository = "RuidongWang/PI-adaptor"
-    public static let releaseVersion = "0.4.1"
-    public static let releaseTag = "pi-adaptor-v0.4.1"
-    public static let minimumBundledClientVersion = "0.4.1"
+    public static let releaseVersion = "0.4.2"
+    public static let releaseTag = "pi-adaptor-v0.4.2"
+    public static let minimumBundledClientVersion = "0.4.2"
     public static let runtimeServerName = "pi-adaptor"
     public static let unitName = "pi-adaptor.service"
     public static let entrypoint = "dist/main.js"
@@ -23,8 +23,8 @@ public struct PIAdaptorRelease: Equatable, Sendable {
         "https://github.com/\(patchedRepository)/releases/download/\(patchedReleaseTag)"
     }
     public static let patchedChecksums: [BootstrapArtifactTarget: String] = [
-        .linuxX64: "7f861d180807764b03c0328dddced7b59daf3572662cafd8b3a6e28703b5de04",
-        .linuxArm64: "dedf152641aa8e3b743fb422b4299f3be51a76ced3187ca893485a19d5eca393",
+        .linuxX64: "75c8a8eecf53cfd3c42a3178ddefe0e540ea23af0ed5b1da68a517a83700e4c1",
+        .linuxArm64: "e789faaea45fb140781b42352ba775a28f831ee3e6b162fe7c8ee79060edd04b",
     ]
 
     public let repository: String

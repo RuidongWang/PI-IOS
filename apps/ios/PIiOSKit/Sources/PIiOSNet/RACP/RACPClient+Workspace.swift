@@ -48,10 +48,33 @@ extension RACPClient {
         return board
     }
 
+    public func earlierWorkspaceSteps(projectID: String, runID: String, before: Int) async throws -> [WorkspaceBoard.Step] {
+        try requireWorkspace(projectID: projectID)
+        guard !projectID.isEmpty, !runID.isEmpty, before > 0 else {
+            throw RACPClientError.server(code: .invalidArgument, message: "无效的历史步骤位置")
+        }
+        struct Page: Decodable, Sendable {
+            let projectId, runId: String
+            let before: Int
+            let steps: [WorkspaceBoard.Step]
+        }
+        let page: Page = try await request(.workspaceSteps, params: .object([
+            "projectId": .string(projectID), "runId": .string(runID), "before": .integer(Int64(before))
+        ]))
+        guard page.projectId == projectID, page.runId == runID, page.before == before,
+              page.steps.count == min(before, 10), Set(page.steps.map(\.id)).count == page.steps.count else {
+            throw RACPClientError.malformedFrame("任务历史步骤不匹配")
+        }
+        return page.steps
+    }
+
     public func applyWorkspace(_ command: WorkspaceCommand, to board: WorkspaceBoard,
                                apiKey: String? = nil, binding: RACPProviderKeyBinding? = nil,
                                providerKeys: [WorkspaceProviderKey] = []) async throws -> WorkspaceBoard {
         try requireWorkspace(projectID: board.projectId)
+        if command.unlimitedRepairs != nil, board.supportsUnlimitedRepairs != true {
+            throw RACPClientError.server(code: .capabilityUnavailable, message: "当前主机不支持返工不限，请更新 PI-adaptor。")
+        }
         if command.action == .taskBudgetDefaults {
             guard board.projectId == WorkspaceBoard.libraryProjectID else {
                 throw RACPClientError.server(code: .invalidArgument, message: "请在主机设置中保存任务默认预算")

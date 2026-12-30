@@ -12,21 +12,20 @@ struct WorkspaceLibrary: View {
     var body: some View {
         let teams = store.board?.teams ?? []
         let bots = store.board?.bots ?? []
-        WorkspacePage(spacing: PISpacing.s24) {
+        WorkspacePage {
             if store.board?.sharedLibrary == true {
                 PIStatusBanner(
                     kind: .info,
-                    text: "这台主机上的所有项目共用角色与团队",
+                    text: "此主机的所有项目共享助手、模型和团队",
                     detail: store.isLibrary
-                        ? "当前配对下的助手、模型和团队可跨项目使用。请到「Bots」选择项目后发起聊天、派任务或设置复盘。"
-                        : "修改会同步到其他项目。聊天、任务、记忆和复盘设置仍按项目保存。"
+                        ? "在 Bots 中选择项目后即可聊天、派任务或设置复盘。"
+                        : "修改会同步到其他项目。聊天、任务、记忆和复盘设置按项目保存。"
                 )
                 .accessibilityIdentifier("workspace.library.scope")
             }
             PIGroup {
                 PIListRow(
                     title: "Bots 模板库",
-                    subtitle: "一键添加或从文件导入",
                     icon: "square.and.arrow.down",
                     iconTint: PIColor.accent,
                     showsChevron: true,
@@ -39,39 +38,25 @@ struct WorkspaceLibrary: View {
             PIGroup("团队 · \(teams.count)") {
                 ForEach(teams) { team in
                     let memberBots = team.members.compactMap { memberID in bots.first { $0.id == memberID } }
+                    let names = team.members.map(store.botName)
                     VStack(spacing: 0) {
-                        NavigationLink(value: WorkspaceRoute.team(team.id)) {
-                            HStack(alignment: .center, spacing: PISpacing.s12) {
-                                WorkspaceTeamIconStack(
-                                    bots: memberBots,
-                                    fallbackNames: team.members.map(store.botName),
-                                    iconSize: 28
-                                )
-                                VStack(alignment: .leading, spacing: 4) {
-                                    HStack(spacing: PISpacing.s8) {
-                                        Text(team.name)
-                                            .font(PIFont.listTitle)
-                                            .foregroundStyle(PIColor.text)
-                                            .lineLimit(1)
-                                        PIStatusPill(text: "\(team.members.count) 人", tone: .neutral)
-                                    }
-                                    Text(team.members.map(store.botName).joined(separator: " · "))
-                                        .font(PIFont.caption)
-                                        .foregroundStyle(PIColor.text2)
+                        WorkspaceLink(route: .team(team.id)) {
+                            WorkspaceTeamIconStack(
+                                bots: memberBots,
+                                fallbackNames: names,
+                                iconSize: 28
+                            )
+                            VStack(alignment: .leading, spacing: 4) {
+                                HStack(spacing: PISpacing.s8) {
+                                    Text(team.name).piRowTitle()
                                         .lineLimit(1)
+                                    Text("\(team.members.count) 人").piCaption()
                                 }
-                                Spacer(minLength: PISpacing.s8)
-                                Image(systemName: "chevron.right")
-                                    .font(.system(size: 12, weight: .semibold))
-                                    .foregroundStyle(PIColor.text3.opacity(0.85))
-                                    .accessibilityHidden(true)
+                                Text(names.joined(separator: " · ")).piCaption()
+                                    .lineLimit(1)
                             }
-                            .padding(.horizontal, PISpacing.s16)
-                            .padding(.vertical, PISpacing.s12)
-                            .frame(minHeight: 60)
-                            .contentShape(Rectangle())
+                            Spacer(minLength: PISpacing.s8)
                         }
-                        .buttonStyle(PIPressableButtonStyle())
                         PIRowDivider()
                     }
                 }
@@ -91,43 +76,26 @@ struct WorkspaceLibrary: View {
                     let trimmedPrompt = bot.prompt.workspaceTrimmed
                     let showsPrompt = !trimmedPrompt.isEmpty && trimmedPrompt != bot.name.workspaceTrimmed
                     VStack(spacing: 0) {
-                        NavigationLink(value: WorkspaceRoute.bot(bot.id)) {
-                            HStack(alignment: .center, spacing: PISpacing.s12) {
-                                WorkspaceBotIcon(name: bot.name, prompt: bot.prompt, id: bot.id, size: 38)
-                                VStack(alignment: .leading, spacing: 3) {
-                                    HStack(spacing: PISpacing.s8) {
-                                        Text(bot.name)
-                                            .font(PIFont.listTitle)
-                                            .foregroundStyle(PIColor.text)
-                                            .lineLimit(1)
-                                        if store.board?.chiefId == bot.id {
-                                            PIStatusPill(text: "首席", tone: .accent)
-                                        }
-                                    }
-                                    Label(WorkspaceBotModelDraft(bot: bot).summary(in: store.providers), systemImage: "cpu")
-                                        .font(PIFont.metaSmall)
-                                        .foregroundStyle(PIColor.text2)
+                        WorkspaceLink(route: .bot(bot.id)) {
+                            WorkspaceBotIcon(name: bot.name, prompt: bot.prompt, id: bot.id, size: 36)
+                            VStack(alignment: .leading, spacing: 3) {
+                                HStack(spacing: PISpacing.s8) {
+                                    Text(bot.name).piRowTitle()
                                         .lineLimit(1)
-                                    if showsPrompt {
-                                        Text(trimmedPrompt)
-                                            .font(PIFont.caption)
-                                            .foregroundStyle(PIColor.text3)
-                                            .lineLimit(1)
-                                            .multilineTextAlignment(.leading)
+                                    if store.board?.chiefId == bot.id {
+                                        PIStatusPill(text: "首席", tone: .accent)
                                     }
                                 }
-                                Spacer(minLength: PISpacing.s8)
-                                Image(systemName: "chevron.right")
-                                    .font(.system(size: 12, weight: .semibold))
-                                    .foregroundStyle(PIColor.text3.opacity(0.85))
-                                    .accessibilityHidden(true)
+                                Text(WorkspaceBotModelDraft(bot: bot).summary(in: store.providers)).piCaption()
+                                    .lineLimit(1)
+                                if showsPrompt {
+                                    Text(trimmedPrompt).piCaption(PIColor.text3)
+                                        .lineLimit(1)
+                                        .multilineTextAlignment(.leading)
+                                }
                             }
-                            .padding(.horizontal, PISpacing.s16)
-                            .padding(.vertical, PISpacing.s12)
-                            .frame(minHeight: 60)
-                            .contentShape(Rectangle())
+                            Spacer(minLength: PISpacing.s8)
                         }
-                        .buttonStyle(PIPressableButtonStyle())
                         .contextMenu {
                             if !store.isLibrary {
                                 Button("发起私聊", systemImage: "bubble.left") { store.open(.newTopic(bot.id, nil)) }
@@ -188,29 +156,7 @@ struct WorkspaceBotEditor: View {
     }
 
     var body: some View {
-        WorkspacePage(spacing: PISpacing.s24) {
-            PICard(contentPadding: PISpacing.s16) {
-                HStack(spacing: PISpacing.s16) {
-                    WorkspaceBotIcon(
-                        name: name.workspaceTrimmed.isEmpty ? "新助手" : name.workspaceTrimmed,
-                        prompt: prompt,
-                        id: bot?.id ?? name,
-                        size: 52
-                    )
-                    VStack(alignment: .leading, spacing: 4) {
-                        Text(name.workspaceTrimmed.isEmpty ? "未命名助手" : name.workspaceTrimmed)
-                            .font(PIFont.display)
-                            .foregroundStyle(PIColor.text)
-                            .lineLimit(1)
-                        Text(model.summary(in: store.providers))
-                            .font(PIFont.caption)
-                            .foregroundStyle(PIColor.text2)
-                            .lineLimit(2)
-                    }
-                    Spacer(minLength: 0)
-                }
-            }
-
+        WorkspacePage {
             if stale {
                 PIInlineMessage(kind: .warning, text: "此助手已在别处修改。请返回后重新打开，核对最新配置。")
             } else if store.board?.sharedLibrary == true {
@@ -229,21 +175,14 @@ struct WorkspaceBotEditor: View {
                 }
             }
 
-            if bot == nil {
-                // 新建助手时优先填写名称与职责，再按需指定模型。
-                roleIdentitySection
-                WorkspaceBotModelEditor(draft: $model, supportsPinning: supportsBotModels)
-                skillSection
-            } else {
-                WorkspaceBotModelEditor(draft: $model, supportsPinning: supportsBotModels)
-                if let bot, !store.isLibrary { WorkspaceReviewSwitches(target: .bot(bot)) }
-                roleIdentitySection
-                skillSection
-            }
+            roleIdentitySection
+            WorkspaceBotModelEditor(draft: $model, supportsPinning: supportsBotModels)
+            if let bot, !store.isLibrary { WorkspaceReviewSwitches(target: .bot(bot)) }
+            skillSection
 
             if let bot {
                 VStack(alignment: .leading, spacing: PISpacing.s8) {
-                    PIGroup("模板") {
+                    PIGroup {
                         PIListRow(title: "导出已保存的助手模板", icon: "square.and.arrow.up", iconTint: PIColor.accent,
                                   showsChevron: false, showsDivider: false) {
                             do {
@@ -291,42 +230,28 @@ struct WorkspaceBotEditor: View {
     }
 
     private var roleIdentitySection: some View {
-        PIGroup("角色设定") {
-            VStack(alignment: .leading, spacing: 4) {
-                Text("名称")
-                    .font(PIFont.metaSmall.weight(.semibold))
-                    .foregroundStyle(PIColor.text3)
-                TextField("例如：全栈开发", text: $name)
-                    .font(PIFont.body)
-                    .foregroundStyle(PIColor.text)
-                    .accessibilityLabel("助手名称")
+        VStack(alignment: .leading, spacing: PISpacing.s16) {
+            PIFormField(label: "助手名称", isPill: false) {
+                HStack(spacing: PISpacing.s12) {
+                    WorkspaceBotIcon(name: name.workspaceTrimmed.isEmpty ? "新助手" : name.workspaceTrimmed,
+                                     prompt: prompt, id: bot?.id ?? name, size: 36)
+                    TextField("例如：全栈开发", text: $name)
+                        .piFieldChrome()
+                        .accessibilityLabel("助手名称")
+                }
             }
-            .padding(.horizontal, PISpacing.s16)
-            .padding(.vertical, PISpacing.s12)
-            PIRowDivider()
-            VStack(alignment: .leading, spacing: 4) {
-                Text("职责与工作方法")
-                    .font(PIFont.metaSmall.weight(.semibold))
-                    .foregroundStyle(PIColor.text3)
+            PIFormField(label: "职责与工作方法") {
                 TextField("描述角色职责、产出要求和协作习惯", text: $prompt, axis: .vertical)
-                    .font(PIFont.body)
-                    .foregroundStyle(PIColor.text)
                     .lineLimit(4...14)
             }
-            .padding(.horizontal, PISpacing.s16)
-            .padding(.vertical, PISpacing.s12)
         }
     }
 
     private var skillSection: some View {
         VStack(alignment: .leading, spacing: PISpacing.s8) {
-            PIGroup("技能文本") {
-                TextField("可选，填写参考规则或技能正文", text: $skill, axis: .vertical)
-                    .font(PIFont.body)
-                    .foregroundStyle(PIColor.text)
+            PIFormField(label: "技能文本（可选）") {
+                TextField("参考规则或技能正文", text: $skill, axis: .vertical)
                     .lineLimit(3...10)
-                    .padding(.horizontal, PISpacing.s16)
-                    .padding(.vertical, 14)
             }
             WorkspaceFieldNote(text: "仅用于文本提示，不授予系统或文件权限，请勿填写密钥。")
         }
@@ -365,7 +290,7 @@ struct WorkspaceTeamEditor: View {
         let stale = originalVersion != team?.version
         let missingMember = members.contains { id in store.board?.bots.contains { $0.id == id } != true }
         let canSave = !store.blocked && !stale && !missingMember && !members.isEmpty && !name.workspaceTrimmed.isEmpty && name.utf16.count <= 64
-        WorkspacePage(spacing: PISpacing.s24) {
+        WorkspacePage {
             if stale {
                 PIInlineMessage(kind: .warning, text: "此团队已在别处修改。请返回后重新打开，核对最新配置。")
             } else if missingMember {
@@ -389,12 +314,8 @@ struct WorkspaceTeamEditor: View {
                 WorkspaceReviewSwitches(target: .team(team))
             }
 
-            PIGroup("团队名称") {
+            PIFormField(label: "团队名称") {
                 TextField("例如：轻量开发组", text: $name)
-                    .font(PIFont.body)
-                    .foregroundStyle(PIColor.text)
-                    .padding(.horizontal, PISpacing.s16)
-                    .padding(.vertical, 14)
                     .accessibilityLabel("团队名称")
             }
 
@@ -422,10 +343,8 @@ struct WorkspaceTeamEditor: View {
                                         size: 36
                                     )
                                     VStack(alignment: .leading, spacing: 3) {
-                                        Text(botName)
-                                            .font(PIFont.listTitle)
-                                            .foregroundStyle(PIColor.text)
-                                        PIStatusPill(text: role.title, tone: role.tone)
+                                        Text(botName).piRowTitle()
+                                        Text(role.title).piCaption()
                                     }
                                     Spacer(minLength: PISpacing.s4)
                                     if index > 0 {
@@ -438,8 +357,6 @@ struct WorkspaceTeamEditor: View {
                                             Image(systemName: "arrow.up")
                                                 .font(.system(size: 13, weight: .semibold))
                                                 .foregroundStyle(PIColor.text2)
-                                                .frame(width: 34, height: 34)
-                                                .background(PIColor.surface2, in: Circle())
                                                 .frame(minWidth: PIMetrics.minHitTarget, minHeight: PIMetrics.minHitTarget)
                                                 .contentShape(Rectangle())
                                         }
@@ -492,9 +409,7 @@ struct WorkspaceTeamEditor: View {
                                         Text(bot.name)
                                             .font(PIFont.listTitle)
                                             .foregroundStyle(members.count >= 6 ? PIColor.text2 : PIColor.text)
-                                        Text(bot.prompt)
-                                            .font(PIFont.caption)
-                                            .foregroundStyle(PIColor.text2)
+                                        Text(bot.prompt).piCaption()
                                             .lineLimit(1)
                                     }
                                     Spacer(minLength: PISpacing.s8)
@@ -503,8 +418,7 @@ struct WorkspaceTeamEditor: View {
                                         .foregroundStyle(members.count >= 6 ? PIColor.text3 : PIColor.accent)
                                         .accessibilityHidden(true)
                                 }
-                                .padding(.horizontal, PISpacing.s16)
-                                .padding(.vertical, PISpacing.s12)
+                                .piRowInsets()
                                 .frame(minHeight: 56)
                                 .contentShape(Rectangle())
                             }
@@ -520,7 +434,7 @@ struct WorkspaceTeamEditor: View {
 
             if let team {
                 VStack(alignment: .leading, spacing: PISpacing.s8) {
-                    PIGroup("模板") {
+                    PIGroup {
                         PIListRow(
                             title: "导出已保存的团队模板",
                             icon: "square.and.arrow.up",
@@ -699,12 +613,8 @@ private struct WorkspaceStarterLibrary: View {
                 WorkspaceTeamIconStack(bots: [], fallbackNames: item.bots.map(\.name), iconSize: 24)
             }
             VStack(alignment: .leading, spacing: 4) {
-                Text(item.name)
-                    .font(PIFont.listTitle)
-                    .foregroundStyle(PIColor.text)
-                Text(item.summary)
-                    .font(PIFont.caption)
-                    .foregroundStyle(PIColor.text2)
+                Text(item.name).piRowTitle()
+                Text(item.summary).piCaption()
                     .fixedSize(horizontal: false, vertical: true)
             }
             Spacer(minLength: 0)
@@ -714,23 +624,19 @@ private struct WorkspaceStarterLibrary: View {
                 if installing == item.id {
                     ProgressView().controlSize(.small)
                 } else {
-                    Text(route == nil ? "一键导入" : "查看")
-                        .font(PIFont.captionStrong)
-                        .foregroundStyle(PIColor.accent)
-                        .padding(.horizontal, 12)
-                        .padding(.vertical, 7)
-                        .background(PIColor.accentSoft, in: Capsule())
+                    Text(route == nil ? "导入" : "查看").piCaptionStrong(PIColor.accent)
+                        .frame(minWidth: PIMetrics.minHitTarget, minHeight: PIMetrics.minHitTarget)
+                        .contentShape(Rectangle())
                 }
             }
             .buttonStyle(PIPressableButtonStyle())
             .frame(minWidth: PIMetrics.minHitTarget, minHeight: PIMetrics.minHitTarget)
             .fixedSize()
             .disabled(installing != nil || store.blocked)
-            .accessibilityLabel((route == nil ? "一键导入" : "查看") + item.name)
+            .accessibilityLabel((route == nil ? "导入" : "查看") + item.name)
             .accessibilityIdentifier("workspace.template.\(item.id)")
         }
-        .padding(.horizontal, PISpacing.s16)
-        .padding(.vertical, PISpacing.s12)
+        .piRowInsets()
     }
 
     private func install(_ item: WorkspaceStarterTemplate) {
@@ -761,7 +667,7 @@ struct WorkspaceTemplateImport: View {
     @State private var error: String?
 
     var body: some View {
-        WorkspacePage(spacing: PISpacing.s24) {
+        WorkspacePage {
             PISegmentedControl(
                 items: [PISegmentedItem(value: 0, title: "精选模板"), PISegmentedItem(value: 1, title: "从文件导入")],
                 selection: $source
@@ -810,7 +716,7 @@ struct WorkspaceTemplateImport: View {
         Group {
             VStack(alignment: .leading, spacing: PISpacing.s8) {
                 PIGroup("选择模板") {
-                    WorkspacePickerRow(title: "首选语言", selection: $language, showsDivider: true) {
+                    PIPickerRow(title: "首选语言", selection: $language, showsDivider: true) {
                         Text("中文").tag("zh")
                         Text("English").tag("en")
                     }
@@ -828,9 +734,7 @@ struct WorkspaceTemplateImport: View {
                             if loading {
                                 HStack(spacing: PISpacing.s8) {
                                     ProgressView().controlSize(.small)
-                                    Text("正在解析模板…")
-                                        .font(PIFont.caption)
-                                        .foregroundStyle(PIColor.text2)
+                                    Text("正在解析模板…").piCaption()
                                 }
                             }
                             if let error {
@@ -874,14 +778,10 @@ struct WorkspaceTemplateImport: View {
                             VStack(spacing: 0) {
                                 DisclosureGroup {
                                     VStack(alignment: .leading, spacing: PISpacing.s8) {
-                                        Text(bot.prompt)
-                                            .font(PIFont.body)
-                                            .foregroundStyle(PIColor.text)
+                                        Text(bot.prompt).piBody()
                                             .textSelection(.enabled)
                                         if !bot.skill.isEmpty {
-                                            Text(bot.skill)
-                                                .font(PIFont.caption)
-                                                .foregroundStyle(PIColor.text2)
+                                            Text(bot.skill).piCaption()
                                                 .textSelection(.enabled)
                                                 .padding(PISpacing.s12)
                                                 .frame(maxWidth: .infinity, alignment: .leading)
@@ -893,13 +793,10 @@ struct WorkspaceTemplateImport: View {
                                 } label: {
                                     HStack(spacing: PISpacing.s12) {
                                         WorkspaceBotIcon(name: bot.name, prompt: bot.prompt, id: bot.id, size: 32)
-                                        Text(bot.name)
-                                            .font(PIFont.listTitle)
-                                            .foregroundStyle(PIColor.text)
+                                        Text(bot.name).piRowTitle()
                                     }
                                 }
-                                .padding(.horizontal, PISpacing.s16)
-                                .padding(.vertical, PISpacing.s12)
+                                .piRowInsets()
                                 if index < preview.bots.count - 1 {
                                     PIRowDivider()
                                 }

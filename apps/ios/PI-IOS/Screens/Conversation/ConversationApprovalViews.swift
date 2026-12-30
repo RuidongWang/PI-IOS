@@ -1,11 +1,31 @@
 import SwiftUI
-import UIKit
-import QuartzCore
-import PhotosUI
-import CoreTransferable
-import ImageIO
 import PIiOSCore
 import PIiOSNet
+
+/// 两处审批使用同一按钮顺序和手势反馈。允许与拒绝可独立禁用，防止跳过参数审阅。
+struct ApprovalDecisions: View {
+    let isContract: Bool
+    let canDeny: Bool
+    let canAllow: Bool
+    var identifier: String? = nil
+    let deny: () -> Void
+    let allow: () -> Void
+
+    var body: some View {
+        HStack(spacing: PISpacing.s8) {
+            PIDecisionButton(kind: .danger, title: isContract ? "驳回" : "拒绝", isEnabled: canDeny) {
+                PIHaptics.medium()
+                deny()
+            }
+            .piOptionalIdentifier(identifier.map { $0 + (isContract ? ".reject" : ".deny") })
+            PIDecisionButton(kind: .primary, title: isContract ? "批准" : "允许一次", isEnabled: canAllow) {
+                PIHaptics.medium()
+                allow()
+            }
+            .piOptionalIdentifier(identifier.map { $0 + (isContract ? ".approve" : ".allowOnce") })
+        }
+    }
+}
 
 extension ConversationScreen {
     // MARK: - 审批（AC-10 / AC-12）
@@ -33,25 +53,17 @@ extension ConversationScreen {
                 VStack(alignment: .leading, spacing: PISpacing.s12) {
                     HStack(spacing: PISpacing.s8) {
                         Image(systemName: isContract ? "doc.text.magnifyingglass" : assessment.level.icon)
-                            .font(.system(size: 12, weight: .semibold))
+                            .font(.system(size: 16, weight: .medium))
                             .foregroundStyle(assessment.level.tint)
-                            .frame(width: 26, height: 26)
-                            .background(assessment.level.softTint, in: Circle())
+                            .frame(width: 22)
                             .accessibilityHidden(true)
                         VStack(alignment: .leading, spacing: 2) {
                             HStack(spacing: 6) {
-                                Text(isContract ? "审核计划" : "请求执行 · \(card.toolName ?? "工具")")
-                                    .font(PIFont.captionStrong)
-                                    .foregroundStyle(PIColor.text)
+                                Text(isContract ? "审核计划" : "请求执行 · \(card.toolName ?? "工具")").piCaptionStrong(PIColor.text)
                                     .lineLimit(1)
                                     .accessibilityIdentifier("conversation.approval.\(card.id).kind")
                                 if !isContract {
-                                    Text(assessment.level.label)
-                                        .font(PIFont.metaSmall.weight(.semibold))
-                                        .foregroundStyle(assessment.level.tint)
-                                        .padding(.horizontal, 6)
-                                        .padding(.vertical, 2)
-                                        .background(assessment.level.softTint, in: Capsule())
+                                    PIStatusPill(text: assessment.level.label, tone: assessment.level.pillTone)
                                         .accessibilityIdentifier("conversation.approval.\(card.id).risk")
                                 }
                             }
@@ -111,9 +123,7 @@ extension ConversationScreen {
                                     .font(.system(size: 10, weight: .semibold))
                                     .foregroundStyle(PIColor.warning)
                                     .accessibilityHidden(true)
-                                Text(status)
-                                    .font(PIFont.meta)
-                                    .foregroundStyle(PIColor.text2)
+                                Text(status).piMetadata()
                             }
                         }
                         if (full != nil && !showDetails) || (availability.isActionable && !isContract) {
@@ -133,8 +143,6 @@ extension ConversationScreen {
                                 Image(systemName: "ellipsis")
                                     .font(.system(size: 14, weight: .semibold))
                                     .foregroundStyle(PIColor.text2)
-                                    .frame(width: 32, height: 32)
-                                    .background(PIColor.surface2, in: Circle())
                                     .frame(width: PIMetrics.minHitTarget, height: PIMetrics.minHitTarget)
                                     .contentShape(Rectangle())
                             }
@@ -143,7 +151,7 @@ extension ConversationScreen {
                         }
                     }
                     ScrollView {
-                        Text(summary(of: card))
+                        Text(previewText)
                             .font(isContract ? PIFont.body : PIFont.codeMono)
                             .foregroundStyle(PIColor.text)
                             .fixedSize(horizontal: false, vertical: true)
@@ -163,10 +171,6 @@ extension ConversationScreen {
                         PIColor.surface2,
                         in: RoundedRectangle(cornerRadius: PIRadius.control, style: .continuous)
                     )
-                    .overlay(
-                        RoundedRectangle(cornerRadius: PIRadius.control, style: .continuous)
-                            .strokeBorder(PIColor.separator.opacity(0.6), lineWidth: PIMetrics.hairline)
-                    )
                     if showDetails {
                         Button(reviewedDigest == nil ? "查看完整参数" : "已审阅 · 再次查看") {
                             approvalFullInput = ApprovalFullInput(id: card.id, title: card.toolName ?? "审批参数", text: reviewRequired ? nil : full,
@@ -177,33 +181,24 @@ extension ConversationScreen {
                         .accessibilityIdentifier("conversation.approval.\(card.id).showFullInput")
                     }
                     if availability.isActionable {
-                        if isContract {
-                            HStack(spacing: PISpacing.s8) {
-                                PIApprovalPrimaryButton(title: "批准", isEnabled: canDecide) {
-                                    PIHaptics.medium()
-                                    Task { await session.decideContract(approvalId: card.id, decision: .approve, displayed: card) }
-                                }
-                                .accessibilityIdentifier("conversation.approval.\(card.id).approve")
-                                PIDangerOutlineButton(title: "驳回", isEnabled: canDecide) {
-                                    PIHaptics.medium()
+                        ApprovalDecisions(
+                            isContract: isContract, canDeny: canDecide, canAllow: isContract ? canDecide : canAllow,
+                            identifier: "conversation.approval.\(card.id)",
+                            deny: {
+                                if isContract {
                                     Task { await session.decideContract(approvalId: card.id, decision: .reject, displayed: card) }
-                                }
-                                .accessibilityIdentifier("conversation.approval.\(card.id).reject")
-                            }
-                        } else {
-                            HStack(spacing: PISpacing.s12) {
-                                PIDangerOutlineButton(title: "拒绝", isEnabled: canDecide) {
-                                    PIHaptics.medium()
+                                } else {
                                     Task { await session.decide(approvalId: card.id, decision: .deny, displayed: card) }
                                 }
-                                .accessibilityIdentifier("conversation.approval.\(card.id).deny")
-                                PIApprovalPrimaryButton(title: "允许一次", isEnabled: canAllow) {
-                                    PIHaptics.medium()
+                            },
+                            allow: {
+                                if isContract {
+                                    Task { await session.decideContract(approvalId: card.id, decision: .approve, displayed: card) }
+                                } else {
                                     Task { await session.decide(approvalId: card.id, decision: .allowOnce, reviewedInputDigest: reviewedDigest, displayed: card) }
                                 }
-                                .accessibilityIdentifier("conversation.approval.\(card.id).allowOnce")
                             }
-                        }
+                        )
                     }
                 }
             }
@@ -212,7 +207,6 @@ extension ConversationScreen {
                     PIHaptics.warning()
                 }
             }
-            .shadow(color: PIColor.floatingShadow, radius: 12, y: 4)
             .accessibilityElement(children: .contain)
             .accessibilityIdentifier("conversation.approval.\(card.id)")
         }
@@ -247,13 +241,11 @@ extension ConversationScreen {
                 // 总数由常驻状态条表达，这里只标识待发送内容，不重复计数。
                 PISectionHeader(text: "待发送")
                     .accessibilityIdentifier("conversation.queueHeader")
-                ForEach(session.queuedTurns) { turn in
-                    PICard {
+                PIGroup {
+                    ForEach(session.queuedTurns) { turn in
                         HStack(spacing: PISpacing.s8) {
                             // 优先显示正文；服务端快照缺正文时显示附件数/排队提示，不显示裸 id。
-                            Text(turn.displayText)
-                                .font(PIFont.body)
-                                .foregroundStyle(PIColor.text)
+                            Text(turn.displayText).piBody()
                                 .lineLimit(2)
                                 .accessibilityIdentifier("conversation.queuedTurnText.\(turn.id)")
                             Spacer(minLength: PISpacing.s8)
@@ -285,10 +277,12 @@ extension ConversationScreen {
                             .disabled(session.cancellingTurnIDs.contains(turn.id) || session.isAttaching || !connection.state.isOnline)
                             .accessibilityIdentifier("conversation.cancelQueued.\(turn.id)")
                         }
+                        .piRowInsets(vertical: PISpacing.s4)
+                        .accessibilityElement(children: .contain)
+                        .accessibilityIdentifier("conversation.queuedTurn.\(turn.id)")
+                        .id("queued-\(turn.id)")
+                        if turn.id != session.queuedTurns.last?.id { PIRowDivider() }
                     }
-                    .accessibilityElement(children: .contain)
-                    .accessibilityIdentifier("conversation.queuedTurn.\(turn.id)")
-                    .id("queued-\(turn.id)")
                 }
             }
             .accessibilityElement(children: .contain)
@@ -421,7 +415,7 @@ struct ApprovalInputSheet: View {
             ScrollView {
                 if let text = item.text {
                     Text(text)
-                        .font(.system(.caption, design: .monospaced))
+                        .font(PIFont.codeMono)
                         .textSelection(.enabled)
                         .frame(maxWidth: .infinity, alignment: .leading)
                         .padding(PISpacing.s16)
@@ -430,7 +424,7 @@ struct ApprovalInputSheet: View {
                     LazyVStack(alignment: .leading, spacing: 0) {
                         ForEach(loaded.pages.indices, id: \.self) { index in
                             Text(loaded.pages[index])
-                                .font(.system(.caption, design: .monospaced))
+                                .font(PIFont.codeMono)
                                 .textSelection(.enabled)
                         }
                     }
@@ -444,8 +438,7 @@ struct ApprovalInputSheet: View {
                 }
             }
             .piPageBackground()
-            .navigationTitle(item.title)
-            .navigationBarTitleDisplayMode(.inline)
+            .piDetailNavBar(item.title)
             .toolbar {
                 if let loaded {
                     ToolbarItem(placement: .confirmationAction) {

@@ -44,8 +44,9 @@ struct WorkstationScreen: View {
                             TaskRecoveryRow()
                         }
                         if searchQuery.isEmpty {
-                            pendingApprovalsSection
-                            runningTasksSection
+                            let active = model.currentHost.map { model.activeTasks(hostID: $0.id) } ?? []
+                            pendingApprovalsSection(active)
+                            runningTasksSection(active)
                         }
                         sessionsSection
                     }
@@ -86,20 +87,13 @@ struct WorkstationScreen: View {
             }
             .piDestructiveConfirmation(request: $sessionPendingDeleteRequest) { request in
                 if let target = request.payload as? SessionDeletionTarget {
-                    deleteSession(target)
+                    perform(.delete, on: target)
                 }
             }
             .sheet(item: $sessionActionSheet, onDismiss: {
                 guard let target = pendingDeleteAfterSheet else { return }
                 pendingDeleteAfterSheet = nil
-                sessionPendingDeleteRequest = PIDestructiveRequest(
-                    id: "workstation.session.delete",
-                    title: "删除「\(model.sessionDisplayTitle(for: target.session, hostID: target.hostID))」？",
-                    consequence: "服务器会话记录与媒体将永久删除，不可恢复。",
-                    confirmIdentifier: "workstation.session.delete.confirm",
-                    cancelIdentifier: "workstation.session.delete.cancel",
-                    payload: target
-                )
+                confirmDelete(target, title: model.sessionDisplayTitle(for: target.session, hostID: target.hostID))
             }) { target in
                 sessionActionSheetContent(target)
             }
@@ -149,22 +143,11 @@ struct WorkstationScreen: View {
                 Label("服务器管理", systemImage: "server.rack")
             }
         } label: {
-            HStack(spacing: 6) {
-                Circle()
-                    .fill(connection.state.dotTint)
-                    .frame(width: 7, height: 7)
-                    .accessibilityHidden(true)
-                Text(model.currentHost?.name ?? "服务器")
-                    .font(PIFont.captionStrong)
-                    .foregroundStyle(PIColor.text)
-                    .lineLimit(1)
-                    .truncationMode(.tail)
-                Image(systemName: "chevron.up.chevron.down")
-                    .font(.system(size: 9, weight: .semibold))
-                    .foregroundStyle(PIColor.text3)
-                    .accessibilityHidden(true)
-            }
-            .padding(.horizontal, 4)
+            PIHostBadge(
+                name: model.currentHost?.name ?? "服务器",
+                statusDot: connection.state.dotTint,
+                showsChevron: true
+            )
         }
         .accessibilityLabel("切换服务器")
         .accessibilityValue("\(model.currentHost?.name ?? "")，\(connection.state.displayText)")
@@ -190,107 +173,58 @@ struct WorkstationScreen: View {
     // MARK: - 无服务器空态
 
     private var emptyHostsHero: some View {
-        PICard(contentPadding: PISpacing.s24) {
-            VStack(alignment: .leading, spacing: PISpacing.s16) {
-                Image(systemName: "terminal")
-                    .font(.system(size: 24, weight: .medium))
-                    .foregroundStyle(PIColor.accent)
-                    .frame(width: 48, height: 48)
-                    .background(PIColor.accentSoft, in: RoundedRectangle(cornerRadius: PIRadius.innerHighlight, style: .continuous))
-                    .accessibilityHidden(true)
-                VStack(alignment: .leading, spacing: PISpacing.s4) {
-                    Text("连接你的开发主机")
-                        .font(PIFont.display)
-                        .foregroundStyle(PIColor.text)
-                    Text("3 步完成 SSH 连接、PI-adaptor 部署与模型配置。")
-                        .font(PIFont.body)
-                        .foregroundStyle(PIColor.text2)
-                }
-                PIPrimaryButton(title: "开始接入", identifier: "workstation.startOnboarding") {
-                    PIHaptics.medium()
-                    model.openOnboarding()
-                }
-            }
-        }
-        .padding(.top, PISpacing.s24)
+        PIEmptyState(
+            title: "连接你的开发主机",
+            detail: "3 步完成 SSH 连接、PI-adaptor 部署与模型配置。",
+            actionTitle: "开始接入",
+            action: {
+                PIHaptics.medium()
+                model.openOnboarding()
+            },
+            actionIdentifier: "workstation.startOnboarding",
+            icon: "terminal"
+        )
     }
 
-    // MARK: - 多主机快捷切换条（仅展示非当前主机，避免与左上角当前主机胶囊重复）
+    // MARK: - 其他主机待审批提醒（常规切换统一收敛在左上角主机菜单）
 
     @ViewBuilder
     private var multiHostStrip: some View {
         let currentID = model.currentHost?.id
-        let otherHosts = model.hosts.filter { $0.id != currentID }
-        if !otherHosts.isEmpty {
-            ScrollView(.horizontal, showsIndicators: false) {
-                HStack(spacing: PISpacing.s8) {
-                    ForEach(otherHosts) { host in
-                        multiHostChip(host)
+        let pendingHosts = model.hosts.filter {
+            $0.id != currentID && connection.cachedPendingApprovalCount(for: $0.id) > 0
+        }
+        if !pendingHosts.isEmpty {
+            PIGroup {
+                ForEach(Array(pendingHosts.enumerated()), id: \.element.id) { index, host in
+                    let pendingCount = connection.cachedPendingApprovalCount(for: host.id)
+                    PIListRow(
+                        title: host.name,
+                        icon: "hand.raised.fill",
+                        iconTint: PIColor.warning,
+                        showsChevron: true,
+                        showsDivider: index < pendingHosts.count - 1
+                    ) {
+                        PIHaptics.selection()
+                        Task { await model.setCurrentHost(id: host.id) }
+                    } trailing: {
+                        PIStatusPill(text: "\(pendingCount) 待审批", tone: .warning)
                     }
+                    .accessibilityIdentifier("workstation.hostChip.\(host.id.uuidString)")
                 }
-                .padding(.vertical, 2)
             }
-            .contentMargins(.horizontal, PIMetrics.pageMargin, for: .scrollContent)
-            .padding(.horizontal, -PIMetrics.pageMargin)
-            .accessibilityElement(children: .contain)
             .accessibilityIdentifier("workstation.multiHostStrip")
         }
-    }
-
-    private func multiHostChip(_ host: HostRecord) -> some View {
-        let pendingCount = connection.cachedPendingApprovalCount(for: host.id)
-        let sessionCount = connection.cachedSessionIDs(for: host.id).count
-        let dotColor: Color = host.pairedAt != nil ? PIColor.text3 : PIColor.warning
-
-        return Button {
-            PIHaptics.selection()
-            Task { await model.setCurrentHost(id: host.id) }
-        } label: {
-            HStack(spacing: 8) {
-                Circle()
-                    .fill(dotColor)
-                    .frame(width: 7, height: 7)
-                    .accessibilityHidden(true)
-                VStack(alignment: .leading, spacing: 1) {
-                    Text(host.name)
-                        .font(PIFont.captionStrong)
-                        .foregroundStyle(PIColor.text2)
-                        .lineLimit(1)
-                    Text("\(sessionCount) 会话")
-                        .font(PIFont.metaSmall)
-                        .monospacedDigit()
-                        .foregroundStyle(PIColor.text3)
-                        .lineLimit(1)
-                }
-                if pendingCount > 0 {
-                    Text("\(pendingCount)")
-                        .font(PIFont.metaSmall.weight(.bold))
-                        .monospacedDigit()
-                        .foregroundStyle(PIColor.onAccent)
-                        .padding(.horizontal, 6)
-                        .padding(.vertical, 2)
-                        .background(PIColor.warning, in: Capsule())
-                }
-            }
-            .padding(.horizontal, 12)
-            .padding(.vertical, 8)
-            .piGlassSurface(
-                cornerRadius: PIRadius.innerHighlight,
-                isInteractive: true,
-                fallback: AnyShapeStyle(PIColor.surface2.opacity(0.8)),
-                hairline: PIColor.separator.opacity(0.6)
-            )
-        }
-        .buttonStyle(PIPressableButtonStyle())
-        .accessibilityIdentifier("workstation.hostChip.\(host.id.uuidString)")
     }
 
     // MARK: - 待审批快速处置区
 
     @ViewBuilder
-    private var pendingApprovalsSection: some View {
+    private func pendingApprovalsSection(_ active: [ActiveTaskRow]) -> some View {
         let liveApprovals = actionableAttachedApprovals
-        let otherPendingSessions = pendingOtherSessions
+        let otherPendingSessions = active.filter {
+            $0.status == .pending && ($0.session.id != session.attachedSessionId || liveApprovals.isEmpty)
+        }
         if !liveApprovals.isEmpty || !otherPendingSessions.isEmpty {
             VStack(alignment: .leading, spacing: PISpacing.s8) {
                 PISectionHeader(text: "待审批 · \(liveApprovals.count + otherPendingSessions.count)")
@@ -299,21 +233,8 @@ struct WorkstationScreen: View {
                 }
                 if !otherPendingSessions.isEmpty {
                     PIGroup {
-                        ForEach(Array(otherPendingSessions.enumerated()), id: \.element.id) { idx, row in
-                            PIListRow(
-                                title: model.sessionDisplayTitle(for: row.session, hostID: model.currentHost?.id),
-                                subtitle: row.project,
-                                value: "去审批",
-                                icon: "hand.raised.fill",
-                                iconTint: PIColor.warning,
-                                showsChevron: true,
-                                showsDivider: idx < otherPendingSessions.count - 1
-                            ) {
-                                PIHaptics.light()
-                                openSession(row.session)
-                            }
-                            .accessibilityIdentifier("workstation.pending.\(row.session.id)")
-                        }
+                        ActiveTaskList(rows: otherPendingSessions, hostID: model.currentHost?.id,
+                                       identifier: "workstation.pending", open: openActiveSession)
                     }
                 }
             }
@@ -330,12 +251,9 @@ struct WorkstationScreen: View {
         }
     }
 
-    private var pendingOtherSessions: [ActiveTaskRow] {
-        guard let hostID = model.currentHost?.id else { return [] }
-        let attachedID = session.attachedSessionId
-        return model.activeTasks(hostID: hostID).filter {
-            $0.status == .pending && ($0.session.id != attachedID || actionableAttachedApprovals.isEmpty)
-        }
+    private func openActiveSession(_ session: RACPSessionSummary) {
+        PIHaptics.light()
+        openSession(session)
     }
 
     private func inlineApprovalCard(_ card: RACPApprovalRequest) -> some View {
@@ -365,15 +283,12 @@ struct WorkstationScreen: View {
             VStack(alignment: .leading, spacing: PISpacing.s12) {
                 HStack(spacing: PISpacing.s8) {
                     Image(systemName: assessment.level.icon)
-                        .font(.system(size: 12, weight: .semibold))
+                        .font(.system(size: 16, weight: .medium))
                         .foregroundStyle(assessment.level.tint)
-                        .frame(width: 26, height: 26)
-                        .background(assessment.level.softTint, in: Circle())
+                        .frame(width: 22)
                         .accessibilityHidden(true)
                     VStack(alignment: .leading, spacing: 2) {
-                        Text(isContract ? "审核计划" : (card.toolName ?? "工具调用"))
-                            .font(PIFont.captionStrong)
-                            .foregroundStyle(PIColor.text)
+                        Text(isContract ? "审核计划" : (card.toolName ?? "工具调用")).piCaptionStrong(PIColor.text)
                             .lineLimit(1)
                         Text("\(sessionTitle) · \(assessment.summaryLine)")
                             .font(PIFont.metaSmall)
@@ -381,12 +296,7 @@ struct WorkstationScreen: View {
                             .lineLimit(1)
                     }
                     Spacer(minLength: PISpacing.s4)
-                    Text(assessment.level.label)
-                        .font(PIFont.metaSmall.weight(.semibold))
-                        .foregroundStyle(assessment.level.tint)
-                        .padding(.horizontal, 8)
-                        .padding(.vertical, 3)
-                        .background(assessment.level.softTint, in: Capsule())
+                    PIStatusPill(text: assessment.level.label, tone: assessment.level.pillTone)
                 }
 
                 Text(preview)
@@ -402,31 +312,27 @@ struct WorkstationScreen: View {
                         connection.tasks.focusApprovalID = card.id
                         model.openConversation()
                     }
+                    .accessibilityAddTraits(.isButton)
+                    .accessibilityHint("打开会话审阅")
 
                 if requiresFullReview {
-                    PIApprovalPrimaryButton(title: "进入会话审阅参数") {
+                    PIDecisionButton(kind: .primary, title: "进入会话审阅参数") {
                         PIHaptics.light()
                         connection.tasks.focusApprovalID = card.id
                         model.openConversation()
                     }
-                } else if isContract {
-                    HStack(spacing: PISpacing.s8) {
-                        PIDangerOutlineButton(title: "驳回", isEnabled: !isBusy) {
-                            decideInlineContract(card, decision: .reject)
-                        }
-                        PIApprovalPrimaryButton(title: "批准", isEnabled: !isBusy) {
-                            decideInlineContract(card, decision: .approve)
-                        }
-                    }
                 } else {
-                    HStack(spacing: PISpacing.s8) {
-                        PIDangerOutlineButton(title: "拒绝", isEnabled: !isBusy) {
-                            decideInlineTool(card, decision: .deny)
+                    ApprovalDecisions(
+                        isContract: isContract, canDeny: !isBusy, canAllow: !isBusy,
+                        deny: {
+                            if isContract { decideInlineContract(card, decision: .reject) }
+                            else { decideInlineTool(card, decision: .deny) }
+                        },
+                        allow: {
+                            if isContract { decideInlineContract(card, decision: .approve) }
+                            else { decideInlineTool(card, decision: .allowOnce) }
                         }
-                        PIApprovalPrimaryButton(title: "允许一次", isEnabled: !isBusy) {
-                            decideInlineTool(card, decision: .allowOnce)
-                        }
-                    }
+                    )
                 }
             }
         }
@@ -434,7 +340,6 @@ struct WorkstationScreen: View {
     }
 
     private func decideInlineTool(_ card: RACPApprovalRequest, decision: RACPApprovalDecision) {
-        PIHaptics.medium()
         Task {
             await session.decide(approvalId: card.id, decision: decision, displayed: card)
             if let error = session.lastError {
@@ -444,7 +349,6 @@ struct WorkstationScreen: View {
     }
 
     private func decideInlineContract(_ card: RACPApprovalRequest, decision: RACPContractDecision) {
-        PIHaptics.medium()
         Task {
             await session.decideContract(approvalId: card.id, decision: decision, displayed: card)
             if let error = session.lastError {
@@ -456,27 +360,12 @@ struct WorkstationScreen: View {
     // MARK: - 运行中任务条
 
     @ViewBuilder
-    private var runningTasksSection: some View {
-        if let hostID = model.currentHost?.id {
-            let running = model.activeTasks(hostID: hostID).filter { $0.status == .running || $0.status == .queued }
-            if !running.isEmpty {
-                PIGroup("进行中 · \(running.count)") {
-                    ForEach(Array(running.enumerated()), id: \.element.id) { idx, row in
-                        PIListRow(
-                            title: model.sessionDisplayTitle(for: row.session, hostID: hostID),
-                            subtitle: row.project,
-                            value: row.status.text,
-                            icon: row.status == .running ? "bolt.fill" : "clock",
-                            iconTint: row.status == .running ? PIColor.success : PIColor.warning,
-                            showsChevron: true,
-                            showsDivider: idx < running.count - 1
-                        ) {
-                            PIHaptics.light()
-                            openSession(row.session)
-                        }
-                        .accessibilityIdentifier("workstation.running.\(row.session.id)")
-                    }
-                }
+    private func runningTasksSection(_ active: [ActiveTaskRow]) -> some View {
+        let running = active.filter { $0.status == .running || $0.status == .queued }
+        if !running.isEmpty {
+            PIGroup("进行中 · \(running.count)") {
+                ActiveTaskList(rows: running, hostID: model.currentHost?.id,
+                               identifier: "workstation.running", open: openActiveSession)
             }
         }
     }
@@ -487,7 +376,18 @@ struct WorkstationScreen: View {
     private var sessionsSection: some View {
         if connection.state.isOnline {
             let groups = onlineSessionGroups
-            if groups.isEmpty {
+            if let error = connection.catalogError, !connection.isRefreshingCatalog {
+                PIStatusBanner(
+                    kind: connection.hasLoadedCatalog ? .warning : .danger,
+                    text: connection.hasLoadedCatalog ? "项目和会话可能不是最新" : "会话未加载",
+                    detail: error, actionTitle: "重试",
+                    action: { Task { await connection.refreshRemote() } },
+                    actionIdentifier: "workstation.catalog.retry"
+                )
+            }
+            if groups.isEmpty && connection.isRefreshingCatalog {
+                ProgressView("正在加载会话…").font(PIFont.caption)
+            } else if groups.isEmpty && connection.catalogError == nil {
                 PIEmptyState(
                     title: searchQuery.isEmpty ? "暂无会话" : "没有匹配的会话",
                     actionTitle: searchQuery.isEmpty ? "新建任务" : nil,
@@ -497,15 +397,17 @@ struct WorkstationScreen: View {
                 .padding(.top, PISpacing.s24)
             } else {
                 ForEach(groups) { group in
-                    onlineProjectSection(group)
+                    projectSection(group) {
+                        ForEach(Array(group.sessions.enumerated()), id: \.element.id) { index, session in
+                            onlineSessionRow(session, showsDivider: index < group.sessions.count - 1)
+                        }
+                    }
                 }
             }
         } else if !connection.offlineCacheReady {
             HStack(spacing: PISpacing.s8) {
                 ProgressView()
-                Text("读取本机会话…")
-                    .font(PIFont.body)
-                    .foregroundStyle(PIColor.text2)
+                Text("读取本机会话…").piBody(PIColor.text2)
             }
             .padding(.top, PISpacing.s16)
             .accessibilityIdentifier("workstation.cache.loading")
@@ -523,7 +425,11 @@ struct WorkstationScreen: View {
                 .padding(.top, PISpacing.s24)
             } else {
                 ForEach(groups) { group in
-                    offlineProjectSection(group)
+                    projectSection(group) {
+                        ForEach(Array(group.sessions.enumerated()), id: \.element) { index, sessionID in
+                            cachedSessionRow(sessionID, showsDivider: index < group.sessions.count - 1)
+                        }
+                    }
                 }
             }
         }
@@ -535,26 +441,27 @@ struct WorkstationScreen: View {
         var id: String { session.id }
     }
 
-    private struct OnlineGroup: Identifiable {
-        let project: RACPProjectSummary
+    private struct SessionGroup<Item>: Identifiable {
+        let id: String
         let name: String
-        let sessions: [RACPSessionSummary]
-        var id: String { project.id }
+        let sessions: [Item]
     }
 
-    private struct OfflineGroup: Identifiable {
-        let projectID: String
-        let name: String
-        let sessionIDs: [String]
-        var id: String { projectID }
+    private func orderedGroups<Item>(_ groups: [SessionGroup<Item>], hostID: UUID) -> [SessionGroup<Item>] {
+        let active = model.lastProjectID(for: hostID)
+        return groups.sorted { left, right in
+            if left.id == active, right.id != active { return true }
+            if right.id == active, left.id != active { return false }
+            return left.name.localizedCompare(right.name) == .orderedAscending
+        }
     }
 
-    private var onlineSessionGroups: [OnlineGroup] {
+    private var onlineSessionGroups: [SessionGroup<RACPSessionSummary>] {
         guard let hostID = model.currentHost?.id else { return [] }
         let projects = usableProjects(hostID: hostID)
         let query = searchQuery
         let byProject = Dictionary(grouping: connection.sessions, by: \.projectId)
-        let groups = projects.compactMap { project -> OnlineGroup? in
+        let groups = projects.compactMap { project -> SessionGroup<RACPSessionSummary>? in
             let name = model.projectDisplayName(hostID: hostID, projectID: project.id, fallback: project.label ?? project.id)
             var byID: [String: RACPSessionSummary] = [:]
             var pinnedOrders: [String: Int] = [:]
@@ -576,17 +483,12 @@ struct WorkstationScreen: View {
                 lastActivity: activity
             ).compactMap { byID[$0] }
             guard !ordered.isEmpty || query.isEmpty else { return nil }
-            return OnlineGroup(project: project, name: name, sessions: ordered)
+            return SessionGroup(id: project.id, name: name, sessions: ordered)
         }
-        let activeProject = model.lastProjectID(for: hostID)
-        return groups.sorted { left, right in
-            if left.project.id == activeProject, right.project.id != activeProject { return true }
-            if right.project.id == activeProject, left.project.id != activeProject { return false }
-            return left.name.localizedCompare(right.name) == .orderedAscending
-        }
+        return orderedGroups(groups, hostID: hostID)
     }
 
-    private func offlineSessionGroups(cachedSessionIDs: [String]) -> [OfflineGroup] {
+    private func offlineSessionGroups(cachedSessionIDs: [String]) -> [SessionGroup<String>] {
         guard let hostID = model.currentHost?.id else { return [] }
         var byProject: [String: [String]] = [:]
         for sessionID in cachedSessionIDs {
@@ -610,18 +512,13 @@ struct WorkstationScreen: View {
             let activity = Dictionary(uniqueKeysWithValues: sessionIDs.map { sid in
                 (sid, model.sessionBinding(hostID: hostID, sessionID: sid)?.lastActivityAt ?? .distantPast)
             })
-            return OfflineGroup(
-                projectID: projectID,
+            return SessionGroup(
+                id: projectID,
                 name: name,
-                sessionIDs: SessionOrderingPolicy.orderedIDs(sessionIDs, pinnedOrders: pinnedOrders, lastActivity: activity)
+                sessions: SessionOrderingPolicy.orderedIDs(sessionIDs, pinnedOrders: pinnedOrders, lastActivity: activity)
             )
         }
-        let activeProject = model.lastProjectID(for: hostID)
-        return groups.sorted { left, right in
-            if left.projectID == activeProject, right.projectID != activeProject { return true }
-            if right.projectID == activeProject, left.projectID != activeProject { return false }
-            return left.name.localizedCompare(right.name) == .orderedAscending
-        }
+        return orderedGroups(groups, hostID: hostID)
     }
 
     private func offlineProjectName(hostID: UUID, projectID: String) -> String {
@@ -630,77 +527,43 @@ struct WorkstationScreen: View {
             : model.projectDisplayName(hostID: hostID, projectID: projectID, fallback: projectID)
     }
 
-    private func onlineProjectSection(_ group: OnlineGroup) -> some View {
+    private func projectSection<Item, Rows: View>(
+        _ group: SessionGroup<Item>, @ViewBuilder rows: @escaping () -> Rows
+    ) -> some View {
         let hostID = model.currentHost?.id
         let collapsed = SidebarFilterPolicy.isCollapsed(
-            storedCollapsed: hostID.map { model.isProjectGroupCollapsed(hostID: $0, projectID: group.project.id) } == true,
+            storedCollapsed: hostID.map { model.isProjectGroupCollapsed(hostID: $0, projectID: group.id) } == true,
             query: searchQuery
         )
-        let isCurrentProject = hostID.map { model.lastProjectID(for: $0) == group.project.id } ?? false
-
-        return VStack(alignment: .leading, spacing: PISpacing.s8) {
+        return VStack(alignment: .leading, spacing: 0) {
             projectGroupHeaderButton(
-                projectID: group.project.id,
+                projectID: group.id,
                 name: group.name,
                 count: group.sessions.count,
-                isCurrent: isCurrentProject,
+                isCurrent: hostID.map { model.lastProjectID(for: $0) == group.id } == true,
                 isCollapsed: collapsed
             )
-            if !collapsed && !group.sessions.isEmpty {
-                PIGroup {
-                    ForEach(Array(group.sessions.enumerated()), id: \.element.id) { index, session in
-                        onlineSessionRow(
-                            session,
-                            projectID: group.project.id,
-                            showsDivider: index < group.sessions.count - 1
-                        )
-                    }
-                }
-            }
+            if !collapsed && !group.sessions.isEmpty { PIGroup(content: rows) }
         }
     }
 
-    private func offlineProjectSection(_ group: OfflineGroup) -> some View {
+    private func cachedSessionRow(_ sessionID: String, showsDivider: Bool) -> some View {
         let hostID = model.currentHost?.id
-        let collapsed = SidebarFilterPolicy.isCollapsed(
-            storedCollapsed: hostID.map { model.isProjectGroupCollapsed(hostID: $0, projectID: group.projectID) } == true,
-            query: searchQuery
-        )
-        let isCurrentProject = hostID.map { model.lastProjectID(for: $0) == group.projectID } ?? false
-
-        return VStack(alignment: .leading, spacing: PISpacing.s8) {
-            projectGroupHeaderButton(
-                projectID: group.projectID,
-                name: group.name,
-                count: group.sessionIDs.count,
-                isCurrent: isCurrentProject,
-                isCollapsed: collapsed
-            )
-            if !collapsed {
-                PIGroup {
-                    ForEach(Array(group.sessionIDs.enumerated()), id: \.element) { index, sessionID in
-                        let hasDraft = hostID.map { !model.offlineDraft(hostID: $0, sessionID: sessionID).isEmpty } ?? false
-                        let hasUpdate = hostID.map { model.hasSessionUpdate(hostID: $0, sessionID: sessionID) } ?? false
-                        let subtitle = [
-                            hasDraft ? "含离线草稿" : "本机缓存",
-                            hasUpdate ? "新" : nil,
-                        ].compactMap { $0 }.joined(separator: " · ")
-                        PIListRow(
-                            title: hostID.map { model.sessionDisplayTitle(hostID: $0, sessionID: sessionID, fallback: sessionID) } ?? sessionID,
-                            subtitle: subtitle,
-                            showsChevron: true,
-                            showsDivider: index < group.sessionIDs.count - 1
-                        ) {
-                            guard let hostID else { return }
-                            PIHaptics.light()
-                            model.selectCachedSession(hostID: hostID, sessionID: sessionID)
-                            model.openConversation()
-                        }
-                        .accessibilityIdentifier("workstation.cachedSession.\(sessionID)")
-                    }
-                }
-            }
+        let hasDraft = hostID.map { !model.offlineDraft(hostID: $0, sessionID: sessionID).isEmpty } ?? false
+        let hasUpdate = hostID.map { model.hasSessionUpdate(hostID: $0, sessionID: sessionID) } ?? false
+        return PIListRow(
+            title: hostID.map { model.sessionDisplayTitle(hostID: $0, sessionID: sessionID, fallback: sessionID) } ?? sessionID,
+            subtitle: (hasDraft ? "含离线草稿" : "本机缓存") + (hasUpdate ? " · 新" : ""),
+            icon: hasDraft ? "square.and.pencil" : "bubble.left",
+            showsChevron: true,
+            showsDivider: showsDivider
+        ) {
+            guard let hostID else { return }
+            PIHaptics.light()
+            model.selectCachedSession(hostID: hostID, sessionID: sessionID)
+            model.openConversation()
         }
+        .accessibilityIdentifier("workstation.cachedSession.\(sessionID)")
     }
 
     private func projectGroupHeaderButton(
@@ -710,43 +573,34 @@ struct WorkstationScreen: View {
         isCurrent: Bool,
         isCollapsed: Bool
     ) -> some View {
-        Button {
-            guard SidebarFilterPolicy.canToggleGroup(query: searchQuery),
-                  let hostID = model.currentHost?.id else { return }
+        let canToggle = count > 0 && SidebarFilterPolicy.canToggleGroup(query: searchQuery)
+        return Button {
+            guard let hostID = model.currentHost?.id else { return }
             PIHaptics.selection()
             withAnimation(PIMotion.quick) {
                 model.toggleProjectGroup(hostID: hostID, projectID: projectID)
             }
         } label: {
             HStack(spacing: 6) {
-                Image(systemName: isCollapsed ? "chevron.right" : "chevron.down")
-                    .font(.system(size: 10, weight: .bold))
-                    .foregroundStyle(PIColor.text3)
-                    .frame(width: 12)
-                Text(name)
-                    .font(PIFont.captionStrong)
+                if canToggle {
+                    Image(systemName: isCollapsed ? "chevron.right" : "chevron.down")
+                        .font(.system(size: 10, weight: .bold))
+                        .foregroundStyle(PIColor.text3)
+                        .frame(width: 12)
+                }
+                Text("\(name) · \(count)")
+                    .font(PIFont.section)
+                    .monospacedDigit()
                     .foregroundStyle(PIColor.text2)
                     .lineLimit(1)
-                Text("\(count)")
-                    .font(PIFont.metaSmall.weight(.medium))
-                    .monospacedDigit()
-                    .foregroundStyle(PIColor.text3)
-                    .padding(.horizontal, 6)
-                    .padding(.vertical, 1)
-                    .background(PIColor.surface2, in: Capsule())
                 Spacer(minLength: PISpacing.s4)
-                if isCurrent {
-                    Circle()
-                        .fill(PIColor.accent)
-                        .frame(width: 6, height: 6)
-                        .accessibilityHidden(true)
-                }
             }
-            .padding(.horizontal, PISpacing.s4)
-            .frame(minHeight: 32)
+            .padding(.horizontal, PISpacing.s8)
+            .frame(minHeight: PIMetrics.minHitTarget)
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
+        .disabled(!canToggle)
         .accessibilityLabel(
             "\(name)，\(count) 个会话"
                 + (isCurrent ? "，当前项目" : "")
@@ -757,7 +611,6 @@ struct WorkstationScreen: View {
 
     private func onlineSessionRow(
         _ session: RACPSessionSummary,
-        projectID: String,
         showsDivider: Bool
     ) -> some View {
         let hostID = model.currentHost?.id
@@ -767,12 +620,6 @@ struct WorkstationScreen: View {
         let status = connection.sessionListStatus(session)
         let isUnread = hostID.map { model.hasSessionUpdate(hostID: $0, sessionID: session.id) } ?? false
         let isCurrent = self.session.attachedSessionId == session.id || self.session.openingSessionID == session.id
-
-        let statusColor: Color? = switch status {
-        case .running: PIColor.success
-        case .pending, .queued: PIColor.warning
-        default: nil
-        }
 
         let metaLine: String = {
             var parts: [String] = []
@@ -791,21 +638,14 @@ struct WorkstationScreen: View {
                     openSession(session)
                 } label: {
                     HStack(spacing: PISpacing.s12) {
-                        ZStack {
-                            Circle()
-                                .fill(statusColor.map { $0.opacity(0.15) } ?? (isCurrent ? PIColor.accentSoft : PIColor.surface2))
-                                .frame(width: 34, height: 34)
-                            Image(systemName: isPinned ? "pin.fill" : (status == .pending ? "hand.raised.fill" : (status == .running ? "bolt.fill" : "bubble.left")))
-                                .font(.system(size: 13, weight: .semibold))
-                                .foregroundStyle(statusColor ?? (isCurrent ? PIColor.accent : PIColor.text2))
-                        }
-                        .accessibilityHidden(true)
+                        PIRowIcon(
+                            systemName: isPinned ? "pin.fill" : status.sessionIcon,
+                            tint: status.activityTint ?? (isCurrent || isPinned ? PIColor.accent : PIColor.text2)
+                        )
 
-                        VStack(alignment: .leading, spacing: 3) {
+                        VStack(alignment: .leading, spacing: 2) {
                             HStack(spacing: 6) {
-                                Text(title)
-                                    .font(PIFont.listTitle)
-                                    .foregroundStyle(PIColor.text)
+                                Text(title).piRowTitle()
                                     .lineLimit(1)
                                 if isUnread {
                                     Circle()
@@ -815,9 +655,7 @@ struct WorkstationScreen: View {
                                 }
                             }
                             if !metaLine.isEmpty {
-                                Text(metaLine)
-                                    .font(PIFont.metaSmall)
-                                    .foregroundStyle(statusColor ?? PIColor.text2)
+                                Text(metaLine).piCaption()
                                     .lineLimit(1)
                             }
                         }
@@ -826,10 +664,10 @@ struct WorkstationScreen: View {
                     .padding(.leading, PISpacing.s16)
                     .padding(.trailing, PISpacing.s4)
                     .padding(.vertical, PISpacing.s12)
-                    .frame(minHeight: 56)
+                    .frame(minHeight: PIMetrics.listRowMinHeight)
                     .contentShape(Rectangle())
                 }
-                .buttonStyle(.plain)
+                .buttonStyle(PIPressableButtonStyle())
                 .disabled(connection.sessionActionInFlight)
                 .accessibilityIdentifier("workstation.session.\(session.id)")
 
@@ -858,36 +696,30 @@ struct WorkstationScreen: View {
                         Label(isPinned ? "取消置顶" : "置顶会话", systemImage: isPinned ? "pin.slash" : "pin")
                     }
                     Button {
-                        archiveSession(SessionDeletionTarget(hostID: hostID, session: session))
+                        perform(.archive, on: SessionDeletionTarget(hostID: hostID, session: session))
                     } label: {
                         Label("归档", systemImage: "archivebox")
                     }
                     Button(role: .destructive) {
-                        sessionPendingDeleteRequest = PIDestructiveRequest(
-                            id: "workstation.session.delete",
-                            title: "删除「\(title)」？",
-                            consequence: "服务器会话记录与媒体将永久删除，不可恢复。",
-                            confirmIdentifier: "workstation.session.delete.confirm",
-                            cancelIdentifier: "workstation.session.delete.cancel",
-                            payload: SessionDeletionTarget(hostID: hostID, session: session)
-                        )
+                        confirmDelete(SessionDeletionTarget(hostID: hostID, session: session), title: title)
                     } label: {
                         Label("删除", systemImage: "trash")
                     }
                 }
             }
             if showsDivider {
-                PIRowDivider()
+                PIRowDivider(leadingInset: 52)
             }
         }
     }
 
     private func sessionActionSheetContent(_ target: SessionDeletionTarget) -> some View {
-        let pinned = model.sessionBinding(hostID: target.hostID, sessionID: target.session.id)?.isPinned == true
-        let projectID = target.session.projectId ?? model.sessionBinding(hostID: target.hostID, sessionID: target.session.id)?.projectID
+        let binding = model.sessionBinding(hostID: target.hostID, sessionID: target.session.id)
+        let pinned = binding?.isPinned == true
+        let projectID = target.session.projectId ?? binding?.projectID
         let pinnedSiblings: [String] = {
             guard pinned, let projectID else { return [] }
-            let group = onlineSessionGroups.first { $0.project.id == projectID }
+            let group = onlineSessionGroups.first { $0.id == projectID }
             return (group?.sessions ?? []).filter {
                 model.sessionBinding(hostID: target.hostID, sessionID: $0.id)?.isPinned == true
             }.map(\.id)
@@ -895,13 +727,9 @@ struct WorkstationScreen: View {
         let pinnedIndex = pinnedSiblings.firstIndex(of: target.session.id)
 
         return NavigationStack {
-            ScrollView {
-                VStack(alignment: .leading, spacing: PISpacing.s12) {
-                    Text(model.sessionDisplayTitle(for: target.session, hostID: target.hostID))
-                        .font(PIFont.display)
-                        .foregroundStyle(PIColor.text)
-                        .fixedSize(horizontal: false, vertical: true)
-                    PIApprovalSecondaryButton(title: pinned ? "取消置顶" : "置顶会话") {
+            PIPage {
+                PIGroup(model.sessionDisplayTitle(for: target.session, hostID: target.hostID)) {
+                    PIListRow(title: pinned ? "取消置顶" : "置顶会话", icon: pinned ? "pin.slash" : "pin") {
                         sessionActionSheet = nil
                         togglePin(hostID: target.hostID, sessionID: target.session.id, isPinned: pinned)
                     }
@@ -909,7 +737,7 @@ struct WorkstationScreen: View {
 
                     if pinned, let projectID, let index = pinnedIndex, pinnedSiblings.count > 1 {
                         HStack(spacing: PISpacing.s8) {
-                            PIApprovalSecondaryButton(title: "上移置顶", isEnabled: index > 0) {
+                            PIDecisionButton(kind: .secondary, title: "上移置顶", isEnabled: index > 0) {
                                 sessionActionSheet = nil
                                 if index > 0 {
                                     PIHaptics.selection()
@@ -923,7 +751,7 @@ struct WorkstationScreen: View {
                             }
                             .accessibilityIdentifier("workstation.moveUp.\(target.session.id)")
 
-                            PIApprovalSecondaryButton(title: "下移置顶", isEnabled: index < pinnedSiblings.count - 1) {
+                            PIDecisionButton(kind: .secondary, title: "下移置顶", isEnabled: index < pinnedSiblings.count - 1) {
                                 sessionActionSheet = nil
                                 if index + 1 < pinnedSiblings.count {
                                     PIHaptics.selection()
@@ -947,25 +775,25 @@ struct WorkstationScreen: View {
                             }
                             .accessibilityIdentifier("workstation.moveDown.\(target.session.id)")
                         }
+                        .piRowInsets(vertical: PISpacing.s8)
+                        PIRowDivider()
                     }
 
-                    PIApprovalSecondaryButton(title: "归档") {
+                    PIListRow(title: "归档", icon: "archivebox", showsDivider: false) {
                         sessionActionSheet = nil
-                        archiveSession(target)
+                        perform(.archive, on: target)
                     }
                     .accessibilityIdentifier("workstation.archive.\(target.session.id)")
-
-                    PIDangerOutlineButton(title: "删除") {
+                }
+                PIGroup {
+                    PIDangerRow(title: "删除") {
                         pendingDeleteAfterSheet = target
                         sessionActionSheet = nil
                     }
                     .accessibilityIdentifier("workstation.delete.\(target.session.id)")
                 }
-                .padding(PISpacing.s16)
             }
-            .piPageBackground()
-            .navigationTitle("会话操作")
-            .navigationBarTitleDisplayMode(.inline)
+            .piDetailNavBar("会话操作")
             .presentationDetents(dynamicTypeSize.isAccessibilitySize ? [.large] : [.height(pinned && pinnedSiblings.count > 1 ? 390 : 330)])
             .presentationDragIndicator(.visible)
         }
@@ -1025,30 +853,19 @@ struct WorkstationScreen: View {
         }
     }
 
-    private func archiveSession(_ target: SessionDeletionTarget) {
-        let (hostID, session) = (target.hostID, target.session)
-        guard model.currentHost?.id == hostID, connection.currentCatalogHostID == hostID else { return }
-        guard connection.beginSessionAction() else {
-            model.showToast("正在处理上一个会话操作，请稍候")
-            return
-        }
-        Task {
-            defer { connection.endSessionAction() }
-            guard model.currentHost?.id == hostID, connection.currentCatalogHostID == hostID else { return }
-            do {
-                try await connection.archiveSession(sessionId: session.id, archived: true)
-                model.setSessionArchived(hostID: hostID, sessionID: session.id, archived: true)
-                finishSessionActionIfCurrent(session.id, hostID: hostID)
-                PIHaptics.success()
-                model.showToast("会话已归档")
-            } catch {
-                PIHaptics.error()
-                model.showToast(ConnectionErrorText.describeSessionAction(error))
-            }
-        }
+    private func confirmDelete(_ target: SessionDeletionTarget, title: String) {
+        sessionPendingDeleteRequest = PIDestructiveRequest(
+            id: "workstation.session.delete",
+            title: "删除「\(title)」？",
+            consequence: "服务器会话记录与媒体将永久删除，不可恢复。",
+            cancelIdentifier: "workstation.session.delete.cancel",
+            payload: target
+        )
     }
 
-    private func deleteSession(_ target: SessionDeletionTarget) {
+    private enum SessionAction { case archive, delete }
+
+    private func perform(_ action: SessionAction, on target: SessionDeletionTarget) {
         let (hostID, session) = (target.hostID, target.session)
         guard model.currentHost?.id == hostID, connection.currentCatalogHostID == hostID else { return }
         guard connection.beginSessionAction() else {
@@ -1059,11 +876,20 @@ struct WorkstationScreen: View {
             defer { connection.endSessionAction() }
             guard model.currentHost?.id == hostID, connection.currentCatalogHostID == hostID else { return }
             do {
-                try await connection.deleteSession(sessionId: session.id, confirmSessionId: session.id)
-                model.deleteSessionLocally(hostID: hostID, sessionID: session.id)
+                let message: String
+                switch action {
+                case .archive:
+                    _ = try await connection.archiveSession(sessionId: session.id, archived: true)
+                    model.setSessionArchived(hostID: hostID, sessionID: session.id, archived: true)
+                    message = "会话已归档"
+                case .delete:
+                    _ = try await connection.deleteSession(sessionId: session.id, confirmSessionId: session.id)
+                    model.deleteSessionLocally(hostID: hostID, sessionID: session.id)
+                    message = "会话已删除"
+                }
                 finishSessionActionIfCurrent(session.id, hostID: hostID)
                 PIHaptics.success()
-                model.showToast("会话已删除")
+                model.showToast(message)
             } catch {
                 PIHaptics.error()
                 model.showToast(ConnectionErrorText.describeSessionAction(error))

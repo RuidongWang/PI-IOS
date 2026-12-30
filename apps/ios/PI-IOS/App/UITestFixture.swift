@@ -29,6 +29,9 @@ struct UITestFixture {
     var state: PersistedState
     var cache: OfflineSessionCacheSnapshot
     var tasks: TaskIndex?
+#if DEBUG
+    var workspace: WorkspaceBoard?
+#endif
     var initialLogCount: Int? = nil
     /// 夹具日志的级别分布：按顺序循环，用于视觉核对级别标记的着色。
     var initialLogLevels: [PILogLevel]? = nil
@@ -98,7 +101,9 @@ struct UITestFixture {
             return fixture
         case "offline-cache-205": return offlineCache205()
         case "online-two-sessions": return onlineTwoSessions()
-        case "token-activity": return tokenActivity()
+        case "token-activity": return tokenActivity([.session])
+        case "token-activity-bots": return tokenActivity([.session, .bots])
+        case "token-activity-bots-only": return tokenActivity([.bots])
         case "task-center-approval":
             var fixture = onlineLongHistoryPendingApproval()
             guard let catalog = fixture.catalog, let serverID = catalog.info.hostId else { return nil }
@@ -219,6 +224,23 @@ struct UITestFixture {
                "verification":"unconfirmed","checks":1,"continuations":0,"replans":0,"stalled":0,"lastProgressAt":"2026-01-01T00:00:00Z"}}
             """.utf8))
             fixture.submissionFailureDelayMilliseconds = 50
+            return fixture
+        case "online-persistent-running":
+            var fixture = onlineSessionExperience()
+            fixture.supportsFixtureInterrupt = true
+            fixture.state.modelProviders[0].models.append(StoredModelBinding(spec: ProviderModelSpec(
+                id: "long-planner", contextWindow: 32_000, maxTokens: 8_192, thinkingLevels: [],
+                alias: "Project Planner · Extended Context 2026-12"
+            )))
+            fixture.sessionSnapshots["S1"]?.summary?.providerId = "prv_alpha"
+            fixture.sessionSnapshots["S1"]?.summary?.modelId = "alpha-pro"
+            fixture.sessionSnapshots["S1"]?.runningTurnId = "running"
+            fixture.sessionSnapshots["S1"]?.activeTurn = try! JSONDecoder().decode(RACPTurnRef.self, from: Data("""
+            {"id":"running","sessionId":"S1","status":"running",
+             "persistent":{"options":{"enabled":true},"goal":"核对用量","phase":"running","constraints":[],"revision":1,
+               "criteria":["合计与明细一致"],"completed":[],"remaining":[],"failedApproaches":[],"evidence":[],"nextAction":"核对明细",
+               "verification":"unconfirmed","checks":0,"continuations":0,"replans":0,"stalled":0,"lastProgressAt":"2026-01-01T00:00:00Z"}}
+            """.utf8))
             return fixture
         case "online-persistent-recovery":
             var fixture = onlineSessionExperience()
@@ -866,13 +888,15 @@ struct UITestFixture {
         return fixture
     }
 
-    private static func tokenActivity() -> Self {
+    private static func tokenActivity(_ sources: Set<TokenUsageSource>) -> Self {
         var fixture = onlineTwoSessions()
-        let binding = TaskBinding(hostID: fixture.state.hosts[0].id, serverID: "fixture", deviceID: "local")
+        let hostID = fixture.state.hosts[0].id
+        let binding = TaskBinding(hostID: hostID, serverID: hostID.uuidString, deviceID: "local")
         var index = TaskIndex(binding: binding)
         let calendar = Calendar(identifier: .gregorian)
         let today = calendar.startOfDay(for: Date())
-        let turns: [RACPTurnRef] = (0..<380).compactMap { offset in
+        let days = sources.contains(.session) ? 380 : 0
+        let turns: [RACPTurnRef] = (0..<days).compactMap { offset in
             guard offset % 5 != 3, offset % 7 != 6,
                   let day = calendar.date(byAdding: .day, value: -offset, to: today) else { return nil }
             let factor = (offset * 17 + 4) % 29 + 1
@@ -888,8 +912,30 @@ struct UITestFixture {
             ]))
         }
         index.reconcile(turns, retention: 1000)
+        if sources.contains(.bots) {
+            let page = try! TokenUsagePage.decoded(from: .object([
+                "epoch": .string(UUID().uuidString), "after": .number(0), "hasMore": .bool(false),
+                "entries": .array([.object([
+                    "source": .string("bots"), "digest": .string(String(repeating: "b", count: 64)),
+                    "settledAt": .string(today.ISO8601Format()), "partial": .bool(false),
+                    "tokens": .object(["input": .number(800), "output": .number(300), "cacheRead": .number(120),
+                                       "cacheWrite": .number(14), "total": .number(1234)])
+                ])])
+            ]))
+            index.applyUsage(page, source: .bots)
+        }
         fixture.tasks = index
-        fixture.connectionState = .offline(reason: nil)
+        if sources == [.bots], let catalog = fixture.catalog, let project = catalog.projects.first {
+            var info = catalog.info
+            info.capabilities = .object(["workspace": .bool(true), "taskHistory": .bool(true), "botsTokenUsage": .bool(true)])
+            fixture.catalog = Catalog(projects: catalog.projects, sessions: [], info: info)
+            fixture.workspace = try! WorkspaceBoard.decoded(from: .object([
+                "projectId": .string(project.id), "revision": .number(1), "bots": .array([]), "teams": .array([]),
+                "topics": .array([]), "runs": .array([]), "memories": .array([]), "routines": .array([]), "delegations": .array([])
+            ]))
+        } else {
+            fixture.connectionState = .offline(reason: nil)
+        }
         return fixture
     }
 

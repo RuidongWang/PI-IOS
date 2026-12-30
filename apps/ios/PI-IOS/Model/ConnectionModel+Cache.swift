@@ -76,7 +76,7 @@ extension ConnectionModel {
             state = .offline(reason: "本机记录尚未配对：请先完成 PI-adaptor 配对")
             return
         }
-        let account = KeychainStore.account(username: record.username, host: record.host, port: record.port)
+        let account = record.sshAccount
         guard let token = KeychainStore.loadDeviceToken(hostID: record.id) else {
             PILog.warn("Connection", "connect failed host=\(hostLabel) category=missingDeviceToken")
             state = .offline(reason: "本机没有设备令牌：请到服务器页用一次性令牌完成配对")
@@ -96,11 +96,7 @@ extension ConnectionModel {
                 state = .offline(reason: "direct 配置缺少已授权 pin、endpoint、hostId 或 pdt2，不能直连")
                 return
             }
-            directConfiguration = DirectRACPConfiguration(
-                endpoint: endpoint,
-                certificateSHA256: pin.certificateSHA256,
-                adaptorHostId: adaptorHostId
-            )
+            directConfiguration = pin.configuration(endpoint: endpoint)
         }
 
         let credential = KeychainStore.loadCredential(account: account)
@@ -156,13 +152,7 @@ extension ConnectionModel {
         )
         connectionBrokerID = operationID
         let sshRequest = credential.map {
-            SSHConnectionRequest(
-                host: record.host,
-                port: record.port,
-                username: record.username,
-                credential: $0,
-                pinnedHostKey: pinned
-            )
+            record.sshRequest(credential: $0, pinned: pinned)
         }
         let configuration = RACPConfiguration(
             ssh: sshRequest,
@@ -239,20 +229,7 @@ extension ConnectionModel {
             return
         }
         lastError = nil
-        let candidate = RACPClient(
-            configuration: RACPConfiguration(
-                ssh: nil,
-                hostPort: nil,
-                deviceToken: token,
-                connectionPreference: .directPreferred,
-                direct: DirectRACPConfiguration(
-                    endpoint: endpoint,
-                    certificateSHA256: pin.certificateSHA256,
-                    adaptorHostId: adaptorHostId
-                )
-            ),
-            confirmer: promptBroker
-        )
+        let candidate = pin.client(endpoint: endpoint, token: token, confirmer: promptBroker)
         let candidateIntent = connectionIntentGeneration
         let expectedGeneration = connectionGeneration
         let preferenceRevision = directPreferenceRevisions[record.id, default: 0]
@@ -333,14 +310,13 @@ extension ConnectionModel {
                 }
                 if case .state(.updateBacklog) = update { throw RACPClientError.notConnected }
             }
-            guard reachedInitialOnline,
-                  !Task.isCancelled,
-                  client === oldClient,
-                  candidateClient === candidate,
-                  connectionGeneration == oldGeneration,
-                  connectionIntentGeneration == intent,
-                  cacheHostID == record.id
-            else { throw ConnectionLifecycleError.connectionChanged }
+            func assertCandidateContext() throws {
+                guard !Task.isCancelled, client === oldClient, candidateClient === candidate,
+                      connectionGeneration == oldGeneration, connectionIntentGeneration == intent,
+                      cacheHostID == record.id else { throw ConnectionLifecycleError.connectionChanged }
+            }
+            guard reachedInitialOnline else { throw ConnectionLifecycleError.connectionChanged }
+            try assertCandidateContext()
 
             await oldClient.setPromotionFenced(true)
             let context = await oldClient.recoveryContext()
@@ -351,23 +327,7 @@ extension ConnectionModel {
 #else
             _ = try await candidate.restoreRecoveryContext(context)
 #endif
-            guard !Task.isCancelled,
-                  client === oldClient,
-                  candidateClient === candidate,
-                  connectionGeneration == oldGeneration,
-                  connectionIntentGeneration == intent,
-                  cacheHostID == record.id
-            else { throw ConnectionLifecycleError.connectionChanged }
-
-            func assertCandidateContext() throws {
-                guard !Task.isCancelled,
-                      client === oldClient,
-                      candidateClient === candidate,
-                      connectionGeneration == oldGeneration,
-                      connectionIntentGeneration == intent,
-                      cacheHostID == record.id
-                else { throw ConnectionLifecycleError.connectionChanged }
-            }
+            try assertCandidateContext()
             let candidateInfo = await candidate.info()
             try assertCandidateContext()
             let candidateStatusStream = await candidate.statusStream()
@@ -595,7 +555,7 @@ extension ConnectionModel {
     }
 
     func waitUntilOnline(timeout: TimeInterval = 30) async -> Bool {
-        if let fixtureResult = fixtureWaitUntilOnlineResult() { return fixtureResult }
+        if let fixtureResult = fixtureOnlineResult() { return fixtureResult }
         if state.isOnline { return true }
         guard !Task.isCancelled, timeout > 0 else { return false }
         let waiterID = UUID()
@@ -626,7 +586,7 @@ extension ConnectionModel {
     /// 只等 10s 心跳 + 5s 超时 ×2，用户会在「在线」界面下卡住半分钟才看到断开重连；
     /// 探测失败时调用方应立即重建连接。
     func verifyConnectionLiveness(timeout: TimeInterval = 4) async -> Bool {
-        if let liveness = fixtureVerifyConnectionLivenessResult() { return liveness }
+        if let liveness = fixtureOnlineResult() { return liveness }
         guard state.isOnline, let client else { return false }
         do {
             try await client.ping(timeout: timeout)
@@ -1076,6 +1036,7 @@ extension ConnectionModel {
             } else if entities.contains("workspace") {
                 workspaceChanges.send(.board)
             }
+            if resync || entities.contains("workspace") { scheduleBotsUsageSync() }
             if resync || entities.contains("workspace") || entities.contains("projects") {
                 workspaceInbox.refresh(self)
             }
@@ -1483,7 +1444,7 @@ extension ConnectionModel {
         let generation = cacheFlushGeneration
         let previous = cacheFlushTask
         let task: Task<CacheFlushReport?, Never> = Task { @MainActor [weak self] in
-            await previous?.value
+            _ = await previous?.value
             guard let self else { return nil }
             return await self.performCacheFlush()
         }

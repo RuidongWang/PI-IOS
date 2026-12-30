@@ -90,8 +90,7 @@ struct WorkspaceBotDesignPanel: View {
             }
             if !topic.hasCurrentChief(in: board) {
                 PICard {
-                    Text("首席的配置已更新，请在新私聊中创建助手。")
-                        .font(PIFont.body).foregroundStyle(PIColor.text2)
+                    Text("首席的配置已更新，请在新私聊中创建助手。").piBody(PIColor.text2)
                     PISecondaryButton(title: "新建首席私聊") { store.open(.newTopic(topic.botId, nil)) }
                 }
             } else if topic.canDesignBot(in: board), board.botDesign == nil || board.botDesign?.status == "created" {
@@ -111,14 +110,12 @@ struct WorkspaceBotDesignPanel: View {
     }
 
     private var launch: some View {
-        PICard(contentPadding: PISpacing.s16) {
+        PICard {
             Label("根据对话创建助手", systemImage: "person.badge.plus")
                 .font(PIFont.navTitle).foregroundStyle(PIColor.text)
-            Text("首席会用本次私聊最近 24 条消息（最多 24,000 字符）和已有助手名称生成角色。新助手默认关闭闲时复盘和持续进化。")
-                .font(PIFont.caption).foregroundStyle(PIColor.text2)
+            Text("首席会用本次私聊最近 24 条消息（最多 24,000 字符）和已有助手名称生成角色。新助手默认关闭闲时复盘和持续进化。").piCaption()
             if board.sharedLibrary == true {
-                Text("新助手的资料会在当前配对下跨项目共享。涉及项目隐私时，建议先预览。")
-                    .font(PIFont.captionStrong).foregroundStyle(PIColor.text)
+                Text("新助手的资料会在当前配对下跨项目共享。涉及项目隐私时，建议先预览。").piCaptionStrong(PIColor.text)
             }
             actions
         }
@@ -127,8 +124,7 @@ struct WorkspaceBotDesignPanel: View {
     @ViewBuilder
     private var actions: some View {
         if hasUnsentText {
-            Text("输入框里的草稿不会参与分析。")
-                .font(PIFont.caption).foregroundStyle(PIColor.text2)
+            Text("输入框里的草稿不会参与分析。").piCaption()
         }
         if !store.canSend(to: topic.members.first) && !store.blocked {
             PIInlineMessage(kind: .warning, text: "请先在讨论设置中选择模型。")
@@ -191,7 +187,7 @@ struct WorkspaceBotDesignPanel: View {
 
     private func created(_ design: WorkspaceBoard.BotDesign) -> some View {
         let bot = board.bots.first { $0.id == design.createdBotId }
-        return PICard(contentPadding: PISpacing.s16) {
+        return PICard {
             HStack(spacing: PISpacing.s8) {
                 if let bot {
                     WorkspaceBotIcon(name: bot.name, prompt: bot.prompt, id: bot.id, size: 36)
@@ -209,9 +205,9 @@ struct WorkspaceBotDesignPanel: View {
                 .disabled(store.blocked)
             }
             if let bot {
-                Text(verbatim: bot.prompt).font(PIFont.body).foregroundStyle(PIColor.text2).lineLimit(3)
+                Text(verbatim: bot.prompt).piBody(PIColor.text2).lineLimit(3)
                 if !design.note.isEmpty {
-                    Text(design.note).font(PIFont.caption).foregroundStyle(PIColor.text2)
+                    Text(design.note).piCaption()
                 }
                 HStack(spacing: PISpacing.s12) {
                     PISecondaryButton(title: "编辑助手") { store.open(.bot(bot.id)) }
@@ -221,8 +217,7 @@ struct WorkspaceBotDesignPanel: View {
                 }
             }
             if design.messageId == topic.messages.last?.id {
-                Text("继续告诉首席新需求，即可再创建一位助手。")
-                    .font(PIFont.caption).foregroundStyle(PIColor.text2)
+                Text("继续告诉首席新需求，即可再创建一位助手。").piCaption()
             }
         }
     }
@@ -270,7 +265,7 @@ private struct WorkspaceBotDesignPreview: View {
         let issue = draft.issue(board: board, topic: topic)
         let stale = topic.messages.last?.id != draft.design.messageId
         let canRegenerate = topic.canDesignBot(in: board) && store.canSend(to: topic.members.first)
-        PICard(contentPadding: PISpacing.s16) {
+        PICard {
             HStack(spacing: PISpacing.s8) {
                 WorkspaceBotIcon(name: draft.name, prompt: draft.prompt, size: 38)
                 VStack(alignment: .leading, spacing: 3) {
@@ -293,11 +288,10 @@ private struct WorkspaceBotDesignPreview: View {
                 field("职责", text: $draft.prompt, lines: 3...8, key: "prompt")
                 field("技能文本（可选）", text: $draft.skill, lines: 2...8, key: "skill")
             } else {
-                Text(verbatim: draft.prompt)
-                    .font(PIFont.body).foregroundStyle(PIColor.text).lineLimit(5).textSelection(.enabled)
+                Text(verbatim: draft.prompt).piBody().lineLimit(5).textSelection(.enabled)
                 if !draft.skill.workspaceTrimmed.isEmpty {
                     DisclosureGroup("技能与工作方法") {
-                        Text(verbatim: draft.skill).font(PIFont.body).foregroundStyle(PIColor.text)
+                        Text(verbatim: draft.skill).piBody()
                             .textSelection(.enabled).frame(maxWidth: .infinity, alignment: .leading)
                     }
                     .font(PIFont.captionStrong).tint(PIColor.accent)
@@ -343,15 +337,9 @@ private struct WorkspaceBotDesignPreview: View {
     }
 
     private func field(_ title: String, text: Binding<String>, lines: ClosedRange<Int>, key: String) -> some View {
-        VStack(alignment: .leading, spacing: PISpacing.s4) {
-            PICardLabel(text: title)
+        PIFormField(label: title) {
             TextField(title, text: text, axis: .vertical)
-                .lineLimit(lines).font(PIFont.body).foregroundStyle(PIColor.text)
-                .padding(PISpacing.s12)
-                .piGlassInputSurface(
-                    cornerRadius: PIRadius.control,
-                    fallback: AnyShapeStyle(PIColor.surface2)
-                )
+                .lineLimit(lines)
                 .accessibilityIdentifier("workspace.design.\(key)")
         }
     }

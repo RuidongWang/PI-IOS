@@ -1,31 +1,6 @@
 import SwiftUI
-import UIKit
-import QuartzCore
-import PhotosUI
-import CoreTransferable
-import ImageIO
 import PIiOSCore
 import PIiOSNet
-
-/// 只在有值时套 identifier：避免空字符串标识混进无障碍树。
-private struct PIOptionalIdentifier: ViewModifier {
-    let identifier: String?
-
-    @ViewBuilder
-    func body(content: Content) -> some View {
-        if let identifier, !identifier.isEmpty {
-            content.accessibilityIdentifier(identifier)
-        } else {
-            content
-        }
-    }
-}
-
-extension View {
-    func piOptionalIdentifier(_ identifier: String?) -> some View {
-        modifier(PIOptionalIdentifier(identifier: identifier))
-    }
-}
 
 // MARK: - 会话配置（AC-07）
 
@@ -45,118 +20,114 @@ struct SessionConfigSheet: View {
 
     var body: some View {
         NavigationStack {
-            ScrollView {
-                VStack(alignment: .leading, spacing: PISpacing.s24) {
-                    if !diagnostics.isEmpty {
-                        PIInlineMessage(
-                            kind: .warning,
-                            text: "模型清单有重复记录：\(diagnostics.map(\.message).joined(separator: "\n"))"
-                        )
-                    }
-                    if configLocked {
-                        PIInlineMessage(kind: .warning, text: "当前轮次仍在运行：本轮结束后可切换。")
-                    } else if !session.isOnline {
-                        PIInlineMessage(kind: .warning, text: "服务器离线，恢复连接后才能提交。")
-                    }
-                    // quiet-v2 §6.3：配置组不再用 footer 解释协议名。单选控件用勾选表达状态，
-                    // 选择即提交，用户从行本身就能读懂。
-                    PIGroup("权限模式") {
-                        let modes = RACPPermissionMode.allCases.filter { model.connection.info?.allowedPermissionModes.contains($0) ?? ($0 == .ask) }
-                        ForEach(Array(modes.enumerated()), id: \.element) { index, mode in
-                            configOptionRow(
-                                title: mode.title,
-                                isSelected: session.permissionMode == mode,
-                                showsDivider: index != modes.count - 1,
-                                identifier: "conversation.config.permission.\(mode.rawValue)"
-                            ) {
-                                PIHaptics.selection()
-                                Task { await session.configure(permissionMode: mode) }
-                            }
+            PIPage {
+                if !diagnostics.isEmpty {
+                    PIInlineMessage(
+                        kind: .warning,
+                        text: "模型清单有重复记录：\(diagnostics.map(\.message).joined(separator: "\n"))"
+                    )
+                }
+                if configLocked {
+                    PIInlineMessage(kind: .warning, text: "当前轮次仍在运行：本轮结束后可切换。")
+                } else if !session.isOnline {
+                    PIInlineMessage(kind: .warning, text: "服务器离线，恢复连接后才能提交。")
+                }
+                // quiet-v2 §6.3：配置组不再用 footer 解释协议名。单选控件用勾选表达状态，
+                // 选择即提交，用户从行本身就能读懂。
+                PIGroup("权限模式") {
+                    let modes = RACPPermissionMode.allCases.filter { model.connection.info?.allowedPermissionModes.contains($0) ?? ($0 == .ask) }
+                    ForEach(Array(modes.enumerated()), id: \.element) { index, mode in
+                        configOptionRow(
+                            title: mode.title,
+                            isSelected: session.permissionMode == mode,
+                            showsDivider: index != modes.count - 1,
+                            identifier: "conversation.config.permission.\(mode.rawValue)"
+                        ) {
+                            PIHaptics.selection()
+                            Task { await session.configure(permissionMode: mode) }
                         }
-                    }
-                    PIGroup("会话模式") {
-                        let modes = RACPSessionMode.allCases.filter { model.connection.info?.allowedSessionModes.contains($0) ?? ($0 == .agent) }
-                        ForEach(Array(modes.enumerated()), id: \.element) { index, mode in
-                            configOptionRow(
-                                title: mode.title,
-                                isSelected: session.sessionMode == mode,
-                                showsDivider: index != modes.count - 1,
-                                identifier: "conversation.config.mode.\(mode.rawValue)"
-                            ) {
-                                PIHaptics.selection()
-                                Task { await session.configure(mode: mode) }
-                            }
-                        }
-                    }
-                    PIGroup("模型") {
-                        if groups.isEmpty {
-                            // quiet-v2：原来是一行禁用说明（"先到 设置 → 模型服务 导入模型"），
-                            // 属于用文案补布局。改成可点的出口：状态写在副标题，动作在行本身。
-                            PIListRow(
-                                title: "模型服务",
-                                subtitle: "没有可用模型",
-                                showsChevron: true,
-                                showsDivider: false,
-                                action: {
-                                    // 浮层自己先关，再走同一条深链：落到「模型服务」子页，
-                                    // 不是设置根页——用户已经选了「模型服务」，不该再找一次。
-                                    dismiss()
-                                    model.showSettings(.models)
-                                }
-                            )
-                            .accessibilityIdentifier("conversation.openModelServices")
-                        } else {
-                            ForEach(groups.indices, id: \.self) { groupIndex in
-                                let group = groups[groupIndex]
-                                Text(group.name)
-                                    .font(PIFont.captionStrong)
-                                    .foregroundStyle(PIColor.text3)
-                                    .frame(maxWidth: .infinity, alignment: .leading)
-                                    .padding(.horizontal, PISpacing.s16)
-                                    .padding(.top, PISpacing.s12)
-                                    .padding(.bottom, PISpacing.s4)
-                                ForEach(group.models.indices, id: \.self) { modelIndex in
-                                    let record = group.models[modelIndex]
-                                    PIListRow(
-                                        title: record.displayName,
-                                        subtitle: modelSubtitle(record),
-                                        value: isSelected(record) ? "当前" : nil,
-                                        isEnabled: configEnabled,
-                                        showsDivider: !(groupIndex == groups.count - 1 && modelIndex == group.models.count - 1),
-                                        action: { select(record) }
-                                    )
-                                    .accessibilityIdentifier("conversation.config.model.\(record.modelId)")
-                                }
-                            }
-                        }
-                    }
-                    if let selectedBinding, !selectedBinding.thinkingLevels.isEmpty {
-                        PIGroup("思考档位") {
-                            let levels = selectedBinding.thinkingLevels
-                            ForEach(Array(levels.enumerated()), id: \.offset) { index, raw in
-                                configOptionRow(
-                                    title: raw,
-                                    isSelected: session.thinkingLevel?.rawValue == raw,
-                                    showsDivider: index != levels.count - 1,
-                                    identifier: "conversation.config.thinking.\(raw)"
-                                ) {
-                                    PIHaptics.selection()
-                                    select(selectedBinding, thinking: RACPThinkingLevel(rawValue: raw))
-                                }
-                            }
-                        }
-                    }
-                    if let notice = session.thinkingFallbackNotice {
-                        PIInlineMessage(kind: .info, text: "档位已调整：\(notice)")
-                    }
-                    if let error = session.configurationError {
-                        PIInlineMessage(kind: .danger, text: "配置未生效：\(error)")
                     }
                 }
-                .padding(.horizontal, PIMetrics.pageMargin)
-                .padding(.vertical, PISpacing.s16)
+                PIGroup("会话模式") {
+                    let modes = RACPSessionMode.allCases.filter { model.connection.info?.allowedSessionModes.contains($0) ?? ($0 == .agent) }
+                    ForEach(Array(modes.enumerated()), id: \.element) { index, mode in
+                        configOptionRow(
+                            title: mode.title,
+                            isSelected: session.sessionMode == mode,
+                            showsDivider: index != modes.count - 1,
+                            identifier: "conversation.config.mode.\(mode.rawValue)"
+                        ) {
+                            PIHaptics.selection()
+                            Task { await session.configure(mode: mode) }
+                        }
+                    }
+                }
+                PIGroup("模型") {
+                    if groups.isEmpty {
+                        // quiet-v2：原来是一行禁用说明（"先到 设置 → 模型服务 导入模型"），
+                        // 属于用文案补布局。改成可点的出口：状态写在副标题，动作在行本身。
+                        PIListRow(
+                            title: "模型服务",
+                            subtitle: "没有可用模型",
+                            showsChevron: true,
+                            showsDivider: false,
+                            action: {
+                                // 浮层自己先关，再走同一条深链：落到「模型服务」子页，
+                                // 不是设置根页——用户已经选了「模型服务」，不该再找一次。
+                                dismiss()
+                                model.showSettings(.models)
+                            }
+                        )
+                        .accessibilityIdentifier("conversation.openModelServices")
+                    } else {
+                        ForEach(groups.indices, id: \.self) { groupIndex in
+                            let group = groups[groupIndex]
+                            Text(group.name).piCaptionStrong(PIColor.text3)
+                                .frame(maxWidth: .infinity, alignment: .leading)
+                                .padding(.horizontal, PISpacing.s16)
+                                .padding(.top, PISpacing.s12)
+                                .padding(.bottom, PISpacing.s4)
+                            ForEach(group.models.indices, id: \.self) { modelIndex in
+                                let record = group.models[modelIndex]
+                                PIOptionRow(
+                                    title: record.displayName,
+                                    subtitle: modelSubtitle(record),
+                                    isSelected: isSelected(record),
+                                    isEnabled: configEnabled,
+                                    showsDivider: !(groupIndex == groups.count - 1 && modelIndex == group.models.count - 1),
+                                    action: {
+                                        PIHaptics.selection()
+                                        select(record)
+                                    }
+                                )
+                                .accessibilityIdentifier("conversation.config.model.\(record.modelId)")
+                            }
+                        }
+                    }
+                }
+                if let selectedBinding, !selectedBinding.thinkingLevels.isEmpty {
+                    PIGroup("思考档位") {
+                        let levels = selectedBinding.thinkingLevels
+                        ForEach(Array(levels.enumerated()), id: \.offset) { index, raw in
+                            configOptionRow(
+                                title: raw,
+                                isSelected: session.thinkingLevel?.rawValue == raw,
+                                showsDivider: index != levels.count - 1,
+                                identifier: "conversation.config.thinking.\(raw)"
+                            ) {
+                                PIHaptics.selection()
+                                select(selectedBinding, thinking: RACPThinkingLevel(rawValue: raw))
+                            }
+                        }
+                    }
+                }
+                if let notice = session.thinkingFallbackNotice {
+                    PIInlineMessage(kind: .info, text: "档位已调整：\(notice)")
+                }
+                if let error = session.configurationError {
+                    PIInlineMessage(kind: .danger, text: "配置未生效：\(error)")
+                }
             }
-            .piPageBackground()
             .piDetailNavBar("会话配置")
             .toolbar {
                 ToolbarItem(placement: .confirmationAction) {
@@ -178,10 +149,10 @@ struct SessionConfigSheet: View {
         PIOptionRow(
             title: title,
             isSelected: isSelected,
+            isEnabled: configEnabled,
             showsDivider: showsDivider,
             action: action
         )
-        .disabled(!configEnabled)
         .accessibilityIdentifier(identifier)
     }
 
@@ -191,12 +162,12 @@ struct SessionConfigSheet: View {
     }
 
     private func modelSubtitle(_ record: ModelRecord) -> String {
-        var parts = [record.modelId]
+        var parts = record.displayName == record.modelId ? [] : [record.modelId]
         if let context = record.contextWindow {
-            parts.append("\(PIFormat.compactTokens(context)) ctx")
+            parts.append("上下文 \(PIFormat.compactTokens(context))")
         }
         if let output = record.maxTokens {
-            parts.append("\(PIFormat.compactTokens(output)) output")
+            parts.append("输出 \(PIFormat.compactTokens(output))")
         }
         if !record.thinkingLevels.isEmpty {
             parts.append("思考 \(record.thinkingLevels.joined(separator: "/"))")

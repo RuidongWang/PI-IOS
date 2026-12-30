@@ -31,6 +31,42 @@ enum PIPillTone {
     }
 }
 
+struct PIHostBadge: View {
+    let name: String
+    var icon: String = "server.rack"
+    var iconTint: Color = PIColor.text3
+    var statusDot: Color? = nil
+    var showsChevron = false
+
+    var body: some View {
+        HStack(spacing: 6) {
+            if let statusDot {
+                Circle()
+                    .fill(statusDot)
+                    .frame(width: 7, height: 7)
+                    .accessibilityHidden(true)
+            } else {
+                Image(systemName: icon)
+                    .font(.system(size: 11, weight: .semibold))
+                    .foregroundStyle(iconTint)
+                    .accessibilityHidden(true)
+            }
+            Text(name).piCaptionStrong(PIColor.text)
+                .lineLimit(1)
+                .truncationMode(.middle)
+                .frame(maxWidth: 184)
+            if showsChevron {
+                Image(systemName: "chevron.up.chevron.down")
+                    .font(.system(size: 9, weight: .semibold))
+                    .foregroundStyle(PIColor.text3)
+                    .accessibilityHidden(true)
+            }
+        }
+        .padding(.horizontal, PISpacing.s4)
+        .fixedSize(horizontal: true, vertical: false)
+    }
+}
+
 struct PIStatusPill: View {
     let text: String
     var icon: String? = nil
@@ -62,13 +98,13 @@ struct PIStatusPill: View {
                 .lineLimit(1)
         }
         .padding(.horizontal, 9)
-        .padding(.vertical, 4)
+        .padding(.vertical, 3.5)
         .background(tone.background, in: Capsule())
         .accessibilityElement(children: .combine)
     }
 }
 
-/// 吸底操作栏：统一的毛玻璃底 + 顶部发丝线，与项目浏览器、任务报告页一致。
+/// 吸底操作栏：统一的轻毛玻璃底 + 极淡顶部发丝线，与全 App 浮层、配置页与任务页一致。
 struct PIBottomActionBar<Content: View>: View {
     @ViewBuilder let content: () -> Content
 
@@ -83,17 +119,18 @@ struct PIBottomActionBar<Content: View>: View {
         .background(.ultraThinMaterial)
         .overlay(alignment: .top) {
             Rectangle()
-                .fill(PIColor.separator.opacity(0.65))
+                .fill(PIColor.separator.opacity(0.45))
                 .frame(height: PIMetrics.hairline)
         }
     }
 }
 
-/// 轻量分段切换器：跟随四套配色方案与明暗模式，支持角标计数。
+/// 轻量分段切换器：统一胶囊液态玻璃形态，与 iOS 26/27 原生分段器保持同一视觉语言，支持角标计数。
 struct PISegmentedItem<Value: Hashable>: Identifiable {
     let value: Value
     let title: String
     var badge: Int = 0
+    var identifier: String? = nil
     var id: Value { value }
 }
 
@@ -101,31 +138,33 @@ struct PISegmentedControl<Value: Hashable>: View {
     let items: [PISegmentedItem<Value>]
     @Binding var selection: Value
     @Environment(\.colorScheme) private var colorScheme
-
-    private var trackColor: Color {
-        colorScheme == .dark ? PIColor.surface : PIColor.surface2
-    }
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
 
     private var thumbColor: Color {
-        colorScheme == .dark ? PIColor.surface3 : PIColor.surface
+        if reduceTransparency { return PIColor.accentSoft }
+        return colorScheme == .dark ? PIColor.surface3 : PIColor.surface
+    }
+
+    private func select(_ value: Value) {
+        guard selection != value else { return }
+        PIHaptics.selection()
+        withAnimation(reduceMotion ? nil : PIMotion.quick) { selection = value }
     }
 
     var body: some View {
-        HStack(spacing: 3) {
+        HStack(spacing: 2) {
             ForEach(items) { item in
                 let isSelected = selection == item.value
                 Button {
-                    guard selection != item.value else { return }
-                    PIHaptics.selection()
-                    withAnimation(PIMotion.quick) {
-                        selection = item.value
-                    }
+                    select(item.value)
                 } label: {
                     HStack(spacing: 5) {
                         Text(item.title)
                             .font(PIFont.captionStrong)
-                            .foregroundStyle(isSelected ? PIColor.text : PIColor.text2)
+                            .foregroundStyle(isSelected ? PIColor.accent : PIColor.text2)
                             .lineLimit(1)
+                            .minimumScaleFactor(0.85)
                         if item.badge > 0 {
                             Text(item.badge > 99 ? "99+" : "\(item.badge)")
                                 .font(.system(size: 10, weight: .bold))
@@ -137,31 +176,29 @@ struct PISegmentedControl<Value: Hashable>: View {
                         }
                     }
                     .frame(maxWidth: .infinity)
-                    .frame(minHeight: 34)
+                    .frame(minHeight: PIMetrics.minHitTarget)
                     .padding(.horizontal, PISpacing.s8)
                     .background {
                         if isSelected {
-                            RoundedRectangle(cornerRadius: PIRadius.control, style: .continuous)
+                            Capsule()
                                 .fill(thumbColor)
-                                .shadow(color: PIColor.floatingShadow.opacity(0.55), radius: 3, y: 1)
                         }
                     }
                     .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
+                .piOptionalIdentifier(item.identifier)
                 .accessibilityAddTraits(isSelected ? .isSelected : [])
                 .accessibilityLabel(item.badge > 0 ? "\(item.title)，\(item.badge) 项待处理" : item.title)
             }
         }
         .padding(3)
-        .background(
-            trackColor,
-            in: RoundedRectangle(cornerRadius: PIRadius.control + 3, style: .continuous)
-        )
-        .overlay(
-            RoundedRectangle(cornerRadius: PIRadius.control + 3, style: .continuous)
-                .strokeBorder(PIColor.separator.opacity(0.65), lineWidth: PIMetrics.hairline)
-        )
         .accessibilityElement(children: .contain)
+        .piGlassSurface(
+            in: Capsule(),
+            isInteractive: false,
+            fallback: AnyShapeStyle(colorScheme == .dark ? PIColor.surface : PIColor.surface2),
+            hairline: PIColor.separator.opacity(0.6)
+        )
     }
 }

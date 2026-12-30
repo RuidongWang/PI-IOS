@@ -44,66 +44,58 @@ struct ServersListScreen: View {
 
     // MARK: - 主机列表
 
+    @ViewBuilder
     private var hostsSection: some View {
-        VStack(alignment: .leading, spacing: PISpacing.s8) {
-            if model.hosts.isEmpty {
-                PIEmptyState(
-                    title: "还没有服务器",
-                    actionTitle: "添加服务器",
-                    action: { push(.addServer) },
-                    actionIdentifier: "servers.addServer",
-                    icon: "server.rack"
-                )
-                .padding(.top, 32)
-            } else {
-                PIGroup {
-                    ForEach(Array(model.hosts.enumerated()), id: \.element.id) { index, host in
-                        serverRow(host, showsDivider: true)
-                            .accessibilityIdentifier("servers.host.\(index)")
-                    }
-                    PIListRow(
-                        title: "快速接入向导",
-                        subtitle: "3 步完成 SSH、服务与模型",
-                        icon: "sparkles",
-                        iconTint: PIColor.accent,
-                        showsChevron: true,
-                        showsDivider: true,
-                        action: {
-                            PIHaptics.light()
-                            model.openOnboarding()
-                        }
-                    )
-                    .accessibilityIdentifier("servers.onboarding")
-                    PIListRow(
-                        title: "添加服务器",
-                        icon: "plus",
-                        iconTint: PIColor.accent,
-                        showsDivider: false,
-                        action: { push(.addServer) }
-                    )
-                    .accessibilityIdentifier("servers.addServer")
+        if model.hosts.isEmpty {
+            PIEmptyState(
+                title: "还没有服务器",
+                actionTitle: "添加服务器",
+                action: { push(.addServer) },
+                actionIdentifier: "servers.addServer",
+                icon: "server.rack"
+            )
+        } else {
+            PIGroup {
+                ForEach(Array(model.hosts.enumerated()), id: \.element.id) { index, host in
+                    serverRow(host)
+                        .accessibilityIdentifier("servers.host.\(index)")
                 }
+                PIListRow(
+                    title: "快速接入向导",
+                    subtitle: "3 步完成 SSH、服务与模型",
+                    icon: "sparkles",
+                    iconTint: PIColor.accent,
+                    showsChevron: true,
+                    showsDivider: true,
+                    action: {
+                        PIHaptics.light()
+                        model.openOnboarding()
+                    }
+                )
+                .accessibilityIdentifier("servers.onboarding")
+                PIListRow(
+                    title: "添加服务器",
+                    icon: "plus",
+                    iconTint: PIColor.accent,
+                    showsDivider: false,
+                    action: { push(.addServer) }
+                )
+                .accessibilityIdentifier("servers.addServer")
             }
         }
     }
 
-    private func serverRow(_ host: HostRecord, showsDivider: Bool) -> some View {
+    private func serverRow(_ host: HostRecord) -> some View {
         PIListRow(
             title: host.name,
             subtitle: "\(host.address) · \(host.statusText)",
             icon: "server.rack",
             iconTint: host.isCurrent ? PIColor.accent : PIColor.text2,
             showsChevron: true,
-            showsDivider: showsDivider,
             action: { push(.editServer(host.id)) }
         ) {
             if host.isCurrent {
-                Text("当前")
-                    .font(PIFont.metaSmall.weight(.semibold))
-                    .foregroundStyle(PIColor.accent)
-                    .padding(.horizontal, PISpacing.s8)
-                    .padding(.vertical, 2)
-                    .background(PIColor.accentSoft, in: Capsule())
+                PIStatusPill(text: "当前", tone: .accent)
             }
         }
     }
@@ -111,65 +103,54 @@ struct ServersListScreen: View {
     // MARK: - 当前连接
 
     private func currentConnectionSection(_ host: HostRecord) -> some View {
-        VStack(alignment: .leading, spacing: PISpacing.s8) {
-            PISectionHeader(text: "当前连接")
-            PIGroup {
-                if connection.state.isOnline {
-                    PIListRow(
-                        title: "刷新",
-                        subtitle: "重新拉取会话与项目目录",
-                        icon: "arrow.clockwise",
-                        iconTint: PIColor.accent,
-                        showsChevron: true,
-                        showsDivider: true,
-                        action: { Task { await connection.refreshRemote() } }
-                    )
-                    .accessibilityIdentifier("servers.refresh")
-                    PIListRow(
-                        title: "断开",
-                        subtitle: "关闭当前隧道，不影响服务器",
-                        icon: "bolt.slash",
-                        iconTint: PIColor.text2,
-                        showsChevron: true,
-                        showsDivider: true,
-                        action: { Task { await connection.disconnect() } }
-                    )
-                    .accessibilityIdentifier("servers.disconnect")
-                } else {
-                    let query = HostCredentialQuery(host)
-                    let ready = connectStatus?.query == query && hostCredentials[query] != nil
-                    let reason = ready ? connectDisabledReason(for: query) : nil
-                    PIListRow(
-                        title: "连接",
-                        subtitle: reason,
-                        icon: "bolt",
-                        iconTint: PIColor.accent,
-                        isEnabled: ready && reason == nil,
-                        showsChevron: true,
-                        showsDivider: true,
-                        action: { Task { await model.setCurrentHost(id: host.id) } }
-                    )
-                    .accessibilityIdentifier("servers.connect")
-                }
-                PIDangerRow(
-                    title: "撤销本机配对",
-                    isEnabled: model.isCurrentHostPaired,
-                    disabledReason: revokeDisabledReason,
-                    showsDivider: false,
-                    action: {
-                        pendingRevokeRequest = PIDestructiveRequest(
-                            id: "servers.revokePairing",
-                            objectID: model.currentHost?.id,
-                            title: "撤销本机配对？",
-                            consequence: "将清除本机的配对记录与设备凭证。",
-                            confirmTitle: "撤销配对",
-                            confirmIdentifier: "servers.revokePairing.confirm",
-                            cancelIdentifier: "servers.revokePairing.cancel"
-                        )
-                    }
+        PIGroup("当前连接") {
+            if connection.state.isOnline {
+                PIListRow(
+                    title: "刷新",
+                    icon: "arrow.clockwise",
+                    iconTint: PIColor.accent,
+                    action: { Task { await connection.refreshRemote() } }
                 )
-                .accessibilityIdentifier("servers.revokePairing")
+                .accessibilityIdentifier("servers.refresh")
+                PIListRow(
+                    title: "断开",
+                    icon: "bolt.slash",
+                    iconTint: PIColor.accent,
+                    action: { Task { await connection.disconnect() } }
+                )
+                .accessibilityIdentifier("servers.disconnect")
+            } else {
+                let query = HostCredentialQuery(host)
+                let ready = connectStatus?.query == query && hostCredentials[query] != nil
+                let reason = ready ? connectDisabledReason(for: query) : nil
+                PIListRow(
+                    title: "连接",
+                    subtitle: reason,
+                    icon: "bolt",
+                    iconTint: PIColor.accent,
+                    isEnabled: ready && reason == nil,
+                    action: { Task { await model.setCurrentHost(id: host.id) } }
+                )
+                .accessibilityIdentifier("servers.connect")
             }
+            PIDangerRow(
+                title: "撤销本机配对",
+                isEnabled: model.isCurrentHostPaired,
+                disabledReason: revokeDisabledReason,
+                showsDivider: false,
+                action: {
+                    pendingRevokeRequest = PIDestructiveRequest(
+                        id: "servers.revokePairing",
+                        objectID: model.currentHost?.id,
+                        title: "撤销本机配对？",
+                        consequence: "将清除本机的配对记录与设备凭证。",
+                        confirmTitle: "撤销配对",
+                        confirmIdentifier: "servers.revokePairing.confirm",
+                        cancelIdentifier: "servers.revokePairing.cancel"
+                    )
+                }
+            )
+            .accessibilityIdentifier("servers.revokePairing")
         }
     }
 

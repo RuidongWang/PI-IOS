@@ -40,11 +40,12 @@ struct TaskIndex: Codable, Sendable {
     private(set) var usage: [String: TokenSample] = [:]
     private(set) var usageRevision: UInt64?
     private(set) var usageCursor: TokenUsageCursor?
+    private(set) var botsUsageCursor: TokenUsageCursor?
     private var usageMigrated: Bool?
 
     private enum CodingKeys: String, CodingKey {
         case binding, revision, lastSync, retention, turns, titles, submissions, confirmedKeys
-        case accepted, reports, sources, usageCursor, usageMigrated, usageRevision
+        case accepted, reports, sources, usageCursor, botsUsageCursor, usageMigrated, usageRevision
     }
 
     mutating func backfillUsage() {
@@ -58,9 +59,12 @@ struct TaskIndex: Codable, Sendable {
         record(sample)
     }
 
-    mutating func applyUsage(_ page: TokenUsagePage) {
+    mutating func applyUsage(_ page: TokenUsagePage, source: TokenUsageSource = .session) {
         for entry in page.entries { record(entry) }
-        usageCursor = page.cursor
+        switch source {
+        case .session: usageCursor = page.cursor
+        case .bots: botsUsageCursor = page.cursor
+        }
     }
 
     private mutating func record(_ sample: TokenSample) {

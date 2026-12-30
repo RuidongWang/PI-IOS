@@ -3,24 +3,47 @@ import PIiOSCore
 
 // MARK: - 工作空间通用容器与视觉组件（quiet-v2）
 
-struct WorkspacePage<Content: View>: View {
-    var spacing: CGFloat = PISpacing.s24
-    var topPadding: CGFloat = PISpacing.s12
-    @ViewBuilder let content: () -> Content
+typealias WorkspacePage<Content: View> = PIPage<Content>
+typealias WorkspaceKeyValueRow = PIKeyValueRow
+
+struct WorkspaceSectionAction: View {
+    let title: String
+    let actionTitle: String
+    var identifier: String? = nil
+    let action: () -> Void
 
     var body: some View {
-        ScrollView {
-            VStack(alignment: .leading, spacing: spacing) {
-                content()
+        HStack {
+            PISectionHeader(text: title)
+            Spacer(minLength: 0)
+            Button(action: action) {
+                Text(actionTitle).piCaptionStrong(PIColor.accent)
+                    .padding(.horizontal, PISpacing.s8)
+                    .frame(minHeight: PIMetrics.minHitTarget)
+                    .contentShape(Rectangle())
             }
-            .padding(.horizontal, PIMetrics.pageMargin)
-            .padding(.top, topPadding)
-            .padding(.bottom, PISpacing.s32)
-            .frame(maxWidth: .infinity, alignment: .leading)
+            .buttonStyle(PIPressableButtonStyle())
+            .piOptionalIdentifier(identifier)
         }
-        .scrollDismissesKeyboard(.interactively)
-        .piDismissKeyboardOnTap()
-        .piPageBackground()
+    }
+}
+
+struct WorkspaceLink<Label: View>: View {
+    let route: WorkspaceRoute
+    var minHeight: CGFloat? = 60
+    @ViewBuilder let label: () -> Label
+
+    var body: some View {
+        NavigationLink(value: route) {
+            HStack(spacing: PISpacing.s12) {
+                label()
+                PIRowChevron()
+            }
+            .piRowInsets()
+            .frame(minHeight: minHeight)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(PIPressableButtonStyle())
     }
 }
 
@@ -67,19 +90,13 @@ struct WorkspaceBotGlyph: Equatable {
     let tone: PIPillTone
 
     static func resolve(name: String, prompt: String = "", id: String = "", overrideTone: PIPillTone? = nil) -> WorkspaceBotGlyph {
-        let lowerName = name.lowercased()
-        let combined = (name + " " + prompt).lowercased()
-
         func pick(_ symbol: String, _ defaultTone: PIPillTone) -> WorkspaceBotGlyph {
             WorkspaceBotGlyph(symbol: symbol, tone: overrideTone ?? defaultTone)
         }
 
         // 先按名称精准匹配，避免长提示词里的泛词盖掉角色主职责。
         if id == "pi-chief" { return pick("sparkles", .accent) }
-        if let matched = match(in: lowerName) {
-            return pick(matched.symbol, matched.tone)
-        }
-        if let matched = match(in: combined) {
+        if let matched = match(in: name.lowercased()) ?? match(in: (name + " " + prompt).lowercased()) {
             return pick(matched.symbol, matched.tone)
         }
 
@@ -99,37 +116,34 @@ struct WorkspaceBotGlyph: Equatable {
         return pick(chosen.0, chosen.1)
     }
 
+    private static let rules: [(keywords: [String], symbol: String, tone: PIPillTone)] = [
+        (["投研主笔"], "briefcase.fill", .accent),
+        (["财务核验"], "checkmark.seal.fill", .success),
+        (["风险审查"], "shield.lefthalf.filled", .warning),
+        (["行业研究"], "chart.pie.fill", .neutral),
+        (["股票研究", "个股研究"], "building.2.fill", .accent),
+        (["财报分析"], "doc.text.fill", .neutral),
+        (["技术面分析", "量价分析"], "chart.line.uptrend.xyaxis", .success),
+        (["风险评估"], "exclamationmark.triangle.fill", .warning),
+        (["安全", "security", "secops", "隐私", "合规", "风控"], "lock.shield.fill", .warning),
+        (["审查", "评审", "审计", "review", "audit", "inspector", "校对"], "doc.text.magnifyingglass", .warning),
+        (["测试", "验证", "质检", "qa", "test", "verify", "quality"], "checkmark.shield.fill", .success),
+        (["架构", "architect", "系统设计"], "square.stack.3d.up.fill", .accent),
+        (["ui", "ux", "界面", "视觉", "设计师", "设计", "design", "figma"], "paintbrush.pointed.fill", .accent),
+        (["前端", "frontend", "ios", "android", "客户端", "web", "swift"], "macwindow", .accent),
+        (["后端", "服务端", "数据库", "运维", "部署", "backend", "server", "devops", "infra", "sre"], "server.rack", .neutral),
+        (["全栈", "开发", "编程", "工程", "代码", "程序员", "fullstack", "dev", "coder", "engineer", "implement"], "chevron.left.forwardslash.chevron.right", .accent),
+        (["调试", "排查", "排障", "修复", "debug", "troubleshoot", "bugfix"], "wrench.and.screwdriver.fill", .warning),
+        (["数据", "分析", "量化", "统计", "指标", "财务", "data", "analyst", "metric", "finance", "quant"], "chart.xyaxis.line", .success),
+        (["研究", "调研", "检索", "情报", "research", "investigat", "scholar"], "magnifyingglass", .neutral),
+        (["产品", "规划", "需求", "协调", "项目经理", "pm", "product", "plan", "coordinator", "manager"], "list.bullet.clipboard.fill", .accent),
+        (["翻译", "译者", "多语言", "translate", "localiz"], "character.book.closed.fill", .neutral),
+        (["文档", "写作", "文案", "撰稿", "编辑", "说明", "手册", "doc", "write", "writer", "copy", "editor", "author"], "doc.richtext.fill", .neutral),
+    ]
+
     private static func match(in text: String) -> (symbol: String, tone: PIPillTone)? {
-        let rules: [(keywords: [String], symbol: String, tone: PIPillTone)] = [
-            (["投研主笔"], "briefcase.fill", .accent),
-            (["财务核验"], "checkmark.seal.fill", .success),
-            (["风险审查"], "shield.lefthalf.filled", .warning),
-            (["行业研究"], "chart.pie.fill", .neutral),
-            (["股票研究", "个股研究"], "building.2.fill", .accent),
-            (["财报分析"], "doc.text.fill", .neutral),
-            (["技术面分析", "量价分析"], "chart.line.uptrend.xyaxis", .success),
-            (["风险评估"], "exclamationmark.triangle.fill", .warning),
-            (["安全", "security", "secops", "隐私", "合规", "风控"], "lock.shield.fill", .warning),
-            (["审查", "评审", "审计", "review", "audit", "inspector", "校对"], "doc.text.magnifyingglass", .warning),
-            (["测试", "验证", "质检", "qa", "test", "verify", "quality"], "checkmark.shield.fill", .success),
-            (["架构", "architect", "系统设计"], "square.stack.3d.up.fill", .accent),
-            (["ui", "ux", "界面", "视觉", "设计师", "设计", "design", "figma"], "paintbrush.pointed.fill", .accent),
-            (["前端", "frontend", "ios", "android", "客户端", "web", "swift"], "macwindow", .accent),
-            (["后端", "服务端", "数据库", "运维", "部署", "backend", "server", "devops", "infra", "sre"], "server.rack", .neutral),
-            (["全栈", "开发", "编程", "工程", "代码", "程序员", "fullstack", "dev", "coder", "engineer", "implement"], "chevron.left.forwardslash.chevron.right", .accent),
-            (["调试", "排查", "排障", "修复", "debug", "troubleshoot", "bugfix"], "wrench.and.screwdriver.fill", .warning),
-            (["数据", "分析", "量化", "统计", "指标", "财务", "data", "analyst", "metric", "finance", "quant"], "chart.xyaxis.line", .success),
-            (["研究", "调研", "检索", "情报", "research", "investigat", "scholar"], "magnifyingglass", .neutral),
-            (["产品", "规划", "需求", "协调", "项目经理", "pm", "product", "plan", "coordinator", "manager"], "list.bullet.clipboard.fill", .accent),
-            (["翻译", "译者", "多语言", "translate", "localiz"], "character.book.closed.fill", .neutral),
-            (["文档", "写作", "文案", "撰稿", "编辑", "说明", "手册", "doc", "write", "writer", "copy", "editor", "author"], "doc.richtext.fill", .neutral),
-        ]
-        for rule in rules {
-            if rule.keywords.contains(where: { text.contains($0) }) {
-                return (rule.symbol, rule.tone)
-            }
-        }
-        return nil
+        guard let match = rules.first(where: { rule in rule.keywords.contains { text.contains($0) } }) else { return nil }
+        return (match.symbol, match.tone)
     }
 
     private static func fnv1a(_ text: String) -> UInt64 {
@@ -142,7 +156,7 @@ struct WorkspaceBotGlyph: Equatable {
     }
 }
 
-/// 助手专属图标徽章：连续圆角方形底 + 细发丝内描边 + 语义色 SF Symbol。
+/// 首席保留 π 标识，其他身份共用单层圆角图标。
 struct WorkspaceBotIcon: View {
     let name: String
     var prompt: String = ""
@@ -154,38 +168,35 @@ struct WorkspaceBotIcon: View {
         WorkspaceBotGlyph.resolve(name: name, prompt: prompt, id: id, overrideTone: overrideTone)
     }
 
-    private var cornerRadius: CGFloat {
-        max(7, size * 0.28)
+    var body: some View {
+        if id == "pi-chief" {
+            Text(verbatim: "π")
+                .font(.system(size: size * 0.74, weight: .bold, design: .rounded))
+                .foregroundStyle(PIColor.onAccent)
+                .offset(y: -size * 0.06)
+                .frame(width: size, height: size)
+                .background(PIColor.accent, in: RoundedRectangle(cornerRadius: max(7, size * 0.28), style: .continuous))
+                .accessibilityHidden(true)
+        } else {
+            let resolved = glyph
+            WorkspaceSymbol(symbol: resolved.symbol, tone: resolved.tone, size: size, ratio: 0.44)
+        }
     }
+}
+
+private struct WorkspaceSymbol: View {
+    let symbol: String
+    let tone: PIPillTone
+    let size: CGFloat
+    let ratio: CGFloat
 
     var body: some View {
-        let resolved = glyph
-        ZStack {
-            RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
-                .fill(resolved.tone.background)
-            RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
-                .strokeBorder(
-                    resolved.tone == .neutral
-                        ? PIColor.separator.opacity(0.8)
-                        : resolved.tone.foreground.opacity(0.18),
-                    lineWidth: PIMetrics.hairline
-                )
-            if id == "pi-chief" {
-                RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
-                    .fill(PIColor.accent.gradient)
-                Text(verbatim: "π")
-                    .font(.system(size: size * 0.74, weight: .bold, design: .rounded))
-                    .foregroundStyle(PIColor.onAccent)
-                    .offset(y: -size * 0.06)
-            } else {
-                Image(systemName: resolved.symbol)
-                    .font(.system(size: size * 0.44, weight: .semibold))
-                    .foregroundStyle(resolved.tone.foreground)
-                    .symbolRenderingMode(.hierarchical)
-            }
-        }
-        .frame(width: size, height: size)
-        .accessibilityHidden(true)
+        Image(systemName: symbol)
+            .font(.system(size: size * ratio, weight: .semibold))
+            .foregroundStyle(tone.foreground)
+            .frame(width: size, height: size)
+            .background(tone.background, in: RoundedRectangle(cornerRadius: max(7, size * 0.28), style: .continuous))
+            .accessibilityHidden(true)
     }
 }
 
@@ -236,61 +247,38 @@ struct WorkspaceAvatar: View {
     let style: Style
     var size: CGFloat = 34
 
-    private var tone: PIPillTone {
-        switch style {
-        case .bot(let name, let prompt, let id, let overrideTone):
-            return WorkspaceBotGlyph.resolve(name: name, prompt: prompt, id: id, overrideTone: overrideTone).tone
-        case .team, .groupChat: return .accent
-        case .privateChat: return .neutral
-        case .icon(_, let tone): return tone
-        }
-    }
-
     var body: some View {
         switch style {
         case .bot(let name, let prompt, let id, let overrideTone):
             WorkspaceBotIcon(name: name, prompt: prompt, id: id, overrideTone: overrideTone, size: size)
         case .team:
-            badge(symbol: "person.3.fill", tone: .accent, ratio: 0.36)
+            WorkspaceSymbol(symbol: "person.3.fill", tone: .accent, size: size, ratio: 0.36)
         case .privateChat:
-            badge(symbol: "person.fill", tone: .neutral, ratio: 0.40)
+            WorkspaceSymbol(symbol: "person.fill", tone: .neutral, size: size, ratio: 0.40)
         case .groupChat:
-            badge(symbol: "bubble.left.and.bubble.right.fill", tone: .accent, ratio: 0.36)
+            WorkspaceSymbol(symbol: "bubble.left.and.bubble.right.fill", tone: .accent, size: size, ratio: 0.36)
         case .icon(let name, let tone):
-            badge(symbol: name, tone: tone, ratio: 0.40)
+            WorkspaceSymbol(symbol: name, tone: tone, size: size, ratio: 0.40)
         }
-    }
-
-    private func badge(symbol: String, tone: PIPillTone, ratio: CGFloat) -> some View {
-        let radius = max(7, size * 0.28)
-        return ZStack {
-            RoundedRectangle(cornerRadius: radius, style: .continuous)
-                .fill(tone.background)
-            RoundedRectangle(cornerRadius: radius, style: .continuous)
-                .strokeBorder(
-                    tone == .neutral ? PIColor.separator.opacity(0.75) : tone.foreground.opacity(0.16),
-                    lineWidth: PIMetrics.hairline
-                )
-            Image(systemName: symbol)
-                .font(.system(size: size * ratio, weight: .semibold))
-                .foregroundStyle(tone.foreground)
-        }
-        .frame(width: size, height: size)
-        .accessibilityHidden(true)
     }
 }
 
 // MARK: - 任务状态与阶段进度
 
-extension WorkspaceBoard.Run {
-    var statusTone: PIPillTone {
+extension PIPillTone {
+    static func taskStatus(_ status: String) -> Self {
         switch status {
         case "completed", "accepted": return .success
         case "failed": return .danger
         case "canceled": return .neutral
-        default: return active ? .accent : .warning
+        case "running", "planning": return .accent
+        default: return .warning
         }
     }
+}
+
+extension WorkspaceBoard.Run {
+    var statusTone: PIPillTone { .taskStatus(status) }
 
     var statusIcon: String {
         switch status {
@@ -342,12 +330,13 @@ enum WorkspaceBudgetText {
         limit == 0 ? "时长不限" : "最长 \(limit.formatted()) 秒"
     }
 
-    static func repairs(_ limit: Int) -> String {
-        limit == 0 ? "不返工" : "最多返工 \(limit) 次"
+    static func repairs(_ limit: Int, unlimited: Bool) -> String {
+        if unlimited { return "返工不限" }
+        return limit == 0 ? "不返工" : "最多返工 \(limit) 次"
     }
 
-    static func limits(requests: Int, tokens: Int, seconds: Int, repairs: Int) -> String {
-        [Self.requests(requests), WorkspaceTokenBudget.limit(tokens), duration(seconds), Self.repairs(repairs)]
+    static func limits(requests: Int, tokens: Int, seconds: Int, repairs: Int, unlimitedRepairs: Bool) -> String {
+        [Self.requests(requests), WorkspaceTokenBudget.limit(tokens), duration(seconds), Self.repairs(repairs, unlimited: unlimitedRepairs)]
             .joined(separator: "，")
     }
 }
@@ -359,6 +348,7 @@ extension WorkspaceBoard.Run {
         return used + " / " + (maxSeconds == 0 ? "不限" : maxSeconds.formatted() + " 秒")
     }
     var repairUsage: String {
+        if unlimitedRepairs == true { return "\(repairs.formatted())/不限" }
         if maxRepairs > 0 { return "\(repairs)/\(maxRepairs)" }
         return repairs == 0 ? "关闭" : "\(repairs) 次 · 已关闭"
     }
@@ -470,48 +460,38 @@ struct WorkspaceStagePipeline: View {
     }
 
     var body: some View {
-        HStack(spacing: 0) {
-            ForEach(Array(labels.enumerated()), id: \.offset) { index, label in
-                let isDone = index < currentIndex
-                let isCurrent = index == currentIndex && currentIndex < labels.count
-                VStack(spacing: 6) {
-                    ZStack {
-                        Circle()
-                            .fill(isDone ? PIColor.successSoft : (isCurrent ? activeTint.opacity(0.16) : PIColor.surface2))
-                            .frame(width: 22, height: 22)
-                        if isDone {
-                            Image(systemName: "checkmark")
-                                .font(.system(size: 9, weight: .bold))
-                                .foregroundStyle(PIColor.success)
-                        } else if isCurrent {
-                            Circle()
-                                .fill(activeTint)
-                                .frame(width: 8, height: 8)
-                        } else {
-                            Circle()
-                                .fill(PIColor.separatorStrong.opacity(0.5))
-                                .frame(width: 6, height: 6)
+        let stages = labels
+        let current = currentIndex
+        ViewThatFits(in: .horizontal) {
+            HStack(spacing: PISpacing.s8) {
+                ForEach(stages.indices, id: \.self) { index in
+                    let done = index < current
+                    let active = index == current
+                    HStack(spacing: PISpacing.s4) {
+                        if done {
+                            Image(systemName: "checkmark").foregroundStyle(PIColor.success)
+                        } else if active {
+                            Circle().fill(activeTint).frame(width: 6, height: 6)
                         }
+                        Text(stages[index])
+                            .fontWeight(active ? .semibold : .regular)
+                            .foregroundStyle(active ? PIColor.text : PIColor.text2)
                     }
-                    Text(label)
-                        .font(.system(size: 11, weight: isCurrent ? .semibold : .medium))
-                        .foregroundStyle(isCurrent ? PIColor.text : (isDone ? PIColor.text2 : PIColor.text3))
-                        .lineLimit(1)
-                }
-                .frame(maxWidth: .infinity)
-
-                if index < labels.count - 1 {
-                    Rectangle()
-                        .fill(index < currentIndex ? PIColor.success.opacity(0.55) : PIColor.separator)
-                        .frame(height: 1.5)
-                        .frame(maxWidth: 24)
-                        .padding(.bottom, 18)
+                    .fixedSize(horizontal: true, vertical: false)
+                    if index < stages.count - 1 {
+                        Rectangle().fill(PIColor.separator).frame(minWidth: 4).frame(height: PIMetrics.hairline)
+                    }
                 }
             }
+            .font(PIFont.metaSmall)
+            Text(stages.enumerated().map { index, stage in
+                (index < current ? "✓ " : index == current ? "● " : "") + stage
+            }.joined(separator: " → ")).piCaption()
+                .fixedSize(horizontal: false, vertical: true)
         }
-        .padding(.vertical, PISpacing.s4)
         .accessibilityElement(children: .ignore)
-        .accessibilityLabel("当前阶段：\(run.stateTitle)")
+        .accessibilityLabel("任务阶段，" + stages.joined(separator: "，"))
+        .accessibilityValue(run.stateTitle)
     }
 }
 
@@ -538,85 +518,19 @@ struct WorkspaceCriterionRow: View {
 
     var body: some View {
         let info = parsed
-        VStack(spacing: 0) {
+        PIFormRow(showsDivider: showsDivider) {
             HStack(alignment: .firstTextBaseline, spacing: PISpacing.s12) {
                 PIStatusPill(text: info.badge, tone: info.tone)
-                Text(info.value.isEmpty ? raw : info.value)
-                    .font(PIFont.body)
-                    .foregroundStyle(PIColor.text)
+                Text(info.value.isEmpty ? raw : info.value).piBody()
                     .fixedSize(horizontal: false, vertical: true)
                     .frame(maxWidth: .infinity, alignment: .leading)
                     .textSelection(.enabled)
-            }
-            .padding(.horizontal, PISpacing.s16)
-            .padding(.vertical, PISpacing.s12)
-            if showsDivider {
-                PIRowDivider()
             }
         }
     }
 }
 
 // MARK: - 分组内表单行原语（替代裸 SwiftUI Form）
-
-struct WorkspaceKeyValueRow: View {
-    let title: String
-    let value: String
-    var isMonospaced: Bool = false
-    var showsDivider: Bool = true
-
-    var body: some View {
-        VStack(spacing: 0) {
-            HStack(alignment: .firstTextBaseline, spacing: PISpacing.s12) {
-                Text(title)
-                    .font(PIFont.body)
-                    .foregroundStyle(PIColor.text2)
-                Spacer(minLength: PISpacing.s8)
-                Text(value)
-                    .font(isMonospaced ? PIFont.metaMono : PIFont.body)
-                    .foregroundStyle(PIColor.text)
-                    .multilineTextAlignment(.trailing)
-                    .textSelection(.enabled)
-            }
-            .padding(.horizontal, PISpacing.s16)
-            .padding(.vertical, PISpacing.s12)
-            .frame(minHeight: PIMetrics.minHitTarget)
-            if showsDivider {
-                PIRowDivider()
-            }
-        }
-    }
-}
-
-struct WorkspacePickerRow<SelectionValue: Hashable, Content: View>: View {
-    let title: String
-    @Binding var selection: SelectionValue
-    var showsDivider: Bool = true
-    @ViewBuilder let options: () -> Content
-
-    var body: some View {
-        VStack(spacing: 0) {
-            HStack(spacing: PISpacing.s12) {
-                Text(title)
-                    .font(PIFont.listTitle)
-                    .foregroundStyle(PIColor.text)
-                Spacer(minLength: PISpacing.s8)
-                Picker(title, selection: $selection) {
-                    options()
-                }
-                .labelsHidden()
-                .pickerStyle(.menu)
-                .tint(PIColor.accent)
-            }
-            .padding(.horizontal, PISpacing.s16)
-            .padding(.vertical, 6)
-            .frame(minHeight: PIMetrics.listRowMinHeight)
-            if showsDivider {
-                PIRowDivider()
-            }
-        }
-    }
-}
 
 struct WorkspaceToggleRow: View {
     let title: String
@@ -625,26 +539,16 @@ struct WorkspaceToggleRow: View {
     var showsDivider: Bool = true
 
     var body: some View {
-        VStack(spacing: 0) {
+        PIFormRow(showsDivider: showsDivider, minHeight: PIMetrics.listRowMinHeight) {
             Toggle(isOn: $isOn) {
                 VStack(alignment: .leading, spacing: 2) {
-                    Text(title)
-                        .font(PIFont.listTitle)
-                        .foregroundStyle(PIColor.text)
+                    Text(title).piRowTitle()
                     if let subtitle, !subtitle.isEmpty {
-                        Text(subtitle)
-                            .font(PIFont.caption)
-                            .foregroundStyle(PIColor.text2)
+                        Text(subtitle).piCaption()
                     }
                 }
             }
             .tint(PIColor.accent)
-            .padding(.horizontal, PISpacing.s16)
-            .padding(.vertical, PISpacing.s12)
-            .frame(minHeight: PIMetrics.listRowMinHeight)
-            if showsDivider {
-                PIRowDivider()
-            }
         }
     }
 }
@@ -656,38 +560,21 @@ struct WorkspaceNumberRow: View {
     var showsDivider: Bool = true
 
     var body: some View {
-        VStack(spacing: 0) {
-            HStack(spacing: PISpacing.s12) {
-                Text(title)
-                    .font(PIFont.listTitle)
+        PIControlRow(title: title, showsDivider: showsDivider) {
+            HStack(spacing: 6) {
+                TextField(title, value: $value, format: .number.grouping(.never))
+                    .keyboardType(.numberPad)
+                    .multilineTextAlignment(.trailing)
+                    .font(PIFont.body.monospacedDigit())
                     .foregroundStyle(PIColor.text)
-                Spacer(minLength: PISpacing.s8)
-                HStack(spacing: 6) {
-                    TextField(title, value: $value, format: .number.grouping(.never))
-                        .keyboardType(.numberPad)
-                        .multilineTextAlignment(.trailing)
-                        .font(PIFont.body.monospacedDigit())
-                        .foregroundStyle(PIColor.text)
-                        .frame(minWidth: 72, maxWidth: 116)
-                        .padding(.horizontal, 10)
-                        .padding(.vertical, 6)
-                        .piGlassInputSurface(
-                            cornerRadius: PIRadius.control,
-                            fallback: AnyShapeStyle(PIColor.surface2)
-                        )
-                        .accessibilityLabel(title)
-                    if let unit {
-                        Text(unit)
-                            .font(PIFont.caption)
-                            .foregroundStyle(PIColor.text3)
-                    }
+                    .frame(minWidth: 72, maxWidth: 116)
+                    .padding(.horizontal, 10)
+                    .padding(.vertical, 6)
+                    .piGlassInputSurface(inset: true)
+                    .accessibilityLabel(title)
+                if let unit {
+                    Text(unit).piCaption(PIColor.text3)
                 }
-            }
-            .padding(.horizontal, PISpacing.s16)
-            .padding(.vertical, 8)
-            .frame(minHeight: PIMetrics.listRowMinHeight)
-            if showsDivider {
-                PIRowDivider()
             }
         }
     }
@@ -697,9 +584,7 @@ struct WorkspaceFieldNote: View {
     let text: String
 
     var body: some View {
-        Text(text)
-            .font(PIFont.caption)
-            .foregroundStyle(PIColor.text3)
+        Text(text).piCaption(PIColor.text3)
             .fixedSize(horizontal: false, vertical: true)
             .padding(.horizontal, PISpacing.s8)
     }
@@ -722,7 +607,7 @@ struct WorkspaceModelPickerGroup: View {
                     showsDivider: false
                 )
             } else {
-                WorkspacePickerRow(
+                PIPickerRow(
                     title: "服务",
                     selection: Binding(get: { store.providerID }, set: store.select),
                     showsDivider: true
@@ -730,7 +615,7 @@ struct WorkspaceModelPickerGroup: View {
                     if store.providerID.isEmpty { Text("请重新选择服务").tag("") }
                     ForEach(store.providers) { Text($0.name).tag($0.id) }
                 }
-                WorkspacePickerRow(
+                PIPickerRow(
                     title: "默认模型",
                     selection: $store.modelID,
                     showsDivider: false

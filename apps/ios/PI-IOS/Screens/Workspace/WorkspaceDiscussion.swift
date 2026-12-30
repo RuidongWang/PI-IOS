@@ -28,13 +28,9 @@ struct WorkspaceNewTopic: View {
         let teams = store.board?.teams ?? []
         let bots = store.board?.bots ?? []
         let leader = store.board?.chiefId == nil ? "协调人" : "群首席"
-        WorkspacePage(spacing: PISpacing.s24) {
-            PIGroup("话题名称") {
-                TextField("可选，留空自动使用成员名称", text: $title)
-                    .font(PIFont.body)
-                    .foregroundStyle(PIColor.text)
-                    .padding(.horizontal, PISpacing.s16)
-                    .padding(.vertical, 14)
+        WorkspacePage {
+            PIFormField(label: "话题名称") {
+                TextField(group ? "可选，默认使用团队名称" : "可选，默认使用助手名称", text: $title)
                     .accessibilityLabel("话题名称")
             }
 
@@ -98,11 +94,6 @@ struct WorkspaceNewTopic: View {
             }
         }
         .navigationTitle(group ? "新建群聊" : "新建私聊")
-        .toolbar {
-            ToolbarItem(placement: .confirmationAction) {
-                Button("创建", action: createTopic).disabled(!canCreate)
-            }
-        }
     }
 
     private func selectionRow(
@@ -121,34 +112,25 @@ struct WorkspaceNewTopic: View {
                 HStack(alignment: .center, spacing: PISpacing.s12) {
                     WorkspaceAvatar(style: avatar, size: 36)
                     VStack(alignment: .leading, spacing: 3) {
-                        Text(name)
-                            .font(PIFont.listTitle)
-                            .foregroundStyle(PIColor.text)
+                        Text(name).piRowTitle()
                             .lineLimit(1)
-                        Text(detail)
-                            .font(PIFont.caption)
-                            .foregroundStyle(PIColor.text2)
+                        Text(detail).piCaption()
                             .lineLimit(2)
                             .multilineTextAlignment(.leading)
                     }
                     Spacer(minLength: PISpacing.s8)
-                    Image(systemName: isSelected ? "checkmark.circle.fill" : "circle")
-                        .font(.system(size: 19))
-                        .foregroundStyle(isSelected ? PIColor.accent : PIColor.text3.opacity(0.6))
-                        .accessibilityHidden(true)
+                    if isSelected {
+                        Image(systemName: "checkmark")
+                            .font(.system(size: 14, weight: .semibold))
+                            .foregroundStyle(PIColor.accent)
+                            .accessibilityHidden(true)
+                    }
                 }
-                .padding(.horizontal, isSelected ? 12 : PISpacing.s16)
-                .padding(.vertical, isSelected ? 10 : PISpacing.s12)
+                .piRowInsets()
                 .frame(minHeight: 58)
-                .background(
-                    isSelected ? PIColor.accentSoft : Color.clear,
-                    in: RoundedRectangle(cornerRadius: PIRadius.innerHighlight, style: .continuous)
-                )
-                .padding(.horizontal, isSelected ? 4 : 0)
-                .padding(.vertical, isSelected ? 4 : 0)
                 .contentShape(Rectangle())
             }
-            .buttonStyle(.plain)
+            .buttonStyle(PIPressableButtonStyle())
             .accessibilityAddTraits(isSelected ? [.isButton, .isSelected] : .isButton)
             if showsDivider {
                 PIRowDivider(leadingInset: 64)
@@ -237,13 +219,11 @@ struct WorkspaceDiscussion: View {
             ScrollView {
                 LazyVStack(alignment: .leading, spacing: PISpacing.s16) {
                     if entries.isEmpty {
-                        VStack(spacing: PISpacing.s12) {
-                            PIEmptyState(
-                                title: topic.isPrivate ? "开始私聊" : "一起讨论",
-                                icon: topic.isPrivate ? "person.fill" : "person.3.fill"
-                            )
-                            WorkspaceFieldNote(text: discussionHint(topic))
-                        }
+                        PIEmptyState(
+                            title: topic.isPrivate ? "开始私聊" : "一起讨论",
+                            detail: discussionHint(topic),
+                            icon: topic.isPrivate ? "person.fill" : "person.3.fill"
+                        )
                         .padding(.top, PISpacing.s24)
                     }
                     ForEach(entries) { entry in
@@ -255,13 +235,10 @@ struct WorkspaceDiscussion: View {
                     if topic.pending != nil {
                         HStack(spacing: PISpacing.s8) {
                             ProgressView().controlSize(.small)
-                            Text("正在回复…")
-                                .font(PIFont.captionStrong)
-                                .foregroundStyle(PIColor.text2)
+                            Text("正在回复…").piCaptionStrong()
                         }
-                        .padding(.horizontal, PISpacing.s16)
-                        .padding(.vertical, 10)
-                        .piGlassCapsule(fallback: AnyShapeStyle(PIColor.surface), hairline: PIColor.separator)
+                        .piRowInsets(vertical: 10)
+                        .piGlassCapsule()
                     }
                     if let error = topic.error {
                         PIInlineMessage(kind: .warning, text: error)
@@ -370,26 +347,14 @@ struct WorkspaceDiscussion: View {
 
     private func discussionSettingsSheet(_ topic: WorkspaceBoard.Topic) -> some View {
         NavigationStack {
-            WorkspacePage(spacing: PISpacing.s24) {
-                if store.board?.supportsBotModels == true {
-                    PIGroup("助手模型") {
-                        ForEach(Array(topic.members.enumerated()), id: \.element.id) { index, member in
-                            let live = store.board?.bots.contains { $0.id == member.id } == true
-                            let model = store.chatModel(member)
-                            PIListRow(title: member.name,
-                                      subtitle: model.issue(in: store.providers) ?? model.label(store.providers),
-                                      icon: WorkspaceBotGlyph.resolve(name: member.name, prompt: member.prompt, id: member.id).symbol,
-                                      iconTint: PIColor.accent, isReadOnly: !live, showsChevron: live,
-                                      showsDivider: index + 1 < topic.members.count) {
-                                guard live else { return }
-                                editingBotID = member.id
-                                showingModels = false
-                            }
-                        }
+            WorkspacePage {
+                membersGroup(topic)
+                VStack(alignment: .leading, spacing: PISpacing.s8) {
+                    WorkspaceModelPickerGroup(title: "默认对话模型")
+                    if store.board?.supportsBotModels == true {
+                        WorkspaceFieldNote(text: "仅用于未指定专用模型的助手。展开成员可配置专用模型。")
                     }
-                    WorkspaceFieldNote(text: "点助手可修改其专用模型。下方的默认设置只用于跟随默认的助手。")
                 }
-                WorkspaceModelPickerGroup(title: "工作空间默认模型")
 
                 if let board = store.board, board.reviewSettings != nil {
                     if topic.isPrivate, let bot = board.bots.first(where: { $0.id == topic.botId }) {
@@ -399,48 +364,6 @@ struct WorkspaceDiscussion: View {
                     }
                     if let error = store.error {
                         PIInlineMessage(kind: .warning, text: error)
-                    }
-                }
-
-                PIGroup("当前成员 · \(topic.members.count)") {
-                    ForEach(Array(topic.members.enumerated()), id: \.element.id) { index, bot in
-                        let isCoordinator = bot.id == topic.coordinator && !topic.isPrivate
-                        VStack(spacing: 0) {
-                            DisclosureGroup {
-                                VStack(alignment: .leading, spacing: PISpacing.s8) {
-                                    Text(bot.prompt)
-                                        .font(PIFont.body)
-                                        .foregroundStyle(PIColor.text)
-                                        .textSelection(.enabled)
-                                    if !bot.modelId.isEmpty && store.board?.supportsBotModels != true {
-                                        PIStatusPill(text: bot.modelId, icon: "cpu", tone: .neutral)
-                                    }
-                                }
-                                .frame(maxWidth: .infinity, alignment: .leading)
-                                .padding(.top, PISpacing.s8)
-                            } label: {
-                                HStack(spacing: PISpacing.s12) {
-                                    WorkspaceBotIcon(
-                                        name: bot.name,
-                                        prompt: bot.prompt,
-                                        id: bot.id,
-                                        overrideTone: isCoordinator ? .accent : nil,
-                                        size: 34
-                                    )
-                                    Text(bot.name)
-                                        .font(PIFont.listTitle)
-                                        .foregroundStyle(PIColor.text)
-                                    if isCoordinator {
-                                        PIStatusPill(text: leader, tone: .accent)
-                                    }
-                                }
-                            }
-                            .padding(.horizontal, PISpacing.s16)
-                            .padding(.vertical, PISpacing.s12)
-                            if index < topic.members.count - 1 {
-                                PIRowDivider()
-                            }
-                        }
                     }
                 }
 
@@ -458,12 +381,56 @@ struct WorkspaceDiscussion: View {
                     }
                 }
             }
-            .navigationTitle("讨论设置")
-            .navigationBarTitleDisplayMode(.inline)
+            .piDetailNavBar("讨论设置")
             .toolbar {
                 ToolbarItem(placement: .confirmationAction) {
                     Button("完成") { showingModels = false }
                 }
+            }
+        }
+    }
+
+    private func membersGroup(_ topic: WorkspaceBoard.Topic) -> some View {
+        let supportsModels = store.board?.supportsBotModels == true
+        return PIGroup("当前成员 · \(topic.members.count)") {
+            ForEach(topic.members) { bot in
+                let isCoordinator = bot.id == topic.coordinator && !topic.isPrivate
+                DisclosureGroup {
+                    VStack(alignment: .leading, spacing: PISpacing.s8) {
+                        Text(bot.prompt).piBody()
+                            .textSelection(.enabled)
+                        if supportsModels, store.board?.bots.contains(where: { $0.id == bot.id }) == true {
+                            Button("配置助手模型", systemImage: "cpu") {
+                                editingBotID = bot.id
+                                showingModels = false
+                            }
+                            .font(PIFont.captionStrong)
+                            .foregroundStyle(PIColor.accent)
+                            .frame(minHeight: PIMetrics.minHitTarget)
+                            .accessibilityLabel("配置「\(bot.name)」的模型")
+                        }
+                    }
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .padding(.top, PISpacing.s8)
+                } label: {
+                    HStack(spacing: PISpacing.s12) {
+                        WorkspaceBotIcon(name: bot.name, prompt: bot.prompt, id: bot.id, size: 36)
+                        VStack(alignment: .leading, spacing: PISpacing.s4) {
+                            HStack(spacing: PISpacing.s8) {
+                                Text(bot.name).piRowTitle()
+                                if isCoordinator { PIStatusPill(text: leader, tone: .accent) }
+                            }
+                            if supportsModels {
+                                let model = store.chatModel(bot)
+                                Text(model.issue(in: store.providers) ?? model.label(store.providers)).piCaption()
+                            } else if !bot.modelId.isEmpty {
+                                Text(bot.modelId).piCaption()
+                            }
+                        }
+                    }
+                }
+                .piRowInsets()
+                if bot.id != topic.members.last?.id { PIRowDivider(leadingInset: 64) }
             }
         }
     }
@@ -517,12 +484,7 @@ struct WorkspaceDiscussion: View {
             .foregroundStyle(PIColor.accent)
             .padding(.horizontal, 10)
             .padding(.vertical, 6)
-            .piGlassCapsule(
-                isInteractive: true,
-                tint: PIColor.accentSoft,
-                fallback: AnyShapeStyle(PIColor.accentSoft),
-                hairline: PIColor.accent.opacity(0.28)
-            )
+            .piGlassCapsule(isInteractive: true, accented: true)
             .fixedSize(horizontal: true, vertical: false)
             .frame(minHeight: PIMetrics.minHitTarget)
         return Group {
@@ -553,9 +515,9 @@ struct WorkspaceDiscussion: View {
         let isCoordinator = !mine && !topic.isPrivate && message.author == topic.coordinator
         let timestamp = Date(timeIntervalSince1970: Double(message.at) / 1000)
 
-        return HStack {
-            if mine { Spacer(minLength: 40) }
-            VStack(alignment: mine ? .trailing : .leading, spacing: 6) {
+        return HStack(spacing: 0) {
+            if mine { Spacer(minLength: 48) }
+            VStack(alignment: mine ? .trailing : .leading, spacing: PISpacing.s4) {
                 HStack(spacing: 6) {
                     if !mine {
                         WorkspaceBotIcon(
@@ -566,30 +528,27 @@ struct WorkspaceDiscussion: View {
                             size: 24
                         )
                     }
-                    Text(name)
-                        .font(PIFont.captionStrong)
-                        .foregroundStyle(PIColor.text2)
-                    if isCoordinator {
-                        PIStatusPill(text: leader, tone: .accent)
-                    }
+                    Text(name).piCaptionStrong()
+                    if isCoordinator { Text(leader).piCaption() }
                     Text(timestamp, style: .time)
                         .font(PIFont.metaSmall)
                         .monospacedDigit()
                         .foregroundStyle(PIColor.text3)
                     if message.tokens > 0 {
-                        Text("\(PIFormat.compactTokens(message.tokens)) tok")
+                        Text("\(PIFormat.compactTokens(message.tokens)) Token")
                             .font(PIFont.metaSmall)
                             .monospacedDigit()
                             .foregroundStyle(PIColor.text3)
                     }
                     if !mine {
+                        Spacer(minLength: 0)
                         Menu {
                             messageActionsMenu(message, topic: topic)
                         } label: {
                             Image(systemName: "ellipsis")
                                 .font(.system(size: 12, weight: .semibold))
                                 .foregroundStyle(PIColor.text3)
-                                .frame(minWidth: 32, minHeight: 28)
+                                .frame(minWidth: PIMetrics.minHitTarget, minHeight: PIMetrics.minHitTarget)
                                 .contentShape(Rectangle())
                         }
                         .accessibilityLabel("消息操作")
@@ -598,9 +557,7 @@ struct WorkspaceDiscussion: View {
 
                 Group {
                     if mine {
-                        Text(message.text)
-                            .font(PIFont.body)
-                            .foregroundStyle(PIColor.text)
+                        Text(message.text).piBody()
                             .textSelection(.enabled)
                             .padding(.horizontal, 14)
                             .padding(.vertical, 10)
@@ -610,16 +567,7 @@ struct WorkspaceDiscussion: View {
                             )
                     } else {
                         PIMarkdownView(text: message.text)
-                            .padding(.horizontal, 14)
-                            .padding(.vertical, 12)
-                            .background(
-                                PIColor.surface,
-                                in: RoundedRectangle(cornerRadius: PIRadius.card, style: .continuous)
-                            )
-                            .overlay(
-                                RoundedRectangle(cornerRadius: PIRadius.card, style: .continuous)
-                                    .strokeBorder(PIColor.separator.opacity(0.75), lineWidth: PIMetrics.hairline)
-                            )
+                            .frame(maxWidth: .infinity, alignment: .leading)
                     }
                 }
                 .contextMenu {
@@ -632,11 +580,9 @@ struct WorkspaceDiscussion: View {
                         .font(PIFont.metaSmall)
                         .foregroundStyle(PIColor.text3)
                         .lineLimit(1)
-                        .padding(.horizontal, 4)
                         .textSelection(.enabled)
                 }
             }
-            if !mine { Spacer(minLength: 24) }
         }
     }
 
@@ -649,8 +595,7 @@ struct WorkspaceDiscussion: View {
         let actor = respondingBot(topic)
         let canSendNow = store.canSend(to: actor) && !designing && topic.pending == nil && !text.workspaceTrimmed.isEmpty && text.utf16.count <= 8192
         let mentionTarget = topic.members.first { $0.id == mention }
-        let modelTitle = actor.map(store.chatModelShortLabel) ?? "选择模型"
-        let fullModelTitle = actor.map(store.chatModelLabel) ?? "选择模型"
+        let (modelTitle, fullModelTitle) = actor.map(store.chatModelLabels) ?? ("选择模型", "选择模型")
 
         return VStack(alignment: .leading, spacing: PISpacing.s8) {
             if text.utf16.count > 8192 {
@@ -725,13 +670,8 @@ struct WorkspaceDiscussion: View {
                         }
                         .padding(.horizontal, 10)
                         .padding(.vertical, 6)
-                        .piGlassCapsule(
-                            isInteractive: true,
-                            tint: mentionTarget != nil ? PIColor.accentSoft : nil,
-                            fallback: AnyShapeStyle(mentionTarget != nil ? PIColor.accentSoft : PIColor.surface),
-                            hairline: mentionTarget != nil ? PIColor.accent.opacity(0.28) : PIColor.separator
-                        )
-                        .frame(minHeight: 34)
+                        .piGlassCapsule(isInteractive: true, accented: mentionTarget != nil)
+                        .frame(minHeight: PIMetrics.minHitTarget)
                     }
                     .accessibilityLabel("指定回复成员")
                 }
@@ -747,9 +687,7 @@ struct WorkspaceDiscussion: View {
                             .font(.system(size: 11, weight: .medium))
                             .foregroundStyle(PIColor.text3)
                             .accessibilityHidden(true)
-                        Text(modelTitle)
-                            .font(PIFont.captionStrong)
-                            .foregroundStyle(PIColor.text2)
+                        Text(modelTitle).piCaptionStrong()
                             .lineLimit(1)
                             .truncationMode(.middle)
                         Image(systemName: "chevron.up.chevron.down")
@@ -759,12 +697,8 @@ struct WorkspaceDiscussion: View {
                     }
                     .padding(.horizontal, 10)
                     .padding(.vertical, 6)
-                    .piGlassCapsule(
-                        isInteractive: true,
-                        fallback: AnyShapeStyle(PIColor.surface),
-                        hairline: PIColor.separator
-                    )
-                    .frame(minHeight: 34)
+                    .piGlassCapsule(isInteractive: true)
+                    .frame(minHeight: PIMetrics.minHitTarget)
                 }
                 .buttonStyle(PIPressableButtonStyle())
                 .accessibilityLabel("回复模型，" + fullModelTitle)
@@ -801,7 +735,7 @@ private struct DiscussionTaskCard: View {
 
     var body: some View {
         NavigationLink(value: WorkspaceRoute.task(run.id)) {
-            PICard(contentPadding: PISpacing.s16) {
+            PICard {
                 VStack(alignment: .leading, spacing: PISpacing.s8) {
                     HStack(spacing: PISpacing.s8) {
                         Label(title, systemImage: "checklist")
@@ -811,9 +745,7 @@ private struct DiscussionTaskCard: View {
                         WorkspaceRunStatusPill(run: run)
                     }
 
-                    Text(run.goal)
-                        .font(PIFont.listTitle)
-                        .foregroundStyle(PIColor.text)
+                    Text(run.goal).piRowTitle()
                         .lineLimit(3)
 
                     if let assignment = run.assignment {
@@ -826,10 +758,8 @@ private struct DiscussionTaskCard: View {
                         role(run.coordinator, detail: run.dispatch == "direct" ? "独立执行 · 人工验收" : "协调")
                     }
 
-                    if !run.note.isEmpty {
-                        Text(run.note)
-                            .font(PIFont.caption)
-                            .foregroundStyle(PIColor.text2)
+                    if let detail = run.statusDetail {
+                        Text(detail).piCaption()
                             .lineLimit(2)
                     }
                     PIRowDivider(leadingInset: 0, trailingInset: 0)
@@ -859,13 +789,9 @@ private struct DiscussionTaskCard: View {
         let name = member?.name ?? run.member(id)
         return HStack(alignment: .top, spacing: PISpacing.s8) {
             WorkspaceBotIcon(name: name, prompt: member?.prompt ?? "", id: id, size: 22)
-            Text(name)
-                .font(PIFont.captionStrong)
-                .foregroundStyle(PIColor.text)
+            Text(name).piCaptionStrong(PIColor.text)
                 .lineLimit(1)
-            Text(detail)
-                .font(PIFont.caption)
-                .foregroundStyle(PIColor.text2)
+            Text(detail).piCaption()
                 .lineLimit(2)
         }
     }
@@ -889,9 +815,9 @@ struct WorkspaceForward: View {
         let canForward = !text.workspaceTrimmed.isEmpty && text.utf16.count <= 8192 && store.canSend(to: responder) &&
             destination?.pending == nil
 
-        WorkspacePage(spacing: PISpacing.s24) {
+        WorkspacePage {
             PIGroup("目标群聊") {
-                WorkspacePickerRow(title: "发送到", selection: $target, showsDivider: true) {
+                PIPickerRow(title: "发送到", selection: $target, showsDivider: true) {
                     Text("请选择群聊").tag("")
                     ForEach(groups) { Text($0.name).tag($0.id) }
                 }
@@ -907,20 +833,20 @@ struct WorkspaceForward: View {
             }
 
             VStack(alignment: .leading, spacing: PISpacing.s8) {
-                PIGroup("确认公开范围") {
+                PIFormField(label: "确认公开范围") {
                     TextField("要分享的文字", text: $text, axis: .vertical)
-                        .font(PIFont.body)
-                        .foregroundStyle(PIColor.text)
                         .lineLimit(5...14)
-                        .padding(.horizontal, PISpacing.s16)
-                        .padding(.vertical, 14)
                 }
                 WorkspaceFieldNote(text: "只发送框内文字，不附带原讨论、其他消息或私有记忆。由目标群的\(store.board?.chiefId == nil ? "协调人" : "首席")回复。")
             }
 
             if let responder, responder.providerId?.isEmpty == false {
                 PIGroup("群首席的专用模型") {
-                    WorkspaceTaskModelRows(models: [store.chatModel(responder)], providers: store.providers)
+                    WorkspaceTaskModelRows(
+                        models: [store.chatModel(responder)],
+                        providers: store.providers,
+                        showsTrailingDivider: false
+                    )
                 }
                 if let issue = store.chatModel(responder).issue(in: store.providers) {
                     PIInlineMessage(kind: .warning, text: issue)

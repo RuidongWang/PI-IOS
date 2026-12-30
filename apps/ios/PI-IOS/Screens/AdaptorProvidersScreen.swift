@@ -33,108 +33,37 @@ struct AdaptorProvidersScreen: View {
     @State private var isSavingEdit = false
 
     var body: some View {
-        ScrollView {
-            VStack(alignment: .leading, spacing: PISpacing.s16) {
-                // quiet-v2：页面顶部不再放任何错误。列表自己的状态画在列表里，
-                // 表单/删除的失败画在触发它的控件旁。
-                PIGroup("服务器 provider") {
-                    PIContentList(
-                        state: providers, emptyTitle: "还没有 provider", identifier: "providers",
-                        isOnline: connection.state.isOnline, reload: reload, rows: providerRows
-                    )
-                }
-                PIGroup("新增 provider") {
-                    PIFormRow {
-                        PIFormField(label: "名称") {
-                            TextField("localhost", text: $name)
-                                .disabled(isCreating)
-                                .accessibilityIdentifier("providers.createName")
-                        }
-                    }
-                    PIFormRow {
-                        VStack(alignment: .leading, spacing: PISpacing.s8) {
-                            PIFormField(label: "Base URL") {
-                                TextField("https://api.example.com/v1", text: $baseURL)
-                                    .textInputAutocapitalization(.never)
-                                    .autocorrectionDisabled()
-                                    .disabled(isCreating)
-                                    .accessibilityIdentifier("providers.createBaseURL")
-                            }
-                            if let warning = EndpointPolicy.hostCompatibilityWarning(baseUrl: baseURL) {
-                                PIInlineMessage(kind: .warning, text: warning)
-                            }
-                        }
-                    }
-                    PIFormRow {
-                        PIFormField(label: "API Key") {
-                            SecureField("sk-…", text: $apiKey)
-                                .disabled(isCreating)
-                                .accessibilityIdentifier("providers.createAPIKey")
-                        }
-                    }
-                    PIFormRow {
-                        PIFormField(label: "模型 ID") {
-                            TextField("model-id", text: $modelID)
-                                .textInputAutocapitalization(.never)
-                                .autocorrectionDisabled()
-                                .disabled(isCreating)
-                                .accessibilityIdentifier("providers.createModelID")
-                        }
-                    }
-                    PIFormRow(showsDivider: false) {
-                        PIPrimaryButton(
-                            title: isCreating ? "正在保存…" : "保存到 PI-adaptor",
-                            isEnabled: !isCreating
-                                && connection.state.isOnline
-                                && !name.isEmpty
-                                && !baseURL.isEmpty
-                                && !apiKey.isEmpty
-                                && !modelID.isEmpty
-                        ) {
-                            Task { await create() }
-                        }
-                        .accessibilityIdentifier("providers.createSave")
-                    }
-                    // §5.1：表单提交失败属于「触发它的控件」——贴着保存按钮显示，
-                    // 不再放到页面顶部让用户在长表单两端来回找。
-                    if let createError, !createError.isEmpty {
-                        PIInlineMessage(kind: .danger, text: createError)
-                            .padding(.horizontal, PISpacing.s16)
-                            .padding(.bottom, PISpacing.s12)
-                            .accessibilityIdentifier("providers.error")
-                    }
-                    if let createWarning {
-                        PIInlineMessage(kind: .warning, text: createWarning)
-                            .padding(.horizontal, PISpacing.s16)
-                            .padding(.bottom, PISpacing.s12)
-                            .accessibilityIdentifier("providers.warning")
-                    }
-                    if !connection.state.isOnline {
-                        PIInlineMessage(
-                            kind: .warning,
-                            text: "未连接：连接后可管理。"
-                        )
-                        .padding(.horizontal, PISpacing.s16)
-                        .padding(.bottom, PISpacing.s12)
-                    }
-                }
+        SettingsPage(title: "PI-adaptor Provider") {
+            PIGroup("服务器记录") {
+                PIContentList(
+                    state: providers, emptyTitle: "还没有 provider", identifier: "providers",
+                    isOnline: connection.state.isOnline, reload: reload, rows: providerRows
+                )
             }
-            .padding(.horizontal, PIMetrics.pageMargin)
-            .padding(.vertical, PISpacing.s16)
-        }
-        .piPageBackground()
-        .navigationTitle("PI-adaptor Provider")
-        .navigationBarTitleDisplayMode(.inline)
-        .task(id: connection.state.isOnline) {
-            guard connection.state.isOnline else {
-                // 断线：把已取到的数据降级为 stale，而不是清成「没有」。
-                providers.markStale(reason: "未连接")
-                return
+            PIGroup("新增 provider") {
+                AdaptorProviderFields(name: $name, baseURL: $baseURL, apiKey: $apiKey, modelID: $modelID)
+                    .disabled(isCreating)
             }
-            await reload()
+            PIPrimaryButton(
+                title: isCreating ? "正在保存…" : "保存到 PI-adaptor",
+                isEnabled: !isCreating && connection.state.isOnline && !name.isEmpty
+                    && !baseURL.isEmpty && !apiKey.isEmpty && !modelID.isEmpty,
+                identifier: "providers.createSave"
+            ) {
+                Task { await create() }
+            }
+            if let createError, !createError.isEmpty {
+                PIInlineMessage(kind: .danger, text: createError)
+                    .accessibilityIdentifier("providers.error")
+            }
+            if let createWarning {
+                PIInlineMessage(kind: .warning, text: createWarning)
+                    .accessibilityIdentifier("providers.warning")
+            }
         }
+        .task(id: connection.state.isOnline) { await reload() }
         .refreshable { await reload() }
-        .onChange(of: model.currentHost?.id) { _ in
+        .onChange(of: model.currentHost?.id) {
             Task { await reload() }
         }
         // 删除是用户动作，结果是「需要被确认的一次回执」→ alert（§5.1）。
@@ -158,58 +87,23 @@ struct AdaptorProvidersScreen: View {
         }
         .sheet(item: $editingProvider) { provider in
             NavigationStack {
-                ScrollView {
-                    VStack(alignment: .leading, spacing: PISpacing.s16) {
-                        // §5.1：弹层内的提交失败用页内 message，贴着右上角的「保存」出现；
-                        // 不再用 alert 盖住表单——错误属于触发它的控件。
-                        if let editError, !editError.isEmpty {
-                            PIInlineMessage(kind: .danger, text: editError)
-                                .accessibilityIdentifier("providers.editError")
-                        }
-                        PIGroup("Provider 配置") {
-                            VStack(alignment: .leading, spacing: PISpacing.s16) {
-                                PIFormField(label: "名称") {
-                                    TextField("localhost", text: $editName)
-                                        .accessibilityIdentifier("providers.editName")
-                                }
-                                PIFormField(label: "Base URL") {
-                                    TextField("https://api.example.com/v1", text: $editBaseURL)
-                                        .keyboardType(.URL)
-                                        .textInputAutocapitalization(.never)
-                                        .autocorrectionDisabled()
-                                        .accessibilityIdentifier("providers.editBaseURL")
-                                }
-                                if let warning = EndpointPolicy.hostCompatibilityWarning(baseUrl: editBaseURL) {
-                                    PIInlineMessage(kind: .warning, text: warning)
-                                }
-                                PIFormField(label: "新 API Key") {
-                                    SecureField("留空保持不变", text: $editApiKey)
-                                        .textInputAutocapitalization(.never)
-                                        .autocorrectionDisabled()
-                                        .accessibilityIdentifier("providers.editAPIKey")
-                                }
-                                PIFormField(label: "模型 ID") {
-                                    TextField("model-id", text: $editModelID)
-                                        .textInputAutocapitalization(.never)
-                                        .autocorrectionDisabled()
-                                        .accessibilityIdentifier("providers.editModelID")
-                                }
-                            }
-                            .padding(PISpacing.s16)
-                        }
-                        // U14：保存期间禁止继续编辑，避免请求值与本机 Keychain 写入分叉。
-                        .disabled(isSavingEdit)
-                        if let editKeyWarning {
-                            PIInlineMessage(kind: .warning, text: editKeyWarning)
-                                .accessibilityIdentifier("providers.editKeyWarning")
-                        }
+                SettingsPage(title: "编辑 Provider") {
+                    if let editError, !editError.isEmpty {
+                        PIInlineMessage(kind: .danger, text: editError)
+                            .accessibilityIdentifier("providers.editError")
                     }
-                    .padding(.horizontal, PIMetrics.pageMargin)
-                    .padding(.vertical, PISpacing.s16)
+                    PIGroup {
+                        AdaptorProviderFields(
+                            name: $editName, baseURL: $editBaseURL, apiKey: $editApiKey,
+                            modelID: $editModelID, editing: true
+                        )
+                    }
+                    .disabled(isSavingEdit)
+                    if let editKeyWarning {
+                        PIInlineMessage(kind: .warning, text: editKeyWarning)
+                            .accessibilityIdentifier("providers.editKeyWarning")
+                    }
                 }
-                .piPageBackground()
-                .scrollDismissesKeyboard(.immediately)
-                .piDetailNavBar("编辑 Provider")
                 .toolbar {
                     ToolbarItem(placement: .cancellationAction) {
                         Button("取消") { editingProvider = nil }
@@ -246,9 +140,7 @@ struct AdaptorProvidersScreen: View {
                     Button {
                         startEditing(provider)
                     } label: {
-                        Text("编辑")
-                            .font(PIFont.captionStrong)
-                            .foregroundStyle(PIColor.accent)
+                        Text("编辑").piCaptionStrong(PIColor.accent)
                             .frame(minHeight: PIMetrics.minHitTarget)
                     }
                     .buttonStyle(.plain)
@@ -360,6 +252,10 @@ struct AdaptorProvidersScreen: View {
     }
 
     private func reload() async {
+        guard connection.state.isOnline else {
+            providers.markStale(reason: "连接服务器后可查看和保存记录。")
+            return
+        }
         guard let host = model.currentHost,
               let context = model.providerOperationContext(for: host)
         else {
@@ -528,4 +424,42 @@ struct AdaptorProvidersScreen: View {
 private struct DeleteAlert {
     let title: String
     let message: String
+}
+
+/// 创建和编辑共用输入布局，编辑时空密钥表示沿用已存凭据。
+private struct AdaptorProviderFields: View {
+    @Binding var name: String
+    @Binding var baseURL: String
+    @Binding var apiKey: String
+    @Binding var modelID: String
+    var editing = false
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: PISpacing.s12) {
+            PIFormField(label: "服务名称") {
+                TextField("localhost", text: $name)
+                    .accessibilityIdentifier(editing ? "providers.editName" : "providers.createName")
+            }
+            PIFormField(label: "Base URL") {
+                TextField("https://api.example.com/v1", text: $baseURL)
+                    .keyboardType(.URL)
+                    .piLiteralInput()
+                    .accessibilityIdentifier(editing ? "providers.editBaseURL" : "providers.createBaseURL")
+            }
+            if let warning = EndpointPolicy.hostCompatibilityWarning(baseUrl: baseURL) {
+                PIInlineMessage(kind: .warning, text: warning)
+            }
+            PIFormField(label: editing ? "新 API Key" : "API Key") {
+                SecureField(editing ? "留空保持不变" : "sk-…", text: $apiKey)
+                    .piLiteralInput()
+                    .accessibilityIdentifier(editing ? "providers.editAPIKey" : "providers.createAPIKey")
+            }
+            PIFormField(label: "模型 ID") {
+                TextField("model-id", text: $modelID)
+                    .piLiteralInput()
+                    .accessibilityIdentifier(editing ? "providers.editModelID" : "providers.createModelID")
+            }
+        }
+        .piRowInsets()
+    }
 }

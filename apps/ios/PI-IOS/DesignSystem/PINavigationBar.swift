@@ -2,33 +2,6 @@ import SwiftUI
 
 /// 导航栏：根页采用原生标题 + 右侧精选动作（底部 Tab 负责单手切根，不再占用左上角热区）；
 /// 子页采用原生大/行内标题 + 系统返回与右滑返回手势。
-struct PIRootNavBarModifier<Trailing: View>: ViewModifier {
-    let title: String
-    var displayMode: NavigationBarItem.TitleDisplayMode = .large
-    @ViewBuilder let trailing: () -> Trailing
-
-    func body(content: Content) -> some View {
-        content
-            .navigationTitle(title)
-            .navigationBarTitleDisplayMode(displayMode)
-            .toolbar {
-                ToolbarItem(placement: .topBarTrailing) {
-                    trailing()
-                }
-            }
-    }
-}
-
-struct PIDetailNavBarModifier: ViewModifier {
-    let title: String
-
-    func body(content: Content) -> some View {
-        content
-            .navigationTitle(title)
-            .navigationBarTitleDisplayMode(.inline)
-    }
-}
-
 extension View {
     /// 根页导航栏：原生标题 + 右侧操作。
     func piRootNavBar<Trailing: View>(
@@ -36,13 +9,11 @@ extension View {
         displayMode: NavigationBarItem.TitleDisplayMode = .large,
         @ViewBuilder trailing: @escaping () -> Trailing
     ) -> some View {
-        modifier(
-            PIRootNavBarModifier(
-                title: title,
-                displayMode: displayMode,
-                trailing: trailing
-            )
-        )
+        navigationTitle(title)
+            .navigationBarTitleDisplayMode(displayMode)
+            .toolbar {
+                ToolbarItem(placement: .topBarTrailing, content: trailing)
+            }
     }
 
     /// 根页导航栏（无右侧操作）。
@@ -55,7 +26,8 @@ extension View {
 
     /// 子页 / 流程页导航栏：系统返回按钮回到来源。
     func piDetailNavBar(_ title: String) -> some View {
-        modifier(PIDetailNavBarModifier(title: title))
+        navigationTitle(title)
+            .navigationBarTitleDisplayMode(.inline)
     }
 }
 
@@ -108,14 +80,7 @@ struct PISecondaryButtonStyle: ButtonStyle {
             .frame(minHeight: minHeight)
             // 次级按钮是**可交互玻璃**：iOS 26+ 按下时玻璃自己液态形变，
             // 不再靠自绘缩放。旧系统退回 `surface2` 实底 + 发丝线。
-            .piGlassSurface(
-                cornerRadius: PIRadius.control,
-                isInteractive: isEnabled,
-                fallback: AnyShapeStyle(PIColor.surface2),
-                // 次级按钮不是输入框：发丝线即可。
-                // 契约只对「必要输入边界」强制 separatorStrong（输入框 / 分段槽 / 搜索框）。
-                hairline: PIColor.separator
-            )
+            .piGlassInputSurface(isInteractive: isEnabled, inset: true)
             .opacity(isEnabled && configuration.isPressed ? 0.82 : 1)
             .scaleEffect(isEnabled && configuration.isPressed ? 0.985 : 1)
             .animation(PIMotion.quick, value: configuration.isPressed)
@@ -137,6 +102,12 @@ struct PIPrimaryButton: View {
         .buttonStyle(PIFilledButtonStyle())
         .modifier(OptionalAccessibilityIdentifier(identifier: identifier))
         .disabled(!isEnabled)
+    }
+}
+
+extension View {
+    func piOptionalIdentifier(_ identifier: String?) -> some View {
+        modifier(OptionalAccessibilityIdentifier(identifier: identifier == "" ? nil : identifier))
     }
 }
 
@@ -169,86 +140,53 @@ struct PISecondaryButton: View {
     }
 }
 
-/// 审批卡主决策按钮：accent 实心、整宽、44pt 热区；禁用时改用中性表面。
-struct PIApprovalPrimaryButton: View {
+struct PIDecisionButton: View {
+    enum Kind { case primary, secondary, danger }
+
+    let kind: Kind
     let title: String
-    var isEnabled: Bool = true
+    var isEnabled = true
     let action: () -> Void
+
+    private var foreground: Color {
+        guard isEnabled else { return PIColor.text2 }
+        switch kind {
+        case .primary: return PIColor.onAccent
+        case .secondary: return PIColor.text
+        case .danger: return PIColor.danger
+        }
+    }
 
     var body: some View {
         Button(action: action) {
-            Text(title)
+            let label = Text(title)
                 .font(PIFont.captionStrong)
-                .foregroundStyle(isEnabled ? PIColor.onAccent : PIColor.text2)
+                .foregroundStyle(foreground)
                 .frame(maxWidth: .infinity)
                 .frame(minHeight: PIMetrics.minHitTarget)
-                .background(
-                    isEnabled ? PIColor.accent : PIColor.surface2,
-                    in: RoundedRectangle(cornerRadius: PIRadius.control, style: .continuous)
-                )
+            let shape = RoundedRectangle(cornerRadius: PIRadius.control, style: .continuous)
+            switch kind {
+            case .primary:
+                label.background(isEnabled ? PIColor.accent : PIColor.surface2, in: shape)
+            case .secondary:
+                label.piGlassInputSurface(isInteractive: isEnabled, inset: true)
+            case .danger:
+                label.background(isEnabled ? PIColor.dangerSoft : PIColor.surface2, in: shape)
+                    .overlay(shape.strokeBorder(isEnabled ? PIColor.danger.opacity(0.28) : PIColor.separator,
+                                                lineWidth: PIMetrics.hairline))
+            }
         }
         .buttonStyle(PIPressableButtonStyle())
         .disabled(!isEnabled)
     }
 }
 
-/// 审批卡次级决策按钮：交互液态玻璃（旧系统退回 surface2 + 发丝线）。
-struct PIApprovalSecondaryButton: View {
-    let title: String
-    var isEnabled: Bool = true
-    let action: () -> Void
-
-    var body: some View {
-        Button(action: action) {
-            Text(title)
-                .font(PIFont.captionStrong)
-                .foregroundStyle(isEnabled ? PIColor.text : PIColor.text2)
-                .frame(maxWidth: .infinity)
-                .frame(minHeight: PIMetrics.minHitTarget)
-                .piGlassSurface(
-                    cornerRadius: PIRadius.control,
-                    isInteractive: isEnabled,
-                    fallback: AnyShapeStyle(PIColor.surface2),
-                    hairline: PIColor.separator
-                )
-        }
-        .buttonStyle(PIPressableButtonStyle())
-        .disabled(!isEnabled)
-    }
-}
-
-/// 审批卡危险决策按钮：dangerSoft 柔底 + 柔和 danger 描边，与安全动作视觉不共位。
-struct PIDangerOutlineButton: View {
-    let title: String
-    var isEnabled: Bool = true
-    let action: () -> Void
-
-    var body: some View {
-        Button(action: action) {
-            Text(title)
-                .font(PIFont.captionStrong)
-                .foregroundStyle(isEnabled ? PIColor.danger : PIColor.text2)
-                .frame(maxWidth: .infinity)
-                .frame(minHeight: PIMetrics.minHitTarget)
-                .background(
-                    isEnabled ? PIColor.dangerSoft : PIColor.surface2,
-                    in: RoundedRectangle(cornerRadius: PIRadius.control, style: .continuous)
-                )
-                .overlay(
-                    RoundedRectangle(cornerRadius: PIRadius.control, style: .continuous)
-                        .strokeBorder(isEnabled ? PIColor.danger.opacity(0.28) : PIColor.separator, lineWidth: PIMetrics.hairline)
-                )
-        }
-        .buttonStyle(PIPressableButtonStyle())
-        .disabled(!isEnabled)
-    }
-}
-
-/// 单选行（外观、离线缓存上限等浮层使用）：整行可点，选中态用柔和强调底 + 勾选。
+/// 单选行（会话配置、默认设置、外观、离线缓存、日志等全 App 统一单选）：整行可点，极简单色勾选。
 struct PIOptionRow: View {
     let title: String
     var subtitle: String? = nil
     let isSelected: Bool
+    var isEnabled: Bool = true
     var showsDivider: Bool = true
     let action: () -> Void
 
@@ -256,31 +194,31 @@ struct PIOptionRow: View {
         VStack(spacing: 0) {
             Button(action: action) {
                 HStack(alignment: .center, spacing: PISpacing.s12) {
-                    VStack(alignment: .leading, spacing: PISpacing.s4) {
+                    VStack(alignment: .leading, spacing: 2) {
                         Text(title)
                             .font(PIFont.listTitle)
-                            .foregroundStyle(PIColor.text)
-                        if let subtitle {
-                            Text(subtitle)
-                                .font(PIFont.caption)
-                                .foregroundStyle(PIColor.text2)
+                            .foregroundStyle(isEnabled ? PIColor.text : PIColor.text2)
+                            .multilineTextAlignment(.leading)
+                        if let subtitle, !subtitle.isEmpty {
+                            Text(subtitle).piCaption()
                                 .fixedSize(horizontal: false, vertical: true)
+                                .multilineTextAlignment(.leading)
                         }
                     }
                     Spacer(minLength: PISpacing.s8)
                     if isSelected {
-                        Image(systemName: "checkmark.circle.fill")
-                            .font(.system(size: 17, weight: .semibold))
-                            .foregroundStyle(PIColor.accent)
+                        Image(systemName: "checkmark")
+                            .font(.system(size: 14, weight: .semibold))
+                            .foregroundStyle(isEnabled ? PIColor.accent : PIColor.text2)
                             .accessibilityHidden(true)
                     }
                 }
-                .padding(.horizontal, PISpacing.s16)
-                .padding(.vertical, PISpacing.s12)
+                .piRowInsets()
                 .frame(minHeight: PIMetrics.listRowMinHeight)
                 .contentShape(Rectangle())
             }
-            .buttonStyle(.plain)
+            .buttonStyle(PIPressableButtonStyle())
+            .disabled(!isEnabled)
             .accessibilityAddTraits(isSelected ? [.isButton, .isSelected] : .isButton)
             if showsDivider {
                 PIRowDivider()

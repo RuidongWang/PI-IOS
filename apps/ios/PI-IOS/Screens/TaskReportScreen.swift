@@ -98,36 +98,47 @@ struct TaskReportScreen: View {
                     fallback: summary?.title ?? index?.titles[Data(sessionID.utf8)] ?? sessionID)
                 let evidence = report?.turn.status == turn.status ? report?.evidence : nil
                 if !online { TaskRecoveryRow() }
-                PICard {
-                    let badgeTint: Color = turn.status == "failed" ? PIColor.danger : (accepted || turn.status == "completed" ? PIColor.success : PIColor.text2)
-                    let badgeSoft: Color = turn.status == "failed" ? PIColor.dangerSoft : (accepted || turn.status == "completed" ? PIColor.successSoft : PIColor.surface2)
-                    Label(accepted ? "已确认完成" : turn.taskStatusText, systemImage: accepted ? "checkmark.seal" : turn.taskIcon)
-                        .font(PIFont.metaSmall.weight(.semibold))
-                        .foregroundStyle(badgeTint)
-                        .padding(.horizontal, 10)
-                        .padding(.vertical, 4)
-                        .background(badgeSoft, in: Capsule())
+                VStack(alignment: .leading, spacing: PISpacing.s8) {
                     Text(title).font(PIFont.display).foregroundStyle(PIColor.text).lineLimit(2)
-                    if !turn.taskSubtitle.isEmpty { Text(turn.taskSubtitle).font(PIFont.caption).foregroundStyle(PIColor.text2) }
+                    HStack(spacing: PISpacing.s8) {
+                        if accepted || turn.persistent?.phaseLabel != turn.taskStatusText {
+                            let tone: PIPillTone = turn.status == "failed" ? .danger : (accepted || turn.status == "completed" ? .success : .neutral)
+                            PIStatusPill(
+                                text: accepted ? "已确认完成" : turn.taskStatusText,
+                                icon: accepted ? "checkmark.seal" : turn.taskIcon,
+                                tone: tone
+                            )
+                        }
+                        if !turn.taskSubtitle.isEmpty { Text(turn.taskSubtitle).piCaption() }
+                    }
                 }
+                .padding(.horizontal, PISpacing.s8)
                 if let state = turn.persistent { PersistentDetails(state: state, budget: turn.budget) }
                 if turn.status == "failed" && turn.persistent?.phase != "needs_input" { PIInlineMessage(kind: .danger, text: SessionController.failureMessage(turn.settledReason)) }
                 if turn.status == "canceled" { PIInlineMessage(kind: .info, text: "本轮在队列中被取消，未进入执行。") }
                 if turn.status == "interrupted" && turn.persistent?.phase != "paused" { PIInlineMessage(kind: .warning, text: "执行已中止，之前的文件操作未自动撤回。") }
                 if turn.status == "uncertain" { PIInlineMessage(kind: .warning, text: "服务器无法确认执行结果。请先核对会话，避免重复提交。") }
-                if let error { PIInlineMessage(kind: .warning, text: error) }
-                PICard {
-                    let result = evidence?.testResult ?? "测试未确认"
-                    metric("工作区变化", value: evidence?.changeCount ?? "未确认")
-                    metric("测试", value: result.hasPrefix("测试") ? String(result.dropFirst(2)) : result,
-                           warning: evidence?.verification.status == .failed)
-                        .accessibilityElement(children: .ignore)
-                        .accessibilityLabel(result)
-                        .accessibilityIdentifier("tasks.verification")
-                    metric("本轮用量", value: turn.progress?.reportedTokens ?? "未上报")
-                    metric("耗时", value: turn.elapsed ?? "暂无")
+                if let error {
+                    PIStatusBanner(
+                        kind: .warning, text: error,
+                        actionTitle: online && connection.supportsTaskReports ? "刷新报告" : nil,
+                        action: refreshReport
+                    )
                 }
-                .font(PIFont.body.monospacedDigit())
+                PIGroup {
+                    let result = evidence?.testResult ?? "测试未确认"
+                    PIKeyValueRow(title: "工作区变化", value: evidence?.changeCount ?? "未确认")
+                    PIKeyValueRow(
+                        title: "测试",
+                        value: result.hasPrefix("测试") ? String(result.dropFirst(2)) : result,
+                        valueTint: evidence?.verification.status == .failed ? PIColor.danger : PIColor.text
+                    )
+                    .accessibilityElement(children: .ignore)
+                    .accessibilityLabel(result)
+                    .accessibilityIdentifier("tasks.verification")
+                    PIKeyValueRow(title: "本轮用量", value: turn.progress?.reportedTokens ?? "未上报")
+                    PIKeyValueRow(title: "耗时", value: turn.elapsed ?? "暂无", showsDivider: false)
+                }
                 if let evidence {
                     if !evidence.files.isEmpty { changes(evidence) }
                 } else if turn.isFinished {
@@ -135,33 +146,30 @@ struct TaskReportScreen: View {
                          report?.state == .unavailable ? "本轮没有可用报告。" : "报告尚未就绪。")
                         .font(PIFont.caption).foregroundStyle(PIColor.text2)
                 } else {
-                    Text("执行结束后可查看结果。")
-                        .font(PIFont.caption).foregroundStyle(PIColor.text2)
+                    Text("执行结束后可查看结果。").piCaption()
                 }
                 details(turn, evidence: evidence)
                 if online, let summary, turn.isFinished, turn.status != "uncertain" {
-                    Button("查看完整会话") { open(summary, continuing: nil) }
-                        .disabled(connection.sessionActionInFlight || saving)
+                    PISecondaryButton(title: "查看完整会话", isEnabled: !connection.sessionActionInFlight && !saving) {
+                        open(summary, continuing: nil)
+                    }
                 }
-                if online && connection.supportsTaskReports && (error != nil || report?.state == .pending) {
-                    Button("刷新报告") { connection.scheduleTaskSync(); retry += 1 }
+                if online, connection.supportsTaskReports, error == nil, report?.state == .pending {
+                    PISecondaryButton(title: "刷新报告", action: refreshReport)
                 }
             } else {
-                Text("未找到这一轮。记录可能已过期、被删除或配对已变化。")
+                PIEmptyState(title: "未找到这一轮", detail: "记录可能已过期、被删除或配对已变化。", icon: "doc.text.magnifyingglass")
             }
         }
         .safeAreaInset(edge: .bottom, spacing: 0) {
             if online, let turn = index?.turn(turnID) {
-                actions(turn, summary: turn.sessionId.flatMap { connection.catalog.session(for: $0) })
+                let summary = turn.sessionId.flatMap { connection.catalog.session(for: $0) }
+                if summary != nil || turn.canAccept {
+                    PIBottomActionBar { actions(turn, summary: summary) }
+                }
             }
         }
         .task(id: "\(online)-\(index?.turn(turnID)?.isFinished == true)-\(retry)") { await load() }
-    }
-
-    private func metric(_ title: String, value: String, warning: Bool = false) -> some View {
-        LabeledContent {
-            Text(value).foregroundStyle(warning ? PIColor.danger : PIColor.text)
-        } label: { Text(title).foregroundStyle(PIColor.text2) }
     }
 
     private func details(_ turn: RACPTurnRef, evidence: TurnReport.Evidence?) -> some View {
@@ -182,7 +190,8 @@ struct TaskReportScreen: View {
                 .padding(.top, PISpacing.s8)
                 .font(PIFont.caption).foregroundStyle(PIColor.text2)
             }
-            .font(PIFont.captionStrong)
+            .font(PIFont.listTitle)
+            .foregroundStyle(PIColor.text)
             .accessibilityIdentifier("tasks.reportDetails")
         }
     }
@@ -192,23 +201,17 @@ struct TaskReportScreen: View {
         return PIGroup("文件变化 · 归属未确认") {
             ForEach(Array(visibleFiles.enumerated()), id: \.offset) { position, file in
                 let badgeText = file.kind == .added ? "新增" : file.kind == .modified ? "修改" : "删除"
-                let badgeTint: Color = file.kind == .added ? PIColor.success : file.kind == .modified ? PIColor.text2 : PIColor.danger
-                let badgeBg: Color = file.kind == .added ? PIColor.successSoft : file.kind == .modified ? PIColor.surface2 : PIColor.dangerSoft
+                let tone: PIPillTone = file.kind == .added ? .success : file.kind == .modified ? .neutral : .danger
                 HStack(alignment: .firstTextBaseline, spacing: PISpacing.s8) {
-                    Text(badgeText)
-                        .font(PIFont.metaSmall.weight(.semibold))
-                        .foregroundStyle(badgeTint)
-                        .padding(.horizontal, 6)
-                        .padding(.vertical, 2)
-                        .background(badgeBg, in: RoundedRectangle(cornerRadius: 6, style: .continuous))
+                    PIStatusPill(text: badgeText, tone: tone)
+                        .fixedSize()
                     Text(file.path)
                         .font(PIFont.metaMono)
                         .foregroundStyle(PIColor.text)
                         .textSelection(.enabled)
                         .frame(maxWidth: .infinity, alignment: .leading)
                 }
-                .padding(.horizontal, PISpacing.s16)
-                .padding(.vertical, 10)
+                .piRowInsets(vertical: 10)
                 if position < visibleFiles.count - 1 || evidence.files.count > 3 {
                     PIRowDivider()
                 }
@@ -257,14 +260,11 @@ struct TaskReportScreen: View {
                 .accessibilityHint("仅在本机标记，可以撤销")
             }
         }
-        .padding(.horizontal, PIMetrics.pageMargin)
-        .padding(.vertical, PISpacing.s12)
-        .background(.ultraThinMaterial)
-        .overlay(alignment: .top) {
-            Rectangle()
-                .fill(PIColor.separator.opacity(0.65))
-                .frame(height: PIMetrics.hairline)
-        }
+    }
+
+    private func refreshReport() {
+        connection.scheduleTaskSync()
+        retry += 1
     }
 
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize

@@ -16,43 +16,59 @@ public enum AdaptorReleaseHTTPError: Error, Equatable, Sendable {
     case invalidResponse
 }
 
-/// 只读 GitHub 发布列表与校验文件的短连接会话。
-public struct URLSessionAdaptorReleaseHTTP: AdaptorReleaseHTTP {
+protocol CatalogRequestError: Error {
+    static var timedOut: Self { get }
+    static var cancelled: Self { get }
+    static var network: Self { get }
+    static var invalidResponse: Self { get }
+}
+
+extension AdaptorReleaseHTTPError: CatalogRequestError {}
+
+struct CatalogSession<Failure: CatalogRequestError>: Sendable {
     private let session: URLSession
     private let timeout: TimeInterval
 
-    public init(timeout: TimeInterval = 15) {
+    init(timeout: TimeInterval) {
         let configuration = URLSessionConfiguration.ephemeral
         configuration.timeoutIntervalForRequest = timeout
         configuration.timeoutIntervalForResource = timeout
         configuration.waitsForConnectivity = false
         configuration.httpMaximumConnectionsPerHost = 1
         configuration.requestCachePolicy = .reloadIgnoringLocalCacheData
-        self.session = URLSession(configuration: configuration)
+        session = URLSession(configuration: configuration)
         self.timeout = timeout
     }
 
-    public func data(for url: URL) async throws -> (Data, Int) {
-        var request = URLRequest(url: url)
-        request.timeoutInterval = timeout
-        request.setValue("application/vnd.github+json", forHTTPHeaderField: "Accept")
-        request.setValue("2022-11-28", forHTTPHeaderField: "X-GitHub-Api-Version")
-        // 不发送 Authorization：App 不内置任何 GitHub 令牌。
+    func data(for url: URL, accept: String, githubVersion: String? = nil) async throws -> (Data, Int) {
+        var request = URLRequest(url: url, timeoutInterval: timeout)
+        request.setValue(accept, forHTTPHeaderField: "Accept")
         request.setValue("PI-IOS", forHTTPHeaderField: "User-Agent")
-
+        if let githubVersion { request.setValue(githubVersion, forHTTPHeaderField: "X-GitHub-Api-Version") }
         do {
             let (data, response) = try await session.data(for: request)
-            guard let http = response as? HTTPURLResponse else {
-                throw AdaptorReleaseHTTPError.invalidResponse
-            }
+            guard let http = response as? HTTPURLResponse else { throw Failure.invalidResponse }
             return (data, http.statusCode)
         } catch let error as URLError {
             switch error.code {
-            case .timedOut: throw AdaptorReleaseHTTPError.timedOut
-            case .cancelled: throw AdaptorReleaseHTTPError.cancelled
-            default: throw AdaptorReleaseHTTPError.network
+            case .timedOut: throw Failure.timedOut
+            case .cancelled: throw Failure.cancelled
+            default: throw Failure.network
             }
         }
+    }
+}
+
+/// 只读 GitHub 发布列表与校验文件的短连接会话。
+public struct URLSessionAdaptorReleaseHTTP: AdaptorReleaseHTTP {
+    private let session: CatalogSession<AdaptorReleaseHTTPError>
+
+    public init(timeout: TimeInterval = 15) {
+        session = CatalogSession(timeout: timeout)
+    }
+
+    public func data(for url: URL) async throws -> (Data, Int) {
+        try await session.data(for: url, accept: "application/vnd.github+json", githubVersion: "2022-11-28")
     }
 }
 

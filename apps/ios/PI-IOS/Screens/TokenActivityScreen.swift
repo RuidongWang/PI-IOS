@@ -3,6 +3,7 @@ import Charts
 
 struct TokenActivityLink: View {
     let hostID: UUID
+    var identifier = "tasks.tokenActivity"
 
     var body: some View {
         PIGroup {
@@ -13,7 +14,7 @@ struct TokenActivityLink: View {
                           showsChevron: true, showsDivider: false)
             }
             .buttonStyle(PIPressableButtonStyle())
-            .accessibilityIdentifier("tasks.tokenActivity")
+            .accessibilityIdentifier(identifier)
         }
     }
 }
@@ -27,52 +28,44 @@ struct TokenActivityScreen: View {
     var body: some View {
         SettingsPage(title: "Token 活动") {
             if let host = model.currentHost, host.id == hostID {
-                HStack(spacing: 6) {
-                    Image(systemName: "server.rack")
-                        .font(.system(size: 11, weight: .semibold))
-                        .foregroundStyle(PIColor.text3)
-                        .accessibilityHidden(true)
-                    Text(host.name)
-                        .font(PIFont.captionStrong)
-                        .foregroundStyle(PIColor.text2)
-                        .lineLimit(1)
+                PISectionHeader(text: host.name)
+                let tasks = connection.tasks
+                if let error = tasks.usageError ?? tasks.error {
+                    PIInlineMessage(kind: .warning, text: error)
                 }
-                .padding(.horizontal, PISpacing.s12)
-                .padding(.vertical, 6)
-                .background(PIColor.surface2, in: Capsule())
-                .overlay(
-                    Capsule()
-                        .strokeBorder(PIColor.separator.opacity(0.6), lineWidth: PIMetrics.hairline)
-                )
-                if connection.tasks.syncing && connection.tasks.index?.lastSync == nil {
-                    ProgressView("正在同步用量…").frame(maxWidth: .infinity)
-                } else if let index = connection.tasks.index, index.binding == connection.tasks.binding,
+                if let error = tasks.botsUsageError {
+                    PIInlineMessage(kind: .warning, text: error)
+                } else if connection.state.isOnline, connection.info?.supports(.workspace) == true,
+                          connection.info?.supports(.botsTokenUsage) != true {
+                    PIInlineMessage(kind: .info, text: "升级 PI-adaptor 后可同步新的 Bots 用量。")
+                }
+                if let index = tasks.index, index.binding == tasks.binding,
                    index.binding.hostID == hostID, !connection.state.isOnline || connection.supportsTaskHistory {
                     TokenActivityContent(index: index, timeZone: timeZone)
                         .id(index.binding)
-                    if let error = connection.tasks.usageError ?? connection.tasks.error {
-                        PIInlineMessage(kind: .warning, text: error)
-                    }
                     if let date = index.lastSync {
                         let label = connection.state.isOnline ? "上次同步" : "离线 · 上次同步"
-                        Text("\(label) \(date.formatted(date: .abbreviated, time: .shortened))")
-                            .font(PIFont.caption).foregroundStyle(PIColor.text2)
+                        Text("\(label) \(date.formatted(date: .abbreviated, time: .shortened))").piCaption()
                     }
-                } else {
-                    VStack(spacing: PISpacing.s12) {
-                        PIEmptyState(title: "暂无统计数据", icon: "chart.bar.xaxis")
-                        WorkspaceFieldNote(text: unavailable)
-                    }
+                } else if tasks.syncing || tasks.botsUsageJob != nil {
+                    ProgressView("正在同步用量…").frame(maxWidth: .infinity)
+                } else if tasks.error == nil {
+                    PIEmptyState(title: "暂无统计数据", detail: unavailable, icon: "chart.bar.xaxis")
                 }
             }
         }
+        .task(id: connection.onlineTaskBinding) {
+            if connection.currentHostID == hostID { connection.scheduleBotsUsageSync() }
+        }
         .refreshable {
-            if connection.currentHostID == hostID { await connection.refreshTasks() }
+            guard connection.currentHostID == hostID else { return }
+            connection.scheduleBotsUsageSync()
+            await connection.refreshTasks()
+            await connection.tasks.botsUsageJob?.value
         }
     }
 
     private var unavailable: String {
-        if let error = connection.tasks.error { return error }
         if !connection.state.isOnline { return "连接服务器后可同步任务用量。" }
         if !connection.supportsTaskHistory { return "当前服务器未提供任务历史，请升级 PI-adaptor 至 0.1.6 或更高版本。" }
         return "下拉刷新以同步任务用量。"
@@ -98,20 +91,25 @@ private struct TokenActivityContent: View {
         let source = Source(revision: index.usageRevision, now: now, timeZone: timeZone)
         Group {
             if readFailed {
-                Button("无法读取本机用量，点此重试") { now = Date() }
-            } else if let activity, activity.total.turns > 0 {
+                PIStatusBanner(kind: .danger, text: "无法读取本机用量", actionTitle: "重试") { now = Date() }
+            } else if let activity, activity.total.hasUsage {
                 let year = selectedYear ?? activity.calendar.component(.year, from: activity.today)
+                let showsBots = activity.total.hasBots
                 VStack(alignment: .leading, spacing: PISpacing.s16) {
                     summary(activity, year: year)
-                    TokenActivityChart(series: activity.periods(in: year), calendar: activity.calendar)
-                    Text("按本机时区和任务结束日统计。删除会话或项目后，已记录的用量仍计入总量。")
-                        .font(PIFont.caption).foregroundStyle(PIColor.text2)
+                    TokenActivityChart(series: activity.periods(in: year), calendar: activity.calendar, showsBots: showsBots)
+                    Text(showsBots
+                         ? "按本机时区统计。会话按任务结束日计入，Bots 按当前设备的模型回执日期计入。删除内容后保留用量。"
+                         : "按本机时区和任务结束日统计。删除会话或项目后保留用量。")
+                        .piCaption()
                 }
+            } else if connection.tasks.syncing || connection.tasks.botsUsageJob != nil {
+                ProgressView("正在同步用量…").frame(maxWidth: .infinity)
             } else if let activity {
-                let reason = activity.total.missing > 0 ? "已结束的任务暂未上报 Token 用量。" : "任务结束并上报用量后，活动会显示在这里。"
-                VStack(spacing: PISpacing.s12) {
-                    PIEmptyState(title: "暂无 Token 活动", icon: "chart.bar.xaxis")
-                    WorkspaceFieldNote(text: reason)
+                if activity.total.hasRecords {
+                    PIEmptyState(title: "用量未上报", detail: "模型尚未上报 Token 用量，已保留这条记录。", icon: "chart.bar.xaxis")
+                } else {
+                    PIEmptyState(title: "暂无 Token 活动", detail: "模型上报用量后，活动会显示在这里。", icon: "chart.bar.xaxis")
                 }
             } else {
                 ProgressView().frame(maxWidth: .infinity)
@@ -131,22 +129,44 @@ private struct TokenActivityContent: View {
         }
     }
 
+    private func sourceRow(_ title: String, count: String, amount: String) -> some View {
+        HStack(spacing: PISpacing.s8) {
+            Text(title).piCaptionStrong(PIColor.text)
+            Text(count).piCaption()
+            Spacer(minLength: PISpacing.s4)
+            Text(amount).piCaptionStrong(PIColor.text)
+        }
+        .monospacedDigit()
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel("\(title)，\(count)")
+        .accessibilityValue(amount)
+    }
+
     private func summary(_ activity: TokenActivity, year: Int) -> some View {
         PICard {
-            Text("累计 Token")
-                .font(PIFont.captionStrong)
-                .foregroundStyle(PIColor.text2)
-            Text(activity.total.total.formatted())
+            let total = activity.total
+            HStack {
+                Text("累计 Token").piCaptionStrong().accessibilityHidden(true)
+                Spacer()
+                Text("活跃 \(activity.activeDays) 天").piCaption().monospacedDigit()
+            }
+            Text(total.total.formatted())
                 .font(.largeTitle.bold().monospacedDigit())
                 .foregroundStyle(PIColor.text)
                 .lineLimit(1)
                 .minimumScaleFactor(0.5)
                 .accessibilityLabel("累计 Token")
-                .accessibilityValue(activity.total.total.formatted())
+                .accessibilityValue(total.total.formatted())
                 .accessibilityIdentifier("tokens.total")
-            HStack(spacing: PISpacing.s8) {
-                statChip(icon: "calendar", text: "活跃 \(activity.activeDays) 天")
-                statChip(icon: "arrow.triangle.2.circlepath", text: "\(activity.total.turns) 轮任务")
+            if total.hasBots {
+                sourceRow("会话", count: "\(total.turns) 轮", amount: total.sessionAmount)
+                sourceRow("Bots", count: "\(total.botsCalls + total.botsMissing) 次调用", amount: total.botsAmount)
+                    .accessibilityIdentifier("tokens.botsTotal")
+            } else {
+                Text("会话 \(total.turns) 轮").piCaption().monospacedDigit()
+            }
+            if total.missing + total.partial > 0 {
+                Text("有 \(total.missing + total.partial) 条记录的用量未上报或不完整").piCaption(PIColor.warning)
             }
         }
         .toolbar {
@@ -169,21 +189,15 @@ private struct TokenActivityContent: View {
             }
         }
     }
+}
 
-    private func statChip(icon: String, text: String) -> some View {
-        HStack(spacing: 5) {
-            Image(systemName: icon)
-                .font(.system(size: 11, weight: .semibold))
-                .foregroundStyle(PIColor.text3)
-                .accessibilityHidden(true)
-            Text(text)
-                .font(PIFont.metaSmall.weight(.medium))
-                .monospacedDigit()
-                .foregroundStyle(PIColor.text2)
-        }
-        .padding(.horizontal, 10)
-        .padding(.vertical, 5)
-        .background(PIColor.surface2, in: Capsule())
+private extension TokenTotals {
+    var sessionAmount: String {
+        turns == 0 && missing > botsMissing ? "未上报" : sessionTotal.formatted()
+    }
+
+    var botsAmount: String {
+        botsCalls == 0 && botsMissing > 0 ? "未上报" : botsTotal.formatted()
     }
 }
 
@@ -194,6 +208,7 @@ private struct TokenActivityChart: View {
 
     let series: TokenActivity.Series
     let calendar: Calendar
+    let showsBots: Bool
     @State private var mode: Mode = .day
     @State private var selected: Int?
 
@@ -206,13 +221,13 @@ private struct TokenActivityChart: View {
     }
 
     var body: some View {
-        let last = periods.lastIndex { $0.usage.turns > 0 } ?? max(0, periods.count - 1)
+        let last = periods.lastIndex { $0.usage.hasUsage } ?? max(0, periods.count - 1)
         let offset = min(max(0, selected ?? last), max(0, periods.count - 1))
         VStack(spacing: PISpacing.s16) {
-            Picker("统计方式", selection: $mode) {
-                ForEach(Mode.allCases, id: \.self) { Text($0.rawValue).tag($0) }
-            }
-            .pickerStyle(.segmented)
+            PISegmentedControl(
+                items: Mode.allCases.map { PISegmentedItem(value: $0, title: $0.rawValue) },
+                selection: $mode
+            )
             .onChange(of: mode) { _, _ in selected = nil }
             .onChange(of: series.days.first?.start) { _, _ in selected = nil }
             if periods.indices.contains(offset) {
@@ -222,6 +237,9 @@ private struct TokenActivityChart: View {
                             .id(series.days.first?.start)
                     } else {
                         trend(periods, offset: offset)
+                            // 周柱图与累计折线使用不同坐标域，切换时避免插值出负宽度。
+                            .id(mode)
+                            .transaction { $0.animation = nil }
                     }
                 }
                 details(periods[offset], offset: offset, count: periods.count)
@@ -294,44 +312,49 @@ private struct TokenActivityChart: View {
         let usage = period.usage
         return VStack(alignment: .leading, spacing: PISpacing.s8) {
             HStack(spacing: 0) {
-                Text(periodLabel(period)).font(PIFont.listTitle).foregroundStyle(PIColor.text)
+                Text(periodLabel(period)).piRowTitle()
                     .accessibilityIdentifier("tokens.period")
                 Spacer(minLength: 0)
                 stepButton(-1, offset: offset, count: count)
                 stepButton(1, offset: offset, count: count)
             }
-            if usage.turns > 0 {
-                PICard {
-                    LabeledContent("总计", value: "\(usage.total.formatted()) Token")
-                        .font(PIFont.button).foregroundStyle(PIColor.text)
+            if usage.hasUsage {
+                let other = usage.total - usage.input - usage.output - usage.cacheRead - usage.cacheWrite
+                PIGroup {
+                    PIFormRow(showsDivider: true, minHeight: PIMetrics.minHitTarget) {
+                        HStack(alignment: .firstTextBaseline, spacing: PISpacing.s12) {
+                            Text("总计").font(PIFont.button).foregroundStyle(PIColor.text)
+                            Spacer(minLength: PISpacing.s8)
+                            Text("\(usage.total.formatted()) Token")
+                                .font(PIFont.button.monospacedDigit())
+                                .foregroundStyle(PIColor.text)
+                        }
                         .accessibilityElement(children: .ignore)
                         .accessibilityLabel("总计")
                         .accessibilityValue("\(usage.total.formatted()) Token")
                         .accessibilityIdentifier("tokens.periodTotal")
-                    PIRowDivider(leadingInset: 0).padding(.vertical, PISpacing.s4)
-                    metric("输入", usage.input)
-                    metric("输出", usage.output)
-                    metric("缓存读取", usage.cacheRead)
-                    metric("缓存写入", usage.cacheWrite)
-                    let other = usage.total - usage.input - usage.output - usage.cacheRead - usage.cacheWrite
-                    if other > 0 { metric("未分类", other) }
+                    }
+                    if showsBots {
+                        PIKeyValueRow(title: "其中 Bots", value: usage.botsAmount)
+                            .accessibilityElement(children: .ignore)
+                            .accessibilityLabel("其中 Bots")
+                            .accessibilityValue(usage.botsAmount)
+                            .accessibilityIdentifier("tokens.periodBots")
+                    }
+                    PIKeyValueRow(title: "输入", value: usage.input.formatted())
+                    PIKeyValueRow(title: "输出", value: usage.output.formatted())
+                    PIKeyValueRow(title: "缓存读取", value: usage.cacheRead.formatted())
+                    PIKeyValueRow(title: "缓存写入", value: usage.cacheWrite.formatted(), showsDivider: other > 0)
+                    if other > 0 {
+                        PIKeyValueRow(title: "未分类", value: other.formatted(), showsDivider: false)
+                    }
                 }
-                .font(PIFont.body.monospacedDigit())
             } else {
                 Text(usage.missing > 0 ? "用量未上报" : "这段时间暂无用量记录").foregroundStyle(PIColor.text2)
             }
-            if usage.turns > 0, usage.partial + usage.missing > 0 {
-                Text("部分统计 · \(usage.partial + usage.missing) 轮用量缺失或不完整")
-                    .font(PIFont.caption).foregroundStyle(PIColor.text2)
+            if usage.hasUsage, usage.partial + usage.missing > 0 {
+                Text("部分统计 · \(usage.partial + usage.missing) 条用量缺失或不完整").piCaption()
             }
-        }
-    }
-
-    private func metric(_ title: String, _ amount: Decimal) -> some View {
-        LabeledContent {
-            Text(amount.formatted()).foregroundStyle(PIColor.text)
-        } label: {
-            Text(title).foregroundStyle(PIColor.text2)
         }
     }
 

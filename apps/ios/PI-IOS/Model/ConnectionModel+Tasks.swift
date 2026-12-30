@@ -10,6 +10,7 @@ final class TaskInbox {
     var syncing = false
     var error: String?
     var usageError: String?
+    var botsUsageError: String?
     var reminders: TaskNotificationPreference?
     var changingReminders = false
     var reminderError: String?
@@ -19,6 +20,8 @@ final class TaskInbox {
     @ObservationIgnored var generation = UUID()
     @ObservationIgnored var syncJob: Task<Void, Never>?
     @ObservationIgnored var needsSync = false
+    var botsUsageJob: Task<Void, Never>?
+    @ObservationIgnored var botsUsagePending = false
     @ObservationIgnored var activityJobs: [Data: Task<Void, Never>] = [:]
 
     func persistentTurn(for session: SessionController) -> RACPTurnRef? {
@@ -37,6 +40,9 @@ final class TaskInbox {
     func cancelSync() {
         generation = UUID()
         syncJob?.cancel()
+        botsUsageJob?.cancel()
+        botsUsageJob = nil
+        botsUsagePending = false
         for job in activityJobs.values { job.cancel() }
         activityJobs.removeAll()
         syncJob = nil
@@ -71,6 +77,7 @@ extension ConnectionModel {
         tasks.index = nil
         tasks.error = nil
         tasks.usageError = nil
+        tasks.botsUsageError = nil
         tasks.reminders = nil
         tasks.reminderError = nil
         tasks.focusApprovalID = nil
@@ -104,6 +111,7 @@ extension ConnectionModel {
         }
         selectTaskBinding(binding)
         workspaceInbox.refresh(self)
+        scheduleBotsUsageSync()
         scheduleTaskSync()
         if supportsTaskReminders {
             Task { [weak self] in await self?.updateTaskReminders() }
@@ -275,7 +283,7 @@ extension ConnectionModel {
             return
         }
         do {
-            try await syncTokenUsage(updated, client: client, check: check)
+            try await syncTokenUsage(updated, source: .session, client: client, check: check)
             tasks.usageError = nil
         } catch {
             try check()
@@ -284,25 +292,64 @@ extension ConnectionModel {
         }
     }
 
-    private func syncTokenUsage(_ index: TaskIndex, client: RACPClient, check: () throws -> Void) async throws {
-        var cursor = index.usageCursor
-        var latest = index
+    /// Bots 更新只拉取该设备的增量用量，不重新分页加载会话和任务目录。
+    func scheduleBotsUsageSync() {
+        guard info?.supports(.botsTokenUsage) == true, let binding = onlineTaskBinding, let client else { return }
+        tasks.botsUsagePending = true
+        guard tasks.botsUsageJob == nil else { return }
+        let generation = tasks.generation
+        tasks.botsUsageJob = Task { [weak self] in
+            guard let self else { return }
+            defer { if self.tasks.generation == generation { self.tasks.botsUsageJob = nil } }
+            @MainActor func check() throws {
+                guard !Task.isCancelled, self.tasks.generation == generation, self.client === client,
+                      self.onlineTaskBinding == binding else { throw CancellationError() }
+            }
+            while self.tasks.botsUsagePending {
+                do {
+                    try await Task.sleep(for: .milliseconds(500))
+                    try check()
+                    self.tasks.botsUsagePending = false
+                    let index: TaskIndex
+                    if let current = self.tasks.index, current.binding == binding { index = current }
+                    else { index = try await self.cacheStore.worker.taskIndex(binding) }
+                    try check()
+                    try await self.syncTokenUsage(index, source: .bots, client: client, check: check)
+                    try check()
+                    self.tasks.botsUsageError = nil
+                } catch {
+                    guard (try? check()) != nil else { return }
+                    if let code = SessionController.serverCode(from: error), [.unauthorized, .forbidden].contains(code) {
+                        self.resetTaskBinding(binding.hostID)
+                        self.tasks.error = "无权读取任务，请核对配对。"
+                        return
+                    }
+                    self.tasks.botsUsageError = "Bots 用量未同步，下拉可重试。"
+                }
+            }
+        }
+    }
+
+    private func syncTokenUsage(_ index: TaskIndex, source: TokenUsageSource, client: RACPClient, check: () throws -> Void) async throws {
+        var cursor = source == .bots ? index.botsUsageCursor : index.usageCursor
+        var latest: TaskIndex?
+        // 中途失败时仍发布已提交的页，让下次重试接着拉取。空增量无需触发界面刷新。
+        defer {
+            if let latest, (try? check()) != nil { tasks.publish(latest) }
+        }
         var firstPage = true
         // 每页提交后才推进游标。中途切换服务器或断网时，从上次成功提交的位置继续。
         while true {
-            let page = try await client.tokenUsage(after: cursor)
+            let page = try await client.tokenUsage(after: cursor, source: source)
             try check()
             guard firstPage || (page.epoch == cursor?.epoch && page.after == cursor?.after) else {
                 throw RACPClientError.protocolMismatch("Token 用量同步期间账本已变化")
             }
             if !page.entries.isEmpty || page.cursor != cursor {
-                latest = try await cacheStore.worker.taskIndex(index.binding) { $0.applyUsage(page) }
+                latest = try await cacheStore.worker.taskIndex(index.binding) { $0.applyUsage(page, source: source) }
                 try check()
             }
-            if !page.hasMore || tasks.needsSync {
-                tasks.publish(latest)
-                return
-            }
+            if !page.hasMore || (source == .session && tasks.needsSync) { return }
             cursor = page.cursor
             firstPage = false
         }

@@ -1,6 +1,36 @@
 import XCTest
 
 final class PersistentRecoveryUITests: XCTestCase {
+    func testRunningTaskUsesOneStatusBarAndSingleLineModelChoices() {
+        continueAfterFailure = false
+        let app = XCUIApplication()
+        app.launchFixture("online-persistent-running")
+        defer { app.terminate() }
+        app.openSession("S1", fromConversation: false)
+        let edit = app.buttons["persistent.edit"]
+        XCTAssertTrue(edit.waitForExistence(timeout: 8))
+        XCTAssertTrue(app.buttons["persistent.pause"].isHittable)
+        XCTAssertFalse(app.buttons["composer.persistent"].exists)
+        XCTAssertTrue(app.buttons["composer.modelChip"].exists)
+        edit.tap()
+        let planner = app.buttons["persistent.plannerModel"]
+        XCTAssertTrue(planner.waitForExistence(timeout: 4))
+        XCTAssertEqual(planner.value as? String, "自动规划")
+        let initialHeight = planner.frame.height
+        let review = app.switches["独立审查结果"].firstMatch
+        let reviewY = review.frame.minY
+        planner.tap()
+        let model = "Project Planner · Extended Context 2026-12"
+        let option = app.buttons[model].firstMatch
+        XCTAssertTrue(option.waitForExistence(timeout: 3))
+        option.tap()
+        XCTAssertEqual(planner.value as? String, model)
+        XCTAssertEqual(planner.frame.height, initialHeight, accuracy: 1)
+        XCTAssertEqual(review.frame.minY, reviewY, accuracy: 1)
+        XCTAssertLessThanOrEqual(planner.frame.maxY, review.frame.minY + 1)
+        XCTAssertTrue(app.buttons["persistent.preview"].isEnabled)
+    }
+
     func testPersistentEditComparesOriginalAndKeepsDraftOnCancel() {
         continueAfterFailure = false
         let app = XCUIApplication()
@@ -196,9 +226,14 @@ final class SessionExperienceUITests: XCTestCase {
         let shortcut = app.buttons["budget.toggleAll"]
         XCTAssertTrue(shortcut.waitForExistence(timeout: 3))
         XCTAssertTrue(shortcut.isHittable && shortcut.isEnabled)
+        XCTAssertTrue(app.buttons["budget.help"].isHittable)
+        XCTAssertTrue(app.buttons["persistent.executionHelp"].isHittable)
+        let warning = app.descendants(matching: .any)["budget.unlimitedWarning"].firstMatch
+        XCTAssertFalse(warning.exists)
         attachScreenshot("PersistentBudgetSettings", of: app)
         shortcut.tap()
         XCTAssertTrue(app.buttons["恢复默认预算"].waitForExistence(timeout: 3))
+        XCTAssertTrue(warning.waitForExistence(timeout: 3))
         attachScreenshot("PersistentBudgetUnlimited", of: app)
         settings.buttons["启用"].tap()
         let chip = app.buttons["composer.pendingBudget"]
@@ -360,6 +395,82 @@ final class SessionExperienceUITests: XCTestCase {
         let automaticMode = app.buttons["conversation.config.permission.auto"]
         XCTAssertTrue(automaticMode.waitForExistence(timeout: 5))
         XCTAssertTrue(automaticMode.isSelected)
+    }
+
+    func testPersistentDefaultsPrefillNewPersistentTask() {
+        app.showRoot("设置")
+        let sessionDefaults = app.buttons["settings.sessionDefaults"]
+        XCTAssertTrue(sessionDefaults.waitForExistence(timeout: 5))
+        sessionDefaults.tap()
+        XCTAssertTrue(app.navigationBars["会话默认设置"].waitForExistence(timeout: 5))
+        let defaultsLink = app.buttons["sessionDefaults.persistentDefaults"]
+        for _ in 0..<5 where !defaultsLink.isHittable { app.scrollViews.firstMatch.swipeUp() }
+        XCTAssertTrue(defaultsLink.waitForExistence(timeout: 3))
+        defaultsLink.tap()
+        XCTAssertTrue(app.navigationBars["持续模式默认设置"].waitForExistence(timeout: 5))
+
+        let shortcut = app.buttons["budget.toggleAll"]
+        for _ in 0..<3 where !shortcut.isHittable { app.scrollViews.firstMatch.swipeDown() }
+        XCTAssertTrue(shortcut.waitForExistence(timeout: 4))
+        shortcut.tap()
+        XCTAssertTrue(app.buttons["恢复默认预算"].waitForExistence(timeout: 3))
+
+        let planner = app.buttons["persistentDefaults.plannerModel"]
+        for _ in 0..<4 where !planner.isHittable { app.scrollViews.firstMatch.swipeUp() }
+        XCTAssertTrue(planner.waitForExistence(timeout: 4))
+        planner.tap()
+        let alpha = app.buttons["Alpha Pro"].firstMatch
+        XCTAssertTrue(alpha.waitForExistence(timeout: 3))
+        alpha.tap()
+        XCTAssertEqual(planner.value as? String, "Alpha Pro")
+
+        let review = app.switches["独立审查结果"].firstMatch
+        for _ in 0..<4 where !review.isHittable { app.scrollViews.firstMatch.swipeUp() }
+        XCTAssertTrue(review.waitForExistence(timeout: 3))
+        review.tapSwitch()
+        XCTAssertTrue(app.buttons["persistentDefaults.reviewModel"].waitForNonExistence(timeout: 3))
+
+        let textOnly = app.switches["纯文本模式"].firstMatch
+        for _ in 0..<3 where !textOnly.isHittable { app.scrollViews.firstMatch.swipeUp() }
+        textOnly.tapSwitch()
+        let adaptive = app.switches["自动调节思考档位"].firstMatch
+        for _ in 0..<3 where !adaptive.isHittable { app.scrollViews.firstMatch.swipeUp() }
+        adaptive.tapSwitch()
+
+        let criteria = app.textFields["persistentDefaults.criteria"]
+        for _ in 0..<4 where !criteria.isHittable { app.scrollViews.firstMatch.swipeUp() }
+        XCTAssertTrue(criteria.waitForExistence(timeout: 3))
+        criteria.tap()
+        criteria.typeText("检查测试")
+        let save = app.buttons["persistentDefaults.save"]
+        XCTAssertTrue(save.waitForExistence(timeout: 3))
+        XCTAssertTrue(save.isEnabled)
+        save.tap()
+        let saved = XCTNSPredicateExpectation(predicate: NSPredicate(format: "isEnabled == false"), object: save)
+        XCTAssertEqual(XCTWaiter.wait(for: [saved], timeout: 4), .completed)
+        app.navigationBars["持续模式默认设置"].buttons.firstMatch.tap()
+        app.navigationBars["会话默认设置"].buttons.firstMatch.tap()
+        app.showRoot("工作台")
+
+        let input = openComposer()
+        input.tap()
+        input.typeText("Apply defaults")
+        let toggle = app.buttons["composer.persistent"]
+        toggle.tap()
+        XCTAssertTrue(waitForLabel(app.buttons["composer.pendingBudget"], containing: "时间不限 · Token 不限 · 请求不限"))
+        let options = app.buttons["persistent.options"]
+        XCTAssertTrue(options.waitForExistence(timeout: 3))
+        options.tap()
+        XCTAssertTrue(app.navigationBars["持续执行"].waitForExistence(timeout: 4))
+        XCTAssertTrue(app.buttons["恢复默认预算"].exists)
+        XCTAssertEqual(app.buttons["persistent.plannerModel"].value as? String, "Alpha Pro")
+        XCTAssertEqual(app.switches["独立审查结果"].firstMatch.value as? String, "0")
+        XCTAssertFalse(app.buttons["persistent.reviewModel"].exists)
+        XCTAssertEqual(app.switches["纯文本模式"].firstMatch.value as? String, "1")
+        XCTAssertEqual(app.switches["自动调节思考档位"].firstMatch.value as? String, "0")
+        XCTAssertEqual(app.textFields["persistent.criteria"].value as? String, "检查测试")
+        app.navigationBars["持续执行"].buttons["取消"].tap()
+        XCTAssertEqual(input.value as? String, "Apply defaults")
     }
 
     private func openComposer() -> XCUIElement {

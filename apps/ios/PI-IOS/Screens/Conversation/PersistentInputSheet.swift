@@ -64,64 +64,51 @@ struct PersistentInputSheet: View {
         let canConfirm = current && !reply.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
 
         NavigationStack {
-            ScrollView {
-                VStack(alignment: .leading, spacing: PISpacing.s16) {
-                    PICard(contentPadding: PISpacing.s16) {
-                        VStack(alignment: .leading, spacing: PISpacing.s12) {
-                            PIStatusPill(text: "持续执行 · 等待补充信息", icon: "infinity", tone: .accent)
-                            Text(question.text)
-                                .font(PIFont.body)
-                                .foregroundStyle(PIColor.text)
-                                .lineSpacing(3)
-                                .fixedSize(horizontal: false, vertical: true)
-                                .textSelection(.enabled)
-                        }
-                    }
+            PIPage {
+                Text(question.text).piBody()
+                    .lineSpacing(3)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .textSelection(.enabled)
 
-                    if !question.choices.isEmpty {
-                        VStack(alignment: .leading, spacing: PISpacing.s8) {
-                            PISectionHeader(text: "选择方案")
-                            VStack(spacing: PISpacing.s8) {
-                                ForEach(question.choices) { choice in
-                                    option(choice)
-                                }
+                if !question.choices.isEmpty {
+                    PIGroup("选择方案") {
+                        ForEach(question.choices) { choice in
+                            PIOptionRow(
+                                title: "\(choice.id). \(choice.text)",
+                                isSelected: selected == choice,
+                                showsDivider: choice.id != question.choices.last?.id
+                            ) {
+                                PIHaptics.selection()
+                                selected = selected == choice ? nil : choice
                             }
+                            .accessibilityIdentifier("persistent.choice.\(choice.id)")
                         }
-                    }
-
-                    PIGroup(selected == nil ? "你的回复" : "补充说明（可选）") {
-                        TextField("输入你的决定或补充要求", text: $supplement, axis: .vertical)
-                            .font(PIFont.body)
-                            .foregroundStyle(PIColor.text)
-                            .lineLimit(2...6)
-                            .padding(.horizontal, PISpacing.s16)
-                            .padding(.vertical, 14)
-                            .frame(minHeight: 72, alignment: .topLeading)
-                            .accessibilityIdentifier("persistent.inputText")
-                    }
-
-                    if request.fromSend {
-                        PISecondaryButton(
-                            title: "不恢复，单独发送原草稿",
-                            isEnabled: current && selected == nil && supplement.utf8.elementsEqual(request.original.utf8)
-                        ) {
-                            guard request.isCurrent(session: session, tasks: connection.tasks) else { return }
-                            dismiss()
-                            sendSeparately()
-                        }
-                        .accessibilityIdentifier("persistent.sendSeparately")
                     }
                 }
-                .padding(.horizontal, PIMetrics.pageMargin)
-                .padding(.top, PISpacing.s12)
-                .padding(.bottom, PISpacing.s24)
-                .frame(maxWidth: .infinity, alignment: .leading)
+
+                PIGroup(selected == nil ? "你的回复" : "补充说明（可选）") {
+                    TextField("输入你的决定或补充要求", text: $supplement, axis: .vertical)
+                        .font(PIFont.body)
+                        .foregroundStyle(PIColor.text)
+                        .lineLimit(2...6)
+                        .piRowInsets()
+                        .frame(minHeight: 72, alignment: .topLeading)
+                        .accessibilityIdentifier("persistent.inputText")
+                }
+
+                if request.fromSend {
+                    PISecondaryButton(
+                        title: "不恢复，单独发送原草稿",
+                        isEnabled: current && selected == nil && supplement.utf8.elementsEqual(request.original.utf8)
+                    ) {
+                        guard request.isCurrent(session: session, tasks: connection.tasks) else { return }
+                        dismiss()
+                        sendSeparately()
+                    }
+                    .accessibilityIdentifier("persistent.sendSeparately")
+                }
             }
-            .scrollDismissesKeyboard(.interactively)
-            .piDismissKeyboardOnTap()
-            .piPageBackground()
-            .navigationTitle(question.choices.isEmpty ? "补充信息" : "选择下一步")
-            .navigationBarTitleDisplayMode(.inline)
+            .piDetailNavBar(question.choices.isEmpty ? "补充信息" : "选择下一步")
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
                     Button("稍后处理") { dismiss() }
@@ -131,9 +118,7 @@ struct PersistentInputSheet: View {
             .safeAreaInset(edge: .bottom, spacing: 0) {
                 PIBottomActionBar {
                     if current {
-                        Text("发送后接着原任务执行，保留目标和验收条件。工具授权仍需单独处理。")
-                            .font(PIFont.caption)
-                            .foregroundStyle(PIColor.text2)
+                        Text("发送后接着原任务执行，保留目标和验收条件。工具授权仍需单独处理。").piCaption()
                             .fixedSize(horizontal: false, vertical: true)
                     } else {
                         PIInlineMessage(kind: .warning, text: "会话、任务或草稿已变化，请关闭后重新打开。")
@@ -152,55 +137,5 @@ struct PersistentInputSheet: View {
                 }
             }
         }
-    }
-
-    private func option(_ choice: PersistentQuestion.Choice) -> some View {
-        let checked = selected == choice
-        return Button {
-            PIHaptics.selection()
-            withAnimation(PIMotion.quick) {
-                selected = checked ? nil : choice
-            }
-        } label: {
-            HStack(alignment: .center, spacing: PISpacing.s12) {
-                Text(choice.id)
-                    .font(PIFont.captionStrong)
-                    .frame(width: 28, height: 28)
-                    .foregroundStyle(checked ? PIColor.onAccent : PIColor.accent)
-                    .background(checked ? PIColor.accent : PIColor.accentSoft, in: Circle())
-                    .accessibilityHidden(true)
-                Text(choice.text)
-                    .font(PIFont.body)
-                    .foregroundStyle(PIColor.text)
-                    .multilineTextAlignment(.leading)
-                    .fixedSize(horizontal: false, vertical: true)
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                Image(systemName: checked ? "checkmark.circle.fill" : "circle")
-                    .font(.system(size: 19))
-                    .foregroundStyle(checked ? PIColor.accent : PIColor.text3.opacity(0.65))
-                    .accessibilityHidden(true)
-            }
-            .padding(.horizontal, PISpacing.s16)
-            .padding(.vertical, 14)
-            .frame(minHeight: 54)
-            .accessibilityElement(children: .combine)
-            .piGlassSurface(
-                cornerRadius: PIRadius.card,
-                isInteractive: true,
-                tint: checked ? PIColor.accentSoft : nil,
-                fallback: AnyShapeStyle(checked ? PIColor.accentSoft : PIColor.surface),
-                hairline: checked ? PIColor.accent : PIColor.separator
-            )
-            .overlay {
-                if checked {
-                    RoundedRectangle(cornerRadius: PIRadius.card, style: .continuous)
-                        .strokeBorder(PIColor.accent.opacity(0.7), lineWidth: 1.5)
-                }
-            }
-            .contentShape(Rectangle())
-        }
-        .buttonStyle(PIPressableButtonStyle())
-        .accessibilityAddTraits(checked ? .isSelected : [])
-        .accessibilityIdentifier("persistent.choice.\(choice.id)")
     }
 }

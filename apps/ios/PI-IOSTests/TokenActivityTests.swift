@@ -21,9 +21,103 @@ final class TokenActivityTests: XCTestCase {
     }
 
     @MainActor
+    func testBotsAndSessionsShareTotalsWithIndependentCursorsAndEncryptedReplay() async throws {
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let url = directory.appendingPathComponent("cache.sqlite")
+        let store = SessionCacheStore(offlineCacheLimit: 20, fileURL: url, beforeHydratePublish: {})
+        let binding = TaskBinding(hostID: UUID(), serverID: "host", deviceID: "owner")
+        let first = try turn("first", at: "2025-12-31T15:00:00Z", total: 50)
+        let sessionPage = try TokenUsagePage.decoded(from: .object([
+            "epoch": .string(UUID().uuidString), "after": .number(0), "hasMore": .bool(false),
+            "entries": .array([try JSONDecoder().decode(JSONValue.self, from: JSONEncoder().encode(TokenSample(first)))])
+        ]))
+        let tokens: JSONValue = .object(["input": .number(10), "output": .number(5), "cacheRead": .number(3),
+                                        "cacheWrite": .number(2), "total": .number(20)])
+        func bot(_ id: String, _ time: String, missing: Bool = false) -> JSONValue {
+            var record: [String: JSONValue] = ["source": .string("bots"), "digest": .string(String(repeating: id, count: 64)),
+                                              "settledAt": .string(time), "partial": .bool(missing)]
+            if !missing { record["tokens"] = tokens }
+            return .object(record)
+        }
+        let botsPage = try TokenUsagePage.decoded(from: .object([
+            "epoch": .string(UUID().uuidString), "after": .number(0), "hasMore": .bool(false),
+            "entries": .array([bot("a", "2025-12-31T15:30:00Z"), bot("b", "2025-12-31T16:00:00Z"),
+                               bot("c", "2026-01-01T01:00:00Z", missing: true)])
+        ]))
+        let legacy = try await store.worker.taskIndex(binding) { index in
+            index.reconcile([first], retention: 1000)
+            index.applyUsage(sessionPage)
+        }
+        XCTAssertNil(legacy.botsUsageCursor)
+        _ = try await store.worker.taskIndex(binding) { index in
+            index.applyUsage(botsPage, source: .bots)
+            index.remove([Data("a".utf8)])
+        }
+        let reopened = SessionCacheStore(offlineCacheLimit: 20, fileURL: url, beforeHydratePublish: {})
+        let saved = try await reopened.worker.taskIndex(binding)
+        XCTAssertTrue(saved.usage.isEmpty)
+        XCTAssertEqual(saved.usageCursor, sessionPage.cursor)
+        XCTAssertEqual(saved.botsUsageCursor, botsPage.cursor)
+        let now = try Date("2026-01-02T00:00:00Z", strategy: .iso8601)
+        let zone = try XCTUnwrap(TimeZone(identifier: "Asia/Shanghai"))
+        let activity = try await reopened.worker.tokenActivity(saved, now: now, timeZone: zone)
+        let replay = try await reopened.worker.taskIndex(binding) { $0.applyUsage(botsPage, source: .bots) }
+        let repeated = try await reopened.worker.tokenActivity(replay, now: now, timeZone: zone)
+        XCTAssertEqual(repeated.total, activity.total)
+        XCTAssertEqual(activity.total.sessionTotal, 50)
+        XCTAssertEqual(activity.total.total, 90)
+        XCTAssertEqual(activity.total.input, 30)
+        XCTAssertEqual(activity.total.cacheRead, 11)
+        XCTAssertEqual(activity.total.botsTotal, 40)
+        XCTAssertEqual(activity.total.botsCalls, 2)
+        XCTAssertEqual(activity.total.botsMissing, 1)
+        XCTAssertEqual(activity.total.turns, 1)
+        XCTAssertEqual(activity.activeDays, 2)
+        let series = activity.periods(in: 2026)
+        XCTAssertEqual(series.days[0].usage.botsTotal, 20)
+        XCTAssertEqual(series.days[0].usage.turns, 0)
+        XCTAssertTrue(series.days[0].usage.hasUsage)
+        XCTAssertEqual(series.weeks[0].usage.total, 20)
+        XCTAssertEqual(series.cumulative.last?.usage, activity.total)
+        let other = TaskBinding(hostID: binding.hostID, serverID: binding.serverID, deviceID: "other")
+        let foreign = try await reopened.worker.taskIndex(other)
+        let isolated = try await reopened.worker.tokenActivity(foreign, now: now, timeZone: zone)
+        XCTAssertEqual(isolated.total, TokenTotals())
+    }
+
+    @MainActor
     func testUsageTracksTurnsOnceAcrossSyncRestartAndCalendarBoundaries() async {
         XCTAssertNoThrow(try checkTokenActivityTracksReportedTurnsAcrossSyncAndCalendarBoundaries())
         await assertAsyncNoThrow(checkUsageSurvivesDeletionRestartAndDuplicateTerminalEvents)
+    }
+
+    func testMissingUsageRecordsRemainDistinctFromNoActivity() throws {
+        let binding = TaskBinding(hostID: UUID(), serverID: "server", deviceID: "device")
+        let now = try Date("2026-01-02T00:00:00Z", strategy: .iso8601)
+        let zone = try XCTUnwrap(TimeZone(identifier: "Asia/Shanghai"))
+
+        var missingSession = TaskIndex(binding: binding)
+        missingSession.reconcile([try turn("missing-session", at: "2026-01-01T12:00:00Z", total: 0)], retention: 10)
+        XCTAssertEqual(TokenSample(try XCTUnwrap(missingSession.turns.first))?.tokens, nil)
+        let sessionActivity = TokenActivity(samples: missingSession.usage.values, now: now, timeZone: zone)
+        XCTAssertTrue(sessionActivity.total.hasRecords)
+        XCTAssertFalse(sessionActivity.total.hasUsage)
+
+        var missingBots = TaskIndex(binding: binding)
+        let botsPage = try TokenUsagePage.decoded(from: .object([
+            "epoch": .string(UUID().uuidString), "after": .number(0), "hasMore": .bool(false),
+            "entries": .array([.object([
+                "source": .string("bots"), "digest": .string(String(repeating: "x", count: 64)),
+                "settledAt": .string("2026-01-01T12:30:00Z"), "partial": .bool(true)
+            ])])
+        ]))
+        missingBots.applyUsage(botsPage, source: .bots)
+        let botsActivity = TokenActivity(samples: missingBots.usage.values, now: now, timeZone: zone)
+        XCTAssertTrue(botsActivity.total.hasRecords)
+        XCTAssertFalse(botsActivity.total.hasUsage)
+        XCTAssertEqual(botsActivity.total.botsMissing, 1)
     }
 
     private func checkTokenActivityTracksReportedTurnsAcrossSyncAndCalendarBoundaries() throws {

@@ -124,7 +124,6 @@ struct InstallAdaptorScreen: View {
             if let host {
                 targetSection(host)
                 bundleVersionWarningCard
-                receiptSection(host)
                 configurationSection
                 statusBanners
                 if coordinator.state != nil {
@@ -162,36 +161,29 @@ struct InstallAdaptorScreen: View {
         ) {
             if let trust = coordinator.pendingDirectTrust {
                 NavigationStack {
-                    ScrollView {
-                        VStack(alignment: .leading, spacing: PISpacing.s16) {
-                            Text("SHA-256")
-                                .font(PIFont.caption)
-                                .foregroundStyle(PIColor.text2)
+                    SettingsPage(title: "确认直连证书") {
+                        PICard(surface: .inset) {
+                            Text("证书 SHA-256").piCaptionStrong()
                             Text(wrappedFingerprint(trust.certificateSHA256))
                                 .font(PIFont.codeMono)
                                 .textSelection(.enabled)
                                 .accessibilityLabel(trust.certificateSHA256)
                                 .accessibilityIdentifier("installHost.directTrustPin")
-                            Text("hostId")
-                                .font(PIFont.caption)
-                                .foregroundStyle(PIColor.text2)
+                            Text("hostId").piCaptionStrong()
                             Text(trust.hostId)
                                 .font(PIFont.codeMono)
                                 .textSelection(.enabled)
                                 .accessibilityIdentifier("installHost.directTrustHostId")
-                            PIPrimaryButton(title: "授权直连") {
-                                coordinator.authorizePendingDirectTrust()
-                            }
-                            .accessibilityIdentifier("installHost.directAuthorize")
-                            PISecondaryButton(title: "仅使用 SSH") {
-                                coordinator.rejectPendingDirectTrust()
-                            }
-                            .accessibilityIdentifier("installHost.directSSHOnly")
                         }
-                        .padding(PIMetrics.pageMargin)
+                        PIPrimaryButton(title: "授权直连") {
+                            coordinator.authorizePendingDirectTrust()
+                        }
+                        .accessibilityIdentifier("installHost.directAuthorize")
+                        PISecondaryButton(title: "仅使用 SSH") {
+                            coordinator.rejectPendingDirectTrust()
+                        }
+                        .accessibilityIdentifier("installHost.directSSHOnly")
                     }
-                    .navigationTitle("确认直连证书")
-                    .navigationBarTitleDisplayMode(.inline)
                 }
             }
         }
@@ -246,15 +238,11 @@ struct InstallAdaptorScreen: View {
             )
             .accessibilityIdentifier("installHost.directError")
             if !coordinator.activity.isEmpty {
-                Text(coordinator.activity)
-                    .font(PIFont.caption)
-                    .foregroundStyle(PIColor.text2)
+                Text(coordinator.activity).piCaption()
                     .fixedSize(horizontal: false, vertical: true)
                     .accessibilityIdentifier("installHost.directRetryActivity")
             }
-        case .failed:
-            PIInlineMessage(kind: .danger, text: "安装未完成，原因见下方。")
-        case .idle:
+        case .failed, .idle:
             EmptyView()
         }
     }
@@ -265,9 +253,12 @@ struct InstallAdaptorScreen: View {
             PIListRow(
                 title: host.name,
                 subtitle: "\(host.address) · \(host.statusText)",
-                showsDivider: false
+                icon: "server.rack",
+                isReadOnly: true,
+                showsDivider: host.installReceipt != nil
             )
             .accessibilityIdentifier("installHost.target")
+            receiptSection(host)
         }
     }
 
@@ -288,9 +279,10 @@ struct InstallAdaptorScreen: View {
                 "端口 \(receipt.hostPort)",
                 receipt.completedAt.formatted(date: .abbreviated, time: .shortened),
             ].compactMap { $0 }.filter { !$0.isEmpty }.joined(separator: " · ")
-            PIGroup("上次安装") {
-                PIListRow(title: "v\(receipt.version)", subtitle: meta, showsDivider: false)
-            }
+            PIListRow(
+                title: "上次安装", subtitle: meta, value: receipt.version,
+                icon: "clock", isReadOnly: true, showsDivider: false
+            )
         }
     }
 
@@ -322,13 +314,12 @@ struct InstallAdaptorScreen: View {
                 ) {
                     TextField("44271", text: $portText)
                         .keyboardType(.numberPad)
-                        .textInputAutocapitalization(.never)
-                        .autocorrectionDisabled()
+                        .piLiteralInput()
                         .focused($portFocused)
                         .accessibilityIdentifier("installHost.port")
                 }
             }
-            PIFormRow(showsDivider: coordinator.resolvedRelease != nil) {
+            PIFormRow {
                 VStack(alignment: .leading, spacing: PISpacing.s8) {
                     PIFormField(
                         label: initialDirectEndpoint == nil ? "直连地址（可选）" : "直连地址",
@@ -336,8 +327,7 @@ struct InstallAdaptorScreen: View {
                     ) {
                         TextField("wss://host:9443/v1/racp/ws", text: $directEndpoint)
                             .keyboardType(.URL)
-                            .textInputAutocapitalization(.never)
-                            .autocorrectionDisabled()
+                            .piLiteralInput()
                             .accessibilityIdentifier("installHost.directEndpoint")
                     }
                     if let directConfiguration, directConfiguration.directPort < 1024 {
@@ -363,9 +353,7 @@ struct InstallAdaptorScreen: View {
                                     .accessibilityIdentifier("installHost.directPort")
                             }
                             .padding(.top, PISpacing.s8)
-                            Text("留空时使用 WSS 地址的端口。经端口转发时，可填服务器实际监听端口。")
-                                .font(PIFont.caption)
-                                .foregroundStyle(PIColor.text2)
+                            Text("留空时使用 WSS 地址的端口。经端口转发时，可填服务器实际监听端口。").piCaption()
                         }
                         .font(PIFont.captionStrong)
                         .accessibilityIdentifier("installHost.directAdvanced")
@@ -373,6 +361,13 @@ struct InstallAdaptorScreen: View {
                 }
             }
             .disabled(coordinator.isRunning)
+            PIFormRow(showsDivider: coordinator.resolvedRelease != nil) {
+                Toggle("强制重装", isOn: $forceReinstall)
+                    .font(PIFont.body)
+                    .tint(PIColor.accent)
+                    .disabled(!canStart)
+                    .accessibilityIdentifier("installHost.forceReinstall")
+            }
             if let resolution = coordinator.resolvedRelease {
                 PIFormRow(showsDivider: false) {
                     Text("PI-adaptor \(resolution.release.version) · \(resolution.source.displayName)")
@@ -389,8 +384,9 @@ struct InstallAdaptorScreen: View {
         VStack(alignment: .leading, spacing: PISpacing.s12) {
             PISectionHeader(text: "进度")
             if let state = coordinator.state {
-                downloadCard(state)
                 PIGroup {
+                    downloadRow(state)
+                    PIRowDivider()
                     ForEach(Array(InstallStepDescriptor.all.enumerated()), id: \.element.id) { index, step in
                         let state = coordinator.value(for: step.step)
                         PIListRow(
@@ -414,8 +410,8 @@ struct InstallAdaptorScreen: View {
         }
     }
 
-    private func downloadCard(_ state: BootstrapStateFile) -> some View {
-        PICard {
+    private func downloadRow(_ state: BootstrapStateFile) -> some View {
+        VStack(alignment: .leading, spacing: PISpacing.s8) {
             PICardLabel(text: "下载")
             let downloaded = state.artifact?.downloadedBytes ?? 0
             let total = state.artifact?.bytes ?? 0
@@ -434,6 +430,8 @@ struct InstallAdaptorScreen: View {
                     .accessibilityLabel("正在下载")
             }
         }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .piRowInsets()
     }
 
     /// 失败：先说发生了什么，再说下一步；机器码退到等宽小字，供核对或报障。
@@ -441,11 +439,11 @@ struct InstallAdaptorScreen: View {
     private var failureSection: some View {
         if coordinator.phase == .failed {
             PICard {
-                PICardLabel(text: "失败")
+                Label("安装未完成", systemImage: "exclamationmark.octagon")
+                    .font(PIFont.captionStrong)
+                    .foregroundStyle(PIColor.danger)
                 if let code = coordinator.failureCode {
-                    Text(code.displayMessage)
-                        .font(PIFont.body)
-                        .foregroundStyle(PIColor.text)
+                    Text(code.displayMessage).piBody()
                         .fixedSize(horizontal: false, vertical: true)
                     Text(code.rawValue)
                         .font(PIFont.metaMono)
@@ -456,23 +454,19 @@ struct InstallAdaptorScreen: View {
                 if [.downloadFailed, .checksumMismatch].contains(coordinator.failureCode),
                    coordinator.failureCount >= 2 {
                     // 失败已由上方的错误块表达，这里只是排查建议，走中性文本色。
-                    Text("连续失败 \(coordinator.failureCount) 次：检查服务器能否访问 GitHub。")
-                        .font(PIFont.caption)
-                        .foregroundStyle(PIColor.text2)
+                    Text("连续失败 \(coordinator.failureCount) 次：检查服务器能否访问 GitHub。").piCaption()
                         .fixedSize(horizontal: false, vertical: true)
                         .accessibilityIdentifier("installHost.proxyHint")
                 }
                 if let detail = coordinator.failureDetail, !detail.isEmpty {
-                    Text(detail)
-                        .font(PIFont.caption)
-                        .foregroundStyle(PIColor.text3)
+                    Text(detail).piCaption(PIColor.text3)
                         .fixedSize(horizontal: false, vertical: true)
                         .textSelection(.enabled)
                 }
                 if coordinator.failureCode == .unitFailed {
                     SecureField("sudo 密码", text: $sudoCredential)
                         .piFieldChrome()
-                        .textContentType(.password)
+                        .textContentType(.oneTimeCode)
                         .disabled(coordinator.isRunning)
                         .accessibilityIdentifier("installHost.sudoCredential")
                     PISecondaryButton(
@@ -494,15 +488,6 @@ struct InstallAdaptorScreen: View {
     /// 一个主操作：主按钮永远是「继续安装 / 重试」；其余都是次要按钮。
     private var actions: some View {
         VStack(spacing: PISpacing.s12) {
-            PIGroup {
-                PIFormRow(showsDivider: false) {
-                    Toggle("强制重装", isOn: $forceReinstall)
-                        .font(PIFont.body)
-                        .tint(PIColor.accent)
-                        .disabled(!canStart)
-                        .accessibilityIdentifier("installHost.forceReinstall")
-                }
-            }
             PIPrimaryButton(
                 title: primaryButtonTitle,
                 isEnabled: canStart && coordinator.failureCode != .unitFailed,
@@ -587,12 +572,7 @@ struct InstallAdaptorScreen: View {
     }
 
     private var missingHostSection: some View {
-        PICard {
-            PICardLabel(text: "服务器已删除")
-            Text("返回服务器列表重新添加。")
-                .font(PIFont.body)
-                .foregroundStyle(PIColor.text2)
-        }
+        PIEmptyState(title: "服务器已删除", detail: "返回服务器列表重新添加。", icon: "server.rack")
     }
 
     private func stepIcon(_ state: String) -> (String, Color) {
@@ -645,8 +625,7 @@ private struct InstallAdaptorLogSheet: View {
                 get: { coordinator.logError },
                 set: { if $0 == nil { coordinator.dismissLogError() } }
             ))
-            .navigationTitle("安装日志")
-            .navigationBarTitleDisplayMode(.inline)
+            .piDetailNavBar("安装日志")
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
                     Button("刷新") { Task { await reload() } }

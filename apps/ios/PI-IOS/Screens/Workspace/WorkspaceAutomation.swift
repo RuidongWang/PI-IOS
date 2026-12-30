@@ -8,26 +8,15 @@ struct WorkspaceMemories: View {
 
     var body: some View {
         let allMemories = store.board?.memories ?? []
-        WorkspacePage(spacing: PISpacing.s24) {
-            VStack(alignment: .leading, spacing: PISpacing.s8) {
-                PIGroup {
-                    PIListRow(
-                        title: "新增记忆",
-                        subtitle: "仅保存你确认过的内容",
-                        icon: "plus.circle.fill",
-                        iconTint: PIColor.accent,
-                        showsChevron: true,
-                        showsDivider: false
-                    ) {
-                        store.open(.memory(nil, "", ""))
-                    }
-                }
-                WorkspaceFieldNote(text: "每次请求最多参考最近 12 条匹配的记忆。停用或删除不会撤回已发出的内容。")
-            }
-
+        WorkspacePage {
             if allMemories.isEmpty {
-                PIEmptyState(title: "还没有保存的记忆", icon: "bookmark")
-                    .padding(.top, PISpacing.s8)
+                PIEmptyState(
+                    title: "还没有保存的记忆",
+                    detail: "仅保存你确认过的内容。",
+                    actionTitle: "新增记忆",
+                    action: addMemory,
+                    icon: "bookmark"
+                )
             } else {
                 ForEach(["project", "personal", "bot", "topic"], id: \.self) { scope in
                     let entries = allMemories.filter { $0.scope == scope }
@@ -35,38 +24,28 @@ struct WorkspaceMemories: View {
                         PIGroup("\(audience[scope] ?? "") · \(entries.count)") {
                             ForEach(Array(entries.enumerated()), id: \.element.id) { index, memory in
                                 VStack(spacing: 0) {
-                                    NavigationLink(value: WorkspaceRoute.memory(memory.id, "", "")) {
-                                        HStack(alignment: .center, spacing: PISpacing.s12) {
-                                            VStack(alignment: .leading, spacing: 6) {
-                                                Text(memory.text)
-                                                    .font(PIFont.body)
-                                                    .foregroundStyle(memory.enabled ? PIColor.text : PIColor.text2)
-                                                    .lineLimit(3)
-                                                    .multilineTextAlignment(.leading)
-                                                HStack(spacing: PISpacing.s8) {
-                                                    PIStatusPill(
-                                                        text: memory.enabled ? "已启用" : "已停用",
-                                                        tone: memory.enabled ? .success : .neutral
-                                                    )
-                                                    if !memory.source.isEmpty {
-                                                        Text(memory.source)
-                                                            .font(PIFont.metaSmall)
-                                                            .foregroundStyle(PIColor.text3)
-                                                            .lineLimit(1)
-                                                    }
+                                    WorkspaceLink(route: .memory(memory.id, "", ""), minHeight: nil) {
+                                        VStack(alignment: .leading, spacing: 6) {
+                                            Text(memory.text)
+                                                .font(PIFont.body)
+                                                .foregroundStyle(memory.enabled ? PIColor.text : PIColor.text2)
+                                                .lineLimit(3)
+                                                .multilineTextAlignment(.leading)
+                                            HStack(spacing: PISpacing.s8) {
+                                                PIStatusPill(
+                                                    text: memory.enabled ? "已启用" : "已停用",
+                                                    tone: memory.enabled ? .success : .neutral
+                                                )
+                                                if !memory.source.isEmpty {
+                                                    Text(memory.source)
+                                                        .font(PIFont.metaSmall)
+                                                        .foregroundStyle(PIColor.text3)
+                                                        .lineLimit(1)
                                                 }
                                             }
-                                            Spacer(minLength: PISpacing.s8)
-                                            Image(systemName: "chevron.right")
-                                                .font(.system(size: 12, weight: .semibold))
-                                                .foregroundStyle(PIColor.text3.opacity(0.85))
-                                                .accessibilityHidden(true)
                                         }
-                                        .padding(.horizontal, PISpacing.s16)
-                                        .padding(.vertical, PISpacing.s12)
-                                        .contentShape(Rectangle())
+                                        Spacer(minLength: PISpacing.s8)
                                     }
-                                    .buttonStyle(PIPressableButtonStyle())
                                     if index < entries.count - 1 {
                                         PIRowDivider()
                                     }
@@ -76,9 +55,19 @@ struct WorkspaceMemories: View {
                     }
                 }
             }
+            WorkspaceFieldNote(text: "每次请求最多参考最近 12 条匹配的记忆。停用或删除不会撤回已发出的内容。")
         }
-        .navigationTitle("记忆")
+        .navigationTitle("长期记忆")
+        .toolbar {
+            if !allMemories.isEmpty {
+                ToolbarItem(placement: .primaryAction) {
+                    Button("新增记忆", systemImage: "plus", action: addMemory)
+                }
+            }
+        }
     }
+
+    private func addMemory() { store.open(.memory(nil, "", "")) }
 }
 
 struct WorkspaceMemoryEditor: View {
@@ -107,29 +96,19 @@ struct WorkspaceMemoryEditor: View {
 
     var body: some View {
         let count = text.utf16.count
-        WorkspacePage(spacing: PISpacing.s24) {
+        WorkspacePage {
             VStack(alignment: .leading, spacing: PISpacing.s8) {
-                PIGroup("记忆内容") {
-                    VStack(alignment: .trailing, spacing: PISpacing.s8) {
-                        TextField("需要记住的内容", text: $text, axis: .vertical)
-                            .font(PIFont.body)
-                            .foregroundStyle(PIColor.text)
-                            .lineLimit(5...14)
-                        Text("\(count) / 2048")
-                            .font(PIFont.metaSmall)
-                            .monospacedDigit()
-                            .foregroundStyle(count > 2048 ? PIColor.danger : PIColor.text3)
-                    }
-                    .padding(.horizontal, PISpacing.s16)
-                    .padding(.vertical, 14)
+                PIFormField(label: "记忆内容 · \(count)/2048", error: count > 2048 ? "请将内容精简至 2048 个字符以内。" : nil) {
+                    TextField("需要记住的内容", text: $text, axis: .vertical)
+                        .lineLimit(5...14)
                 }
-                WorkspaceFieldNote(text: "请删去密钥和敏感信息。超长文本需手动精简。")
+                WorkspaceFieldNote(text: "请删去密钥和敏感信息。")
             }
 
             VStack(alignment: .leading, spacing: PISpacing.s8) {
-                PIGroup("作用域与状态") {
+                PIGroup {
                     WorkspaceToggleRow(title: "启用", isOn: $enabled, showsDivider: true)
-                    WorkspacePickerRow(
+                    PIPickerRow(
                         title: "范围",
                         selection: $scope,
                         showsDivider: scope == "bot" || scope == "topic"
@@ -141,7 +120,7 @@ struct WorkspaceMemoryEditor: View {
                     .onChange(of: scope) { _, _ in target = "" }
 
                     if scope == "bot" || scope == "topic" {
-                        WorkspacePickerRow(title: "对象", selection: $target, showsDivider: false) {
+                        PIPickerRow(title: "对象", selection: $target, showsDivider: false) {
                             Text("请选择").tag("")
                             if scope == "bot" {
                                 ForEach(store.board?.bots ?? []) { Text($0.name).tag($0.id) }
@@ -169,13 +148,7 @@ struct WorkspaceMemoryEditor: View {
                 }
             }
         }
-        .navigationTitle("确认记忆")
-        .toolbar {
-            ToolbarItem(placement: .confirmationAction) {
-                Button("保存") { confirming = true }
-                    .disabled(!canSave)
-            }
-        }
+        .navigationTitle(memory == nil ? "新增记忆" : "编辑记忆")
         .confirmationDialog("保存到“\(audience[scope] ?? "")”？", isPresented: $confirming, titleVisibility: .visible) {
             Button("确认保存") {
                 var c = WorkspaceCommand(.memory, id: memory?.id)
@@ -195,77 +168,55 @@ struct WorkspaceRoutines: View {
 
     var body: some View {
         let routines = store.board?.routines ?? []
-        WorkspacePage(spacing: PISpacing.s24) {
-            VStack(alignment: .leading, spacing: PISpacing.s8) {
-                PIGroup {
-                    PIListRow(
-                        title: "新增例行任务",
-                        subtitle: "按固定间隔生成待办",
-                        icon: "calendar.badge.plus",
-                        iconTint: PIColor.accent,
-                        showsChevron: true,
-                        showsDivider: false
-                    ) {
-                        store.open(.compose(.init(routine: true)))
-                    }
-                }
-                WorkspaceFieldNote(text: "由主机定时创建待办。只在单独授权后才代为执行，离线不保证手机通知。")
-            }
-
+        WorkspacePage {
             if routines.isEmpty {
-                PIEmptyState(title: "还没有例行任务", icon: "calendar")
-                    .padding(.top, PISpacing.s8)
+                PIEmptyState(
+                    title: "还没有例行任务",
+                    actionTitle: "新增例行任务",
+                    action: addRoutine,
+                    icon: "calendar"
+                )
             } else {
                 PIGroup("计划列表 · \(routines.count)") {
                     ForEach(Array(routines.enumerated()), id: \.element.id) { index, routine in
                         let grant = store.board?.delegations.first(where: { $0.id == routine.id })
                         VStack(spacing: 0) {
-                            NavigationLink(value: WorkspaceRoute.delegation(routine.id)) {
-                                HStack(alignment: .center, spacing: PISpacing.s12) {
-                                    WorkspaceAvatar(
-                                        style: .icon("calendar", tone: routine.enabled ? .accent : .neutral),
-                                        size: 36
-                                    )
-                                    VStack(alignment: .leading, spacing: 4) {
-                                        Text(routine.name)
-                                            .font(PIFont.listTitle)
-                                            .foregroundStyle(PIColor.text)
-                                            .lineLimit(1)
-                                        if routine.enabled {
-                                            Text("下次：" + Date(timeIntervalSince1970: Double(routine.nextAt) / 1000).formatted(date: .abbreviated, time: .shortened))
-                                                .font(PIFont.caption)
-                                                .foregroundStyle(PIColor.text2)
-                                        } else {
-                                            Text("已停用")
-                                                .font(PIFont.caption)
-                                                .foregroundStyle(PIColor.text3)
-                                        }
-                                        if let grant {
-                                            PIStatusPill(text: "已委托 · 剩余 \(grant.remaining) 次", icon: "clock", tone: .warning)
-                                        }
+                            WorkspaceLink(route: .delegation(routine.id)) {
+                                PIRowIcon(systemName: "calendar", tint: routine.enabled ? PIColor.accent : PIColor.text2)
+                                VStack(alignment: .leading, spacing: 4) {
+                                    Text(routine.name).piRowTitle()
+                                        .lineLimit(1)
+                                    if routine.enabled {
+                                        Text("下次：" + Date(timeIntervalSince1970: Double(routine.nextAt) / 1000).formatted(date: .abbreviated, time: .shortened)).piCaption()
+                                    } else {
+                                        Text("已停用").piCaption(PIColor.text3)
                                     }
-                                    Spacer(minLength: PISpacing.s8)
-                                    Image(systemName: "chevron.right")
-                                        .font(.system(size: 12, weight: .semibold))
-                                        .foregroundStyle(PIColor.text3.opacity(0.85))
-                                        .accessibilityHidden(true)
+                                    if let grant {
+                                        PIStatusPill(text: "已委托 · 剩余 \(grant.remaining) 次", icon: "clock", tone: .warning)
+                                    }
                                 }
-                                .padding(.horizontal, PISpacing.s16)
-                                .padding(.vertical, PISpacing.s12)
-                                .frame(minHeight: 60)
-                                .contentShape(Rectangle())
+                                Spacer(minLength: PISpacing.s8)
                             }
-                            .buttonStyle(PIPressableButtonStyle())
                             if index < routines.count - 1 {
-                                PIRowDivider(leadingInset: 64)
+                                PIRowDivider(leadingInset: 52)
                             }
                         }
                     }
                 }
             }
+            WorkspaceFieldNote(text: "主机按固定间隔创建待办，单独授权后才会执行。手机离线时可能收不到通知。")
         }
         .navigationTitle("例行任务")
+        .toolbar {
+            if !routines.isEmpty {
+                ToolbarItem(placement: .primaryAction) {
+                    Button("新增例行任务", systemImage: "plus", action: addRoutine)
+                }
+            }
+        }
     }
+
+    private func addRoutine() { store.open(.compose(.init(routine: true))) }
 }
 
 extension WorkspaceBoard.Plan {
@@ -284,34 +235,28 @@ struct WorkspaceDelegation: View {
     var body: some View {
         if let item = store.board?.routines.first(where: { $0.id == id }) {
             let grant = store.board?.delegations.first(where: { $0.id == id })
-            WorkspacePage(spacing: PISpacing.s24) {
-                PICard(contentPadding: PISpacing.s16) {
-                    VStack(alignment: .leading, spacing: PISpacing.s12) {
-                        HStack(spacing: PISpacing.s8) {
-                            PIStatusPill(
-                                text: item.enabled ? "定时已启用" : "已停用",
-                                icon: item.enabled ? "calendar.badge.checkmark" : "pause.circle",
-                                tone: item.enabled ? .success : .neutral
-                            )
-                            if let grant {
-                                PIStatusPill(text: "剩余 \(grant.remaining) 次委托", icon: "clock", tone: .warning)
-                            }
-                            Spacer(minLength: 0)
+            WorkspacePage {
+                PICard {
+                    PIStatusPill(text: item.enabled ? "定时已启用" : "已停用",
+                                 icon: item.enabled ? "calendar.badge.checkmark" : "pause.circle",
+                                 tone: item.enabled ? .success : .neutral)
+                    Text(item.plan.goal)
+                        .font(PIFont.display)
+                        .foregroundStyle(PIColor.text)
+                        .fixedSize(horizontal: false, vertical: true)
+                    if item.enabled {
+                        PISecondaryButton(title: grant == nil ? "停用定时待办" : "停用并撤销委托", isEnabled: !store.blocked) {
+                            Task { await store.apply(.init(.toggle, id: id)) }
                         }
-                        Text(item.plan.goal)
-                            .font(PIFont.display)
-                            .foregroundStyle(PIColor.text)
-                            .fixedSize(horizontal: false, vertical: true)
-                        if item.enabled {
-                            PISecondaryButton(title: "停用并撤销委托", isEnabled: !store.blocked) {
-                                Task { await store.apply(.init(.toggle, id: id)) }
-                            }
-                        } else {
-                            PIPrimaryButton(title: "启用定时待办", isEnabled: !store.blocked) {
-                                Task { await store.apply(.init(.toggle, id: id)) }
-                            }
+                    } else {
+                        PIPrimaryButton(title: "启用定时待办", isEnabled: !store.blocked) {
+                            Task { await store.apply(.init(.toggle, id: id)) }
                         }
                     }
+                }
+
+                if item.enabled, let grant, item.plan.path.isEmpty {
+                    activeGrant(grant)
                 }
 
                 PIGroup("定时规则") {
@@ -332,19 +277,20 @@ struct WorkspaceDelegation: View {
                     }
                 }
 
-                PIGroup("每次运行的执行配置") {
+                PIGroup("单次执行配置") {
                     WorkspaceTaskModelRows(models: item.plan.taskModels, providers: store.providers)
                     WorkspaceKeyValueRow(title: "模型请求", value: WorkspaceBudgetText.requests(item.plan.maxRequests))
                     WorkspaceKeyValueRow(title: "Token", value: WorkspaceTokenBudget.limit(item.plan.maxTokens))
                     WorkspaceKeyValueRow(title: "执行时长", value: WorkspaceBudgetText.duration(item.plan.maxSeconds))
-                    WorkspaceKeyValueRow(title: "返工", value: WorkspaceBudgetText.repairs(item.plan.maxRepairs), showsDivider: !item.plan.path.isEmpty)
+                    WorkspaceKeyValueRow(title: "返工", value: WorkspaceBudgetText.repairs(item.plan.maxRepairs, unlimited: item.plan.unlimitedRepairs == true),
+                                         showsDivider: !item.plan.path.isEmpty)
                     if !item.plan.path.isEmpty {
                         WorkspaceKeyValueRow(title: "文件", value: item.plan.path, isMonospaced: true, showsDivider: false)
                     }
                 }
 
-                if item.enabled {
-                    authorizationSection(item, grant: grant)
+                if item.enabled && (grant == nil || !item.plan.path.isEmpty) {
+                    authorizationSection(item)
                 }
 
                 WorkspaceDeleteGroup(
@@ -363,60 +309,43 @@ struct WorkspaceDelegation: View {
         }
     }
 
+    private func activeGrant(_ grant: WorkspaceBoard.Delegation) -> some View {
+        PIGroup("限时委托生效中") {
+            PIKeyValueRow(
+                title: "到期时间",
+                value: Date(timeIntervalSince1970: Double(grant.until) / 1000).formatted(date: .abbreviated, time: .shortened)
+            )
+            PIKeyValueRow(title: "剩余次数", value: "\(grant.remaining) 次")
+            PIDangerRow(title: "立即撤销并暂停委托中的任务", isEnabled: !store.blocked) {
+                Task { await store.apply(.init(.revoke, id: id)) }
+            }
+        }
+    }
+
     @ViewBuilder
-    private func authorizationSection(_ item: WorkspaceBoard.Routine, grant: WorkspaceBoard.Delegation?) -> some View {
+    private func authorizationSection(_ item: WorkspaceBoard.Routine) -> some View {
         if !item.plan.path.isEmpty {
             PIInlineMessage(kind: .info, text: "涉及项目文件，仅生成待办，不允许无人值守执行。")
-        } else if let grant {
-            PICard(contentPadding: PISpacing.s16) {
-                VStack(alignment: .leading, spacing: PISpacing.s12) {
-                    PIStatusPill(text: "限时委托生效中", icon: "clock.fill", tone: .warning)
-                    HStack {
-                        Text("到期时间").font(PIFont.caption).foregroundStyle(PIColor.text2)
-                        Spacer()
-                        Text(Date(timeIntervalSince1970: Double(grant.until) / 1000).formatted(date: .abbreviated, time: .shortened))
-                            .font(PIFont.captionStrong)
-                            .foregroundStyle(PIColor.text)
-                    }
-                    HStack {
-                        Text("剩余次数").font(PIFont.caption).foregroundStyle(PIColor.text2)
-                        Spacer()
-                        Text("\(grant.remaining) 次")
-                            .font(PIFont.captionStrong)
-                            .monospacedDigit()
-                            .foregroundStyle(PIColor.text)
-                    }
-                    PIDangerOutlineButton(title: "立即撤销并暂停委托中的任务", isEnabled: !store.blocked) {
-                        Task { await store.apply(.init(.revoke, id: id)) }
-                    }
-                }
-            }
         } else {
             let issue = item.plan.taskModels.compactMap { $0.issue(in: store.providers) }.first
             VStack(alignment: .leading, spacing: PISpacing.s8) {
                 PIGroup("限时委托主机（默认不代跑）") {
-                    WorkspacePickerRow(title: "有效期", selection: $minutes, showsDivider: true) {
+                    PIPickerRow(title: "有效期", selection: $minutes, showsDivider: true) {
                         Text("30 分钟").tag(30)
                         Text("1 小时").tag(60)
                         Text("6 小时").tag(360)
                         Text("24 小时").tag(1440)
                     }
-                    VStack(spacing: 0) {
+                    PIFormRow(verticalPadding: PISpacing.s8, minHeight: PIMetrics.listRowMinHeight) {
                         Stepper(value: $count, in: 1...10) {
                             HStack(spacing: PISpacing.s8) {
-                                Text("最多代跑")
-                                    .font(PIFont.listTitle)
-                                    .foregroundStyle(PIColor.text)
+                                Text("最多代跑").piRowTitle()
                                 Text("\(count) 次")
                                     .font(PIFont.captionStrong)
                                     .monospacedDigit()
                                     .foregroundStyle(PIColor.accent)
                             }
                         }
-                        .padding(.horizontal, PISpacing.s16)
-                        .padding(.vertical, 10)
-                        .frame(minHeight: PIMetrics.listRowMinHeight)
-                        PIRowDivider()
                     }
                     PIFormRow(showsDivider: false) {
                         VStack(alignment: .leading, spacing: PISpacing.s12) {
@@ -444,7 +373,8 @@ struct WorkspaceDelegation: View {
             } message: { _ in
                 let services = WorkspaceTaskModel.serviceSummary(item.plan.taskModels, providers: store.providers)
                 let limits = WorkspaceBudgetText.limits(requests: item.plan.maxRequests, tokens: item.plan.maxTokens,
-                                                        seconds: item.plan.maxSeconds, repairs: item.plan.maxRepairs)
+                                                        seconds: item.plan.maxSeconds, repairs: item.plan.maxRepairs,
+                                                        unlimitedRepairs: item.plan.unlimitedRepairs == true)
                 let total = item.plan.maxRequests > 0 && count > 1 ? "合计最多 \(item.plan.maxRequests * count) 次模型请求。" : ""
                 Text("\(services)\n每次任务\(limits)。\(total)委托到期或撤销后会停止执行。手机离线时仍可能产生模型费用。")
             }

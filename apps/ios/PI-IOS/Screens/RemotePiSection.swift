@@ -26,15 +26,12 @@ struct RemotePiSection: View {
     }
 
     var body: some View {
-        PIGroup("Pi") {
-            PIListRow(
-                title: "Pi 版本",
-                subtitle: "由 PI-adaptor 自带并返回",
-                value: versionText,
-                isReadOnly: true,
-                showsDivider: false
-            )
-            .accessibilityIdentifier("servers.pi.version")
-        }
+        PIListRow(
+            title: "Pi 版本",
+            value: versionText,
+            icon: "info.circle",
+            isReadOnly: true
+        )
+        .accessibilityIdentifier("servers.pi.version")
     }
 }

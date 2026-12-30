@@ -1,6 +1,57 @@
 import XCTest
 
 final class TaskReportUITests: XCTestCase {
+    func testBotsManagementOpensUsageWithoutSessionHistory() {
+        continueAfterFailure = false
+        let app = XCUIApplication()
+        app.launchEnvironment["PI_IOS_UI_FIXTURE_ROOT"] = "workspace"
+        app.launchEnvironment["PI_IOS_UI_FIXTURE_COLOR_THEME"] = "cool"
+        app.launchArguments += ["-pi.appearance", "light"]
+        app.launchFixture("token-activity-bots-only")
+        defer { app.terminate() }
+        let management = app.buttons["管理"]
+        XCTAssertTrue(management.waitForExistence(timeout: 6))
+        management.tap()
+        let entry = app.buttons["workspace.tokenActivity"]
+        XCTAssertTrue(entry.waitForExistence(timeout: 4) && entry.isHittable)
+        attachScreenshot("bots-management", of: app)
+        entry.tap()
+        let total = app.descendants(matching: .any)["tokens.total"].firstMatch
+        XCTAssertTrue(total.waitForExistence(timeout: 5))
+        XCTAssertEqual(total.value as? String, "1,234")
+        XCTAssertEqual(app.descendants(matching: .any)["tokens.periodBots"].firstMatch.value as? String, "1,234")
+        attachScreenshot("bots-only", of: app)
+        app.goBack()
+        XCTAssertTrue(entry.waitForExistence(timeout: 4))
+    }
+
+    func testBotsUsageIsIncludedOnceInOfflineCharts() {
+        continueAfterFailure = false
+        let app = XCUIApplication()
+        app.launchEnvironment["PI_IOS_UI_FIXTURE_COLOR_THEME"] = "cool"
+        app.launchArguments += ["-pi.appearance", "light"]
+        app.launchFixture("token-activity-bots")
+        defer { app.terminate() }
+        app.buttons["tasks.center"].tap()
+        app.buttons["tasks.tokenActivity"].tap()
+        let bots = app.descendants(matching: .any)["tokens.periodBots"].firstMatch
+        let period = app.descendants(matching: .any)["tokens.periodTotal"].firstMatch
+        XCTAssertTrue(bots.waitForExistence(timeout: 6))
+        XCTAssertEqual(bots.value as? String, "1,234")
+        XCTAssertEqual(period.value as? String, "6,234 Token")
+        let summary = app.descendants(matching: .any)["tokens.botsTotal"].firstMatch
+        XCTAssertTrue(summary.label.contains("Bots"))
+        XCTAssertEqual(summary.value as? String, "1,234")
+        attachScreenshot("token-bots", of: app)
+        app.buttons["每周"].tap()
+        XCTAssertEqual(bots.value as? String, "1,234")
+        app.buttons["累计总量"].tap()
+        XCTAssertEqual(bots.value as? String, "1,234")
+        let total = app.descendants(matching: .any)["tokens.total"].firstMatch
+        XCTAssertEqual(period.value as? String, (total.value as? String ?? "") + " Token")
+        attachScreenshot("token-bots-cumulative", of: app)
+    }
+
     func testTokenActivityShowsDailyWeeklyAndCumulativeUsageOffline() {
         continueAfterFailure = false
         let app = XCUIApplication()

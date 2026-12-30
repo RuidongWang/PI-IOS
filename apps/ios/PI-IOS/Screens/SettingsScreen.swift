@@ -4,18 +4,12 @@ import PIiOSNet
 
 struct SettingsPage<Content: View>: View {
     let title: String
-    var topPadding = PISpacing.s16
+    var topPadding = PISpacing.s12
     @ViewBuilder let content: () -> Content
 
     var body: some View {
-        ScrollView {
-            VStack(alignment: .leading, spacing: PISpacing.s24, content: content)
-                .padding(.horizontal, PIMetrics.pageMargin)
-                .padding(.top, topPadding)
-                .padding(.bottom, PISpacing.s32)
-        }
-        .piPageBackground()
-        .piDetailNavBar(title)
+        PIPage(spacing: PISpacing.s16, topPadding: topPadding, content: content)
+            .piDetailNavBar(title)
     }
 }
 
@@ -30,7 +24,7 @@ struct SettingsLinkRow: View {
     var body: some View {
         PIListRow(
             title: title, subtitle: subtitle, value: value, icon: icon,
-            iconTint: PIColor.accent, showsChevron: true, showsDivider: showsDivider, action: action
+            showsChevron: true, showsDivider: showsDivider, action: action
         )
     }
 }
@@ -84,23 +78,18 @@ struct SettingsScreen: View {
 
     var body: some View {
         NavigationStack(path: $path) {
-            ScrollView {
-                VStack(alignment: .leading, spacing: PISpacing.s16) {
-                    connectionSummarySection
-                    directorySection
-                }
-                .padding(.horizontal, PIMetrics.pageMargin)
-                .padding(.top, PISpacing.s8)
-                .padding(.bottom, PISpacing.s32)
+            PIPage(topPadding: PISpacing.s8) {
+                connectionSummarySection
+                directorySection
             }
-            .piPageBackground()
             .sheet(item: $workspaceSheet) { destination in
                 if let hostID = model.currentHost?.id {
-                    WorkspacePicker(hostID: hostID, preferred: nil, destination: destination.route)
+                    WorkspaceSheet(hostID: hostID, preferred: nil, destination: destination.route)
                 }
             }
             .onChange(of: model.currentHost?.id) { _, _ in
                 workspaceSheet = nil
+                if case .tokenActivity = path.last { path.removeLast() }
             }
             // 跨页面深链：别人（会话页的恢复入口）可以直接把用户送到子页，
             // 而不是丢到设置根页让他自己再找一次。
@@ -212,35 +201,21 @@ struct SettingsScreen: View {
     /// 这里只保留状态、身份与**只读诊断**（systemd 状态、重启命令、最近错误、版本不匹配），
     /// 因为 systemd 探测走独立 SSH 通道，隧道挂了也能问出真相。
     private var connectionSummarySection: some View {
-        VStack(alignment: .leading, spacing: PISpacing.s8) {
-            PISectionHeader(text: "当前连接")
+        PIGroup(model.currentHost == nil ? "未连接服务器" : "当前连接") {
             if let host = model.currentHost {
-                PIGroup {
-                    connectionStatus(host)
-                    PIRowDivider()
-                    advancedDiagnostics(host)
-                }
+                connectionStatus(host)
+                PIRowDivider()
+                advancedDiagnostics(host)
             } else {
-                // 无主机：形态不变，只是摘要区换成一句空态 + 一个动作。
-                // 「服务器」目录行此时不出现，避免同一件事两个入口（契约 §5.5）。
-                PIGroup {
-                    PIListRow(
-                        title: "未连接服务器",
-                        subtitle: "3 步完成主机接入与模型配置",
-                        icon: "server.rack",
-                        isReadOnly: true,
-                        showsDivider: true
-                    )
-                    SettingsLinkRow(title: "快速接入向导", icon: "sparkles", showsDivider: true) {
-                        PIHaptics.light()
-                        model.openOnboarding()
-                    }
-                    .accessibilityIdentifier("settings.onboarding")
-                    SettingsLinkRow(title: "手动添加服务器", icon: "plus", showsDivider: false) {
-                        path.append(.servers)
-                    }
-                    .accessibilityIdentifier("settings.addServer")
+                SettingsLinkRow(title: "快速接入向导", icon: "sparkles", subtitle: "3 步完成主机接入与模型配置") {
+                    PIHaptics.light()
+                    model.openOnboarding()
                 }
+                .accessibilityIdentifier("settings.onboarding")
+                SettingsLinkRow(title: "手动添加服务器", icon: "plus", showsDivider: false) {
+                    path.append(.servers)
+                }
+                .accessibilityIdentifier("settings.addServer")
             }
         }
     }
@@ -294,7 +269,6 @@ struct SettingsScreen: View {
                     title: "角色与团队",
                     subtitle: sharedLibraryUnavailableReason,
                     icon: "person.3",
-                    iconTint: PIColor.accent,
                     isEnabled: supportsSharedLibrary,
                     showsChevron: supportsSharedLibrary,
                     showsDivider: true
@@ -317,7 +291,6 @@ struct SettingsScreen: View {
                     title: "任务默认预算",
                     subtitle: taskBudgetUnavailableReason,
                     icon: "gauge.with.dots.needle.50percent",
-                    iconTint: PIColor.accent,
                     isEnabled: supportsTaskBudgetDefaults,
                     showsChevron: supportsTaskBudgetDefaults,
                     showsDivider: true
@@ -365,83 +338,51 @@ struct SettingsScreen: View {
 
     private func connectionStatus(_ host: HostRecord) -> some View {
         VStack(alignment: .leading, spacing: PISpacing.s4) {
-            HStack(alignment: .center, spacing: PISpacing.s8) {
-                HStack(spacing: 6) {
-                    Circle()
-                        .fill(connection.state.bannerKind.tint)
-                        .frame(width: 7, height: 7)
-                        .accessibilityHidden(true)
-                    Text(connection.state.displayText)
-                        .font(PIFont.metaSmall.weight(.semibold))
-                        .foregroundStyle(PIColor.text)
-                }
-                .padding(.horizontal, 10)
-                .padding(.vertical, 4)
-                .background(connection.state.bannerKind.softTint, in: Capsule())
-
-                Spacer(minLength: PISpacing.s8)
-
-                if let info = connection.info {
-                    Text("v\(info.serverVersion)")
-                        .font(PIFont.metaMono)
-                        .foregroundStyle(PIColor.text2)
-                        .lineLimit(1)
-                        .padding(.horizontal, PISpacing.s8)
-                        .padding(.vertical, 3)
-                        .background(PIColor.surface2, in: Capsule())
-                        .accessibilityIdentifier("settings.hostVersion")
-                }
-            }
-            .contentShape(Rectangle())
-            .onTapGesture {
-                PIHaptics.light()
-                path.append(.servers)
-            }
-
             Button {
                 PIHaptics.light()
                 path.append(.servers)
             } label: {
-                HStack(alignment: .center, spacing: PISpacing.s12) {
-                    VStack(alignment: .leading, spacing: 4) {
-                        Text(host.name)
-                            .font(PIFont.display)
-                            .foregroundStyle(PIColor.text)
-                            .lineLimit(2)
-                            .multilineTextAlignment(.leading)
-                            .fixedSize(horizontal: false, vertical: true)
-                        if let detail = connection.state.detail {
-                            Text(detail)
-                                .font(PIFont.caption)
-                                .foregroundStyle(PIColor.text2)
-                                .multilineTextAlignment(.leading)
-                                .fixedSize(horizontal: false, vertical: true)
-                        }
-                    }
-                    Spacer(minLength: PISpacing.s8)
-                    HStack(spacing: 4) {
-                        Text("\(model.hosts.count) 台")
-                            .font(PIFont.caption)
-                            .monospacedDigit()
-                            .foregroundStyle(PIColor.text2)
-                        Image(systemName: "chevron.right")
-                            .font(.system(size: 12, weight: .semibold))
-                            .foregroundStyle(PIColor.text3.opacity(0.85))
-                            .accessibilityHidden(true)
-                    }
+                HStack(spacing: PISpacing.s12) {
+                    PIRowIcon(systemName: "server.rack")
+                    Text(host.name).piRowTitle()
+                        .multilineTextAlignment(.leading)
+                        .fixedSize(horizontal: false, vertical: true)
+                    Spacer(minLength: 0)
+                    Text("\(model.hosts.count) 台").piCaption().monospacedDigit()
+                        .fixedSize()
+                    PIRowChevron()
                 }
                 .frame(maxWidth: .infinity, minHeight: PIMetrics.minHitTarget, alignment: .leading)
                 .contentShape(Rectangle())
             }
             .buttonStyle(PIPressableButtonStyle())
-            .accessibilityElement(children: .combine)
             .accessibilityLabel("\(host.name)，服务器管理，共 \(model.hosts.count) 台")
             .accessibilityIdentifier("settings.servers")
+
+            HStack(spacing: PISpacing.s8) {
+                PIStatusPill(text: connection.state.displayText, tone: connection.state.bannerKind.pillTone, showsDot: true)
+                if let info = connection.info {
+                    Text("v\(info.serverVersion)")
+                        .font(PIFont.metaMono)
+                        .foregroundStyle(PIColor.text2)
+                        .accessibilityIdentifier("settings.hostVersion")
+                }
+            }
+            .padding(.leading, 36)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .contentShape(Rectangle())
+            .onTapGesture {
+                PIHaptics.light()
+                path.append(.servers)
+            }
+            if let detail = connection.state.detail {
+                Text(detail).piCaption().fixedSize(horizontal: false, vertical: true)
+                    .padding(.leading, 36)
+            }
         }
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .padding(.top, PIMetrics.cardPadding)
-        .padding(.horizontal, PIMetrics.cardPadding)
-        .padding(.bottom, PISpacing.s8)
+        .padding(.horizontal, PISpacing.s16)
+        .padding(.top, PISpacing.s4)
+        .padding(.bottom, PISpacing.s12)
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier("settings.connectionState")
     }
@@ -454,46 +395,14 @@ struct SettingsScreen: View {
         let showsRepair = showsPairingRepair
 
         return VStack(spacing: 0) {
-            Button {
+            PIListRow(title: "连接诊断", icon: "stethoscope", showsDivider: false, action: {
                 withAnimation(PIMotion.standard) { showsAdvancedDiagnostics.toggle() }
-            } label: {
-                HStack(spacing: PISpacing.s12) {
-                    // 可点击的入口（展开诊断）→ accent + 浅底，与只读信息区分开。
-                    PIRowIcon(
-                        systemName: "stethoscope",
-                        tint: PIColor.accent
-                    )
-                    Text("连接诊断")
-                        .font(PIFont.listTitle)
-                        .foregroundStyle(PIColor.text)
-                    Spacer(minLength: PISpacing.s8)
-                    if hasActiveDiagnosticIssue {
-                        // quiet-v2：状态色只给图标，正文走文本色；柔和胶囊提供清晰扫视落点。
-                        HStack(spacing: PISpacing.s4) {
-                            Image(systemName: "exclamationmark.triangle.fill")
-                                .font(.system(size: 10, weight: .semibold))
-                                .foregroundStyle(PIColor.warning)
-                                .accessibilityHidden(true)
-                            Text("需要处理")
-                                .font(PIFont.metaSmall.weight(.semibold))
-                                .foregroundStyle(PIColor.text)
-                        }
-                        .padding(.horizontal, PISpacing.s8)
-                        .padding(.vertical, 3)
-                        .background(PIColor.warningSoft, in: Capsule())
-                    }
-                    Image(systemName: "chevron.down")
-                        .font(.system(size: 11, weight: .semibold))
-                        .foregroundStyle(PIColor.text2)
-                        .rotationEffect(.degrees(showsAdvancedDiagnostics ? 0 : -90))
-                        .accessibilityHidden(true)
+            }) {
+                if hasActiveDiagnosticIssue {
+                    PIStatusPill(text: "需要处理", icon: "exclamationmark.triangle.fill", tone: .warning)
                 }
-                .padding(.horizontal, PISpacing.s16)
-                .padding(.vertical, PISpacing.s12)
-                .frame(minHeight: PIMetrics.minHitTarget)
-                .contentShape(Rectangle())
+                PIRowChevron().rotationEffect(.degrees(showsAdvancedDiagnostics ? 90 : 0))
             }
-            .buttonStyle(.plain)
             .accessibilityIdentifier("settings.advancedDiagnostics.toggle")
             .accessibilityValue(showsAdvancedDiagnostics ? "expanded" : "collapsed")
 
@@ -503,7 +412,6 @@ struct SettingsScreen: View {
                     PIListRow(
                         title: PairingEntryPolicy.settingsRepairTitle,
                         icon: "link",
-                        // 可点击的入口 → accent + 浅底。状态语义由上一行的「需要处理」徽标承担。
                         iconTint: PIColor.accent,
                         showsChevron: true,
                         showsDivider: true,
@@ -517,13 +425,12 @@ struct SettingsScreen: View {
                     value: isLoadingAdaptorUnit
                         ? "查询中"
                         : adaptorUnitSnapshot?.activeState ?? "未查询",
-                    icon: "gearshape.2",
-                    iconTint: PIColor.accent,
-                    showsChevron: true,
+                    icon: "arrow.clockwise",
                     showsDivider: showsRestart || hasLastError || hasMismatch,
                     action: { Task { await refreshAdaptorUnitStatus() } }
                 )
                 .accessibilityIdentifier("settings.hostUnit")
+                .accessibilityHint("刷新服务状态")
                 if showsRestart {
                     restartCommandRow
                     if hasLastError || hasMismatch { PIRowDivider() }
@@ -534,7 +441,7 @@ struct SettingsScreen: View {
                         subtitle: error,
                         icon: "exclamationmark.triangle",
                         iconTint: PIColor.danger,
-                                                isEnabled: currentAuthFailure.isFailure,
+                        isEnabled: currentAuthFailure.isFailure,
                         showsChevron: currentAuthFailure.isFailure,
                         showsDivider: hasMismatch,
                         action: currentAuthFailure.isFailure
@@ -552,13 +459,11 @@ struct SettingsScreen: View {
                         ),
                         icon: "exclamationmark.octagon",
                         iconTint: PIColor.danger,
-                                                showsChevron: true,
+                        showsChevron: true,
                         showsDivider: false,
                         action: { path.append(.installAdaptor(host.id)) }
                     ) {
-                        Text("重新安装")
-                            .font(PIFont.captionStrong)
-                            .foregroundStyle(PIColor.accent)
+                        Text("重新安装").piCaptionStrong(PIColor.accent)
                     }
                     .accessibilityIdentifier("settings.runtimeVersionMismatch")
                 }
@@ -600,57 +505,36 @@ struct SettingsScreen: View {
         showsAdvancedDiagnostics = hasActiveDiagnosticIssue
     }
 
-    /// 重启命令：服务没在跑、或当前不在线时才出现（R8：这是用户要照着输入的数据）。
     private var restartCommandRow: some View {
         let command = "systemctl --user restart pi-adaptor.service"
-        return VStack(alignment: .leading, spacing: PISpacing.s8) {
-            HStack {
-                Text("重启命令")
-                    .font(PIFont.captionStrong)
-                    .foregroundStyle(PIColor.text2)
-                Spacer()
-                Button {
-                    UIPasteboard.general.string = command
-                    copiedRestartCommand = true
-                    Task {
-                        try? await Task.sleep(for: .seconds(1.6))
-                        copiedRestartCommand = false
-                    }
-                } label: {
-                    HStack(spacing: PISpacing.s4) {
-                        Image(systemName: copiedRestartCommand ? "checkmark" : "doc.on.doc")
-                            .font(.system(size: 11, weight: .semibold))
-                            .accessibilityHidden(true)
-                        Text(copiedRestartCommand ? "已复制" : "复制")
-                            .font(PIFont.metaSmall.weight(.medium))
-                    }
-                    .foregroundStyle(copiedRestartCommand ? PIColor.success : PIColor.accent)
-                    .contentShape(Rectangle())
-                }
-                .buttonStyle(PIPressableButtonStyle())
-                .accessibilityLabel("复制重启命令")
+        return HStack(spacing: PISpacing.s12) {
+            VStack(alignment: .leading, spacing: PISpacing.s4) {
+                Text("重启命令").piCaptionStrong()
+                Text(command)
+                    .font(PIFont.metaMono)
+                    .foregroundStyle(PIColor.text)
+                    .textSelection(.enabled)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .accessibilityIdentifier("settings.restartCommand")
             }
-            Text(command)
-                .font(PIFont.metaMono)
-                .foregroundStyle(PIColor.text)
-                .textSelection(.enabled)
-                .frame(maxWidth: .infinity, alignment: .leading)
-                .fixedSize(horizontal: false, vertical: true)
-                .padding(.horizontal, PISpacing.s12)
-                .padding(.vertical, 10)
-                .background(
-                    PIColor.surface2,
-                    in: RoundedRectangle(cornerRadius: PIRadius.control, style: .continuous)
-                )
-                .overlay(
-                    RoundedRectangle(cornerRadius: PIRadius.control, style: .continuous)
-                        .strokeBorder(PIColor.separator.opacity(0.65), lineWidth: PIMetrics.hairline)
-                )
-                .accessibilityIdentifier("settings.restartCommand")
+            Spacer(minLength: 0)
+            Button {
+                UIPasteboard.general.string = command
+                copiedRestartCommand = true
+                Task {
+                    try? await Task.sleep(for: .seconds(1.6))
+                    copiedRestartCommand = false
+                }
+            } label: {
+                Image(systemName: copiedRestartCommand ? "checkmark" : "doc.on.doc")
+                    .foregroundStyle(copiedRestartCommand ? PIColor.success : PIColor.accent)
+                    .frame(width: PIMetrics.minHitTarget, height: PIMetrics.minHitTarget)
+                    .contentShape(Rectangle())
+            }
+            .buttonStyle(PIPressableButtonStyle())
+            .accessibilityLabel(copiedRestartCommand ? "已复制" : "复制重启命令")
         }
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .padding(.horizontal, PISpacing.s16)
-        .padding(.vertical, PISpacing.s12)
+        .piRowInsets()
     }
 
     private func refreshAdaptorUnitStatus() async {

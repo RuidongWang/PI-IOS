@@ -16,6 +16,7 @@ final class LiveActivityManager {
     private var activeSessionID: String?
     private var activeStartedAt: Date?
     private var lastPublishedState: PITaskActivityAttributes.ContentState?
+#endif
 
     func sync(
         isRunning: Bool,
@@ -28,6 +29,7 @@ final class LiveActivityManager {
         projectName: String?,
         isUITestFixture: Bool
     ) {
+#if canImport(ActivityKit)
         guard !isUITestFixture else { return }
         guard ActivityAuthorizationInfo().areActivitiesEnabled else { return }
 
@@ -92,9 +94,11 @@ final class LiveActivityManager {
                 endAll(immediate: true)
             }
         }
+#endif
     }
 
     func endAll(immediate: Bool = false) {
+#if canImport(ActivityKit)
         let existing = currentActivity
         currentActivity = nil
         activeSessionID = nil
@@ -111,8 +115,10 @@ final class LiveActivityManager {
                 await activity.end(nil, dismissalPolicy: immediate ? .immediate : .default)
             }
         }
+#endif
     }
 
+#if canImport(ActivityKit)
     private static func clamped(_ text: String, limit: Int) -> String {
         let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
         guard trimmed.count > limit else { return trimmed }
@@ -158,19 +164,5 @@ final class LiveActivityManager {
             || previous.toolCount != next.toolCount
             || previous.approvalToolName != next.approvalToolName
     }
-#else
-    func sync(
-        isRunning: Bool,
-        pendingApprovalTool: String?,
-        toolCount: Int,
-        lastTurnStatus: String?,
-        sessionID: String?,
-        sessionTitle: String,
-        hostName: String,
-        projectName: String?,
-        isUITestFixture: Bool
-    ) {}
-
-    func endAll(immediate: Bool = false) {}
 #endif
 }

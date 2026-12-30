@@ -83,26 +83,6 @@ enum SettingsRoute: Hashable {
         }
         return result
     }
-
-    /// 这个路由对应的界面 ID（契约 §1 的登记口径）。
-    var interfaceID: String {
-        switch self {
-        case .servers: return "servers"
-        case .preferences: return "preferences"
-        case .logs: return "logs"
-        case .addServer, .editServer: return "server-form"
-        case .installAdaptor: return "install"
-        case .models: return "models"
-        case .modelsCatalog: return "model-catalog"
-        case .adaptorProviders: return "model-server-records"
-        case .skills: return "skills"
-        case .appearance: return "appearance"
-        case .cacheLimit: return "cache-limit"
-        case .updateReminders: return "update-reminders"
-        case .sessionDefaults: return "session-defaults"
-        case .tokenActivity: return "token-activity"
-        }
-    }
 }
 
 /// 一次待交付的导航意图（契约 §2「路由与意图交付」）。

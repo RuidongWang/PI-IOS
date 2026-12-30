@@ -60,40 +60,34 @@ struct ServersScreen: View {
         let query = host.map(HostCredentialQuery.init)
         let credentials = hostCredentials[query]
         let pairing = host.map { pairingPolicy(for: $0, credentials: credentials) }
-        ScrollView {
-            VStack(alignment: .leading, spacing: PISpacing.s24) {
-                statusBanner
-                if let host, let pairing, pairing.isRepairPromoted {
-                    promotedRepairSection(for: host, policy: pairing)
-                }
-                connectionGroup
-                if let host {
-                    directSection(for: host, credentials: credentials)
-                }
-                ServerFormSection(when: \.authentication) {
-                    authGroup
-                }
-                ServerFormSection(when: \.actions) {
-                    saveButton
-                    if let host, let pairing {
-                        fingerprintSection(for: host, credentials: credentials)
-                        pairingSection(for: host, policy: pairing, credentialsLoaded: credentials != nil)
-                        RemotePiSection(host: host)
-                            .id(host.address)
-                        dangerSection(for: host)
-                    }
+        PIPage(spacing: PISpacing.s16, topPadding: PISpacing.s12, dismissesKeyboard: .immediately) {
+            if connection.isTesting && !isSaving {
+                PIStatusBanner(kind: .info, text: "正在测试连接")
+            }
+            if let host, let pairing, pairing.isRepairPromoted {
+                promotedRepairSection(for: host, policy: pairing)
+            }
+            PIGroup("连接") {
+                ServerAddressFields(draft: $draft, errors: errors)
+            }
+            .disabled(isSaving)
+            ServerFormSection(when: \.authentication) {
+                authGroup
+            }
+            if let host {
+                directSection(for: host, credentials: credentials)
+            }
+            ServerFormSection(when: \.actions) {
+                saveButton
+                if let host, let pairing {
+                    fingerprintSection(for: host, credentials: credentials)
+                    pairingSection(for: host, policy: pairing, credentialsLoaded: credentials != nil)
+                    dangerSection(for: host)
                 }
             }
-            .padding(.horizontal, PIMetrics.pageMargin)
-            .padding(.top, PISpacing.s16)
-            .padding(.bottom, PISpacing.s32)
         }
-        .modifier(ServerFormStaging(enabled: hostID != nil))
-        // 键盘弹出时会挡住「保存并测试连接」：滚动即收起键盘，
-        // 避免点了保存却没触发校验。
-        .scrollDismissesKeyboard(.immediately)
-        .piPageBackground()
         .piDetailNavBar("服务器")
+        .modifier(ServerFormStaging(enabled: hostID != nil))
         .task(id: query) { await hostCredentials.load(query) }
         .onChange(of: host?.directEndpoint) { _, endpoint in
             draft.directEndpoint = endpoint ?? ""
@@ -155,143 +149,80 @@ struct ServersScreen: View {
         )
     }
 
-    // MARK: - 状态条
-
-    @ViewBuilder
-    private var statusBanner: some View {
-        if connection.isTesting || isSaving {
-            PIStatusBanner(kind: .info, text: "正在测试连接")
-        }
-    }
-
     // MARK: - 表单
 
-    private var connectionGroup: some View {
-        PIGroup("连接") {
-            connectionField("名称", placeholder: "可选，默认用地址", text: $draft.name,
-                            error: errors.name, identifier: "servers.name")
-            PIRowDivider()
-            connectionField("地址", placeholder: "192.168.1.10", text: $draft.host,
-                            error: errors.host, identifier: "servers.host", keyboard: .URL)
-            PIRowDivider()
-            connectionField("SSH 端口", placeholder: "22", text: $draft.port,
-                            error: errors.port, identifier: "servers.port", keyboard: .numberPad)
-            PIRowDivider()
-            connectionField("用户名", placeholder: "pi", text: $draft.username,
-                            error: errors.username, identifier: "servers.username")
-            PIRowDivider()
-            connectionField("PI-adaptor 端口", placeholder: "自动探测", text: $draft.hostPort,
-                            error: errors.hostPort, identifier: "servers.adaptorPort", keyboard: .numberPad)
-        }
-        // U13：保存期间禁止再改连接身份。点击「保存并测试连接」时已冻结整份提交快照，
-        // 再让这些字段变化只会误导用户以为新值属于本次提交。
-        .disabled(isSaving)
-    }
-
-    private func connectionField(
-        _ label: String, placeholder: LocalizedStringKey, text: Binding<String>,
-        error: String?, identifier: String, keyboard: UIKeyboardType = .default
-    ) -> some View {
-        formRow {
-            PIFormField(label: label, error: error) {
-                let field = TextField(placeholder, text: text)
-                    .keyboardType(keyboard)
-                    .accessibilityIdentifier(identifier)
-                if keyboard == .numberPad {
-                    field
-                } else {
-                    field.textInputAutocapitalization(.never).autocorrectionDisabled()
-                }
-            }
-        }
-    }
-
     private var authGroup: some View {
-        PIGroup("认证") {
-            formRow {
-                PIFormField(label: "认证方式", isPill: false) {
-                    Picker("认证方式", selection: $draft.authKind) {
-                        ForEach(AuthKind.allCases) { kind in
-                            Text(kind.title).tag(kind)
-                        }
-                    }
-                    .pickerStyle(.segmented)
-                    .accessibilityIdentifier("servers.authKind")
+        ServerAuthenticationFields(selection: $draft.authKind) {
+            switch draft.authKind {
+            case .password:
+                PIFormField(
+                    label: "密码",
+                    error: errors.secret
+                ) {
+                    SecureField(passwordPlaceholder, text: $draft.secret)
+                        .textContentType(.oneTimeCode)
+                        .accessibilityIdentifier("servers.password")
                 }
-            }
-            PIRowDivider()
-            formRow {
-                switch draft.authKind {
-                case .password:
+            case .privateKey:
+                VStack(alignment: .leading, spacing: PISpacing.s8) {
                     PIFormField(
-                        label: "密码",
+                        label: "私钥文件",
                         error: errors.secret
                     ) {
-                        SecureField(passwordPlaceholder, text: $draft.secret)
-                            .textContentType(.password)
-                            .accessibilityIdentifier("servers.password")
-                    }
-                case .privateKey:
-                    VStack(alignment: .leading, spacing: PISpacing.s8) {
-                        PIFormField(
-                            label: "私钥文件",
-                            error: errors.secret
-                        ) {
-                            HStack(spacing: PISpacing.s8) {
-                                Text(draft.keyFileName ?? (draft.secret.isEmpty ? "未选择文件" : "已载入私钥内容"))
-                                    .lineLimit(1)
-                                    .truncationMode(.middle)
-                                    .accessibilityIdentifier("servers.keyFileName")
-                                Spacer(minLength: PISpacing.s8)
-                                Button(draft.secret.isEmpty ? "选择文件" : "重新选择") {
-                                    isPickingKey = true
-                                }
-                                .buttonStyle(.borderless)
-                                .accessibilityIdentifier("servers.pickKey")
-                                // 兜底通道：真机上系统选择器读不到文件时，直接把私钥文本粘进来。
-                                Button("粘贴") {
-                                    pasteKeyError = nil
-                                    isPastingKey = true
-                                }
-                                .buttonStyle(.borderless)
-                                .accessibilityIdentifier("servers.pasteKey")
-                            }
-                        }
-                        if let message = keyFileError {
-                            PIInlineMessage(kind: .danger, text: message)
-                        }
-                        if !draft.secret.isEmpty, let info = try? SSHPrivateKeyParser.info(openSSHPrivateKey: draft.secret) {
-                            Text(
-                                "识别到 \(info.displayName)"
-                                    + (info.bits > 0 ? " \(info.bits) 位" : "")
-                                    + (info.isEncrypted
-                                        ? "，已加密（\(info.cipherName)）：请填写下面的私钥口令"
-                                        : "，未加密")
-                            )
-                            .font(PIFont.caption)
-                            .foregroundStyle(PIColor.text2)
-                            .fixedSize(horizontal: false, vertical: true)
-                        }
-                        if !draft.secret.isEmpty {
-                            Button("移除已选择的私钥") {
-                                draft.secret = ""
-                                draft.keyFileName = nil
-                                keyFileError = nil
+                        HStack(spacing: PISpacing.s8) {
+                            Text(draft.keyFileName ?? (draft.secret.isEmpty ? "未选择文件" : "已载入私钥内容"))
+                                .lineLimit(1)
+                                .truncationMode(.middle)
+                                .accessibilityIdentifier("servers.keyFileName")
+                            Spacer(minLength: PISpacing.s8)
+                            Button(draft.secret.isEmpty ? "选择文件" : "重新选择") {
+                                isPickingKey = true
                             }
                             .buttonStyle(.borderless)
-                            .font(PIFont.caption)
-                            .accessibilityIdentifier("servers.removeKey")
+                            .accessibilityIdentifier("servers.pickKey")
+                            // 兜底通道：真机上系统选择器读不到文件时，直接把私钥文本粘进来。
+                            Button("粘贴") {
+                                pasteKeyError = nil
+                                isPastingKey = true
+                            }
+                            .buttonStyle(.borderless)
+                            .accessibilityIdentifier("servers.pasteKey")
                         }
-                        PIFormField(
-                            label: "私钥口令（可选）",
-                            error: errors.passphrase
-                        ) {
-                            SecureField("私钥口令", text: $draft.passphrase)
-                                .textContentType(.newPassword)
-                                .textInputAutocapitalization(.never)
-                                .autocorrectionDisabled()
-                                .accessibilityIdentifier("servers.passphrase")
+                        .accessibilityElement(children: .contain)
+                    }
+                    if let message = keyFileError {
+                        PIInlineMessage(kind: .danger, text: message)
+                    }
+                    if !draft.secret.isEmpty, let info = try? SSHPrivateKeyParser.info(openSSHPrivateKey: draft.secret) {
+                        Text(
+                            "识别到 \(info.displayName)"
+                                + (info.bits > 0 ? " \(info.bits) 位" : "")
+                                + (info.isEncrypted
+                                    ? "，已加密（\(info.cipherName)）：请填写下面的私钥口令"
+                                    : "，未加密")
+                        )
+                        .font(PIFont.caption)
+                        .foregroundStyle(PIColor.text2)
+                        .fixedSize(horizontal: false, vertical: true)
+                    }
+                    if !draft.secret.isEmpty {
+                        Button("移除已选择的私钥") {
+                            draft.secret = ""
+                            draft.keyFileName = nil
+                            keyFileError = nil
                         }
+                        .buttonStyle(.borderless)
+                        .font(PIFont.caption)
+                        .accessibilityIdentifier("servers.removeKey")
+                    }
+                    PIFormField(
+                        label: "私钥口令（可选）",
+                        error: errors.passphrase
+                    ) {
+                        SecureField("私钥口令", text: $draft.passphrase)
+                            .textContentType(.oneTimeCode)
+                            .piLiteralInput()
+                            .accessibilityIdentifier("servers.passphrase")
                     }
                 }
             }
@@ -315,21 +246,13 @@ struct ServersScreen: View {
                 saveAndTest()
             }
             if isSaving {
-                Text("保存中")
-                    .font(PIFont.caption)
-                    .foregroundStyle(PIColor.text2)
+                Text("测试期间无法修改连接信息").piCaption()
                     .accessibilityIdentifier("servers.saveFrozenHint")
             }
             if let resultMessage {
                 PIInlineMessage(kind: .info, text: "测试结果：\(resultMessage)")
             }
         }
-    }
-
-    private func formRow<Content: View>(@ViewBuilder _ content: () -> Content) -> some View {
-        content()
-            .padding(.horizontal, PISpacing.s16)
-            .padding(.vertical, PISpacing.s12)
     }
 
     // MARK: - 指纹
@@ -351,7 +274,6 @@ struct ServersScreen: View {
                 PIListRow(
                     title: "移除旧指纹后重新核对",
                     icon: "arrow.counterclockwise",
-                    showsChevron: true,
                     showsDivider: false,
                     action: {
                         guard credentialQuery == credentials.query else { return }
@@ -503,7 +425,7 @@ struct ServersScreen: View {
         .accessibilityIdentifier("servers.pairing.repairBanner")
         if isRepairingWithNewToken {
             PIGroup("重新配对") {
-                pairingTokenForm(for: host, actionTitle: repairButtonTitle)
+                pairingTokenForm(for: host, actionTitle: "重新配对并连接")
                     .accessibilityIdentifier("servers.pairing.repairForm")
             }
         }
@@ -511,20 +433,21 @@ struct ServersScreen: View {
 
     private func pairingSection(for host: HostRecord, policy: PairingEntryPolicy, credentialsLoaded: Bool) -> some View {
         return PIGroup("PI-adaptor 连接") {
+            RemotePiSection(host: host)
+                .id(host.address)
             PIListRow(
                 title: "安装或修复 PI-adaptor",
                 icon: "shippingbox",
                 iconTint: PIColor.accent,
                 isEnabled: !isSaving && !isPairing && !isDeleting,
                 showsChevron: true,
-                showsDivider: true,
+                showsDivider: credentialsLoaded || policy.hasDeviceToken,
                 action: { push(.installAdaptor(host.id)) }
             )
             .accessibilityIdentifier("servers.install")
             if policy.hasDeviceToken {
                 PIListRow(
                     title: "已保存设备令牌",
-                    subtitle: connection.state.displayText,
                     icon: "key",
                     iconTint: PIColor.success,
                     isReadOnly: true,
@@ -537,8 +460,7 @@ struct ServersScreen: View {
                     icon: "bolt",
                     iconTint: PIColor.accent,
                     isEnabled: !isSaving && !isPairing && !isDeleting,
-                    showsChevron: true,
-                    showsDivider: true,
+                    showsDivider: (policy.showsRepairEntry && !policy.isRepairPromoted) || pairingMessage != nil,
                     action: { connectExisting(host) }
                 )
                 .accessibilityIdentifier("servers.connect")
@@ -546,7 +468,7 @@ struct ServersScreen: View {
                 // 失败被拒绝时该入口已在页面顶部展开，这里不再重复一份表单。
                 if policy.showsRepairEntry, !policy.isRepairPromoted {
                     if isRepairingWithNewToken {
-                        pairingTokenForm(for: host, actionTitle: repairButtonTitle)
+                        pairingTokenForm(for: host, actionTitle: "重新配对并连接")
                             .accessibilityIdentifier("servers.pairing.repairForm")
                     } else {
                         PIListRow(
@@ -567,12 +489,9 @@ struct ServersScreen: View {
                     .accessibilityIdentifier("servers.pairing.form")
             }
             if let pairingMessage {
-                Text(pairingMessage)
-                    .font(PIFont.caption)
-                    .foregroundStyle(PIColor.text2)
+                Text(pairingMessage).piCaption()
                     .fixedSize(horizontal: false, vertical: true)
-                    .padding(.horizontal, PISpacing.s16)
-                    .padding(.vertical, PISpacing.s12)
+                    .piRowInsets()
                     .accessibilityIdentifier("servers.pairing.message")
             }
         }
@@ -585,36 +504,24 @@ struct ServersScreen: View {
                 label: "一次性配对令牌"
             ) {
                 SecureField("ppt2.…", text: $pairingToken)
-                    .textInputAutocapitalization(.never)
-                    .autocorrectionDisabled()
+                    .piLiteralInput()
                     .disabled(isPairing || isSaving)
                     .accessibilityIdentifier("servers.pairing.token")
             }
             PIPrimaryButton(
-                title: actionTitle,
-                isEnabled: !isPairing && !isSaving && !isDeleting,
+                title: isPairing ? "正在配对…" : actionTitle,
+                isEnabled: !isPairing && !isSaving && !isDeleting && !pairingToken.piTrimmed.isEmpty,
                 identifier: "servers.pairing.submit"
             ) {
                 pairAndConnect(host)
             }
-            .disabled(pairingToken.piTrimmed.isEmpty)
-            if isPairing {
-                Text("正在配对")
-                    .font(PIFont.caption)
-                    .foregroundStyle(PIColor.text3)
-            }
         }
-        .padding(.horizontal, PISpacing.s16)
-        .padding(.vertical, PISpacing.s12)
-    }
-
-    private var repairButtonTitle: String {
-        isPairing ? "正在配对…" : "重新配对并连接"
+        .piRowInsets()
     }
 
     private func pairAndConnect(_ host: HostRecord) {
         guard !isPairing, !isSaving, !isDeleting else { return }
-        let account = KeychainStore.account(username: host.username, host: host.host, port: host.port)
+        let account = host.sshAccount
         guard let credential = KeychainStore.loadCredential(account: account) else {
             pairingMessage = "本机没有可用凭证：请先保存并测试连接"
             return
@@ -720,29 +627,25 @@ struct ServersScreen: View {
     /// 带 WiFi 口令提示等行为完全一致。文本只在内存里流转，进 Keychain，不落盘、不写日志。
     private var pasteKeySheet: some View {
         NavigationStack {
-            Form {
-                Section {
+            PIPage {
+                PIGroup("私钥全文（以 -----BEGIN 开头）") {
                     TextEditor(text: $pastedKeyText)
-                        .font(.system(size: 12, design: .monospaced))
+                        .font(PIFont.codeMono)
+                        .scrollContentBackground(.hidden)
                         .frame(minHeight: 160)
-                        .textInputAutocapitalization(.never)
-                        .autocorrectionDisabled()
+                        .padding(PISpacing.s12)
+                        .piLiteralInput()
                         .accessibilityIdentifier("servers.pasteKey.text")
-                    // 错误只作为一行原因出现在输入框下面；quiet-v2 不再用分组 footer 承载说明。
-                    // 独立标识：弹层固定有「私钥全文…」标题，按“含私钥”查文本会把标题
-                    // 当成错误提示，导致导入完全不生效也能通过。
-                    if let message = pasteKeyError {
-                        PIInlineMessage(kind: .danger, text: message)
-                            .accessibilityIdentifier("servers.pasteKey.error")
-                    }
-                } header: {
-                    Text("私钥全文（以 -----BEGIN 开头）")
+                }
+                // 错误只作为一行原因出现在输入框下面；quiet-v2 不再用分组 footer 承载说明。
+                // 独立标识：弹层固定有「私钥全文…」标题，按“含私钥”查文本会把标题
+                // 当成错误提示，导致导入完全不生效也能通过。
+                if let message = pasteKeyError {
+                    PIInlineMessage(kind: .danger, text: message)
+                        .accessibilityIdentifier("servers.pasteKey.error")
                 }
             }
-            .scrollContentBackground(.hidden)
-            .piPageBackground()
-            .navigationTitle("粘贴私钥")
-            .navigationBarTitleDisplayMode(.inline)
+            .piDetailNavBar("粘贴私钥")
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
                     Button("取消") { isPastingKey = false }
@@ -939,9 +842,7 @@ struct HostKeyConfirmSheet: View {
                 Text(prompt.status == .firstUse ? "核对主机指纹" : "主机指纹已变化")
                     .font(PIFont.navTitle)
                     .foregroundStyle(PIColor.text)
-                Text(prompt.address)
-                    .font(PIFont.caption)
-                    .foregroundStyle(PIColor.text2)
+                Text(prompt.address).piCaption()
             }
 
             if case .changed(let pinned) = prompt.status {
@@ -959,13 +860,10 @@ struct HostKeyConfirmSheet: View {
                         .foregroundStyle(PIColor.text)
                         .textSelection(.enabled)
                         .fixedSize(horizontal: false, vertical: true)
-                    Text("算法：\(prompt.key.algorithm)　请与服务器 `ssh-keygen -lf` 的输出逐字比对。")
-                        .font(PIFont.caption)
-                        .foregroundStyle(PIColor.text3)
+                    Text("算法：\(prompt.key.algorithm)　请与服务器 `ssh-keygen -lf` 的输出逐字比对。").piCaption(PIColor.text3)
                         .fixedSize(horizontal: false, vertical: true)
                 }
-                .padding(.horizontal, PISpacing.s16)
-                .padding(.vertical, PISpacing.s12)
+                .piRowInsets()
             }
 
             Spacer(minLength: 0)

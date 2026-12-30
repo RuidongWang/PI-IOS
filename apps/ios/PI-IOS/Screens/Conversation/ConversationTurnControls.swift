@@ -13,6 +13,28 @@ extension EnvironmentValues {
     }
 }
 
+/// 输入栏上方的设置入口。仅采用文字和图标，主发送控件保留强调色实底。
+struct ComposerSettingLabel: View {
+    let title: String
+    let icon: String
+
+    var body: some View {
+        HStack(spacing: PISpacing.s8) {
+            Image(systemName: icon).accessibilityHidden(true)
+            Text(title).lineLimit(2).multilineTextAlignment(.leading)
+            Spacer(minLength: 0)
+            Image(systemName: "chevron.right")
+                .font(.caption2.weight(.semibold))
+                .accessibilityHidden(true)
+        }
+        .font(PIFont.captionStrong)
+        .foregroundStyle(PIColor.accent)
+        .padding(.horizontal, PISpacing.s12)
+        .frame(minHeight: PIMetrics.minHitTarget)
+        .contentShape(Rectangle())
+    }
+}
+
 extension ConversationScreen {
     func supports(_ capability: RACPServerCapability) -> Bool {
         connection.info?.supports(capability) == true
@@ -68,50 +90,27 @@ extension ConversationScreen {
                         .foregroundStyle(PIColor.accent)
                 }
                 Button { connection.tasks.continuation = nil } label: {
-                    Image(systemName: "xmark.circle.fill")
-                        .font(.system(size: 14))
+                    Image(systemName: "xmark")
+                        .font(PIFont.captionStrong)
                         .foregroundStyle(PIColor.text3)
-                        .frame(width: 28, height: 28)
+                        .frame(width: PIMetrics.minHitTarget, height: PIMetrics.minHitTarget)
+                        .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
                 .accessibilityLabel("取消关联")
             }
-            .padding(.horizontal, PISpacing.s12)
-            .padding(.vertical, 6)
-            .piGlassSurface(
-                cornerRadius: PIRadius.control,
-                fallback: AnyShapeStyle(PIColor.surface),
-                hairline: PIColor.separator
-            )
+            .padding(.leading, PISpacing.s12)
+            .piContentSurface(cornerRadius: PIRadius.control)
         }
         if let budget = session.nextTurnBudget {
             Button {
                 PIHaptics.selection()
                 showingBudget = true
             } label: {
-                HStack(spacing: 6) {
-                    Image(systemName: "gauge.with.dots.needle.50percent")
-                        .font(.system(size: 11, weight: .semibold))
-                        .accessibilityHidden(true)
-                    Text("预算 · " + budget.label(persistent: session.nextPersistent != nil))
-                        .font(PIFont.metaSmall.weight(.semibold))
-                        .lineLimit(1)
-                    Spacer(minLength: 0)
-                    Image(systemName: "chevron.right")
-                        .font(.system(size: 10, weight: .semibold))
-                        .accessibilityHidden(true)
-                }
-                .foregroundStyle(PIColor.accent)
-                .padding(.horizontal, PISpacing.s12)
-                .padding(.vertical, 7)
-                .piGlassSurface(
-                    cornerRadius: PIRadius.control,
-                    isInteractive: true,
-                    tint: PIColor.accentSoft,
-                    fallback: AnyShapeStyle(PIColor.accentSoft),
-                    hairline: PIColor.accent.opacity(0.28)
+                ComposerSettingLabel(
+                    title: "预算 · " + budget.label(persistent: session.nextPersistent != nil),
+                    icon: "gauge.with.dots.needle.50percent"
                 )
-                .contentShape(Rectangle())
             }
             .buttonStyle(PIPressableButtonStyle())
             .disabled(isSubmitting || session.isBusy)
@@ -135,12 +134,7 @@ extension ConversationScreen {
                     .foregroundStyle(PIColor.accent)
                     .padding(.horizontal, PISpacing.s12)
                     .padding(.vertical, 8)
-                    .piGlassCapsule(
-                        isInteractive: true,
-                        tint: PIColor.accentSoft,
-                        fallback: AnyShapeStyle(PIColor.accentSoft),
-                        hairline: PIColor.accent.opacity(0.24)
-                    )
+                    .piGlassCapsule(isInteractive: true, accented: true)
                     .frame(minHeight: PIMetrics.minHitTarget, alignment: .leading)
             }
             .buttonStyle(PIPressableButtonStyle())
@@ -167,39 +161,31 @@ struct TurnUsageSheet: View {
 
     var body: some View {
         NavigationStack {
-            WorkspacePage(spacing: PISpacing.s16) {
+            PIPage {
                 if let turn = session.isTurnRunning ? session.view.activeTurn : session.view.lastTurn, let progress = turn.progress {
-                    PICard(contentPadding: PISpacing.s16) {
-                        VStack(alignment: .leading, spacing: PISpacing.s8) {
-                            PIStatusPill(
-                                text: session.isTurnRunning ? "本轮用量" : "最近一轮用量",
-                                icon: "bolt.fill",
-                                tone: session.isTurnRunning ? .accent : .neutral
-                            )
-                            Text(progress.reportedTokens)
-                                .font(PIFont.hero.monospacedDigit())
-                                .foregroundStyle(PIColor.text)
-                                .accessibilityElement(children: .ignore)
-                                .accessibilityLabel("本轮总计")
-                                .accessibilityValue(progress.reportedTokens)
-                                .accessibilityIdentifier("usage.turnTotal")
-                            Text("模型请求 \(progress.requests.formatted()) 次")
-                                .font(PIFont.caption)
-                                .monospacedDigit()
-                                .foregroundStyle(PIColor.text2)
-                        }
+                    VStack(alignment: .leading, spacing: PISpacing.s4) {
+                        Text(session.isTurnRunning ? "本轮用量" : "最近一轮用量").piCaptionStrong()
+                        Text(progress.reportedTokens)
+                            .font(PIFont.hero.monospacedDigit())
+                            .foregroundStyle(PIColor.text)
+                            .accessibilityElement(children: .ignore)
+                            .accessibilityLabel("本轮总计")
+                            .accessibilityValue(progress.reportedTokens)
+                            .accessibilityIdentifier("usage.turnTotal")
+                        Text("模型请求 \(progress.requests.formatted()) 次").piCaption().monospacedDigit()
                     }
+                    .padding(.horizontal, PISpacing.s8)
 
                     if progress.tokens.total > 0 || turn.budget != nil {
                         PIGroup("明细") {
                             if progress.tokens.total > 0 {
-                                WorkspaceKeyValueRow(title: "输入", value: progress.tokens.input.formatted(), showsDivider: true)
-                                WorkspaceKeyValueRow(title: "输出", value: progress.tokens.output.formatted(), showsDivider: true)
-                                WorkspaceKeyValueRow(title: "缓存读取", value: progress.tokens.cacheRead.formatted(), showsDivider: true)
-                                WorkspaceKeyValueRow(title: "缓存写入", value: progress.tokens.cacheWrite.formatted(), showsDivider: turn.budget != nil)
+                                PIKeyValueRow(title: "输入", value: progress.tokens.input.formatted(), showsDivider: true)
+                                PIKeyValueRow(title: "输出", value: progress.tokens.output.formatted(), showsDivider: true)
+                                PIKeyValueRow(title: "缓存读取", value: progress.tokens.cacheRead.formatted(), showsDivider: true)
+                                PIKeyValueRow(title: "缓存写入", value: progress.tokens.cacheWrite.formatted(), showsDivider: turn.budget != nil)
                             }
                             if let budget = turn.budget {
-                                WorkspaceKeyValueRow(title: "执行预算", value: budget.label(persistent: turn.persistent != nil), showsDivider: false)
+                                PIKeyValueRow(title: "执行预算", value: budget.label(persistent: turn.persistent != nil), showsDivider: false)
                             }
                         }
                     }
@@ -208,34 +194,25 @@ struct TurnUsageSheet: View {
                         VStack(alignment: .leading, spacing: PISpacing.s8) {
                             PIGroup("会话与上下文") {
                                 if let total = progress.sessionTokens {
-                                    WorkspaceKeyValueRow(title: "会话累计", value: "\(total.formatted()) Token", showsDivider: progress.context != nil)
+                                    PIKeyValueRow(title: "会话累计", value: "\(total.formatted()) Token", showsDivider: progress.context != nil)
                                 }
                                 if let context = progress.context {
                                     if let tokens = context.tokens, let fraction = context.fraction {
                                         VStack(alignment: .leading, spacing: PISpacing.s8) {
                                             HStack {
-                                                Text("上下文估算")
-                                                    .font(PIFont.body)
-                                                    .foregroundStyle(PIColor.text2)
+                                                Text("上下文估算").piBody(PIColor.text2)
                                                 Spacer()
                                                 Text("\(tokens.formatted()) / \(context.contextWindow.formatted())")
                                                     .font(PIFont.body.monospacedDigit())
                                                     .foregroundStyle(PIColor.text)
                                             }
-                                            GeometryReader { proxy in
-                                                ZStack(alignment: .leading) {
-                                                    Capsule().fill(PIColor.surface3)
-                                                    Capsule()
-                                                        .fill(fraction >= 0.85 ? PIColor.warning : PIColor.accent)
-                                                        .frame(width: max(6, proxy.size.width * min(1, max(0, fraction))))
-                                                }
-                                            }
-                                            .frame(height: 5)
+                                            ProgressView(value: min(1, max(0, fraction)))
+                                                .tint(fraction >= 0.85 ? PIColor.warning : PIColor.accent)
+                                                .accessibilityLabel("上下文占用")
                                         }
-                                        .padding(.horizontal, PISpacing.s16)
-                                        .padding(.vertical, PISpacing.s12)
+                                        .piRowInsets()
                                     } else {
-                                        WorkspaceKeyValueRow(title: "上下文估算", value: "等待下一次模型回复", showsDivider: false)
+                                        PIKeyValueRow(title: "上下文估算", value: "等待下一次模型回复", showsDivider: false)
                                     }
                                 }
                             }
@@ -247,26 +224,10 @@ struct TurnUsageSheet: View {
                         .padding(.top, PISpacing.s24)
                 }
                 if let hostID = connection.currentHostID {
-                    PIGroup {
-                        NavigationLink {
-                            TokenActivityScreen(hostID: hostID)
-                        } label: {
-                            PIListRow(
-                                title: "Token 活动",
-                                subtitle: "用量趋势与每日热力图",
-                                icon: "chart.bar.xaxis",
-                                iconTint: PIColor.accent,
-                                showsChevron: true,
-                                showsDivider: false
-                            )
-                        }
-                        .buttonStyle(PIPressableButtonStyle())
-                        .accessibilityIdentifier("usage.activity")
-                    }
+                    TokenActivityLink(hostID: hostID, identifier: "usage.activity")
                 }
             }
-            .navigationTitle("任务用量")
-            .navigationBarTitleDisplayMode(.inline)
+            .piDetailNavBar("任务用量")
             .toolbar { Button("完成") { dismiss() } }
         }
         .onChange(of: session.attachmentSelectionGeneration) { _, _ in dismiss() }
@@ -292,26 +253,17 @@ struct TurnBudgetSheet: View {
 
     var body: some View {
         NavigationStack {
-            ScrollView {
-                VStack(alignment: .leading, spacing: PISpacing.s24) {
-                    TurnBudgetFields(draft: $draft, persistent: persistent, allowsUnlimited: allowsUnlimited)
-                    if session.nextTurnBudget != nil {
-                        PIGroup {
-                            PIDangerRow(title: persistent ? "恢复服务器默认预算" : "移除预算", showsDivider: false) {
-                                save(nil)
-                            }
+            PIPage {
+                TurnBudgetFields(draft: $draft, persistent: persistent, allowsUnlimited: allowsUnlimited)
+                if session.nextTurnBudget != nil {
+                    PIGroup {
+                        PIDangerRow(title: persistent ? "恢复服务器默认预算" : "移除预算", showsDivider: false) {
+                            save(nil)
                         }
                     }
                 }
-                .padding(.horizontal, PIMetrics.pageMargin)
-                .padding(.top, PISpacing.s12)
-                .padding(.bottom, PISpacing.s32)
             }
-            .scrollDismissesKeyboard(.interactively)
-            .piDismissKeyboardOnTap()
-            .piPageBackground()
-            .navigationTitle("下次发送预算")
-            .navigationBarTitleDisplayMode(.inline)
+            .piDetailNavBar("下次发送预算")
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) { Button("取消") { dismiss() } }
                 ToolbarItem(placement: .confirmationAction) {

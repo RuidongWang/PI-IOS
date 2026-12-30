@@ -54,10 +54,14 @@ public actor RACPClient {
     /// Visible publication is independent from transport-event suspension. The token
     /// lets an old attach clear only its own suspension after a newer attach starts.
     var initialHistoryPublicationSuspension: (id: UUID, attach: Int)?
-    var pendingSessionSubscriptionAttempt: UUID?
-    var pendingSessionSubscriptionSessionId: String?
-    var pendingSessionSubscriptionGeneration: Int?
-    var pendingSessionAckDuringSubscribe: Int?
+    struct SessionSubscriptionAttempt {
+        let id = UUID()
+        let sessionID: String
+        let generation: Int
+        var receivingReplay = false
+        var replayAck: Int?
+    }
+    var pendingSubscription: SessionSubscriptionAttempt?
     var isHostSubscriptionPending = false
     var pendingHostAckDuringSubscribe: Int?
     var isRebuildingSnapshot = false
@@ -66,10 +70,13 @@ public actor RACPClient {
     var hostSubscription = RACPHostSubscriptionTracker()
     var liveAcks: [RACPSubscriptionScope: RACPEventsAckParams] = [:]
     var liveAckTimer: Task<Void, Never>?
-    var pendingHostAck: RACPEventsAckParams?
-    var isDrainingHostAcks = false
-    var pendingSessionAck: RACPEventsAckParams?
-    var isDrainingSessionAcks = false
+    struct AckQueue {
+        var pending: RACPEventsAckParams?
+        var draining = false
+    }
+    var hostAcks = AckQueue()
+    var sessionAcks = AckQueue()
+
     public init(
         configuration: RACPConfiguration,
         confirmer: any HostKeyConfirming,
@@ -105,16 +112,8 @@ public actor RACPClient {
         deviceToken: String,
         clientVersion: String
     ) {
-        // The SSH request is never used for this instance. Keeping it structurally
-        // valid lets the one-shot path share the normal request/handshake machinery.
         self.configuration = RACPConfiguration(
-            ssh: SSHConnectionRequest(
-                host: "127.0.0.1",
-                port: 22,
-                username: "",
-                credential: .password(""),
-                pinnedHostKey: nil
-            ),
+            ssh: nil,
             hostPort: hostPort,
             deviceToken: deviceToken,
             clientVersion: clientVersion
@@ -132,17 +131,7 @@ public actor RACPClient {
         subscriptionId: String?,
         subscribedSessionId: String?
     ) {
-        self.configuration = RACPConfiguration(
-            ssh: SSHConnectionRequest(
-                host: "127.0.0.1",
-                port: 22,
-                username: "",
-                credential: .password(""),
-                pinnedHostKey: nil
-            ),
-            hostPort: 1,
-            deviceToken: nil
-        )
+        self.configuration = RACPConfiguration(ssh: nil, hostPort: 1, deviceToken: nil)
         self.confirmer = SuppliedTransportHostKeyConfirmer()
         self.backoff = ReconnectBackoff()
         self.budgets = .default
@@ -210,7 +199,7 @@ public actor RACPClient {
 
     func enqueueSessionAckForTesting(subscriptionId: String, sequence: Int) async {
         guard let socket else { return }
-        await queueSessionAck(
+        await queueAck(.session,
             RACPEventsAckParams(subscriptionId: subscriptionId, sequence: sequence),
             from: socket
         )

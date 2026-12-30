@@ -35,6 +35,65 @@ struct AdaptorInstallReceipt: Codable, Equatable, Hashable {
     var directListenerPortOverride: Int? = nil
 }
 
+/// Persistent-mode defaults for a Host. Missing fields keep the server default;
+/// `budget` uses 0 for an explicitly unlimited limit, matching `RACPTurnBudget`.
+struct PersistentDefaults: Codable, Equatable, Hashable {
+    var budget: RACPTurnBudget? = nil
+    var plannerModelId: String? = nil
+    var review: Bool? = nil
+    var reviewModelId: String? = nil
+    var textOnly: Bool? = nil
+    var nativeReasoning: Bool? = nil
+    var adaptiveThinking: Bool? = nil
+    var acceptanceCriteria: [String]? = nil
+    var requiredText: [String]? = nil
+
+    var options: RACPPersistentOptions {
+        var value = RACPPersistentOptions()
+        value.plannerModelId = plannerModelId
+        value.review = review
+        value.reviewModelId = reviewModelId
+        value.textOnly = textOnly
+        value.nativeReasoning = nativeReasoning
+        value.adaptiveThinking = adaptiveThinking
+        value.acceptanceCriteria = acceptanceCriteria
+        value.requiredText = requiredText
+        return value
+    }
+
+    /// Drops values that equal the server defaults so an untouched Host stores nothing.
+    func normalized() -> PersistentDefaults {
+        func text(_ value: String?) -> String? {
+            guard let value else { return nil }
+            let trimmed = value.trimmingCharacters(in: .whitespacesAndNewlines)
+            return trimmed.isEmpty ? nil : trimmed
+        }
+        func list(_ value: [String]?) -> [String]? {
+            guard let value else { return nil }
+            let items = value.map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }.filter { !$0.isEmpty }
+            return items.isEmpty ? nil : items
+        }
+        var value = self
+        value.budget = budget == RACPTurnBudget() || budget?.isValid(persistent: true) == false ? nil : budget
+        value.plannerModelId = text(plannerModelId)
+        value.review = review == false ? false : nil
+        value.reviewModelId = value.review == false ? nil : text(reviewModelId)
+        value.textOnly = textOnly == true ? true : nil
+        value.nativeReasoning = nativeReasoning == true ? true : nil
+        value.adaptiveThinking = adaptiveThinking == false ? false : nil
+        value.acceptanceCriteria = list(acceptanceCriteria)
+        value.requiredText = list(requiredText)
+        return value
+    }
+
+    var isEmpty: Bool {
+        let value = normalized()
+        return value.budget == nil && value.plannerModelId == nil && value.review == nil
+            && value.reviewModelId == nil && value.textOnly == nil && value.nativeReasoning == nil
+            && value.adaptiveThinking == nil && value.acceptanceCriteria == nil && value.requiredText == nil
+    }
+}
+
 /// 一台服务器的**本机记录**。
 ///
 /// 凭证（密码 / 私钥）不在此结构中，也不写入 `state-v1.json`：
@@ -67,6 +126,9 @@ struct HostRecord: Codable, Identifiable, Hashable {
     var adaptorHostId: String? = nil
     /// Local preference for new sessions on this Host; existing sessions keep their setting.
     var defaultSessionPermission: RACPPermissionMode? = nil
+    /// Local defaults applied each time persistent mode is enabled on this Host.
+    /// Running and already queued tasks keep their own configuration.
+    var persistentDefaults: PersistentDefaults? = nil
 
     var address: String { "\(username)@\(host):\(port)" }
 
@@ -81,7 +143,7 @@ extension HostRecord {
     private enum CodingKeys: String, CodingKey {
         case id, name, host, port, username, authKind, createdAt, isCurrent
         case pairedAt, tunnelUpAt, hostPort, keyFileName, installReceipt
-        case connectionPreference, directEndpoint, adaptorHostId, defaultSessionPermission
+        case connectionPreference, directEndpoint, adaptorHostId, defaultSessionPermission, persistentDefaults
     }
 
     init(from decoder: Decoder) throws {
@@ -107,6 +169,7 @@ extension HostRecord {
         adaptorHostId = try container.decodeIfPresent(String.self, forKey: .adaptorHostId)
         defaultSessionPermission = try container.decodeIfPresent(String.self, forKey: .defaultSessionPermission)
             .flatMap(RACPPermissionMode.init(rawValue:))
+        persistentDefaults = try container.decodeIfPresent(PersistentDefaults.self, forKey: .persistentDefaults)
     }
 }
 

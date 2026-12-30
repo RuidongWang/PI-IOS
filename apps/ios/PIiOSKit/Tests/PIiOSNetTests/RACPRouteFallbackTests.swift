@@ -6,6 +6,65 @@ import XCTest
 @testable import PIiOSNet
 
 final class RACPRouteFallbackTests: XCTestCase {
+    func testBotsUsageRequiresCapabilityAndRejectsUnlabelledSessionPages() async throws {
+        for supportsBots in [false, true] {
+            let socket = ScriptedSocket()
+            socket.duplicateTask = false
+            socket.botsTokenUsage = supportsBots
+            let client = makeClient(factory: ScriptedFactory(results: [.success(RACPConnection(socket: socket, route: .direct))]))
+            await client.start()
+            do {
+                _ = try await waitForStatus(client) { $0.phase == .online(.direct) }
+                do {
+                    // The scripted host returns the ordinary session ledger even for a Bots request.
+                    _ = try await client.tokenUsage(after: nil, source: .bots)
+                    XCTFail("Session samples must never be attributed to Bots")
+                } catch RACPClientError.server(.capabilityUnavailable, _) {
+                    XCTAssertFalse(supportsBots)
+                } catch RACPClientError.protocolMismatch {
+                    XCTAssertTrue(supportsBots)
+                }
+                XCTAssertEqual(socket.methods.filter { $0 == "usage/tokens" }.count, supportsBots ? 1 : 0)
+                let sessions = try await client.tokenUsage(after: nil)
+                XCTAssertEqual(sessions.entries.first?.tokens?.total, 25)
+                XCTAssertNil(sessions.entries.first?.source)
+            } catch {
+                await client.stop()
+                throw error
+            }
+            await client.stop()
+        }
+    }
+
+    func testRepairHistoryRejectsWrongTaskAndLegacyHostsNeverReceiveUnlimitedFlag() async throws {
+        let socket = ScriptedSocket()
+        socket.workspaceHistory = true
+        let client = makeClient(factory: ScriptedFactory(results: [.success(RACPConnection(socket: socket, route: .direct))]))
+        await client.start()
+        do {
+            _ = try await waitForStatus(client) { $0.phase == .online(.direct) }
+            let legacy = try await client.workspace(projectID: "project")
+            XCTAssertNil(legacy.supportsUnlimitedRepairs)
+            var change = WorkspaceCommand(.edit, id: "run")
+            change.setBudget(.init(unlimitedRepairs: true))
+            do {
+                _ = try await client.applyWorkspace(change, to: legacy)
+                XCTFail("An old host must not receive the new budget flag")
+            } catch RACPClientError.server(.capabilityUnavailable, _) {}
+            XCTAssertFalse(socket.methods.contains("workspace/apply"))
+            let page = try await client.earlierWorkspaceSteps(projectID: "project", runID: "run", before: 1)
+            XCTAssertEqual(page.map(\.id), ["first"])
+            do {
+                _ = try await client.earlierWorkspaceSteps(projectID: "project", runID: "other", before: 1)
+                XCTFail("Another task's evidence must not be displayed")
+            } catch RACPClientError.malformedFrame {}
+        } catch {
+            await client.stop()
+            throw error
+        }
+        await client.stop()
+    }
+
     func testExpiredPageRestartsOnceWithoutMixingSnapshots() async throws {
         let socket = ScriptedSocket()
         socket.incompleteCatalog = false
@@ -853,6 +912,8 @@ private final class ScriptedSocket: RACPSocket, @unchecked Sendable {
     var hostReplayComplete = true
     var incompleteCatalog: Bool?
     var duplicateTask: Bool?
+    var botsTokenUsage = false
+    var workspaceHistory = false
     var expiredPages: [String: Int] = [:]
     var historyText: Data?
     var discoveryUpstreamStatus: Int?
@@ -921,6 +982,8 @@ private final class ScriptedSocket: RACPSocket, @unchecked Sendable {
         }
         if method == "connection/initialize" {
             var capabilities: [String: Any] = [:]
+            if workspaceHistory { capabilities["workspace"] = true }
+            if botsTokenUsage { capabilities["botsTokenUsage"] = true }
             if incompleteCatalog != nil { capabilities["sessionPagination"] = true }
             if duplicateTask != nil {
                 capabilities["taskHistory"] = true
@@ -936,6 +999,19 @@ private final class ScriptedSocket: RACPSocket, @unchecked Sendable {
                 "principal": ["roles": ["owner"]],
                 "capabilities": capabilities,
             ])
+            return
+        }
+        if workspaceHistory, method == "workspace/read" {
+            yieldResult(id: id, result: ["projectId": "project", "revision": 1, "supportsUnlimitedTaskBudget": true,
+                                        "bots": [], "teams": [], "topics": [], "runs": [], "memories": [], "routines": [], "delegations": []])
+            return
+        }
+        if workspaceHistory, method == "workspace/steps", let params = object["params"] as? [String: Any] {
+            XCTAssertEqual(params["projectId"] as? String, "project")
+            XCTAssertEqual(params["before"] as? Int, 1)
+            let step: [String: Any] = ["id": "first", "kind": "plan", "author": "dev", "digest": "digest", "text": "Plan",
+                                       "taskRevision": 0, "attempt": 0, "at": 1, "tokens": 2, "passed": true, "evidence": []]
+            yieldResult(id: id, result: ["projectId": "project", "runId": "run", "before": 1, "steps": [step]])
             return
         }
         if method == "provider/discover", let discoveryUpstreamStatus {

@@ -256,47 +256,21 @@ public enum ProviderRemoveReceipt: Equatable, Sendable {
 
 public enum ProviderRemoveReceiptParser {
     public static let successPrefix = "PI_HOST_REMOVED"
-    public static let failurePrefix = "PI_HOST_FAILED"
+    public static let failurePrefix = ProviderReceiptLine.failurePrefix
 
     public static func parse(stdout: String, exitCode: Int32? = nil) -> ProviderRemoveReceipt {
-        let lines = stdout.split(whereSeparator: { $0 == "\n" || $0 == "\r" || $0 == "\r\n" })
-        for line in lines {
-            let text = line.trimmingCharacters(in: .whitespaces)
-            if text.hasPrefix(failurePrefix) {
-                let payload = text.dropFirst(failurePrefix.count).trimmingCharacters(in: .whitespaces)
-                guard let data = payload.data(using: .utf8),
-                      let object = try? JSONSerialization.jsonObject(with: data),
-                      let root = object as? [String: Any],
-                      let code = root["code"] as? String
-                else { return .unparseable(reason: "PI_HOST_FAILED 的 JSON 无法解析") }
-                if code == "DEFAULT_TRANSFER_ORDER_UNKNOWN" {
-                    // 四键形态：ok/code/removed/defaultTransfer。缺字段即协议错误，不能降级成普通 failure。
-                    guard let removed = root["removed"] as? [String: Any],
-                          let removedProviderId = removed["providerId"] as? String,
-                          let secretCleared = removed["secretCleared"] as? Bool
-                    else { return .unparseable(reason: "DEFAULT_TRANSFER_ORDER_UNKNOWN 缺少 removed 详情") }
-                    return .defaultTransferOrderUnknown(
-                        removedProviderId: removedProviderId,
-                        secretCleared: secretCleared
-                    )
-                }
-                return .failure(ProviderRemoveFailureCode(raw: code))
-            }
-            if text.hasPrefix(successPrefix) {
-                if let exitCode, exitCode != 0 {
-                    return .unparseable(reason: "成功标记出现在非零退出码 \(exitCode) 的输出里")
-                }
-                let payload = text.dropFirst(successPrefix.count).trimmingCharacters(in: .whitespaces)
-                guard let data = payload.data(using: .utf8) else {
-                    return .unparseable(reason: "PI_HOST_REMOVED 不是 UTF-8")
-                }
-                do {
-                    return .success(try ProviderRemoveParser.parseSummary(data))
-                } catch {
-                    return .unparseable(reason: "PI_HOST_REMOVED 的 JSON 无法解析：\(error)")
-                }
-            }
-        }
-        return .unparseable(reason: "输出里没有 PI_HOST_REMOVED / PI_HOST_FAILED 标记")
+        ProviderReceiptLine.parse(
+            stdout, exitCode: exitCode, prefix: successPrefix,
+            success: { .success(try ProviderRemoveParser.parseSummary($0)) },
+            failure: { code, root in
+                guard code == "DEFAULT_TRANSFER_ORDER_UNKNOWN" else { return .failure(.init(raw: code)) }
+                guard let removed = root["removed"] as? [String: Any],
+                      let providerId = removed["providerId"] as? String,
+                      let cleared = removed["secretCleared"] as? Bool
+                else { return .unparseable(reason: "DEFAULT_TRANSFER_ORDER_UNKNOWN 缺少 removed 详情") }
+                return .defaultTransferOrderUnknown(removedProviderId: providerId, secretCleared: cleared)
+            },
+            unparseable: ProviderRemoveReceipt.unparseable
+        )
     }
 }

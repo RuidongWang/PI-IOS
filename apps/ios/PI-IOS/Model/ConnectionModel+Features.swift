@@ -49,15 +49,13 @@ extension ConnectionModel {
         let payload = try ProviderImportEncoder.decode(payload)
         // 排查「配置的 provider 传给服务器了，key 有没有一起上传」：只记有无，
         // 不记明文、不记完整载荷。api_key 服务缺 key 时服务器会拒绝，这里先留痕。
-        let requiresKeyCount = payload.providers.filter { $0.input.authKind != "none" }.count
-        let keyedCount = payload.providers.filter {
-            $0.input.authKind != "none" && !(($0.input.secretValue ?? "").isEmpty)
-        }.count
-        let keyState: String
-        if requiresKeyCount == 0 {
-            keyState = "not-required"
-        } else {
-            keyState = keyedCount == requiresKeyCount ? "present" : "missing/partial"
+        var keyState = "not-required"
+        for entry in payload.providers where entry.input.authKind != "none" {
+            guard entry.input.secretValue?.isEmpty == false else {
+                keyState = "missing/partial"
+                break
+            }
+            keyState = "present"
         }
         PILog.info(
             "Model",
@@ -72,6 +70,18 @@ extension ConnectionModel {
     }
 
     // MARK: - PI-adaptor v2 additive features
+
+    private func onlineClient() throws -> RACPClient {
+        guard let client, state.isOnline else { throw RACPV2Error.notConnected }
+        return client
+    }
+
+    private func writeContext(_ operation: String) -> JSONValue {
+        .object([
+            "requestId": .string("req_\(UUID().uuidString)"),
+            "idempotencyKey": .string("\(operation)_\(UUID().uuidString)")
+        ])
+    }
 
     struct AdaptorV2SkillList: Decodable {
         var skills: [RACPV2Skill]
@@ -114,12 +124,7 @@ extension ConnectionModel {
         if let fixtureStatus = fixtureAdaptorV2BindingStatusResult(sessionId: sessionId) {
             return fixtureStatus
         }
-        guard let client, state.isOnline else { throw RACPV2Error.notConnected }
-        let receipt = try await RemoteProviderOperations.bindingStatus(
-            client: client,
-            sessionId: sessionId
-        )
-        switch receipt {
+        switch try await RemoteProviderOperations.bindingStatus(client: onlineClient(), sessionId: sessionId) {
         case .success(let status):
             return status
         case .failure(let failure):
@@ -133,47 +138,32 @@ extension ConnectionModel {
     }
 
     func listAdaptorSkills() async throws -> [RACPV2Skill] {
-        guard let client, state.isOnline else {
-            throw RACPV2Error.notConnected
-        }
-        let result: AdaptorV2SkillList = try await client.request(
-            .skillList,
-            params: .object([:])
-        )
+        let client = try onlineClient()
+        let result: AdaptorV2SkillList = try await client.request(.skillList, params: .object([:]))
         return result.skills
     }
 
     func installAdaptorSkill(source: JSONValue, replace: Bool = false) async throws -> RACPV2Skill {
-        guard let client, state.isOnline else {
-            throw RACPV2Error.notConnected
-        }
+        let client = try onlineClient()
         let result: AdaptorV2SkillEnvelope = try await client.request(
             .skillInstall,
             params: .object([
                 "source": source,
                 "replace": .bool(replace),
-                "context": .object([
-                    "requestId": .string("req_\(UUID().uuidString)"),
-                    "idempotencyKey": .string("skill_install_\(UUID().uuidString)")
-                ])
+                "context": writeContext("skill_install")
             ])
         )
         return result.skill
     }
 
     func deleteAdaptorSkill(id: String) async throws {
-        guard let client, state.isOnline else {
-            throw RACPV2Error.notConnected
-        }
+        let client = try onlineClient()
         let _: AdaptorV2DeleteEnvelope = try await client.request(
             .skillDelete,
             params: .object([
                 "skillId": .string(id),
                 "confirmSkillId": .string(id),
-                "context": .object([
-                    "requestId": .string("req_\(UUID().uuidString)"),
-                    "idempotencyKey": .string("skill_delete_\(UUID().uuidString)")
-                ])
+                "context": writeContext("skill_delete")
             ])
         )
     }
@@ -188,8 +178,7 @@ extension ConnectionModel {
         providerBinding: RACPProviderKeyBinding?,
         thinkingLevel: String?
     ) async throws -> String {
-        guard let client, state.isOnline else { throw RACPV2Error.notConnected }
-        return try await client.suggestSessionTitle(
+        try await onlineClient().suggestSessionTitle(
             sessionId: sessionId,
             instruction: instruction,
             providerId: providerId,
@@ -202,18 +191,12 @@ extension ConnectionModel {
 
     /// 把会话标题写回服务器，保证其他客户端看到同一个名字。
     func renameSession(sessionId: String, title: String) async throws -> RACPSessionSummary {
-        guard let client, state.isOnline else { throw RACPV2Error.notConnected }
-        return try await client.renameSession(sessionId: sessionId, title: title)
+        try await onlineClient().renameSession(sessionId: sessionId, title: title)
     }
 
     func listAdaptorProviders() async throws -> [RACPV2Provider] {
-        guard let client, state.isOnline else {
-            throw RACPV2Error.notConnected
-        }
-        let result: AdaptorV2ProviderList = try await client.request(
-            .providerList,
-            params: .object([:])
-        )
+        let client = try onlineClient()
+        let result: AdaptorV2ProviderList = try await client.request(.providerList, params: .object([:]))
         return result.providers
     }
 
@@ -223,18 +206,8 @@ extension ConnectionModel {
         apiKey: String,
         modelID: String
     ) async throws -> RACPV2Provider {
-        guard let client, state.isOnline else {
-            throw RACPV2Error.notConnected
-        }
-        let model: JSONValue = .object([
-            "id": .string(modelID),
-            "displayName": .string(modelID),
-            "contextWindow": .number(128000),
-            "maxTokens": .number(16384),
-            "thinkingLevels": .array([]),
-            "defaultThinkingLevel": .null,
-            "supportsImages": .bool(false)
-        ])
+        let client = try onlineClient()
+        let model = ProviderModelSpec(id: modelID, contextWindow: 128_000, maxTokens: 16_384, thinkingLevels: [])
         let result: AdaptorV2ProviderEnvelope = try await client.request(
             .providerCreate,
             params: .object([
@@ -246,12 +219,9 @@ extension ConnectionModel {
                     "baseUrl": .string(baseURL),
                     "authKind": .string("api_key"),
                     "apiKey": .string(apiKey),
-                    "models": .array([model])
+                    "models": .array([ProviderUpdateComposer.modelJSON(model)])
                 ]),
-                "context": .object([
-                    "requestId": .string("req_\(UUID().uuidString)"),
-                    "idempotencyKey": .string("provider_create_\(UUID().uuidString)")
-                ])
+                "context": writeContext("provider_create")
             ])
         )
         return result.provider
@@ -269,9 +239,7 @@ extension ConnectionModel {
         if let updated = try fixtureUpdateAdaptorProviderIfApplicable(id: id, input: input) {
             return updated
         }
-        guard let client, state.isOnline else {
-            throw RACPV2Error.notConnected
-        }
+        let client = try onlineClient()
         guard let existing = try await listAdaptorProviders().first(where: { $0.id == id }) else {
             throw RACPV2Error.server(code: "NOT_FOUND", message: "模型服务不存在")
         }
@@ -287,10 +255,7 @@ extension ConnectionModel {
                 params: .object([
                     "providerId": .string(id),
                     "provider": composition.fields,
-                    "context": .object([
-                        "requestId": .string("req_\(UUID().uuidString)"),
-                        "idempotencyKey": .string("provider_update_\(UUID().uuidString)")
-                    ])
+                    "context": writeContext("provider_update")
                 ])
             )
         } catch let error as RACPClientError {
@@ -323,16 +288,14 @@ extension ConnectionModel {
             throw RACPV2Error.server(code: "NOT_FOUND", message: "模型服务不存在")
         }
         let models = existing.models.enumerated().map { index, model in
-            let editsPrimary = index == 0 && !modelID.isEmpty && !model.id.utf8.elementsEqual(modelID.utf8)
-            return ProviderModelSpec(
-                id: editsPrimary ? modelID : model.id,
-                contextWindow: model.contextWindow,
-                maxTokens: model.maxTokens,
-                thinkingLevels: model.thinkingLevels,
-                defaultThinkingLevel: model.defaultThinkingLevel,
-                alias: editsPrimary ? modelID : model.displayName,
-                supportsImages: model.supportsImages
-            )
+            var spec = ProviderUpdateComposer.modelSpec(model)
+            if index == 0 && !modelID.isEmpty && !model.id.utf8.elementsEqual(modelID.utf8) {
+                spec.id = modelID
+                spec.alias = modelID
+            } else {
+                spec.alias = model.displayName
+            }
+            return spec
         }
         return try await updateAdaptorProvider(
             id: id,
@@ -344,19 +307,14 @@ extension ConnectionModel {
     }
 
     func deleteAdaptorProvider(id: String) async throws {
-        guard let client, state.isOnline else {
-            throw RACPV2Error.notConnected
-        }
+        let client = try onlineClient()
         do {
             let _: AdaptorV2DeleteEnvelope = try await client.request(
                 .providerDelete,
                 params: .object([
                     "providerId": .string(id),
                     "confirmProviderId": .string(id),
-                    "context": .object([
-                        "requestId": .string("req_\(UUID().uuidString)"),
-                        "idempotencyKey": .string("provider_delete_\(UUID().uuidString)")
-                    ])
+                    "context": writeContext("provider_delete")
                 ])
             )
         } catch let error as RACPClientError {
@@ -454,13 +412,7 @@ extension ConnectionModel {
         defer { releaseHostKeyBroker(operationID) }
         do {
             let transport = try await SSHTransport.connect(
-                SSHConnectionRequest(
-                    host: record.host,
-                    port: record.port,
-                    username: record.username,
-                    credential: credential,
-                    pinnedHostKey: pinned
-                ),
+                record.sshRequest(credential: credential, pinned: pinned),
                 confirmer: promptBroker,
                 timeout: 15
             )
@@ -495,7 +447,7 @@ extension ConnectionModel {
     func connectSSH(
         record: HostRecord
     ) async throws -> (transport: SSHTransport, operationID: UUID, account: String) {
-        let account = KeychainStore.account(username: record.username, host: record.host, port: record.port)
+        let account = record.sshAccount
         guard let (credential, pinned) = await CredentialReader.shared.sshCredentials(account: account) else {
             throw ConnectionPairingError.missingCredential
         }
@@ -506,13 +458,7 @@ extension ConnectionModel {
         )
         do {
             let transport = try await SSHTransport.connect(
-                SSHConnectionRequest(
-                    host: record.host,
-                    port: record.port,
-                    username: record.username,
-                    credential: credential,
-                    pinnedHostKey: pinned
-                ),
+                record.sshRequest(credential: credential, pinned: pinned),
                 confirmer: promptBroker,
                 timeout: 20
             )

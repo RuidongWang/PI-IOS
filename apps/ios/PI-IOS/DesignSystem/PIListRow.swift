@@ -1,9 +1,6 @@
 import SwiftUI
 
-/// 列表行：可选图标 + 标题 + 状态数据 + 右侧值与 chevron。
-///
-/// quiet-v2 取舍：图标不再装色块，直接以单色 20pt 排在文字前；行高 48pt、零投影。
-/// `subtitle` 只放**不重复的状态数据**（地址、计数、版本、错误原因），不复述标题。
+/// 一个入口对应一行。副标题放地址、计数等补充数据，右侧显示当前值或操作。
 struct PIListRow<Trailing: View>: View {
     let title: String
     var subtitle: String? = nil
@@ -27,10 +24,11 @@ struct PIListRow<Trailing: View>: View {
                 Button(action: action) { content }
                     .buttonStyle(PIPressableButtonStyle())
                     .accessibilityElement(children: .combine)
+            } else if Trailing.self == EmptyView.self {
+                content.accessibilityElement(children: .combine).accessibilityAddTraits(.isStaticText)
             } else {
-                content
-                    .accessibilityElement(children: .combine)
-                    .accessibilityAddTraits(.isStaticText)
+                // 行尾的编辑、删除等独立按钮需保留各自的操作和标识。
+                content.accessibilityElement(children: .contain)
             }
             if showsDivider {
                 PIRowDivider(leadingInset: icon != nil ? 52 : PISpacing.s16)
@@ -53,14 +51,13 @@ struct PIListRow<Trailing: View>: View {
                     .foregroundStyle(isEnabled || isReadOnly ? PIColor.text : PIColor.text2)
                     .multilineTextAlignment(.leading)
                 if let subtitle, !subtitle.isEmpty {
-                    Text(subtitle)
-                        .font(PIFont.caption)
-                        .foregroundStyle(PIColor.text2)
+                    Text(subtitle).piCaption()
                         .fixedSize(horizontal: false, vertical: true)
                         .multilineTextAlignment(.leading)
                 }
             }
-            Spacer(minLength: PISpacing.s8)
+            .accessibilityElement(children: .combine)
+            Spacer(minLength: PISpacing.s4)
             if let value {
                 Text(value)
                     .font(PIFont.caption)
@@ -71,24 +68,24 @@ struct PIListRow<Trailing: View>: View {
             }
             trailing()
             if showsChevron {
-                Image(systemName: "chevron.right")
-                    .font(.system(size: 12, weight: .semibold))
-                    .foregroundStyle(isEnabled || isReadOnly ? PIColor.text3.opacity(0.85) : PIColor.text2)
-                    .accessibilityHidden(true)
+                PIRowChevron()
             }
         }
-        .padding(.horizontal, PISpacing.s16)
-        .padding(.vertical, PISpacing.s12)
+        .piRowInsets()
         .frame(minHeight: PIMetrics.listRowMinHeight)
         .contentShape(Rectangle())
     }
 }
 
-/// 行首图标：单色，不装色块。
-///
-/// quiet-v2 §0.2 的分层手段只有**留白、字重、发丝线**——渐变、投影、刻度、色块都排除。
-/// 所以图标底色不是可选项：能给底色的只有 `surface3`，而它只用于**禁用图标底**
-/// 与内嵌控件。可交互的入口靠 **accent 单色**表达，不靠色块。
+struct PIRowChevron: View {
+    var body: some View {
+        Image(systemName: "chevron.right")
+            .font(.system(size: 12, weight: .semibold))
+            .foregroundStyle(PIColor.text3)
+            .accessibilityHidden(true)
+    }
+}
+
 struct PIRowIcon: View {
     let systemName: String
     var tint: Color = PIColor.text2
@@ -150,17 +147,14 @@ struct PIDangerRow: View {
                             .font(PIFont.listTitle)
                             .foregroundStyle(isEnabled ? PIColor.danger : PIColor.text2)
                         if let disabledReason, !isEnabled {
-                            Text(disabledReason)
-                                .font(PIFont.caption)
-                                .foregroundStyle(PIColor.text2)
+                            Text(disabledReason).piCaption()
                                 .fixedSize(horizontal: false, vertical: true)
                         }
                     }
                     Spacer(minLength: 0)
                 }
                 .frame(maxWidth: .infinity, alignment: .leading)
-                .padding(.horizontal, PISpacing.s16)
-                .padding(.vertical, PISpacing.s12)
+                .piRowInsets()
                 .frame(minHeight: PIMetrics.minHitTarget)
                 .contentShape(Rectangle())
             }
@@ -188,71 +182,42 @@ struct PIContentList<Item, Rows: View>: View {
             if let cached = state.value, !cached.isEmpty {
                 rows(cached)
             } else {
-                PIListRow(title: "正在读取…", isEnabled: false, showsDivider: false)
+                HStack(spacing: PISpacing.s8) {
+                    ProgressView().controlSize(.small).accessibilityHidden(true)
+                    Text("正在读取…").piCaption()
+                }
+                .frame(maxWidth: .infinity, minHeight: PIMetrics.listRowMinHeight)
             }
         case .loaded(let items):
             if items.isEmpty {
-                PIListRow(title: emptyTitle, isEnabled: false, showsDivider: false)
+                Text(emptyTitle).piCaption()
+                    .multilineTextAlignment(.center)
+                    .piRowInsets()
+                    .frame(maxWidth: .infinity, minHeight: PIMetrics.listRowMinHeight)
             } else {
                 rows(items)
             }
         case .failed(let reason, let cached):
             if let cached, !cached.isEmpty {
                 rows(cached)
-                staleNotice(reason)
-            } else {
-                failureRow(reason)
+                PIRowDivider()
             }
+            let stale = cached?.isEmpty == false
+            PIStatusBanner(
+                kind: isOnline ? (stale ? .warning : .danger) : .info,
+                text: stale ? "上次读取的数据" : reason,
+                detail: stale ? reason : nil,
+                actionTitle: isOnline ? "重新读取" : nil,
+                action: { Task { await reload() } },
+                actionIdentifier: "\(identifier).listRetry",
+                textIdentifier: "\(identifier).listState"
+            )
+            .padding(PISpacing.s8)
         }
-    }
-
-    private func staleNotice(_ reason: String) -> some View {
-        VStack(alignment: .leading, spacing: PISpacing.s4) {
-            HStack(spacing: PISpacing.s8) {
-                Image(systemName: "clock.arrow.circlepath")
-                    .font(.system(size: 13))
-                    .foregroundStyle(PIColor.warning)
-                    .accessibilityHidden(true)
-                Text("上次读取的数据")
-                    .font(PIFont.captionStrong)
-                    .foregroundStyle(PIColor.text)
-            }
-            if !reason.isEmpty {
-                Text(reason)
-                    .font(PIFont.caption)
-                    .foregroundStyle(PIColor.text2)
-                    .fixedSize(horizontal: false, vertical: true)
-            }
-        }
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .padding(.horizontal, PISpacing.s16)
-        .padding(.vertical, PISpacing.s12)
-        .accessibilityElement(children: .combine)
-        .accessibilityIdentifier("\(identifier).listState")
-    }
-
-    private func failureRow(_ reason: String) -> some View {
-        VStack(alignment: .leading, spacing: PISpacing.s8) {
-            PIInlineMessage(kind: .danger, text: reason)
-                .accessibilityIdentifier("\(identifier).listState")
-            Button {
-                Task { await reload() }
-            } label: {
-                Text("重新读取")
-                    .font(PIFont.captionStrong)
-                    .foregroundStyle(PIColor.accent)
-                    .frame(minHeight: PIMetrics.minHitTarget)
-            }
-            .buttonStyle(.plain)
-            .disabled(!isOnline)
-            .accessibilityIdentifier("\(identifier).listRetry")
-        }
-        .padding(.horizontal, PISpacing.s16)
-        .padding(.vertical, PISpacing.s12)
     }
 }
 
-/// 成功提示（toast）：表面色卡片 + 轻投影，仅成功提示。
+/// 短提示既可能是成功回执，也可能是失败原因，统一用中性样式。
 struct PIToast: Identifiable, Equatable {
     let id = UUID()
     let text: String
@@ -262,26 +227,11 @@ struct PIToastView: View {
     let toast: PIToast
 
     var body: some View {
-        HStack(spacing: PISpacing.s8) {
-            Image(systemName: "checkmark.circle.fill")
-                .font(.system(size: 15, weight: .semibold))
-                .foregroundStyle(PIColor.success)
-                .accessibilityHidden(true)
-            Text(toast.text)
-                .font(PIFont.captionStrong)
-                .foregroundStyle(PIColor.text)
-                .fixedSize(horizontal: false, vertical: true)
-        }
-        .padding(.horizontal, PISpacing.s16)
-        .padding(.vertical, 10)
-        // Toast 是浮层胶囊：iOS 26+ 走液态玻璃胶囊 + 轻浮层投影。
-        .accessibilityElement(children: .combine)
-        .accessibilityAddTraits(.isStaticText)
-        .piGlassCapsule(
-            fallback: AnyShapeStyle(PIColor.surface),
-            hairline: PIColor.separator
-        )
-        .shadow(color: PIColor.floatingShadow, radius: 16, y: 6)
-        .padding(.horizontal, PIMetrics.pageMargin)
+        Text(toast.text).piCaptionStrong(PIColor.text)
+            .multilineTextAlignment(.center)
+            .fixedSize(horizontal: false, vertical: true)
+            .piRowInsets(vertical: 10)
+            .piGlassCapsule()
+            .padding(.horizontal, PIMetrics.pageMargin)
     }
 }

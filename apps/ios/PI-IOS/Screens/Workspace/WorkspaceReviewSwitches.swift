@@ -54,7 +54,7 @@ struct WorkspaceReviewScopeList: View {
 
     var body: some View {
         if board.reviewSettings != nil {
-            VStack(alignment: .leading, spacing: PISpacing.s12) {
+            VStack(alignment: .leading, spacing: PISpacing.s16) {
                 group("助手", targets: board.bots.map(WorkspaceReviewTarget.bot))
                 group("群组", targets: board.teams.map(WorkspaceReviewTarget.team))
                 WorkspaceFieldNote(text: "个人任务跟随助手，未指定群组的首席分工跟随项目首席。群内任务统一跟随群组，包括单独指派。关闭复盘会暂停进化，保留偏好和记录。")
@@ -66,7 +66,7 @@ struct WorkspaceReviewScopeList: View {
     private func group(_ title: String, targets: [WorkspaceReviewTarget]) -> some View {
         if !targets.isEmpty {
             let enabled = targets.filter { $0.preference(in: board)?.review == true }.count
-            PIGroup {
+            VStack(alignment: .leading, spacing: PISpacing.s8) {
                 HStack(spacing: PISpacing.s8) {
                     Text("\(title) · \(enabled)/\(targets.count)")
                         .monospacedDigit()
@@ -80,11 +80,12 @@ struct WorkspaceReviewScopeList: View {
                 .font(PIFont.captionStrong)
                 .foregroundStyle(PIColor.text2)
                 .padding(.horizontal, PISpacing.s12)
-                .padding(.vertical, 10)
-                .background(PIColor.surface2.opacity(0.55))
-                ForEach(targets) { target in
-                    WorkspaceReviewSwitches(target: target, inList: true)
-                    if target.id != targets.last?.id { PIRowDivider() }
+                .accessibilityAddTraits(.isHeader)
+                PIGroup {
+                    ForEach(targets) { target in
+                        WorkspaceReviewSwitches(target: target, inList: true)
+                        if target.id != targets.last?.id { PIRowDivider() }
+                    }
                 }
             }
         }

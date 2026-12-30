@@ -22,31 +22,24 @@ struct SkillsScreen: View {
     @State private var installedRequest: SkillInstallRequest?
 
     var body: some View {
-        ScrollView {
-            VStack(alignment: .leading, spacing: PISpacing.s16) {
-                // quiet-v2：页面顶部不再放任何错误。列表状态画在列表里，
-                // 安装失败/部分成功画在「安装 Skill」按钮旁。
-                installedSection
-                sourceSection
-            }
-            .padding(.horizontal, PIMetrics.pageMargin)
-            .padding(.vertical, PISpacing.s16)
+        SettingsPage(title: "全局 Skill") {
+            // quiet-v2：页面顶部不再放任何错误。列表状态画在列表里，
+            // 安装失败/部分成功画在「安装 Skill」按钮旁。
+            installedSection
+            sourceSection
         }
-        .piPageBackground()
-        .navigationTitle("全局 Skill")
-        .navigationBarTitleDisplayMode(.inline)
         .task(id: connection.state.isOnline) {
             guard connection.state.isOnline else {
                 // 断线：把已取到的列表降级为 stale，而不是清成「没有」。
-                skills.markStale(reason: "未连接")
+                skills.markStale(reason: "连接服务器后可查看和安装 Skill。")
                 if !install.phase.isSubmitting && !install.phase.isInstalledPendingListRefresh {
                     install = SkillInstallMachine()
                 }
                 return
             }
-            await reload()
+            await refreshList()
         }
-        .refreshable { await reload() }
+        .refreshable { await refreshList() }
         // 删除失败是「需要被确认的一次结果」，用 alert；列表状态不走弹窗。
         .piMessageAlert(title: "删除未完成", message: $deleteError)
         // 契约 §4：与另外七类破坏性确认同一形态（标题点名对象 + 一行后果）。
@@ -61,7 +54,7 @@ struct SkillsScreen: View {
         PIGroup("已安装") {
             PIContentList(
                 state: skills, emptyTitle: "还没有全局 Skill", identifier: "skills",
-                isOnline: connection.state.isOnline, reload: { _ = await reload() }, rows: installedRows
+                isOnline: connection.state.isOnline, reload: refreshList, rows: installedRows
             )
         }
     }
@@ -103,116 +96,75 @@ struct SkillsScreen: View {
     /// 安装成功、列表刷新失败时的就地提示（部分成功）。
     /// 归属「安装 Skill」按钮：是这次点按的回执，不是列表的加载失败。
     private func staleListNotice(_ message: String) -> some View {
-        VStack(alignment: .leading, spacing: PISpacing.s8) {
-            PIInlineMessage(
-                kind: .warning,
-                text: "已安装，但列表未刷新：\(message)。"
-            )
-            Button("重新读取列表") {
-                Task { await retryListRefresh() }
-            }
-            .font(PIFont.captionStrong)
-            .disabled(!connection.state.isOnline)
-            .accessibilityIdentifier("skills.reloadStaleList")
-        }
-        .accessibilityIdentifier("skills.installStale")
+        PIStatusBanner(
+            kind: .warning, text: "已安装，列表未刷新", detail: message,
+            actionTitle: connection.state.isOnline ? "重新读取列表" : nil,
+            action: { Task { await refreshList() } },
+            actionIdentifier: "skills.reloadStaleList", textIdentifier: "skills.installStale"
+        )
     }
 
     // MARK: - 安装来源
 
+    @ViewBuilder
     private var sourceSection: some View {
         let locked = install.phase.isSubmitting
-        return PIGroup("安装来源") {
-            PIFormRow {
+        PIGroup("安装来源") {
+            VStack(alignment: .leading, spacing: PISpacing.s12) {
                 Picker("来源类型", selection: $sourceType) {
                     Text("公开 Git").tag("git")
                     Text("服务器目录").tag("directory")
                 }
                 .pickerStyle(.segmented)
-                .disabled(locked)
                 .accessibilityIdentifier("skills.sourceType")
-            }
-            PIFormRow {
                 PIFormField(label: sourceType == "git" ? "Git URL" : "服务器目录") {
                     TextField(
                         sourceType == "git" ? "https://github.com/…" : "/home/user/skills/demo",
                         text: $sourceValue
                     )
-                    .textInputAutocapitalization(.never)
-                    .autocorrectionDisabled()
-                    .disabled(locked)
+                    .piLiteralInput()
                     .accessibilityIdentifier("skills.sourceValue")
                 }
-            }
-            PIFormRow {
                 PIFormField(label: "子目录") {
                     TextField("skills/demo", text: $subdir)
-                        .textInputAutocapitalization(.never)
-                        .autocorrectionDisabled()
-                        .disabled(locked)
+                        .piLiteralInput()
                         .accessibilityIdentifier("skills.subdir")
                 }
             }
+            .piRowInsets()
+            PIRowDivider()
             if sourceType == "git" {
-                PIFormRow {
-                    Picker("Git 引用类型", selection: $refType) {
-                        Text("默认 / 自动").tag(nil as SkillInstallRequest.ReferenceType?)
-                        Text("分支").tag(Optional(SkillInstallRequest.ReferenceType.branch))
-                        Text("标签").tag(Optional(SkillInstallRequest.ReferenceType.tag))
-                        Text("提交").tag(Optional(SkillInstallRequest.ReferenceType.commit))
-                    }
-                    .disabled(locked)
-                    .accessibilityIdentifier("skills.refType")
+                PIPickerRow(title: "Git 引用类型", selection: $refType, identifier: "skills.refType") {
+                    Text("默认 / 自动").tag(nil as SkillInstallRequest.ReferenceType?)
+                    Text("分支").tag(Optional(SkillInstallRequest.ReferenceType.branch))
+                    Text("标签").tag(Optional(SkillInstallRequest.ReferenceType.tag))
+                    Text("提交").tag(Optional(SkillInstallRequest.ReferenceType.commit))
                 }
                 PIFormRow {
                     PIFormField(label: "Git 引用") {
                         TextField(refType == .commit ? "完整提交哈希" : "main", text: $ref)
-                            .textInputAutocapitalization(.never)
-                            .autocorrectionDisabled()
-                            .disabled(locked)
+                            .piLiteralInput()
                             .accessibilityIdentifier("skills.ref")
                     }
                 }
             }
-            PIFormRow {
+            PIFormRow(showsDivider: false) {
                 Toggle("同名覆盖", isOn: $replace)
                     .font(PIFont.body)
                     .tint(PIColor.accent)
-                    .disabled(locked)
                     .accessibilityIdentifier("skills.replace")
             }
-            PIFormRow(showsDivider: false) {
-                // 按钮标题随安装阶段变化（安装 Skill / 正在安装… / 重试安装），
-                // 所以 L3 只能按 identifier 定位，不能按标签。
-                PIPrimaryButton(
-                    title: install.phase.buttonTitle,
-                    isEnabled: canInstall,
-                    identifier: "skills.install"
-                ) {
-                    Task { await startInstall() }
-                }
-            }
-            // §5.1：安装失败属于「安装 Skill」按钮，贴着按钮说原因，不放到页面顶部。
-            if case let .failed(message) = install.phase {
-                PIInlineMessage(kind: .danger, text: message)
-                    .padding(.horizontal, PISpacing.s16)
-                    .padding(.bottom, PISpacing.s12)
-                    .accessibilityIdentifier("skills.error")
-            }
-            // 安装已成功、只有列表没刷新：部分成功，也说在同一个按钮旁。
-            if case let .installedListStale(message) = install.phase {
-                staleListNotice(message)
-                    .padding(.horizontal, PISpacing.s16)
-                    .padding(.bottom, PISpacing.s12)
-            }
-            if !connection.state.isOnline {
-                PIInlineMessage(
-                    kind: .warning,
-                    text: "未连接：连接后可管理。"
-                )
-                .padding(.horizontal, PISpacing.s16)
-                .padding(.bottom, PISpacing.s12)
-            }
+        }
+        .disabled(locked)
+        PIPrimaryButton(title: install.phase.buttonTitle, isEnabled: canInstall, identifier: "skills.install") {
+            Task { await startInstall() }
+        }
+        if case let .failed(message) = install.phase {
+            PIInlineMessage(kind: .danger, text: message)
+                .accessibilityIdentifier("skills.error")
+        }
+        if case let .installedListStale(message) = install.phase {
+            staleListNotice(message)
         }
     }
 
@@ -253,7 +205,7 @@ struct SkillsScreen: View {
     private func reload() async -> ReloadOutcome {
         guard connection.state.isOnline else {
             // 没读到：降级为 stale，保留上次列表。
-            skills.markStale(reason: "未连接")
+            skills.markStale(reason: "连接服务器后可查看和安装 Skill。")
             return .notAttempted
         }
         // 正在读：保留上一次成功的数据，刷新瞬间不闪成空列表。
@@ -291,20 +243,24 @@ struct SkillsScreen: View {
             install.installSucceeded()
             installedRequest = request
             guard generation == connection.currentConnectionGeneration else {
-                install.listRefreshFailed("安装成功，但当前未连接，列表未刷新")
+                install.listRefreshFailed("请在连接服务器后刷新。")
                 return
             }
-            await refreshInstalledList(offlineMessage: "安装成功，但当前未连接，列表未刷新")
+            await refreshInstalledList(offlineMessage: "请在连接服务器后刷新。")
         } catch {
             // 失败原因随阶段一起就地显示在安装按钮旁（install.phase）。
             install.installFailed(ConnectionErrorText.describe(error))
         }
     }
 
-    /// 「已安装但列表没刷新」后的手动重试；成功后同样清空来源。
-    private func retryListRefresh() async {
-        guard install.beginListRefreshRetry() else { return }
-        await refreshInstalledList(offlineMessage: "仍未连接，列表未刷新")
+    /// 下拉、重连和提示中的重试都只刷新列表，成功后才清掉本次已安装的来源。
+    private func refreshList() async {
+        guard !install.phase.isSubmitting else { return }
+        if install.beginListRefreshRetry() {
+            await refreshInstalledList(offlineMessage: "请在连接服务器后刷新。")
+        } else {
+            _ = await reload()
+        }
     }
 
     private func refreshInstalledList(offlineMessage: String) async {
@@ -331,7 +287,7 @@ struct SkillsScreen: View {
     private func delete(_ skill: RACPV2Skill) async {
         do {
             try await connection.deleteAdaptorSkill(id: skill.id)
-            await reload()
+            await refreshList()
         } catch {
             deleteError = ConnectionErrorText.describe(error)
         }

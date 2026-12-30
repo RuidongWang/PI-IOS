@@ -66,22 +66,24 @@ struct WorkspaceTaskModel: Identifiable {
 struct WorkspaceTaskModelRows: View {
     let models: [WorkspaceTaskModel]
     let providers: [RACPV2Provider]
+    var showsTrailingDivider: Bool = true
 
     var body: some View {
-        ForEach(models) { model in
+        ForEach(Array(models.enumerated()), id: \.element.id) { index, model in
             HStack(spacing: PISpacing.s12) {
                 WorkspaceBotIcon(name: model.bot.name, prompt: model.bot.prompt, id: model.id, size: 30)
                 VStack(alignment: .leading, spacing: 3) {
-                    Text(model.bot.name).font(PIFont.listTitle).foregroundStyle(PIColor.text)
-                    Text(model.label(providers)).font(PIFont.captionStrong).foregroundStyle(PIColor.text2)
+                    Text(model.bot.name).piRowTitle()
+                    Text(model.label(providers)).piCaptionStrong()
                     Text(model.binding.baseUrl).font(PIFont.metaMono).foregroundStyle(PIColor.text3)
                         .textSelection(.enabled)
                 }
                 .frame(maxWidth: .infinity, alignment: .leading)
             }
-            .padding(.horizontal, PISpacing.s16)
-            .padding(.vertical, PISpacing.s12)
-            PIRowDivider(leadingInset: 58)
+            .piRowInsets()
+            if showsTrailingDivider || index < models.count - 1 {
+                PIRowDivider(leadingInset: 58)
+            }
         }
     }
 }
@@ -105,15 +107,22 @@ struct WorkspaceTaskDraft {
     var unlimitedRequests = false
     var unlimitedTokens = false
     var unlimitedSeconds = false
+    var unlimitedRepairs = false
+    let supportsUnlimitedRepairs: Bool
     var requestLimit: Int { unlimitedRequests ? 0 : requests }
     var tokenLimit: Int { unlimitedTokens ? 0 : tokens }
     var secondsLimit: Int { unlimitedSeconds ? 0 : seconds }
+    var budget: WorkspaceBoard.TaskBudget {
+        .init(maxRequests: requestLimit, maxTokens: tokenLimit, maxSeconds: secondsLimit,
+              maxRepairs: repairs, unlimitedRepairs: unlimitedRepairs)
+    }
     var allUnlimited: Bool {
-        get { unlimitedRequests && unlimitedTokens && unlimitedSeconds }
+        get { unlimitedRequests && unlimitedTokens && unlimitedSeconds && (!supportsUnlimitedRepairs || unlimitedRepairs) }
         set {
             unlimitedRequests = newValue
             unlimitedTokens = newValue
             unlimitedSeconds = newValue
+            if supportsUnlimitedRepairs { unlimitedRepairs = newValue }
         }
     }
     var refreshMembers = false
@@ -126,6 +135,7 @@ struct WorkspaceTaskDraft {
     init(seed: WorkspaceSeed, board: WorkspaceBoard, provider: RACPV2Provider?, model: String) {
         let run = board.runs.first { $0.id == seed.runID }
         previous = run
+        supportsUnlimitedRepairs = board.supportsUnlimitedRepairs == true
         self.seed = seed
         editing = seed.runID != nil && !seed.routine
         goal = run?.goal ?? seed.goal
@@ -145,23 +155,18 @@ struct WorkspaceTaskDraft {
         parallel = run?.parallel ?? false
         // When a saved task was unlimited, switching back to a finite value starts with the user's default.
         if let defaults = board.taskBudgetDefaults { applyBudget(defaults) }
-        if let run {
-            applyBudget(requests: run.maxRequests, tokens: run.maxTokens, seconds: run.maxSeconds, repairs: run.maxRepairs)
-        }
+        if let run { applyBudget(run.budget) }
     }
 
     mutating func applyBudget(_ budget: WorkspaceBoard.TaskBudget) {
-        applyBudget(requests: budget.maxRequests, tokens: budget.maxTokens, seconds: budget.maxSeconds, repairs: budget.maxRepairs)
-    }
-
-    private mutating func applyBudget(requests: Int, tokens: Int, seconds: Int, repairs: Int) {
-        unlimitedRequests = requests == 0
-        unlimitedTokens = tokens == 0
-        unlimitedSeconds = seconds == 0
-        if !unlimitedRequests { self.requests = requests }
-        if !unlimitedTokens { self.tokens = tokens }
-        if !unlimitedSeconds { self.seconds = seconds }
-        self.repairs = repairs
+        unlimitedRequests = budget.maxRequests == 0
+        unlimitedTokens = budget.maxTokens == 0
+        unlimitedSeconds = budget.maxSeconds == 0
+        unlimitedRepairs = budget.unlimitedRepairs
+        if !unlimitedRequests { requests = budget.maxRequests }
+        if !unlimitedTokens { tokens = budget.maxTokens }
+        if !unlimitedSeconds { seconds = budget.maxSeconds }
+        repairs = budget.maxRepairs
     }
 
     var sourceTopic: String? {
@@ -201,8 +206,11 @@ struct WorkspaceTaskDraft {
     }
 
     func participatingMembers(in board: WorkspaceBoard) -> [WorkspaceBoard.Bot] {
-        let members = selectedMembers(in: board)
-        return dispatch == .fixed && !parallel ? Array(members.prefix(3)) : members
+        participants(from: selectedMembers(in: board))
+    }
+
+    private func participants(from members: [WorkspaceBoard.Bot]) -> [WorkspaceBoard.Bot] {
+        dispatch == .fixed && !parallel ? Array(members.prefix(3)) : members
     }
 
     func defaultBinding(in board: WorkspaceBoard, provider: RACPV2Provider?) -> WorkspaceModelBinding {
@@ -246,10 +254,12 @@ struct WorkspaceTaskDraft {
     }
     var budgetChanged: Bool {
         guard let previous else { return false }
-        return requestLimit != previous.maxRequests || tokenLimit != previous.maxTokens ||
-            secondsLimit != previous.maxSeconds || repairs != previous.maxRepairs
+        return budget != previous.budget
     }
     func budgetIssue(board: WorkspaceBoard) -> String? {
+        if unlimitedRepairs && board.supportsUnlimitedRepairs != true {
+            return "当前主机不支持返工不限，请更新 PI-adaptor。"
+        }
         if (unlimitedRequests || unlimitedSeconds) && board.supportsUnlimitedTaskBudget != true {
             return "当前主机不支持请求次数或执行时长不限，请更新 PI-adaptor。"
         }
@@ -266,14 +276,10 @@ struct WorkspaceTaskDraft {
         if editing {
             guard let previous, let current = board.runs.first(where: { $0.id == previous.id }),
                   !current.terminal, current.taskRevision == previous.taskRevision,
-                  current.maxRequests == previous.maxRequests, current.maxTokens == previous.maxTokens,
-                  current.maxSeconds == previous.maxSeconds, current.maxRepairs == previous.maxRepairs else {
+                  current.budget == previous.budget else {
                 return "任务已变化，请返回后重新编辑。"
             }
-            func raises(_ old: Int, _ new: Int) -> Bool { old > 0 && (new == 0 || new > old) }
-            if current.automatic && current.active &&
-                (raises(current.maxRequests, requestLimit) || raises(current.maxTokens, tokenLimit) ||
-                 raises(current.maxSeconds, secondsLimit) || repairs > current.maxRepairs) {
+            if current.automatic && current.active && budget.increases(current.budget) {
                 return "委托运行中只能降低预算。请先暂停，再调整上限并确认继续。"
             }
         }
@@ -296,7 +302,7 @@ struct WorkspaceTaskDraft {
                           choices.contains { $0.id == known.id && $0.version == known.version }
                       }) else { return "话题或成员已变更，请从新话题发起任务。" }
             }
-            let participants = participatingMembers(in: board)
+            let participants = participants(from: members)
             if participants.contains(where: { $0.modelId.isEmpty }) {
                 guard let provider, provider.id == providerID, provider.models.contains(where: { $0.id == modelID }) else {
                     return "请选择可用的默认服务与模型。"
@@ -309,7 +315,8 @@ struct WorkspaceTaskDraft {
             }
         }
         if goal.workspaceTrimmed.isEmpty || goal.utf16.count > 8192 { return "填写目标，最多 8192 个字符。" }
-        if rules.isEmpty || rules.count > 10 || rules.contains(where: { $0.utf16.count > 512 }) || Set(rules).count != rules.count {
+        let criteria = rules
+        if !(1...10).contains(criteria.count) || criteria.contains(where: { $0.utf16.count > 512 }) || Set(criteria).count != criteria.count {
             return "填写 1 至 10 条不重复的验收条件，每条不超过 512 个字符。"
         }
         if path.hasPrefix(".") || path.contains("/") || path.contains("\\") || path.utf8.count > 180 || path.utf16.count > 160 {
@@ -319,7 +326,7 @@ struct WorkspaceTaskDraft {
     }
     func command(provider: RACPV2Provider?, board: WorkspaceBoard? = nil) -> WorkspaceCommand {
         var c = WorkspaceCommand(editing ? .edit : seed.routine ? .routine : .draft, id: editing ? previous?.id : nil)
-        c.maxRequests = requestLimit; c.maxSeconds = secondsLimit; c.maxTokens = tokenLimit; c.maxRepairs = repairs
+        c.setBudget(budget)
         if !editing || changesRequirements {
             c.goal = goal.workspaceTrimmed
             c.criteria = rules
@@ -357,7 +364,7 @@ struct WorkspaceComposer: View {
     private var title: String { draft.editing ? "编辑任务" : draft.seed.routine ? "新建例行任务" : "新建任务" }
 
     var body: some View {
-        WorkspacePage(spacing: PISpacing.s24) {
+        WorkspacePage {
             if draft.seed.routine {
                 scheduleGroup
             } else if let board = store.board, board.chiefId != nil {
@@ -365,13 +372,9 @@ struct WorkspaceComposer: View {
             }
 
             VStack(alignment: .leading, spacing: PISpacing.s8) {
-                PIGroup("目标") {
+                PIFormField(label: "目标") {
                     TextField("要交付什么？", text: $draft.goal, axis: .vertical)
-                        .font(PIFont.body)
-                        .foregroundStyle(PIColor.text)
                         .lineLimit(3...10)
-                        .padding(.horizontal, PISpacing.s16)
-                        .padding(.vertical, 14)
                         .accessibilityIdentifier("workspace.goal")
                 }
                 if draft.seed.topicID != nil || !draft.seed.goal.isEmpty {
@@ -380,42 +383,31 @@ struct WorkspaceComposer: View {
             }
 
             VStack(alignment: .leading, spacing: PISpacing.s8) {
-                PIGroup("验收条件") {
-                    TextField("每行一条，支持自动核对前缀或自然语言要求", text: $draft.criteria, axis: .vertical)
-                        .font(PIFont.body)
-                        .foregroundStyle(PIColor.text)
+                PIFormField(label: "验收条件") {
+                    TextField("每行一条，最多 10 条", text: $draft.criteria, axis: .vertical)
                         .lineLimit(3...10)
-                        .padding(.horizontal, PISpacing.s16)
-                        .padding(.vertical, 14)
                         .accessibilityIdentifier("workspace.criteria")
-                    PIRowDivider()
-                    ScrollView(.horizontal, showsIndicators: false) {
-                        HStack(spacing: PISpacing.s8) {
-                            syntaxChip("contains:", label: "包含关键词")
-                            syntaxChip("excludes:", label: "禁用词")
-                            syntaxChip("heading:", label: "标题")
-                            syntaxChip("jsonKey:", label: "JSON 字段")
-                        }
-                        .padding(.horizontal, PISpacing.s16)
-                        .padding(.vertical, 10)
+                }
+                ScrollView(.horizontal, showsIndicators: false) {
+                    HStack(spacing: PISpacing.s8) {
+                        syntaxChip("contains:", label: "包含关键词")
+                        syntaxChip("excludes:", label: "禁用词")
+                        syntaxChip("heading:", label: "标题")
+                        syntaxChip("jsonKey:", label: "JSON 字段")
                     }
                 }
-                WorkspaceFieldNote(text: "带前缀的条件由主机自动核对，普通文字需要你最终验收。")
+                WorkspaceFieldNote(text: "带前缀的条件由主机自动核对，普通文字由你验收。")
             }
 
             modelGroup
 
             VStack(alignment: .leading, spacing: PISpacing.s8) {
-                PIGroup("交付文件（可选）") {
-                    TextField("留空只生成文稿，例如：guide.md", text: $draft.path)
+                PIFormField(label: "交付文件（可选）") {
+                    TextField("例如 guide.md，留空只生成文稿", text: $draft.path)
                         .font(PIFont.metaMono)
-                        .foregroundStyle(PIColor.text)
-                        .textInputAutocapitalization(.never)
-                        .autocorrectionDisabled()
-                        .padding(.horizontal, PISpacing.s16)
-                        .padding(.vertical, 14)
+                        .piLiteralInput()
                 }
-                WorkspaceFieldNote(text: "仅支持根目录单个文本文件；若文件已存在，确认后另存为 .proposal，不覆盖原件。")
+                WorkspaceFieldNote(text: "仅支持项目根目录的单个文本文件。已有文件将另存为 .proposal，保留原件。")
             }
 
             WorkspaceTaskBudgetFields(draft: $draft, supportsUnlimited: store.board?.supportsUnlimitedTaskTokens == true,
@@ -449,47 +441,30 @@ struct WorkspaceComposer: View {
                 draft.criteria += "\n" + prefix
             }
         } label: {
-            HStack(spacing: 4) {
-                Text("+")
-                    .font(PIFont.metaSmall.weight(.bold))
-                    .foregroundStyle(PIColor.accent)
-                Text(prefix)
-                    .font(PIFont.metaMono)
-                    .foregroundStyle(PIColor.text)
-                Text(label)
-                    .font(PIFont.metaSmall)
-                    .foregroundStyle(PIColor.text3)
-            }
-            .padding(.horizontal, 10)
-            .padding(.vertical, 6)
-            .piGlassCapsule(
-                isInteractive: true,
-                fallback: AnyShapeStyle(PIColor.surface),
-                hairline: PIColor.separator
-            )
+            Text(label).piCaptionStrong(PIColor.accent)
+                .padding(.horizontal, PISpacing.s12)
+                .padding(.vertical, PISpacing.s8)
+                .piGlassCapsule(isInteractive: true)
+                .frame(minHeight: PIMetrics.minHitTarget)
+                .contentShape(Rectangle())
         }
         .buttonStyle(PIPressableButtonStyle())
+        .accessibilityLabel("插入\(label)前缀 \(prefix)")
     }
 
     private var scheduleGroup: some View {
         VStack(alignment: .leading, spacing: PISpacing.s8) {
             PIGroup("定时规则 · \(TimeZone.current.identifier)") {
-                TextField("例行任务名称", text: $routineName)
-                    .font(PIFont.body)
-                    .foregroundStyle(PIColor.text)
-                    .padding(.horizontal, PISpacing.s16)
-                    .padding(.vertical, 14)
-                PIRowDivider()
-                VStack(spacing: 0) {
+                PIFormRow {
+                    TextField("例行任务名称", text: $routineName)
+                        .piFieldChrome()
+                }
+                PIFormRow(verticalPadding: 10, minHeight: PIMetrics.listRowMinHeight) {
                     DatePicker("首次触发", selection: $fire, in: Date.now...Date.now.addingTimeInterval(365 * 86400))
                         .font(PIFont.listTitle)
                         .foregroundStyle(PIColor.text)
-                        .padding(.horizontal, PISpacing.s16)
-                        .padding(.vertical, 10)
-                        .frame(minHeight: PIMetrics.listRowMinHeight)
-                    PIRowDivider()
                 }
-                WorkspacePickerRow(title: "固定间隔", selection: $interval, showsDivider: false) {
+                PIPickerRow(title: "固定间隔", selection: $interval, showsDivider: false) {
                     Text("15 分钟").tag(15)
                     Text("1 小时").tag(60)
                     Text("24 小时").tag(1440)
@@ -528,7 +503,7 @@ struct WorkspaceComposer: View {
         let members = draft.selectedMembers(in: board)
         if draft.dispatch == .direct {
             let choices = draft.candidates(in: board)
-            WorkspacePickerRow(title: draft.sourceTeam == nil ? "执行助手" : "群内助手", selection: $draft.botID, showsDivider: !members.isEmpty) {
+            PIPickerRow(title: draft.sourceTeam == nil ? "执行助手" : "群内助手", selection: $draft.botID, showsDivider: !members.isEmpty) {
                 if !choices.contains(where: { $0.id == draft.botID }) {
                     Text(members.first?.name ?? "请选择").tag(draft.botID)
                 }
@@ -541,7 +516,8 @@ struct WorkspaceComposer: View {
                 WorkspaceKeyValueRow(title: selected.modelId.isEmpty ? "使用模型" : "专用模型", value: model.label(store.providers), showsDivider: false)
             }
         } else {
-            WorkspacePickerRow(title: draft.dispatch == .chief ? "分工范围" : "团队", selection: $draft.teamID) {
+            PIPickerRow(title: draft.dispatch == .chief ? "分工范围" : "团队", selection: $draft.teamID,
+                        showsDivider: !members.isEmpty) {
                 if draft.dispatch == .chief { Text("当前项目的全部助手").tag("") }
                 if team == nil && (!draft.teamID.isEmpty || draft.dispatch == .fixed) { Text("请选择").tag(draft.teamID) }
                 ForEach(board.teams) { Text($0.name).tag($0.id) }
@@ -558,10 +534,9 @@ struct WorkspaceComposer: View {
                     } label: {
                         memberRow(chief, title: "首席 · 共 \(members.count) 人", tone: .accent)
                     }
-                    .padding(.horizontal, PISpacing.s16)
-                    .padding(.vertical, PISpacing.s12)
+                    .piRowInsets()
                 }
-            } else {
+            } else if !members.isEmpty {
                 VStack(alignment: .leading, spacing: PISpacing.s8) {
                     ForEach(Array(members.enumerated()), id: \.element.id) { index, bot in
                         let kind = WorkspaceRoleKind.forIndex(index)
@@ -569,8 +544,7 @@ struct WorkspaceComposer: View {
                         memberRow(bot, title: active ? kind.title : "未参与", tone: kind.tone, active: active)
                     }
                 }
-                .padding(.horizontal, PISpacing.s16)
-                .padding(.vertical, PISpacing.s12)
+                .piRowInsets()
             }
             if canParallel {
                 PIRowDivider()
@@ -594,13 +568,12 @@ struct WorkspaceComposer: View {
             WorkspaceBotIcon(name: bot.name, prompt: bot.prompt, id: bot.id, overrideTone: tone, size: 26)
             VStack(alignment: .leading, spacing: 3) {
                 HStack(spacing: PISpacing.s8) {
-                    Text(bot.name).font(PIFont.captionStrong).foregroundStyle(PIColor.text)
+                    Text(bot.name).piCaptionStrong(PIColor.text)
                     Spacer(minLength: PISpacing.s8)
                     PIStatusPill(text: title, tone: active ? tone : .neutral)
                 }
                 if active {
-                    Text(taskModel(for: bot).label(store.providers))
-                        .font(PIFont.caption).foregroundStyle(PIColor.text2)
+                    Text(taskModel(for: bot).label(store.providers)).piCaption()
                 }
             }
         }
@@ -621,7 +594,7 @@ struct WorkspaceComposer: View {
                                        isOn: $draft.refreshMembers, showsDivider: true)
                 }
                 if usesService {
-                    WorkspacePickerRow(title: "默认服务", selection: $draft.providerID, showsDivider: usesModel) {
+                    PIPickerRow(title: "默认服务", selection: $draft.providerID, showsDivider: usesModel) {
                         if provider == nil { Text("未配置").tag(draft.providerID) }
                         ForEach(store.providers) { Text($0.name).tag($0.id) }
                     }
@@ -629,7 +602,7 @@ struct WorkspaceComposer: View {
                         draft.modelID = provider?.models.first?.id ?? ""
                     }
                     if usesModel {
-                        WorkspacePickerRow(title: "默认模型", selection: $draft.modelID, showsDivider: false) {
+                        PIPickerRow(title: "默认模型", selection: $draft.modelID, showsDivider: false) {
                             if provider?.models.contains(where: { $0.id == draft.modelID }) != true {
                                 Text("未配置").tag(draft.modelID)
                             }
@@ -702,8 +675,20 @@ struct WorkspaceTaskBudgetFields: View {
     var defaults: WorkspaceBoard.TaskBudget? = nil
 
     private var sectionTitle: String {
-        if isDefaults { return "默认任务预算" }
+        if isDefaults { return "当前主机 · 所有项目" }
         return draft.seed.routine ? "每次运行的预算" : "任务总预算"
+    }
+
+    private var costWarning: String? {
+        if draft.unlimitedRepairs {
+            return draft.allUnlimited
+                ? "四项预算均不限。检查未通过时可能持续返工并产生费用，可随时暂停或取消。"
+                : "返工不限。检查未通过时会继续返工，仍受其他预算和委托期限限制。请留意模型费用。"
+        }
+        if draft.unlimitedRequests || draft.unlimitedTokens || draft.unlimitedSeconds {
+            return "取消部分上限可能增加模型费用。其他预算和模型自身限制仍有效。"
+        }
+        return nil
     }
 
     var body: some View {
@@ -716,18 +701,20 @@ struct WorkspaceTaskBudgetFields: View {
                         PIHaptics.selection()
                         draft.allUnlimited.toggle()
                     } label: {
-                        Label(draft.allUnlimited ? "恢复上限" : "全部不限",
+                        Label(draft.allUnlimited ? "恢复上限" : draft.supportsUnlimitedRepairs ? "全部不限" : "三项不限",
                               systemImage: draft.allUnlimited ? "arrow.uturn.backward" : "infinity")
                             .font(PIFont.captionStrong)
                             .foregroundStyle(PIColor.accent)
                             .padding(.horizontal, PISpacing.s12)
                             .padding(.vertical, 7)
-                            .background(PIColor.accentSoft, in: Capsule())
+                            .piGlassCapsule(isInteractive: true, accented: true)
                             .frame(minHeight: PIMetrics.minHitTarget)
                             .contentShape(Rectangle())
                     }
                     .buttonStyle(PIPressableButtonStyle())
-                    .accessibilityHint("同时调整请求次数、累计 Token 和执行时长，保留返工上限。")
+                    .accessibilityHint(draft.supportsUnlimitedRepairs
+                        ? "同时调整请求次数、累计 Token、执行时长和返工次数。"
+                        : "同时调整请求次数、累计 Token 和执行时长，保留返工上限。")
                     .accessibilityIdentifier("workspace.task.toggleAll")
                 }
             }
@@ -748,27 +735,23 @@ struct WorkspaceTaskBudgetFields: View {
                     }
                     WorkspaceNumberRow(title: "执行时长", unit: "秒", value: $draft.seconds)
                 }
-                VStack(spacing: 0) {
-                    Stepper(value: $draft.repairs, in: 0...5) {
-                        HStack(spacing: PISpacing.s8) {
-                            Text("返工上限")
-                                .font(PIFont.listTitle)
-                                .foregroundStyle(PIColor.text)
-                            Text("\(draft.repairs) 次")
-                                .font(PIFont.captionStrong)
-                                .monospacedDigit()
-                                .foregroundStyle(PIColor.accent)
-                        }
-                    }
-                    .padding(.horizontal, PISpacing.s16)
-                    .padding(.vertical, 10)
-                    .frame(minHeight: PIMetrics.listRowMinHeight)
+                budgetRow("返工次数", unlimited: $draft.unlimitedRepairs, key: "Repairs",
+                          supportsUnlimited: draft.supportsUnlimitedRepairs, showsDivider: false) {
+                    Text(draft.repairs == 0 ? "关闭" : "\(draft.repairs) 次")
+                        .font(PIFont.captionStrong)
+                        .monospacedDigit()
+                        .foregroundStyle(PIColor.accent)
+                        .accessibilityHidden(true)
+                    Stepper("返工次数上限", value: $draft.repairs, in: 0...5)
+                        .labelsHidden()
+                        .fixedSize()
+                        .accessibilityValue(draft.repairs == 0 ? "关闭" : "\(draft.repairs) 次")
+                        .accessibilityIdentifier("workspace.task.repairsLimit")
                 }
             }
-            if draft.unlimitedRequests || draft.unlimitedTokens || draft.unlimitedSeconds {
-                PIInlineMessage(kind: .warning, text: draft.allUnlimited
-                    ? "请求次数、累计 Token 和执行时长均不限，可能持续产生模型费用。返工上限和模型自身限制仍有效。"
-                    : "取消部分上限可能增加模型费用。其他预算和模型自身限制仍有效。")
+            if let costWarning { PIInlineMessage(kind: .warning, text: costWarning) }
+            if supportsUnlimitedTaskBudget && !draft.supportsUnlimitedRepairs {
+                WorkspaceFieldNote(text: "更新 PI-adaptor 后可将返工次数设为不限。")
             }
             if let defaults, !isDefaults {
                 Button("使用默认预算", systemImage: "arrow.counterclockwise") {
@@ -782,7 +765,7 @@ struct WorkspaceTaskBudgetFields: View {
                 .accessibilityIdentifier("workspace.task.useDefaults")
             }
             if isDefaults {
-                WorkspaceFieldNote(text: "用于新建任务和例行计划。已有任务和计划保留各自的预算。")
+                WorkspaceFieldNote(text: "按配对设备保存，仅用于此主机的新任务和新例行计划。")
             } else {
                 WorkspaceFieldNote(text: supportsRevision
                     ? "预算包含规划、撰写、复验和失败尝试。自动返工和手动退回共用返工次数。"
@@ -794,52 +777,50 @@ struct WorkspaceTaskBudgetFields: View {
     @Environment(\.dynamicTypeSize) private var typeSize
 
     private func limitRow(_ title: String, unit: String?, value: Binding<Int>, unlimited: Binding<Bool>, key: String) -> some View {
+        budgetRow(title, unlimited: unlimited, key: key) {
+            TextField(title, text: Binding(
+                get: { value.wrappedValue < 0 ? "" : String(value.wrappedValue) },
+                set: { value.wrappedValue = Int($0) ?? -1 }
+            ))
+            .keyboardType(.numberPad)
+            .multilineTextAlignment(.trailing)
+            .font(PIFont.body.monospacedDigit())
+            .foregroundStyle(PIColor.text)
+            .frame(minWidth: 65, maxWidth: typeSize >= .xxLarge ? .infinity : 94, minHeight: 32)
+            .padding(.horizontal, PISpacing.s8)
+            .piGlassInputSurface(inset: true)
+            .accessibilityLabel(title + "上限" + (unit ?? ""))
+            .accessibilityIdentifier("workspace.task." + (key == "Tokens" ? "tokenLimit" : key.lowercased() + "Limit"))
+            if let unit { Text(unit).piCaption() }
+        }
+    }
+
+    private func budgetRow<Control: View>(_ title: String, unlimited: Binding<Bool>, key: String,
+                                          supportsUnlimited: Bool = true, showsDivider: Bool = true,
+                                          @ViewBuilder control: @escaping () -> Control) -> some View {
         let stacked = typeSize >= .xxLarge
         let layout = stacked
             ? AnyLayout(VStackLayout(alignment: .leading, spacing: PISpacing.s8))
             : AnyLayout(HStackLayout(spacing: PISpacing.s8))
-        return VStack(spacing: 0) {
+        return PIFormRow(showsDivider: showsDivider, minHeight: PIMetrics.listRowMinHeight) {
             layout {
-                Text(title)
-                    .font(PIFont.listTitle)
-                    .foregroundStyle(PIColor.text)
+                Text(title).piRowTitle()
                     .fixedSize(horizontal: false, vertical: true)
                     .layoutPriority(1)
                 HStack(spacing: PISpacing.s8) {
                     Spacer(minLength: 0)
-                    if !unlimited.wrappedValue {
-                        // Empty or malformed text stays invalid instead of accidentally encoding unlimited.
-                        TextField(title, text: Binding(
-                            get: { value.wrappedValue < 0 ? "" : String(value.wrappedValue) },
-                            set: { value.wrappedValue = Int($0) ?? -1 }
-                        ))
-                        .keyboardType(.numberPad)
-                        .multilineTextAlignment(.trailing)
-                        .font(PIFont.body.monospacedDigit())
-                        .foregroundStyle(PIColor.text)
-                        .frame(minWidth: 65, maxWidth: stacked ? .infinity : 94, minHeight: 32)
-                        .padding(.horizontal, PISpacing.s8)
-                        .piGlassInputSurface(
-                            cornerRadius: PIRadius.control,
-                            fallback: AnyShapeStyle(PIColor.surface2)
-                        )
-                        .accessibilityLabel(title + "上限" + (unit ?? ""))
-                        .accessibilityIdentifier("workspace.task." + (key == "Tokens" ? "tokenLimit" : key.lowercased() + "Limit"))
-                        if let unit { Text(unit).font(PIFont.caption).foregroundStyle(PIColor.text2) }
+                    if !unlimited.wrappedValue { control() }
+                    if supportsUnlimited {
+                        Toggle("不限", isOn: unlimited)
+                            .fixedSize()
+                            .font(PIFont.captionStrong)
+                            .foregroundStyle(unlimited.wrappedValue ? PIColor.accent : PIColor.text2)
+                            .tint(PIColor.accent)
+                            .accessibilityLabel(title + "不限")
+                            .accessibilityIdentifier("workspace.task.unlimited" + key)
                     }
-                    Toggle("不限", isOn: unlimited)
-                        .fixedSize()
-                        .font(PIFont.captionStrong)
-                        .foregroundStyle(unlimited.wrappedValue ? PIColor.accent : PIColor.text2)
-                        .tint(PIColor.accent)
-                        .accessibilityLabel(title + "不限")
-                        .accessibilityIdentifier("workspace.task.unlimited" + key)
                 }
             }
-            .padding(.horizontal, PISpacing.s16)
-            .padding(.vertical, PISpacing.s12)
-            .frame(minHeight: PIMetrics.listRowMinHeight)
-            PIRowDivider()
         }
     }
 }

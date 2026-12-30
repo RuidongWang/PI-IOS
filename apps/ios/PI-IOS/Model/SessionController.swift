@@ -377,16 +377,7 @@ final class SessionController: ObservableObject {
     func bind(client: RACPClient?, online: Bool, preserveView: Bool = false) {
         submissionReview = nil
         bindGeneration &+= 1
-        invalidateSelection()
-        pendingUserEchoes.removeAll()
-        cancelRefresh()
-        resetHistoryLoad()
-        attachTask?.cancel()
-        attachTask = nil
-        pendingAttachSessionId = nil
-        openingSessionID = nil
-        isAttaching = false
-        modelAvailabilityCheck = nil
+        resetSessionWork()
         self.client = client
         if !preserveView {
             attachedHostID = nil
@@ -398,20 +389,12 @@ final class SessionController: ObservableObject {
             draftText = ""
         }
         isOnline = online
-        busyTokens.removeAll()
-        attachmentUploads.removeAll()
-        isBusy = false
+        resetBusyState()
         if client == nil, !preserveView {
             view = .empty
             attachedSessionId = nil
             attachedSummary = nil
-            runningTurnId = nil
-            selectedProviderId = nil
-            selectedModelId = nil
-            thinkingSupport = ThinkingLevelSupport(declared: [])
-            thinkingLevel = nil
-            modelAvailability = .unknown(reason: "尚未检查")
-            pendingAttachments = []
+            resetTurnState(reason: "尚未检查")
         }
     }
 
@@ -611,9 +594,7 @@ final class SessionController: ObservableObject {
         await onSessionWillChange?()
         guard self.bindGeneration == generation,
               self.sessionSelectionGeneration == selection,
-              self.client != nil
-        else { return }
-        guard let client else { return }
+              let client else { return }
         let busy = beginBusy()
         defer { endBusy(busy) }
         do {
@@ -698,6 +679,19 @@ final class SessionController: ObservableObject {
         submissionReview = nil
         invalidateSelection()
         cancelRefresh()
+        clearAttach()
+    }
+
+    private func resetSessionWork() {
+        invalidateSelection()
+        pendingUserEchoes.removeAll()
+        cancelRefresh()
+        resetHistoryLoad()
+        clearAttach()
+        modelAvailabilityCheck = nil
+    }
+
+    private func clearAttach() {
         attachTask?.cancel()
         attachTask = nil
         pendingAttachSessionId = nil
@@ -708,19 +702,8 @@ final class SessionController: ObservableObject {
     func detach() {
         // 日志：关闭会话（只记会话短 ID 与消息数）。
         PILog.info("Session", "detach session=\(attachedSessionId.map { String($0.prefix(8)) } ?? "-") items=\(view.items.count)")
-        invalidateSelection()
-        pendingUserEchoes.removeAll()
-        cancelRefresh()
-        resetHistoryLoad()
-        attachTask?.cancel()
-        attachTask = nil
-        pendingAttachSessionId = nil
-        openingSessionID = nil
-        isAttaching = false
-        modelAvailabilityCheck = nil
-        busyTokens.removeAll()
-        attachmentUploads.removeAll()
-        isBusy = false
+        resetSessionWork()
+        resetBusyState()
         attachedSessionId = nil
         attachedSummary = nil
         draftSessionID = nil
@@ -730,12 +713,22 @@ final class SessionController: ObservableObject {
         draftPreview = nil
         draftText = ""
         view = .empty
+        resetTurnState(reason: "尚未打开会话")
+    }
+
+    private func resetBusyState() {
+        busyTokens.removeAll()
+        attachmentUploads.removeAll()
+        isBusy = false
+    }
+
+    private func resetTurnState(reason: String) {
         runningTurnId = nil
         selectedProviderId = nil
         selectedModelId = nil
         thinkingSupport = ThinkingLevelSupport(declared: [])
         thinkingLevel = nil
-        modelAvailability = .unknown(reason: "尚未打开会话")
+        modelAvailability = .unknown(reason: reason)
         pendingAttachments = []
     }
 
@@ -1538,7 +1531,7 @@ final class SessionController: ObservableObject {
         }
         let generation = bindGeneration
         let selection = sessionSelectionGeneration
-        guard !TurnQueuePolicy.isRunning(activeItemCount: view.activeItems.count, runningTurnId: runningTurnId) else {
+        guard !isTurnRunning else {
             setConfigurationError("当前轮次仍在运行：等它结束再切换模型或档位")
             return
         }
@@ -1548,20 +1541,20 @@ final class SessionController: ObservableObject {
         let resolution: ThinkingLevelResolution
         if changesModel || (requested != nil && !nextSupport.declared.isEmpty) {
             resolution = ThinkingLevelPolicy.resolve(current: requested ?? currentThinkingLevel, support: nextSupport)
-        } else if let requested {
-            // 仅切换思考档位且本地尚未水合 thinkingSupport 时，保留用户显式请求的档位交由服务端校验，
-            // 避免因 thinkingSupport 为空被静默清成 nil 导致切换无效。
-            resolution = ThinkingLevelResolution(
-                level: requested,
-                didFallback: false,
-                fallbackSource: nil
-            )
         } else {
-            resolution = ThinkingLevelResolution(
-                level: thinkingLevel,
-                didFallback: false,
-                fallbackSource: nil
-            )
+            resolution = ThinkingLevelResolution(level: requested ?? currentThinkingLevel, didFallback: false, fallbackSource: nil)
+        }
+        func applyConfiguration(_ level: String?) {
+            applyConfiguredBinding(providerId: providerId, modelId: modelId, thinkingLevel: level)
+            if let support { thinkingSupport = support }
+            thinkingFallbackNotice = resolution.didFallback
+                ? ThinkingLevelPolicy.fallbackExplanation(
+                    from: currentThinkingLevel,
+                    to: thinkingLevel,
+                    fallbackSource: resolution.fallbackSource
+                )
+                : nil
+            notice = "会话配置已更新"
         }
         if fixtureConfigureIfApplicable(
             sessionId: sessionId,
@@ -1569,10 +1562,10 @@ final class SessionController: ObservableObject {
             permissionMode: permissionMode,
             providerId: providerId,
             modelId: modelId,
-            resolution: resolution,
-            nextSupport: support != nil ? nextSupport : nil,
-            currentThinkingLevel: currentThinkingLevel
+            thinkingLevel: resolution.level
         ) {
+            applyConfiguration(resolution.level?.rawValue)
+            lastError = nil
             return
         }
         guard let client else {
@@ -1603,16 +1596,7 @@ final class SessionController: ObservableObject {
                 notice = nil
                 return
             }
-            applyConfiguredBinding(providerId: providerId, modelId: modelId, thinkingLevel: summary.thinkingLevel)
-            if support != nil { thinkingSupport = nextSupport }
-            thinkingFallbackNotice = resolution.didFallback
-                ? ThinkingLevelPolicy.fallbackExplanation(
-                    from: currentThinkingLevel,
-                    to: thinkingLevel,
-                    fallbackSource: resolution.fallbackSource
-                )
-                : nil
-            notice = "会话配置已更新"
+            applyConfiguration(summary.thinkingLevel)
             setConfigurationError(nil)
         } catch {
             guard configGeneration == configurationGeneration,

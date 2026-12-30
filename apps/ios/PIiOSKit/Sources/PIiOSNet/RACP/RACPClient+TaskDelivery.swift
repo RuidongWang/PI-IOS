@@ -15,18 +15,24 @@ extension RACPClient {
     }
 
     public func tokenUsage(after cursor: TokenUsageCursor?) async throws -> TokenUsagePage {
+        try await tokenUsage(after: cursor, source: .session)
+    }
+
+    public func tokenUsage(after cursor: TokenUsageCursor?, source: TokenUsageSource) async throws -> TokenUsagePage {
         var params: [String: JSONValue] = [:]
+        if source == .bots { params["source"] = .string(source.rawValue) }
         if let cursor {
             params["epoch"] = .string(cursor.epoch.uuidString.lowercased())
             params["after"] = .integer(Int64(cursor.after))
         }
-        let page: TokenUsagePage = try await deliveryRequest(.usageTokens, capability: .tokenUsage, params: params)
+        let capability: RACPServerCapability = source == .bots ? .botsTokenUsage : .tokenUsage
+        let page: TokenUsagePage = try await deliveryRequest(.usageTokens, capability: capability, params: params)
         guard page.after == 0 || (page.epoch == cursor?.epoch && page.after == cursor?.after),
               page.after >= 0, page.after <= 9_007_199_254_740_991 - page.entries.count,
               page.entries.count <= 250, !page.hasMore || !page.entries.isEmpty,
               Set(page.entries.map(\.digest)).count == page.entries.count,
               page.entries.allSatisfy({ entry in
-                  entry.digest.utf8.count == 64 && entry.digest.utf8.allSatisfy { (48...57).contains($0) || (97...102).contains($0) }
+                  (entry.source ?? .session) == source && entry.digest.utf8.count == 64 && entry.digest.utf8.allSatisfy { (48...57).contains($0) || (97...102).contains($0) }
                       && entry.date != nil && entry.tokens?.valid != false
               }) else { throw RACPClientError.protocolMismatch("Token 用量分页无效") }
         return page

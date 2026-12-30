@@ -1,14 +1,6 @@
 import SwiftUI
 
-/// 页内提示：贴在它所描述的内容旁边（表单下方、列表区内、提交动作旁）。
-///
-/// quiet-v2 的硬规则是「状态色只给图标/圆点，正文用文本色」：
-/// 13pt 的整段 warning 绿/橙/红落在浅色底上虽然对比度够，但会让**整片区域**
-/// 都在喊「有问题」，稀释了真正需要用户动手的那一处。
-/// 这里让图标承担状态语义，正文回到 `text`，颜色只留一个提示。
-///
-/// 弱底色（`warningSoft` / `dangerSoft` / `successSoft`）让提示与正文有层次，
-/// 又不像整块染色那样抢注意力。
+/// 就地说明，状态由图标和浅底色共同表达。
 struct PIInlineMessage: View {
     let kind: PIStatusKind
     let text: String
@@ -19,19 +11,13 @@ struct PIInlineMessage: View {
                 .font(.system(size: 13, weight: .semibold))
                 .foregroundStyle(kind.tint)
                 .accessibilityHidden(true)
-            Text(text)
-                .font(PIFont.caption)
-                .foregroundStyle(PIColor.text2)
+            Text(text).piCaption()
                 .fixedSize(horizontal: false, vertical: true)
         }
         .padding(.horizontal, PISpacing.s12)
         .padding(.vertical, 10)
         .frame(maxWidth: .infinity, alignment: .leading)
         .background(kind.softTint, in: RoundedRectangle(cornerRadius: PIRadius.control, style: .continuous))
-        .overlay(
-            RoundedRectangle(cornerRadius: PIRadius.control, style: .continuous)
-                .strokeBorder(kind.tint.opacity(0.18), lineWidth: PIMetrics.hairline)
-        )
         .accessibilityElement(children: .combine)
     }
 }
