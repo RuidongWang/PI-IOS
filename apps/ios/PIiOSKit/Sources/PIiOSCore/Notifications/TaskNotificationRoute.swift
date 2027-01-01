@@ -27,6 +27,29 @@ public struct TaskNotificationPreference: Decodable, Sendable {
     public let enabled: Bool
 }
 
+public enum ResolvedNotificationTarget: Decodable, Sendable {
+    public struct WorkspaceResult: Decodable, Sendable {
+        public let projectId, topicId, runId: String
+    }
+    case workspace(WorkspaceResult)
+    case session(ResolvedTaskNotice)
+
+    private enum Keys: CodingKey { case workspace, notice, turn, actionable }
+    public init(from decoder: Decoder) throws {
+        let fields = try decoder.container(keyedBy: Keys.self)
+        if fields.contains(.workspace) {
+            let result = try fields.decode(WorkspaceResult.self, forKey: .workspace)
+            guard !fields.contains(.turn), !fields.contains(.notice), !fields.contains(.actionable),
+                  [result.projectId, result.topicId, result.runId].allSatisfy({ !$0.isEmpty && $0.utf16.count <= 180 }) else {
+                throw DecodingError.dataCorruptedError(forKey: .workspace, in: fields, debugDescription: "Invalid notification target")
+            }
+            self = .workspace(result)
+        } else {
+            self = .session(try ResolvedTaskNotice(from: decoder))
+        }
+    }
+}
+
 public struct ResolvedTaskNotice: Decodable, Sendable {
     public struct Notice: Decodable, Sendable {
         public enum Kind: String, Decodable, Sendable { case approval, completed, failed }

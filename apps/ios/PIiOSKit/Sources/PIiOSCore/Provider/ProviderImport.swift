@@ -79,9 +79,14 @@ public enum ProviderVendorSchema {
     /// 契约 §4.1：整份 stdin 载荷上限 1 MiB（超限即 `PAYLOAD_TOO_LARGE`）。
     public static let maxPayloadBytes = 1_048_576
     public static let maxBaseURLLength = 4_096
-    /// 上游 `text()` 的默认上限（契约字段 name / vendorKey / protocol / authKind /
-    /// sourceId / model.id）。
+    /// 上游 `#/$defs/id` 上限（model.id / sourceId）。
     public static let maxTextLength = 256
+    /// 上游 `providerCreateInput` 对 name / vendorKey 的长度上限。
+    public static let maxNameLength = 200
+    public static let maxVendorKeyLength = 200
+    /// 上游 `providerCreateInput` 对 type / protocol 的长度上限。
+    public static let maxTypeLength = 100
+    public static let maxProtocolLength = 100
     /// 上游 `validateModel()` 对 alias 的独立上限。
     public static let maxAliasLength = 60
     /// 上游 `validateModel()` 只接受这两个 `thinkingProtocol` 取值。
@@ -626,9 +631,10 @@ public enum ProviderImportValidation {
         }
 
         private mutating func check(_ input: ProviderCreateInput, at path: String) {
-            text(input.name, at: path, field: "name")
-            text(input.vendorKey, at: path, field: "vendorKey")
-            text(input.protocol, at: path, field: "protocol")
+            text(input.name, at: path, field: "name", maxLength: Schema.maxNameLength)
+            text(input.vendorKey, at: path, field: "vendorKey", maxLength: Schema.maxVendorKeyLength)
+            text(input.type, at: path, field: "type", maxLength: Schema.maxTypeLength)
+            text(input.protocol, at: path, field: "protocol", maxLength: Schema.maxProtocolLength)
             text(input.authKind, at: path, field: "authKind")
             choice(input.type, in: Schema.types, at: path, field: "type")
             choice(input.protocol, in: Schema.protocols, at: path, field: "protocol")

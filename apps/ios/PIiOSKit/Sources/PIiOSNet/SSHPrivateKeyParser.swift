@@ -296,7 +296,7 @@ public enum SSHPrivateKeyParser {
         }
         // bcrypt rounds are attacker-controlled in a key file. Without an upper
         // bound a malicious key can burn unbounded CPU before any connection.
-        guard rounds >= 1, rounds <= 2_000_000 else {
+        guard rounds >= 1, rounds <= 10_000 else {
             throw SSHPrivateKeyError.malformed("bcrypt 轮数超出允许范围")
         }
         let keyAndIV: Data

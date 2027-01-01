@@ -273,6 +273,7 @@ final class SessionChangeDeliveryTests: XCTestCase {
         case .state: return "state"
         case .error(_, let message): return message ?? "error"
         case .hostChanged: return "hostChanged"
+        case .workspaceEvent: return "workspaceEvent"
         }
     }
 }

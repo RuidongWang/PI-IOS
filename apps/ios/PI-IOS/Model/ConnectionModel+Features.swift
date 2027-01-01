@@ -17,11 +17,11 @@ extension ConnectionModel {
         protocol wireProtocol: String? = nil
     ) async throws -> [DiscoveredModel] {
         guard cacheHostID == record.id, state.isOnline, let client else {
-            throw RACPV2Error.notConnected
+            throw RACPClientError.notConnected
         }
         guard info?.supports(.providerDiscovery) == true else {
-            throw RACPV2Error.server(
-                code: RACPErrorCode.capabilityUnavailable.rawValue,
+            throw RACPClientError.server(
+                code: .capabilityUnavailable,
                 message: "PI-adaptor 未声明 providerDiscovery 能力"
             )
         }
@@ -45,7 +45,7 @@ extension ConnectionModel {
         guard cacheHostID == record.id,
               state.isOnline,
               let client
-        else { throw RACPV2Error.notConnected }
+        else { throw RACPClientError.notConnected }
         let payload = try ProviderImportEncoder.decode(payload)
         // 排查「配置的 provider 传给服务器了，key 有没有一起上传」：只记有无，
         // 不记明文、不记完整载荷。api_key 服务缺 key 时服务器会拒绝，这里先留痕。
@@ -72,7 +72,7 @@ extension ConnectionModel {
     // MARK: - PI-adaptor v2 additive features
 
     private func onlineClient() throws -> RACPClient {
-        guard let client, state.isOnline else { throw RACPV2Error.notConnected }
+        guard let client, state.isOnline else { throw RACPClientError.notConnected }
         return client
     }
 
@@ -128,12 +128,27 @@ extension ConnectionModel {
         case .success(let status):
             return status
         case .failure(let failure):
-            throw RACPV2Error.server(
-                code: failure.rawValue,
-                message: failure.displayMessage
-            )
+            switch failure {
+            case .timeout:
+                throw RACPClientError.timedOut(failure.displayMessage)
+            case .adminUnavailable:
+                throw RACPClientError.notConnected
+            case .invalidRequest:
+                throw RACPClientError.server(code: .invalidArgument, message: failure.displayMessage)
+            case .payloadTooLarge:
+                throw RACPClientError.server(code: .payloadTooLarge, message: failure.displayMessage)
+            case .conflict:
+                throw RACPClientError.server(code: .conflict, message: failure.displayMessage)
+            case .adminBusy:
+                throw RACPClientError.server(code: .agentBusy, message: failure.displayMessage)
+            default:
+                throw RACPClientError.server(
+                    code: RACPErrorCode(raw: failure.rawValue),
+                    message: failure.displayMessage
+                )
+            }
         case .unparseable(let reason):
-            throw RACPV2Error.protocolViolation(reason)
+            throw RACPClientError.malformedFrame(reason)
         }
     }
 
@@ -200,6 +215,18 @@ extension ConnectionModel {
         return result.providers
     }
 
+    func projectFiles(projectID: String, query: String = "") async throws -> RACPProjectFiles {
+        if let activeClient, state.isOnline {
+            return try await activeClient.projectFiles(projectID: projectID, query: query)
+        }
+#if DEBUG
+        if let fixtureFiles = try fixtureProjectFilesIfApplicable(projectID: projectID, query: query) {
+            return fixtureFiles
+        }
+#endif
+        throw RACPClientError.notConnected
+    }
+
     func createAdaptorProvider(
         name: String,
         baseURL: String,
@@ -241,26 +268,21 @@ extension ConnectionModel {
         }
         let client = try onlineClient()
         guard let existing = try await listAdaptorProviders().first(where: { $0.id == id }) else {
-            throw RACPV2Error.server(code: "NOT_FOUND", message: "模型服务不存在")
+            throw RACPClientError.server(code: .notFound, message: "模型服务不存在")
         }
         let composition = ProviderUpdateComposer.compose(existing: existing, input: input)
         guard composition.isValid else {
             throw ProviderImportValidationFailure(issues: composition.issues)
         }
         logProviderUpdate(id: id, composition: composition)
-        let result: AdaptorV2ProviderEnvelope
-        do {
-            result = try await client.request(
-                .providerUpdate,
-                params: .object([
-                    "providerId": .string(id),
-                    "provider": composition.fields,
-                    "context": writeContext("provider_update")
-                ])
-            )
-        } catch let error as RACPClientError {
-            throw Self.v2Error(from: error)
-        }
+        let result: AdaptorV2ProviderEnvelope = try await client.request(
+            .providerUpdate,
+            params: .object([
+                "providerId": .string(id),
+                "provider": composition.fields,
+                "context": writeContext("provider_update")
+            ])
+        )
         return result.provider
     }
 
@@ -285,7 +307,7 @@ extension ConnectionModel {
         modelID: String
     ) async throws -> RACPV2Provider {
         guard let existing = try await listAdaptorProviders().first(where: { $0.id == id }) else {
-            throw RACPV2Error.server(code: "NOT_FOUND", message: "模型服务不存在")
+            throw RACPClientError.server(code: .notFound, message: "模型服务不存在")
         }
         let models = existing.models.enumerated().map { index, model in
             var spec = ProviderUpdateComposer.modelSpec(model)
@@ -308,31 +330,14 @@ extension ConnectionModel {
 
     func deleteAdaptorProvider(id: String) async throws {
         let client = try onlineClient()
-        do {
-            let _: AdaptorV2DeleteEnvelope = try await client.request(
-                .providerDelete,
-                params: .object([
-                    "providerId": .string(id),
-                    "confirmProviderId": .string(id),
-                    "context": writeContext("provider_delete")
-                ])
-            )
-        } catch let error as RACPClientError {
-            // `v2Request` 抛的是 `RACPClientError`；统一折成 `RACPV2Error`，
-            // 调用方才能按错误码识别 NOT_FOUND 等幂等/可重试语义。
-            throw Self.v2Error(from: error)
-        }
-    }
-
-    static func v2Error(from error: RACPClientError) -> RACPV2Error {
-        switch error {
-        case .server(let code, let message):
-            return .server(code: code.rawValue, message: message)
-        case .notConnected:
-            return .notConnected
-        case .protocolMismatch(let detail), .timedOut(let detail), .malformedFrame(let detail):
-            return .protocolViolation(detail)
-        }
+        let _: AdaptorV2DeleteEnvelope = try await client.request(
+            .providerDelete,
+            params: .object([
+                "providerId": .string(id),
+                "confirmProviderId": .string(id),
+                "context": writeContext("provider_delete")
+            ])
+        )
     }
 
     func adaptorUnitSnapshot(record: HostRecord) async throws -> AdaptorUnitSnapshot {

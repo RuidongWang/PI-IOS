@@ -8,7 +8,9 @@ final class RemoteProviderOperationsTests: XCTestCase {
     func testProviderRequestsScopeKeysBindingsAndRetriesToTheMatchingOperation() async {
         await assertAsyncNoThrow(checkDiscoveryUsesActiveRACPAdHocSchemaWithoutIdempotencyOrSSH)
         await checkDiscoveryForwardsProtocolAndRetriesOnlyWhenOldHostRejectsIt()
+        await assertAsyncNoThrow(checkDiscoveryMapsRedirectForbiddenAndTypedErrors)
         await checkCreateUsesPayloadScopedIdempotencyAndNeverTreatsConflictAsSuccess()
+        await assertAsyncNoThrow(checkCreateResolvesImplicitVendorBaseURLAndRejectsEmptyBaseURL)
         await assertAsyncNoThrow(checkDeleteUsesProviderDeleteAndNeverExecutesCLI)
         await assertAsyncNoThrow(checkDeleteMapsRealClientNotFoundToAbsent)
         await assertAsyncNoThrow(checkDeleteMapsRealClientServerErrorToFailure)
@@ -67,6 +69,68 @@ final class RemoteProviderOperationsTests: XCTestCase {
         }
     }
 
+    private func checkDiscoveryMapsRedirectForbiddenAndTypedErrors() async throws {
+        let cases: [(RACPClientError, ModelListError)] = [
+            (.server(code: .redirectForbidden, message: nil), .redirectForbidden),
+            (.server(code: .endpointRejected, message: nil), .invalidEndpoint),
+            (.server(code: .upstreamTimeout, message: nil), .network(.timeout)),
+            (.server(code: .upstreamResponseInvalid, message: nil), .invalidResponse),
+            (.server(code: .upstreamUnavailable, message: nil), .network(.unknown)),
+        ]
+        for (clientError, expected) in cases {
+            let client = FailingV2Client(error: clientError)
+            do {
+                _ = try await RemoteProviderOperations.discoverModels(
+                    client: client,
+                    requestURL: "https://api.example/v1",
+                    apiKey: "sk-test"
+                )
+                XCTFail("期望抛出 \(expected)")
+            } catch let actual as ModelListError {
+                XCTAssertEqual(actual, expected)
+            }
+        }
+    }
+
+    private func checkCreateResolvesImplicitVendorBaseURLAndRejectsEmptyBaseURL() async throws {
+        let model = ProviderModelSpec(id: "gpt-4o", contextWindow: 128_000, maxTokens: 4_096, thinkingLevels: [])
+        let openAI = ProviderCreateInput(
+            name: "OpenAI", vendorKey: "openai", type: "native",
+            protocol: "openai-responses", authKind: "api_key", baseUrl: nil,
+            models: [model], secretValue: "sk-test"
+        )
+        let client = RecordingProviderV2Client()
+        let receipt = try await RemoteProviderOperations.importProviders(
+            client: client,
+            payload: ProviderImportPayload.make(inputs: [openAI])
+        )
+        guard case .success = receipt else {
+            return XCTFail("隐式官方厂商应补齐规范 HTTPS baseUrl：\(receipt)")
+        }
+        let recorded = await client.request(named: "provider/create")
+        XCTAssertEqual(
+            recorded?.params.value(at: ["provider", "baseUrl"])?.stringValue,
+            "https://api.openai.com/v1"
+        )
+
+        let emptyCustom = ProviderCreateInput(
+            name: "Broken", vendorKey: "custom", type: "openai_compatible",
+            protocol: "openai-completions", authKind: "api_key", baseUrl: nil,
+            models: [model], secretValue: "sk-test"
+        )
+        let emptyClient = RecordingProviderV2Client()
+        let rejected = try await RemoteProviderOperations.importProviders(
+            client: emptyClient,
+            payload: ProviderImportPayload.make(inputs: [emptyCustom])
+        )
+        guard case .failure(let failure) = rejected else {
+            return XCTFail("非官方厂商缺少 baseUrl 必须在客户端被拒绝，不能发送空 baseUrl")
+        }
+        XCTAssertEqual(failure.code, .invalidRequest)
+        let sentMethods = await emptyClient.methods()
+        XCTAssertTrue(sentMethods.isEmpty, "不得在 baseUrl 为空时发出 provider/create")
+    }
+
     private func checkCreateUsesPayloadScopedIdempotencyAndNeverTreatsConflictAsSuccess() async {
         await assertAsyncNoThrow(checkImportUsesProviderCreateWithWriteContext)
         await assertAsyncNoThrow(checkImportIdempotencyKeyFollowsPayloadFingerprint)
@@ -98,7 +162,7 @@ final class RemoteProviderOperationsTests: XCTestCase {
     }
 
     private func checkImportConflict(code: String, message: String, secret: String) async throws {
-        let client = RecordingProviderV2Client(createError: .server(code: code, message: message))
+        let client = RecordingProviderV2Client(createError: .server(code: RACPErrorCode(raw: code), message: message))
         let receipt = try await RemoteProviderOperations.importProviders(
             client: client, payload: importPayload(secret: secret, selectDefault: false)
         )
@@ -167,7 +231,7 @@ final class RemoteProviderOperationsTests: XCTestCase {
         )
     }
 
-    /// 真实 RACP 客户端抛 `RACPClientError`（不是 `RACPV2Error`）。删除一个服务端
+    /// 真实 RACP 客户端抛 `RACPClientError`。删除一个服务端
     /// 已经不存在的 provider 必须按 `.absent` 成功返回，否则界面会停在
     /// 「删除未完成：对象不存在」并把本机残留记录留下。
     private func checkDeleteMapsRealClientNotFoundToAbsent() async throws {
@@ -329,12 +393,12 @@ private struct RecordedV2Request: Equatable, Sendable {
 private actor RecordingProviderV2Client: RACPV2Requesting {
     private var records: [RecordedV2Request] = []
     private let delays: [String: TimeInterval]
-    private let createError: RACPV2Error?
+    private let createError: RACPClientError?
     private let rejectProtocolParam: Bool
 
     init(
         delays: [String: TimeInterval] = [:],
-        createError: RACPV2Error? = nil,
+        createError: RACPClientError? = nil,
         rejectProtocolParam: Bool = false
     ) {
         self.delays = delays
@@ -365,7 +429,7 @@ private actor RecordingProviderV2Client: RACPV2Requesting {
         }
         if method == "provider/discover", rejectProtocolParam,
            params.value(at: ["protocol"]) != nil {
-            throw RACPV2Error.server(code: "INVALID_ARGUMENT", message: "unexpected protocol")
+            throw RACPClientError.server(code: .invalidArgument, message: "unexpected protocol")
         }
         let requestedModelId = params.value(
             at: ["provider", "models"]
@@ -411,7 +475,7 @@ private actor RecordingProviderV2Client: RACPV2Requesting {
                 ]),
             ])
         default:
-            throw RACPV2Error.protocolViolation("unexpected method \(method)")
+            throw RACPClientError.malformedFrame("unexpected method \(method)")
         }
         return try R.decoded(from: value)
     }

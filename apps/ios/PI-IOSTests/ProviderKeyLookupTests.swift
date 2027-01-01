@@ -69,7 +69,7 @@ final class ProviderKeyDirectLookupTests: XCTestCase {
         try? FileManager.default.removeItem(at: root)
     }
 
-    func testTurnKeyResolvesDirectProviderIDAndStoredEndpoint() throws {
+    func testTurnKeyResolvesDirectProviderIDAndStoredEndpoint() async throws {
         let key = "sk-direct-key"
         guard KeychainStore.set(
             Data(key.utf8),
@@ -80,10 +80,13 @@ final class ProviderKeyDirectLookupTests: XCTestCase {
         }
 
         let model = makeModel()
-        XCTAssertEqual(model.providerCredentialForTurn(providerId: "prv_v2", hostID: hostID)?.value, key)
-        XCTAssertEqual(model.connection.session.providerCredential?("prv_v2")?.value, key)
-        XCTAssertEqual(model.connection.session.providerCredential?("prv_v2")?.baseURL, "https://v2.invalid")
-        XCTAssertNil(model.providerCredentialForTurn(providerId: "prv_unknown", hostID: hostID))
+        let direct = await model.providerCredentialForTurn(providerId: "prv_v2", hostID: hostID)
+        XCTAssertEqual(direct?.value, key)
+        let sessionRecord = await model.connection.session.providerCredential?("prv_v2")
+        XCTAssertEqual(sessionRecord?.value, key)
+        XCTAssertEqual(sessionRecord?.baseURL, "https://v2.invalid")
+        let unknown = await model.providerCredentialForTurn(providerId: "prv_unknown", hostID: hostID)
+        XCTAssertNil(unknown)
 
         let host = try XCTUnwrap(model.currentHost)
         let context = try XCTUnwrap(model.providerOperationContext(for: host))
@@ -95,7 +98,8 @@ final class ProviderKeyDirectLookupTests: XCTestCase {
         XCTAssertTrue(model.recordImportedProvider(
             context: context, input: changed, providerId: "prv_v2", serverDefaultSet: false
         ))
-        XCTAssertEqual(model.connection.session.providerCredential?("prv_v2")?.baseURL, "https://new.invalid")
+        let updatedRecord = await model.connection.session.providerCredential?("prv_v2")
+        XCTAssertEqual(updatedRecord?.baseURL, "https://new.invalid")
     }
 
     private func makeModel() -> AppModel {

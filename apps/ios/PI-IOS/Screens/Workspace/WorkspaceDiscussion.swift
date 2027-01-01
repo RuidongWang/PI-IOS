@@ -2,7 +2,7 @@ import SwiftUI
 import PIiOSCore
 
 struct WorkspaceNewTopic: View {
-    @EnvironmentObject private var store: WorkspaceStore
+    @Environment(WorkspaceStore.self) private var store
     @State private var title = ""
     @State private var selection: String
     let group: Bool
@@ -66,11 +66,6 @@ struct WorkspaceNewTopic: View {
                         }
                     }
                 }
-                WorkspaceFieldNote(
-                    text: group
-                        ? "成员配置在创建时固定。消息默认由\(leader)回答，也可随时 @ 指定成员。"
-                        : "私聊拥有独立上下文，不会自动出现在群聊中。"
-                )
             }
 
             PIGroup {
@@ -152,51 +147,216 @@ extension WorkspaceBoard.Topic {
     }
 }
 
-/// 任务卡片与聊天消息共用一条时间线，更新任务时保持原位置，不写入模型的聊天历史。
-private enum DiscussionEntry: Identifiable {
+/// Adjacent steps share their task's header and actions. Chat messages and other
+/// tasks split the stream without copying any tool output into model chat history.
+struct DiscussionRunSegment: Identifiable {
+    let id: String
+    let run: WorkspaceBoard.Run
+    let includesHeader: Bool
+    let previousStep: WorkspaceBoard.Step?
+    var steps: [WorkspaceBoard.Step] = []
+    var actors: [WorkspaceLiveActor] = []
+    var includesFooter = false
+}
+
+enum DiscussionEntry: Identifiable {
     case message(WorkspaceBoard.Message)
-    case task(WorkspaceBoard.Run)
+    case chat(WorkspaceLiveActor)
+    case task(DiscussionRunSegment)
 
     var id: String {
         switch self {
         case .message(let message): "message-" + message.id
-        case .task(let run): "run-" + run.id
+        case .chat(let actor): "message-" + actor.stepId
+        case .task(let segment): "run-" + segment.id
         }
     }
 
-    var timestamp: Int {
-        switch self {
-        case .message(let message): message.at
-        case .task(let run): run.createdAt
+    static func timeline(messages: [WorkspaceBoard.Message], runs: [WorkspaceBoard.Run],
+                         actors: [WorkspaceLiveActor]) -> [DiscussionEntry] {
+        enum Item {
+            case message(WorkspaceBoard.Message)
+            case chat(WorkspaceLiveActor)
+            case run(WorkspaceBoard.Run, step: WorkspaceBoard.Step?, actor: WorkspaceLiveActor?)
+        }
+        var items = messages.map { (time: $0.at, item: Item.message($0)) }
+        let live = Dictionary(grouping: actors, by: \.runId)
+        for actor in live[""] ?? [] { items.append((actor.startedAt, .chat(actor))) }
+        for run in runs {
+            items.append((run.createdAt, .run(run, step: nil, actor: nil)))
+            for step in run.steps { items.append((max(run.createdAt, step.at), .run(run, step: step, actor: nil))) }
+            for actor in live[run.id] ?? [] { items.append((max(run.createdAt, actor.startedAt), .run(run, step: nil, actor: actor))) }
+        }
+        items.sort { $0.time < $1.time }
+        var entries: [DiscussionEntry] = []
+        var previous: [String: WorkspaceBoard.Step] = [:]
+        var lastIndex: [String: Int] = [:]
+        var segment: DiscussionRunSegment?
+        func flush() {
+            guard let pending = segment else { return }
+            lastIndex[pending.run.id] = entries.count
+            entries.append(.task(pending))
+            segment = nil
+        }
+        for (_, item) in items {
+            switch item {
+            case .message(let message):
+                flush()
+                entries.append(.message(message))
+            case .chat(let actor):
+                flush()
+                entries.append(.chat(actor))
+            case .run(let run, let step, let actor):
+                if segment?.run.id != run.id {
+                    flush()
+                    let first = step?.id ?? actor?.stepId
+                    segment = DiscussionRunSegment(id: first.map { run.id + "-" + $0 } ?? run.id,
+                                                   run: run, includesHeader: first == nil, previousStep: previous[run.id])
+                }
+                if let step {
+                    segment?.steps.append(step)
+                    previous[run.id] = step
+                }
+                if let actor { segment?.actors.append(actor) }
+            }
+        }
+        flush()
+        for index in lastIndex.values {
+            if case .task(var last) = entries[index] {
+                last.includesFooter = true
+                entries[index] = .task(last)
+            }
+        }
+        return entries
+    }
+}
+
+private struct OptimisticUserMessage: Identifiable, Equatable {
+    enum Phase: Equatable {
+        case sending
+        case waiting
+    }
+
+    let id: String
+    let text: String
+    let sentAt: Date
+    var phase: Phase = .sending
+}
+
+/// 非观察草稿桥：工具栏菜单与任务派发按需读取当前输入和收起键盘，
+/// 避免打字时触发 `WorkspaceDiscussion` 和消息列表重绘。
+@MainActor
+private final class WorkspaceDiscussionDraftHolder {
+    var text = ""
+    var dismissKeyboard: (() -> Void)?
+}
+
+private struct DiscussionRunTarget: Identifiable {
+    let snapshot: WorkspaceBoard
+    let run: WorkspaceBoard.Run
+    var id: String { "\(run.id)-\(run.digest)-\(run.taskRevision)" }
+}
+
+/// Follow growing replies only while the reader stays near the end of the conversation.
+private struct DiscussionScrollTracking: ViewModifier {
+    @Binding var followsLatest: Bool
+
+    func body(content: Content) -> some View {
+        if #available(iOS 18.0, *) {
+            content.onScrollPhaseChange { _, phase, context in
+                if phase == .interacting || phase == .decelerating { followsLatest = false }
+                if phase == .idle {
+                    let geometry = context.geometry
+                    followsLatest = geometry.contentSize.height - geometry.visibleRect.maxY < 48
+                }
+            }
+        } else {
+            content
         }
     }
 }
 
 struct WorkspaceDiscussion: View {
-    @EnvironmentObject private var store: WorkspaceStore
+    @Environment(WorkspaceStore.self) private var store
     let id: String
-    @State private var text = ""
     @State private var mention = ""
+    @State private var hasUnsentText = false
+    @State private var draftHolder = WorkspaceDiscussionDraftHolder()
+    @State private var optimisticMessage: OptimisticUserMessage?
     @State private var showingModels = false
     @State private var editingBotID: String?
-    @State private var confirmDelete = false
-    @FocusState private var focused: Bool
+    @State private var pendingDelete: PIDestructiveRequest?
+    @State private var diffTarget: WorkspaceBoard.Run?
+    @State private var acceptTarget: DiscussionRunTarget?
+    @State private var revisionTarget: DiscussionRunTarget?
+    @State private var revisionNote = ""
+    @State private var followsLatest = true
+    @State private var earlierResults: [WorkspaceBoard.Message] = []
+    @State private var loadingResults = false
 
     private var supportsDispatch: Bool { store.board?.chiefId != nil }
     private var leader: String { supportsDispatch ? "群首席" : "协调人" }
 
     var body: some View {
         if let board = store.board, let topic = board.topics.first(where: { $0.id == id }) {
-            let runs = board.runs.filter { $0.topicId == id }
-            let entries = (topic.messages.map(DiscussionEntry.message) + runs.map(DiscussionEntry.task))
-                .sorted { $0.timestamp < $1.timestamp }
+            let runs = board.runs.filter { $0.topicId == id }.map { store.effectiveRun($0) }
+            let actors = runs.flatMap { store.liveActors(forRun: $0.id) } + store.liveChatActors(forTopic: topic.id)
+            // A settled solo routine already has a real chat reply. Keep the run in
+            // task history without displaying its draft/steps a second time.
+            let messages = visibleMessages(topic)
+            let delivered = Set(messages.compactMap(\.routineRunId))
+            let entries = DiscussionEntry.timeline(messages: messages, runs: runs.filter { !delivered.contains($0.id) }, actors: actors)
+            let orderedRuns = runs.sorted { $0.createdAt < $1.createdAt }
+            let stickyRun = orderedRuns.last(where: \.active) ?? orderedRuns.last(where: { $0.status == "approval" })
+            let topicApprovals = store.approvals(forTopic: topic.id)
             VStack(spacing: 0) {
-                messageList(board: board, topic: topic, entries: entries)
-                input(topic)
+                if let stickyRun {
+                    WorkspaceStickyRelayBar(
+                        run: stickyRun,
+                        liveActors: store.liveActors(forRun: stickyRun.id),
+                        isBlocked: store.blocked,
+                        onPause: {
+                            Task { await store.apply(.init(.pause, id: stickyRun.id)) }
+                        },
+                        onOpenDetail: {
+                            store.open(.task(stickyRun.id))
+                        }
+                    )
+                }
+                messageList(board: board, topic: topic, entries: entries, approvals: topicApprovals)
+                if !topicApprovals.isEmpty {
+                    approvalBar(topicApprovals, board: board, topic: topic)
+                }
+                WorkspaceDiscussionComposer(
+                    id: id,
+                    topic: topic,
+                    supportsDispatch: supportsDispatch,
+                    leader: leader,
+                    mention: $mention,
+                    showingModels: $showingModels,
+                    optimisticMessage: $optimisticMessage,
+                    draftHolder: draftHolder,
+                    onHasUnsentTextChanged: { next in
+                        if hasUnsentText != next { hasUnsentText = next }
+                    },
+                    onCompose: compose
+                )
             }
             .piPageBackground()
             .navigationTitle(topic.name)
+            .onChange(of: topic.archivedResultCount) { _, _ in earlierResults = [] }
             .toolbar { discussionToolbar(board, topic: topic, runs: runs) }
+            .onChange(of: store.awaitingReceipt) { _, awaiting in
+                if !awaiting, optimisticMessage?.phase == .waiting {
+                    optimisticMessage = nil
+                }
+            }
+            .onChange(of: topic.messages.count) { _, _ in
+                if let optimistic = optimisticMessage,
+                   topic.messages.suffix(3).contains(where: { $0.author == "user" && $0.text == optimistic.text }) {
+                    optimisticMessage = nil
+                }
+            }
             .sheet(isPresented: $showingModels, onDismiss: {
                 guard let editingBotID else { return }
                 self.editingBotID = nil
@@ -206,6 +366,34 @@ struct WorkspaceDiscussion: View {
             }) {
                 discussionSettingsSheet(topic)
             }
+            .sheet(item: $diffTarget) { run in
+                WorkspaceDiffSheet(
+                    changedFiles: run.changedFiles ?? [],
+                    diff: run.deliveryDiff ?? ""
+                )
+            }
+            .sheet(item: $revisionTarget) { target in
+                WorkspaceRevisionSheet(task: target.run, revisionNote: $revisionNote) {
+                    revisionTarget = nil
+                }
+            }
+            .confirmationDialog(
+                "核对验收操作",
+                isPresented: Binding(get: { acceptTarget != nil }, set: { if !$0 { acceptTarget = nil } }),
+                titleVisibility: .visible,
+                presenting: acceptTarget
+            ) { target in
+                ForEach(WorkspaceAcceptCopy.choices(for: target.run, legacy: store.usesLegacyWorkspace), id: \.title) { choice in
+                    Button(choice.title) {
+                        var command = WorkspaceCommand(.accept, id: target.run.id)
+                        command.digest = target.run.digest
+                        command.applyMode = choice.applyMode
+                        Task { await store.apply(command, snapshot: target.snapshot) }
+                    }
+                }
+            } message: { target in
+                Text(WorkspaceAcceptCopy.message(for: target.run, legacy: store.usesLegacyWorkspace))
+            }
         } else {
             WorkspacePage {
                 PIEmptyState(title: "讨论已移除", icon: "bubble.left")
@@ -214,11 +402,91 @@ struct WorkspaceDiscussion: View {
         }
     }
 
-    private func messageList(board: WorkspaceBoard, topic: WorkspaceBoard.Topic, entries: [DiscussionEntry]) -> some View {
-        ScrollViewReader { proxy in
+    private func approvalBar(
+        _ approvals: [WorkspaceBoard.PendingApproval],
+        board: WorkspaceBoard,
+        topic: WorkspaceBoard.Topic
+    ) -> some View {
+        let membersByID = Dictionary((topic.members + board.bots).map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
+        return Group {
+            if approvals.count == 1, let approval = approvals.first {
+                WorkspaceToolApprovalCard(
+                    approval: approval,
+                    bot: membersByID[approval.botId],
+                    isSubmitting: store.approvingIDs.contains(approval.approvalId)
+                ) { decision in
+                    Task { await store.respondToApproval(approval, decision: decision) }
+                }
+                .padding(.horizontal, PIMetrics.pageMargin)
+                .padding(.top, PISpacing.s8)
+            } else {
+                ScrollView {
+                    VStack(spacing: PISpacing.s8) {
+                        ForEach(approvals) { approval in
+                            WorkspaceToolApprovalCard(
+                                approval: approval,
+                                bot: membersByID[approval.botId],
+                                isSubmitting: store.approvingIDs.contains(approval.approvalId)
+                            ) { decision in
+                                Task { await store.respondToApproval(approval, decision: decision) }
+                            }
+                        }
+                    }
+                    .padding(.horizontal, PIMetrics.pageMargin)
+                    .padding(.vertical, PISpacing.s8)
+                }
+                .frame(maxHeight: 280)
+            }
+        }
+        .overlay(alignment: .top) {
+            Rectangle()
+                .fill(PIColor.separator)
+                .frame(height: PIMetrics.hairline)
+        }
+    }
+
+    private func visibleMessages(_ topic: WorkspaceBoard.Topic) -> [WorkspaceBoard.Message] {
+        var messages = earlierResults + topic.messages
+        if let saved = store.archivedResult, saved.run.topicId == topic.id,
+           !messages.contains(where: { $0.id == saved.message.id }) { messages.append(saved.message) }
+        return messages
+    }
+
+    private func messageList(
+        board: WorkspaceBoard,
+        topic: WorkspaceBoard.Topic,
+        entries: [DiscussionEntry],
+        approvals: [WorkspaceBoard.PendingApproval]
+    ) -> some View {
+        let providerNames = Dictionary(store.providers.map { ($0.id, $0.name) }, uniquingKeysWith: { first, _ in first })
+        let membersByID = Dictionary(topic.members.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
+        let liveChatActors = store.liveChatActors(forTopic: topic.id)
+        let activeOptimistic: OptimisticUserMessage? = {
+            guard let optimistic = optimisticMessage else { return nil }
+            let threshold = Int(optimistic.sentAt.timeIntervalSince1970 * 1000) - 5_000
+            let mirrored = topic.messages.suffix(3).contains {
+                $0.author == "user" && $0.text == optimistic.text && $0.at >= threshold
+            }
+            return mirrored ? nil : optimistic
+        }()
+
+        return ScrollViewReader { proxy in
             ScrollView {
                 LazyVStack(alignment: .leading, spacing: PISpacing.s16) {
-                    if entries.isEmpty {
+                    let remaining = (topic.archivedResultCount ?? 0) - earlierResults.count
+                    if remaining > 0 {
+                        PISecondaryButton(title: loadingResults ? "正在加载…" : "加载更早结果（剩余 \(remaining) 条）", isEnabled: !loadingResults) {
+                            loadingResults = true
+                            followsLatest = false
+                            Task {
+                                defer { loadingResults = false }
+                                guard let page = await store.earlierResults(topic: topic, before: remaining) else { return }
+                                earlierResults.insert(contentsOf: page, at: 0)
+                                if let first = page.first { proxy.scrollTo("message-" + first.id, anchor: .top) }
+                            }
+                        }
+                    }
+                    if entries.isEmpty && activeOptimistic == nil && liveChatActors.isEmpty {
                         PIEmptyState(
                             title: topic.isPrivate ? "开始私聊" : "一起讨论",
                             detail: discussionHint(topic),
@@ -228,11 +496,98 @@ struct WorkspaceDiscussion: View {
                     }
                     ForEach(entries) { entry in
                         switch entry {
-                        case .message(let message): bubble(message, topic: topic)
-                        case .task(let run): DiscussionTaskCard(run: run)
+                        case .message(let message):
+                            let mine = message.author == "user"
+                            let bot = mine ? nil : membersByID[message.author]
+                            let modelDescription: String? = {
+                                guard !mine, let providerID = message.providerId, let modelID = message.modelId else { return nil }
+                                let service = providerNames[providerID] ?? providerID
+                                return WorkspaceTaskModel.description(provider: service, model: modelID, thinking: message.thinking)
+                            }()
+                            DiscussionMessageBubble(
+                                message: message,
+                                botName: mine ? "我" : (bot?.name ?? "助手"),
+                                botPrompt: bot?.prompt ?? "",
+                                botID: bot?.id ?? message.author,
+                                isCoordinator: !mine && !topic.isPrivate && message.author == topic.coordinator,
+                                leader: leader,
+                                modelDescription: modelDescription,
+                                supportsDispatch: supportsDispatch,
+                                chiefId: board.chiefId,
+                                topic: topic,
+                                onCompose: compose,
+                                onShare: { store.open(.share(message.text, id)) },
+                                onSaveMemory: { store.open(.memory(nil, message.text, id)) }
+                            )
+                            .equatable()
+                        case .chat(let actor):
+                            WorkspaceChatStreamingBubble(
+                                actor: actor,
+                                bot: membersByID[actor.botId] ?? board.bots.first { $0.id == actor.botId },
+                                providers: store.providers
+                            )
+                        case .task(let segment):
+                            let run = segment.run
+                            WorkspaceRunBubbleStream(
+                                run: run,
+                                liveActors: segment.actors,
+                                pendingApprovals: approvals,
+                                segment: segment,
+                                board: board,
+                                providers: store.providers,
+                                inDiscussion: true,
+                                isActionDisabled: run.status == "approval" ? !store.readyForAcceptance(run) : store.blocked,
+                                onOpenDetail: { store.open(.task(run.id)) },
+                                onStart: {
+                                    Task { await store.apply(.init(.start, id: run.id), snapshot: board) }
+                                },
+                                onPause: {
+                                    Task { await store.apply(.init(.pause, id: run.id), snapshot: board) }
+                                },
+                                onResume: {
+                                    Task { await store.apply(.init(.resume, id: run.id), snapshot: board) }
+                                },
+                                onAccept: {
+                                    acceptTarget = DiscussionRunTarget(snapshot: board, run: run)
+                                },
+                                onRevise: {
+                                    revisionTarget = DiscussionRunTarget(snapshot: board, run: run)
+                                },
+                                onEdit: {
+                                    store.open(.compose(.init(runID: run.id)))
+                                },
+                                onShowDiff: {
+                                    diffTarget = run
+                                }
+                            )
                         }
                     }
-                    if topic.pending != nil {
+                    if let optimistic = activeOptimistic {
+                        let statusLabel = store.awaitingReceipt
+                            ? "等待回执…"
+                            : (optimistic.phase == .sending ? "正在发送…" : "等待回复…")
+                        HStack(spacing: 0) {
+                            Spacer(minLength: 48)
+                            VStack(alignment: .trailing, spacing: PISpacing.s4) {
+                                HStack(spacing: 6) {
+                                    Text("我").piCaptionStrong()
+                                    ProgressView().controlSize(.mini)
+                                    Text(statusLabel)
+                                        .font(PIFont.metaSmall)
+                                        .foregroundStyle(PIColor.text3)
+                                }
+                                Text(optimistic.text).piBody()
+                                    .padding(.horizontal, 14)
+                                    .padding(.vertical, 10)
+                                    .background(
+                                        PIColor.accentSoft,
+                                        in: RoundedRectangle(cornerRadius: PIRadius.card, style: .continuous)
+                                    )
+                            }
+                        }
+                        .accessibilityIdentifier("workspace.discussion.optimisticMessage")
+                    }
+                    if topic.pending != nil && liveChatActors.isEmpty {
                         HStack(spacing: PISpacing.s8) {
                             ProgressView().controlSize(.small)
                             Text("正在回复…").piCaptionStrong()
@@ -244,7 +599,7 @@ struct WorkspaceDiscussion: View {
                         PIInlineMessage(kind: .warning, text: error)
                     }
                     if topic.isBotDesignChat(in: board) {
-                        WorkspaceBotDesignPanel(board: board, topic: topic, hasUnsentText: !text.workspaceTrimmed.isEmpty) { automatic in
+                        WorkspaceBotDesignPanel(board: board, topic: topic, hasUnsentText: hasUnsentText) { automatic in
                             requestDesign(topic, board: board, automatic: automatic)
                         }
                     }
@@ -253,9 +608,26 @@ struct WorkspaceDiscussion: View {
                 .padding(.horizontal, PIMetrics.pageMargin)
                 .padding(.top, PISpacing.s12)
                 .padding(.bottom, PISpacing.s16)
+                .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { _ in
+                    if followsLatest { proxy.scrollTo("bottom", anchor: .bottom) }
+                }
             }
-            .defaultScrollAnchor(entries.isEmpty ? .top : .bottom)
-            .onChange(of: entries.last?.id) { _, _ in
+            .modifier(DiscussionScrollTracking(followsLatest: $followsLatest))
+            .task(id: store.focusedResultMessageID) {
+                guard let target = store.focusedResultMessageID, visibleMessages(topic).contains(where: { $0.id == target }) else { return }
+                followsLatest = topic.messages.last?.id == target
+                await Task.yield()
+                guard !Task.isCancelled, store.focusedResultMessageID == target else { return }
+                proxy.scrollTo("message-" + target, anchor: .top)
+                store.focusedResultMessageID = nil
+            }
+            .defaultScrollAnchor(entries.isEmpty && activeOptimistic == nil && liveChatActors.isEmpty ? .top : .bottom)
+            .onChange(of: approvals.map(\.approvalId)) { _, _ in
+                if followsLatest { proxy.scrollTo("bottom", anchor: .bottom) }
+            }
+            .onChange(of: activeOptimistic?.id) { _, next in
+                guard next != nil else { return }
+                followsLatest = true
                 proxy.scrollTo("bottom", anchor: .bottom)
             }
             .onChange(of: board.botDesign?.status) { _, _ in
@@ -284,17 +656,35 @@ struct WorkspaceDiscussion: View {
                 Button(store.board?.reviewSettings == nil ? "模型与成员" : "讨论设置", systemImage: "slider.horizontal.3") {
                     showingModels = true
                 }
+                if store.supportsSoloRoutines && topic.isPrivate {
+                    Button("新建例行任务", systemImage: "calendar.badge.plus") {
+                        draftHolder.dismissKeyboard?()
+                        store.open(.compose(.init(topicID: topic.id, goal: draftHolder.text.workspaceTrimmed,
+                                                  routine: true, botID: topic.botId, dispatch: "direct")))
+                    }
+                    .accessibilityIdentifier("workspace.topic.newSoloRoutine")
+                    ForEach(board.routines.filter { $0.plan.isSolo && $0.plan.topicId == topic.id }) { routine in
+                        Button("管理 · \(routine.name)", systemImage: "calendar") { store.open(.delegation(routine.id)) }
+                    }
+                }
                 if topic.canDesignBot(in: board), board.botDesign?.status != "ready" {
                     Button("先预览再创建", systemImage: "person.crop.rectangle") {
                         requestDesign(topic, board: board, automatic: false)
                     }
                     .disabled(!store.canSend(to: topic.members.first))
                 }
-                taskActions(topic, goal: text)
+                WorkspaceDiscussionTaskActions(
+                    topic: topic,
+                    supportsDispatch: supportsDispatch,
+                    chiefId: board.chiefId,
+                    goalProvider: { draftHolder.text },
+                    onCompose: compose
+                )
                 Button("记忆管理", systemImage: "bookmark") { store.open(.memories) }
             } label: {
-                Image(systemName: "ellipsis.circle")
-                    .font(.system(size: 16, weight: .medium))
+                Image(systemName: "ellipsis")
+                    .font(.body.weight(.semibold))
+                    .foregroundStyle(PIColor.text)
                     .frame(width: PIMetrics.minHitTarget, height: PIMetrics.minHitTarget)
                     .contentShape(Rectangle())
             }
@@ -304,7 +694,7 @@ struct WorkspaceDiscussion: View {
 
     private func requestDesign(_ topic: WorkspaceBoard.Topic, board: WorkspaceBoard, automatic: Bool) {
         guard store.canSend(to: topic.members.first), var command = topic.botDesignCommand(in: board, automatic: automatic) else { return }
-        focused = false
+        draftHolder.dismissKeyboard?()
         store.configure(&command, for: topic.members.first)
         Task { await store.apply(command, snapshot: board) }
     }
@@ -319,9 +709,9 @@ struct WorkspaceDiscussion: View {
                 ? "发送消息与首席讨论，点「首席分工」核对任务后再由首席安排助手。"
                 : "发送消息与助手讨论，点「单独指派」核对目标和验收条件后再执行。"
         }
-        return topic.members.count >= 3
+        return topic.members.count >= 2
             ? "@ 可指定回复成员。点「派任务」让群首席分工、验证和审查，也可单独指派。"
-            : "@ 可指定回复成员。点「派任务」可单独指派，首席分工需要至少三位成员。"
+            : "@ 可指定回复成员。点「派任务」可单独指派，首席分工需要至少两位成员。"
     }
 
     private func taskHistory(_ runs: [WorkspaceBoard.Run]) -> some View {
@@ -349,10 +739,36 @@ struct WorkspaceDiscussion: View {
         NavigationStack {
             WorkspacePage {
                 membersGroup(topic)
-                VStack(alignment: .leading, spacing: PISpacing.s8) {
-                    WorkspaceModelPickerGroup(title: "默认对话模型")
-                    if store.board?.supportsBotModels == true {
-                        WorkspaceFieldNote(text: "仅用于未指定专用模型的助手。展开成员可配置专用模型。")
+                WorkspaceModelPickerGroup(title: "默认对话模型")
+
+                if let board = store.board, store.supportsTools {
+                    let hostDefault = board.taskBudgetDefaults?.effectiveChatReadOnlyTools ?? true
+                    let currentTag = topic.readOnlyTools == nil ? 0 : (topic.readOnlyTools == true ? 1 : 2)
+                    PIGroup("讨论工具权限") {
+                        PIPickerRow(
+                            title: "只读代码工具",
+                            selection: Binding(
+                                get: { currentTag },
+                                set: { nextTag in
+                                    guard nextTag != currentTag, let latestBoard = store.board else { return }
+                                    var command = WorkspaceCommand(.topicSettings)
+                                    command.topicId = topic.id
+                                    switch nextTag {
+                                    case 1: command.readOnlyTools = true
+                                    case 2: command.readOnlyTools = false
+                                    default: command.clearReadOnlyTools = true
+                                    }
+                                    Task { await store.apply(command, snapshot: latestBoard) }
+                                }
+                            ),
+                            showsDivider: false,
+                            identifier: "workspace.discussion.readOnlyTools"
+                        ) {
+                            Text("跟随主机默认（当前：\(hostDefault ? "开启" : "关闭")）").tag(0)
+                            Text("本话题开启").tag(1)
+                            Text("本话题关闭").tag(2)
+                        }
+                        .disabled(store.blocked)
                     }
                 }
 
@@ -367,17 +783,23 @@ struct WorkspaceDiscussion: View {
                     }
                 }
 
+                let hasRoutine = store.board?.routines.contains { $0.plan.isSolo && $0.plan.topicId == topic.id } == true
+                if hasRoutine {
+                    PIInlineMessage(kind: .info, text: "此私聊用于接收例行任务结果。删除私聊前，请先删除关联的例行任务。")
+                }
                 PIGroup {
-                    PIDangerRow(title: "删除讨论", isEnabled: topic.pending == nil && !store.blocked) {
-                        confirmDelete = true
+                    PIDangerRow(title: "删除讨论", isEnabled: !hasRoutine && topic.pending == nil && !store.blocked) {
+                        pendingDelete = PIDestructiveRequest(
+                            id: "workspace.topic.delete",
+                            title: "删除「\(topic.name)」？",
+                            consequence: "将同时删除此讨论与对应记忆，无法恢复。"
+                        )
                     }
                 }
-                .confirmationDialog("删除讨论和对应记忆？", isPresented: $confirmDelete, titleVisibility: .visible) {
-                    Button("删除", role: .destructive) {
-                        Task {
-                            showingModels = false
-                            if await store.remove(id, from: "topic") { store.back() }
-                        }
+                .piDestructiveConfirmation(request: $pendingDelete) { _ in
+                    Task {
+                        showingModels = false
+                        if await store.remove(id, from: "topic") { store.back() }
                     }
                 }
             }
@@ -436,83 +858,92 @@ struct WorkspaceDiscussion: View {
     }
 
     private func compose(_ seed: WorkspaceSeed) {
-        focused = false
+        draftHolder.dismissKeyboard?()
         store.open(.compose(seed))
     }
 
-    @ViewBuilder
-    private func taskActions(_ topic: WorkspaceBoard.Topic, goal: String) -> some View {
+    private func respondingBot(_ topic: WorkspaceBoard.Topic) -> WorkspaceBoard.Bot? {
+        topic.members.first { $0.id == (mention.isEmpty ? topic.coordinator : mention) }
+    }
+}
+
+private struct WorkspaceDiscussionTaskActions: View {
+    let topic: WorkspaceBoard.Topic
+    let supportsDispatch: Bool
+    let chiefId: String?
+    let goalProvider: () -> String
+    let onCompose: (WorkspaceSeed) -> Void
+
+    var body: some View {
         if supportsDispatch {
             if topic.isPrivate {
-                if topic.botId == store.board?.chiefId {
+                if topic.botId == chiefId {
                     Button("首席分工", systemImage: "person.3") {
-                        compose(topic.taskSeed(goal: goal, dispatch: "chief"))
+                        onCompose(topic.taskSeed(goal: goalProvider(), dispatch: "chief"))
                     }
                 }
                 Button("单独指派", systemImage: "person") {
-                    compose(topic.taskSeed(goal: goal, dispatch: "direct"))
+                    onCompose(topic.taskSeed(goal: goalProvider(), dispatch: "direct"))
                 }
             } else {
-                if topic.members.count >= 3 {
+                if topic.members.count >= 2 {
                     Button("首席分工", systemImage: "person.3") {
-                        compose(topic.taskSeed(goal: goal, dispatch: "chief"))
+                        onCompose(topic.taskSeed(goal: goalProvider(), dispatch: "chief"))
                     }
                 }
                 Menu("单独指派", systemImage: "person") {
                     ForEach(topic.members) { bot in
                         let glyph = WorkspaceBotGlyph.resolve(name: bot.name, prompt: bot.prompt, id: bot.id)
                         Button(bot.name, systemImage: glyph.symbol) {
-                            compose(topic.taskSeed(goal: goal, dispatch: "direct", botID: bot.id))
+                            onCompose(topic.taskSeed(goal: goalProvider(), dispatch: "direct", botID: bot.id))
                         }
                     }
                 }
             }
         }
-        if !supportsDispatch || topic.isPrivate || topic.members.count >= 3 {
+        if !supportsDispatch || topic.isPrivate || topic.members.count >= 2 {
             Button(supportsDispatch ? "团队固定分工" : "转为团队任务", systemImage: "checklist") {
-                compose(topic.taskSeed(goal: goal))
+                onCompose(topic.taskSeed(goal: goalProvider()))
             }
         }
     }
+}
 
-    private func taskButton(_ topic: WorkspaceBoard.Topic) -> some View {
-        let chief = topic.botId == store.board?.chiefId
-        let title = topic.isPrivate ? (chief ? "首席分工" : "单独指派") : "派任务"
-        let label = Label(title, systemImage: "checklist")
-            .labelStyle(.titleAndIcon)
-            .font(PIFont.captionStrong)
-            .foregroundStyle(PIColor.accent)
-            .padding(.horizontal, 10)
-            .padding(.vertical, 6)
-            .piGlassCapsule(isInteractive: true, accented: true)
-            .fixedSize(horizontal: true, vertical: false)
-            .frame(minHeight: PIMetrics.minHitTarget)
-        return Group {
-            if topic.isPrivate {
-                Button {
-                    compose(topic.taskSeed(goal: text, dispatch: chief ? "chief" : "direct"))
-                } label: { label }
-                .buttonStyle(PIPressableButtonStyle())
-            } else {
-                Menu { taskActions(topic, goal: text) } label: { label }
-            }
-        }
-        .accessibilityIdentifier("workspace.discussion.assign")
-        .accessibilityHint("带入当前输入，核对后再执行")
+private struct DiscussionMessageBubble: View, Equatable {
+    @Environment(WorkspaceStore.self) private var store
+    let message: WorkspaceBoard.Message
+    let botName: String
+    let botPrompt: String
+    let botID: String
+    let isCoordinator: Bool
+    let leader: String
+    let modelDescription: String?
+    let supportsDispatch: Bool
+    let chiefId: String?
+    let topic: WorkspaceBoard.Topic
+    let onCompose: (WorkspaceSeed) -> Void
+    let onShare: () -> Void
+    let onSaveMemory: () -> Void
+
+    nonisolated static func == (lhs: Self, rhs: Self) -> Bool {
+        lhs.message == rhs.message
+            && lhs.botName == rhs.botName
+            && lhs.botPrompt == rhs.botPrompt
+            && lhs.botID == rhs.botID
+            && lhs.isCoordinator == rhs.isCoordinator
+            && lhs.leader == rhs.leader
+            && lhs.modelDescription == rhs.modelDescription
+            && lhs.supportsDispatch == rhs.supportsDispatch
+            && lhs.chiefId == rhs.chiefId
+            && lhs.topic.id == rhs.topic.id
+            && lhs.topic.isPrivate == rhs.topic.isPrivate
+            && lhs.topic.botId == rhs.topic.botId
+            && lhs.topic.teamId == rhs.topic.teamId
+            && lhs.topic.members == rhs.topic.members
     }
 
-    @ViewBuilder
-    private func messageActionsMenu(_ message: WorkspaceBoard.Message, topic: WorkspaceBoard.Topic) -> some View {
-        taskActions(topic, goal: message.text)
-        Button("带到群聊", systemImage: "arrowshape.turn.up.right") { store.open(.share(message.text, id)) }
-        Button("保存为记忆", systemImage: "bookmark") { store.open(.memory(nil, message.text, id)) }
-    }
-
-    private func bubble(_ message: WorkspaceBoard.Message, topic: WorkspaceBoard.Topic) -> some View {
+    var body: some View {
         let mine = message.author == "user"
-        let bot = topic.members.first { $0.id == message.author }
-        let name = mine ? "我" : (bot?.name ?? "助手")
-        let isCoordinator = !mine && !topic.isPrivate && message.author == topic.coordinator
         let timestamp = Date(timeIntervalSince1970: Double(message.at) / 1000)
 
         return HStack(spacing: 0) {
@@ -521,14 +952,14 @@ struct WorkspaceDiscussion: View {
                 HStack(spacing: 6) {
                     if !mine {
                         WorkspaceBotIcon(
-                            name: name,
-                            prompt: bot?.prompt ?? "",
-                            id: bot?.id ?? message.author,
+                            name: botName,
+                            prompt: botPrompt,
+                            id: botID,
                             overrideTone: isCoordinator ? .accent : nil,
                             size: 24
                         )
                     }
-                    Text(name).piCaptionStrong()
+                    Text(botName).piCaptionStrong()
                     if isCoordinator { Text(leader).piCaption() }
                     Text(timestamp, style: .time)
                         .font(PIFont.metaSmall)
@@ -543,7 +974,7 @@ struct WorkspaceDiscussion: View {
                     if !mine {
                         Spacer(minLength: 0)
                         Menu {
-                            messageActionsMenu(message, topic: topic)
+                            actionsMenu
                         } label: {
                             Image(systemName: "ellipsis")
                                 .font(.system(size: 12, weight: .semibold))
@@ -555,6 +986,27 @@ struct WorkspaceDiscussion: View {
                     }
                 }
 
+                if let name = message.routineName, let runID = message.routineRunId {
+                    Button {
+                        Task {
+                            if store.board?.runs.contains(where: { $0.id == runID }) != true {
+                                guard await store.loadArchivedResult(runID) else { store.error = "任务记录已移除。"; return }
+                            }
+                            store.open(.task(runID))
+                        }
+                    } label: {
+                        HStack(spacing: PISpacing.s8) {
+                            PIStatusPill(text: message.routineFailed == true ? "执行失败" : (message.manualRoutine == true ? "手动执行" : "例行任务"),
+                                         icon: message.manualRoutine == true ? "play.circle" : "calendar",
+                                         tone: message.routineFailed == true ? .warning : .accent)
+                                .fixedSize(horizontal: true, vertical: false)
+                            Text(name).piCaptionStrong(PIColor.text2).lineLimit(1)
+                            Image(systemName: "chevron.right").font(PIFont.metaSmall).foregroundStyle(PIColor.text3)
+                        }.frame(minHeight: PIMetrics.minHitTarget)
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityIdentifier("workspace.routine.result.\(runID)")
+                }
                 Group {
                     if mine {
                         Text(message.text).piBody()
@@ -571,12 +1023,11 @@ struct WorkspaceDiscussion: View {
                     }
                 }
                 .contextMenu {
-                    messageActionsMenu(message, topic: topic)
+                    actionsMenu
                 }
 
-                if !mine, let providerID = message.providerId, let modelID = message.modelId {
-                    let service = store.providers.first { $0.id == providerID }?.name ?? providerID
-                    Text(WorkspaceTaskModel.description(provider: service, model: modelID, thinking: message.thinking))
+                if !mine, let modelDescription {
+                    Text(modelDescription)
                         .font(PIFont.metaSmall)
                         .foregroundStyle(PIColor.text3)
                         .lineLimit(1)
@@ -586,71 +1037,121 @@ struct WorkspaceDiscussion: View {
         }
     }
 
-    private func respondingBot(_ topic: WorkspaceBoard.Topic) -> WorkspaceBoard.Bot? {
+    @ViewBuilder
+    private var actionsMenu: some View {
+        WorkspaceDiscussionTaskActions(
+            topic: topic,
+            supportsDispatch: supportsDispatch,
+            chiefId: chiefId,
+            goalProvider: { message.text },
+            onCompose: onCompose
+        )
+        Button("带到群聊", systemImage: "arrowshape.turn.up.right", action: onShare)
+        Button("保存为记忆", systemImage: "bookmark", action: onSaveMemory)
+    }
+}
+
+/// 独立输入栏子视图：持有文本输入与焦点状态，避免每次按键触发讨论列表重排。
+private struct WorkspaceDiscussionComposer: View {
+    @Environment(WorkspaceStore.self) private var store
+    let id: String
+    let topic: WorkspaceBoard.Topic
+    let supportsDispatch: Bool
+    let leader: String
+    @Binding var mention: String
+    @Binding var showingModels: Bool
+    @Binding var optimisticMessage: OptimisticUserMessage?
+    let draftHolder: WorkspaceDiscussionDraftHolder
+    let onHasUnsentTextChanged: (Bool) -> Void
+    let onCompose: (WorkspaceSeed) -> Void
+
+    @State private var text = ""
+    @FocusState private var focused: Bool
+
+    private var respondingBot: WorkspaceBoard.Bot? {
         topic.members.first { $0.id == (mention.isEmpty ? topic.coordinator : mention) }
     }
 
-    private func input(_ topic: WorkspaceBoard.Topic) -> some View {
+    var body: some View {
         let designing = store.board?.botDesign?.topicId == topic.id && store.board?.botDesign?.status == "pending"
-        let actor = respondingBot(topic)
+        let actor = respondingBot
         let canSendNow = store.canSend(to: actor) && !designing && topic.pending == nil && !text.workspaceTrimmed.isEmpty && text.utf16.count <= 8192
         let mentionTarget = topic.members.first { $0.id == mention }
         let (modelTitle, fullModelTitle) = actor.map(store.chatModelLabels) ?? ("选择模型", "选择模型")
 
-        return VStack(alignment: .leading, spacing: PISpacing.s8) {
+        VStack(alignment: .leading, spacing: PISpacing.s8) {
             if text.utf16.count > 8192 {
                 PIInlineMessage(kind: .warning, text: "消息不能超过 8192 个字符")
             } else if let actor, let issue = store.chatModel(actor).issue(in: store.providers) {
                 PIInlineMessage(kind: .warning, text: issue)
             }
 
-            HStack(alignment: .bottom, spacing: PISpacing.s8) {
-                TextField(
-                    topic.isPrivate ? "发送消息…" : "向 \(mentionTarget?.name ?? leader) 提问…",
-                    text: $text,
-                    axis: .vertical
-                )
-                .lineLimit(1...6)
-                .textFieldStyle(.plain)
-                .font(PIFont.body)
-                .foregroundStyle(PIColor.text)
-                .padding(.leading, PISpacing.s12)
-                .padding(.vertical, 10)
-                .frame(minHeight: PIMetrics.minHitTarget)
-                .focused($focused)
-                .accessibilityIdentifier("workspace.discussion.message")
+            PIComposerContainer(showsShadow: true, horizontalPadding: 5, verticalPadding: 4) {
+                HStack(alignment: .bottom, spacing: PISpacing.s8) {
+                    TextField(
+                        topic.isPrivate ? "发送消息…" : "向 \(mentionTarget?.name ?? leader) 提问…",
+                        text: $text,
+                        axis: .vertical
+                    )
+                    .lineLimit(1...6)
+                    .textFieldStyle(.plain)
+                    .font(PIFont.body)
+                    .foregroundStyle(PIColor.text)
+                    .padding(.leading, PISpacing.s12)
+                    .padding(.vertical, 10)
+                    .frame(minHeight: PIMetrics.minHitTarget)
+                    .focused($focused)
+                    .accessibilityIdentifier("workspace.discussion.message")
 
-                Button {
-                    PIHaptics.light()
-                    let sent = text
-                    guard let snapshot = store.board, let actor else { return }
-                    var c = WorkspaceCommand(.send)
-                    c.topicId = id
-                    c.botId = mention.isEmpty ? topic.coordinator : mention
-                    c.text = sent.workspaceTrimmed
-                    store.configure(&c, for: actor)
-                    Task { if await store.apply(c, snapshot: snapshot) != nil && text == sent { text = "" } }
-                } label: {
-                    Image(systemName: "arrow.up")
-                        .font(.system(size: 15, weight: .bold))
-                        .foregroundStyle(canSendNow ? PIColor.onAccent : PIColor.text3)
-                        .frame(width: 36, height: 36)
-                        .background(canSendNow ? PIColor.accent : PIColor.surface3, in: Circle())
-                        .frame(width: PIMetrics.minHitTarget, height: PIMetrics.minHitTarget)
-                        .contentShape(Rectangle())
+                    Button {
+                        PIHaptics.light()
+                        let sent = text
+                        let trimmed = sent.workspaceTrimmed
+                        guard let snapshot = store.board, let actor, !trimmed.isEmpty else { return }
+                        var c = WorkspaceCommand(.send)
+                        c.topicId = id
+                        c.botId = mention.isEmpty ? topic.coordinator : mention
+                        c.text = trimmed
+                        store.configure(&c, for: actor)
+                        text = ""
+                        optimisticMessage = OptimisticUserMessage(id: c.key, text: trimmed, sentAt: Date(), phase: .sending)
+                        Task {
+                            let result = await store.apply(c, snapshot: snapshot)
+                            if let result {
+                                let mirrored = result.topics
+                                    .first(where: { $0.id == id })?
+                                    .messages
+                                    .suffix(3)
+                                    .contains(where: { $0.author == "user" && $0.text == trimmed }) == true
+                                if mirrored {
+                                    if optimisticMessage?.id == c.key { optimisticMessage = nil }
+                                } else if optimisticMessage?.id == c.key {
+                                    optimisticMessage?.phase = .waiting
+                                }
+                            } else if store.awaitingReceipt {
+                                if optimisticMessage?.id == c.key { optimisticMessage?.phase = .waiting }
+                            } else {
+                                if optimisticMessage?.id == c.key { optimisticMessage = nil }
+                                if text.workspaceTrimmed.isEmpty { text = sent }
+                            }
+                        }
+                    } label: {
+                        Image(systemName: "arrow.up")
+                            .font(.subheadline.weight(.bold))
+                            .foregroundStyle(canSendNow ? PIColor.onAccent : PIColor.text3)
+                            .frame(width: 36, height: 36)
+                            .background(canSendNow ? PIColor.accent : PIColor.surface3, in: Circle())
+                            .frame(width: PIMetrics.minHitTarget, height: PIMetrics.minHitTarget)
+                            .contentShape(Rectangle())
+                    }
+                    .buttonStyle(PIPressableButtonStyle())
+                    .disabled(!canSendNow)
+                    .accessibilityLabel("发送")
                 }
-                .buttonStyle(PIPressableButtonStyle())
-                .disabled(!canSendNow)
-                .accessibilityLabel("发送")
             }
-            .padding(.horizontal, 5)
-            .padding(.vertical, 4)
-            .accessibilityElement(children: .contain)
-            .piGlassInputSurface(cornerRadius: 26)
-            .shadow(color: PIColor.floatingShadow, radius: 14, y: 4)
 
             HStack(spacing: PISpacing.s8) {
-                if supportsDispatch { taskButton(topic) }
+                if supportsDispatch { taskButton }
                 if !topic.isPrivate {
                     Menu {
                         Picker("指定回复者", selection: $mention) {
@@ -664,7 +1165,7 @@ struct WorkspaceDiscussion: View {
                                 .lineLimit(1)
                                 .foregroundStyle(mentionTarget != nil ? PIColor.accent : PIColor.text2)
                             Image(systemName: "chevron.up.chevron.down")
-                                .font(.system(size: 9, weight: .semibold))
+                                .font(.caption2.weight(.semibold))
                                 .foregroundStyle(PIColor.text3)
                                 .accessibilityHidden(true)
                         }
@@ -678,129 +1179,69 @@ struct WorkspaceDiscussion: View {
 
                 Spacer(minLength: 0)
 
-                Button {
-                    PIHaptics.selection()
+                PIComposerModelChip(
+                    title: modelTitle,
+                    leadingIcon: "slider.horizontal.3",
+                    usesGlassCapsule: true,
+                    accessibilityLabelText: "回复模型，" + fullModelTitle,
+                    identifier: "workspace.discussion.model"
+                ) {
                     showingModels = true
-                } label: {
-                    HStack(spacing: 5) {
-                        Image(systemName: "slider.horizontal.3")
-                            .font(.system(size: 11, weight: .medium))
-                            .foregroundStyle(PIColor.text3)
-                            .accessibilityHidden(true)
-                        Text(modelTitle).piCaptionStrong()
-                            .lineLimit(1)
-                            .truncationMode(.middle)
-                        Image(systemName: "chevron.up.chevron.down")
-                            .font(.system(size: 9, weight: .semibold))
-                            .foregroundStyle(PIColor.text3)
-                            .accessibilityHidden(true)
-                    }
-                    .padding(.horizontal, 10)
-                    .padding(.vertical, 6)
-                    .piGlassCapsule(isInteractive: true)
-                    .frame(minHeight: PIMetrics.minHitTarget)
                 }
-                .buttonStyle(PIPressableButtonStyle())
-                .accessibilityLabel("回复模型，" + fullModelTitle)
-                .accessibilityIdentifier("workspace.discussion.model")
             }
         }
         .padding(.horizontal, PIMetrics.pageMargin)
         .padding(.top, PISpacing.s8)
         .padding(.bottom, PISpacing.s8)
-    }
-}
-
-private struct DiscussionTaskCard: View {
-    let run: WorkspaceBoard.Run
-
-    private var title: String {
-        switch run.dispatch {
-        case "direct": "单独指派"
-        case "chief": "首席分工"
-        default: "团队任务"
+        .onAppear {
+            draftHolder.dismissKeyboard = { focused = false }
+        }
+        .onChange(of: text) { _, newValue in
+            draftHolder.text = newValue
+            onHasUnsentTextChanged(!newValue.workspaceTrimmed.isEmpty)
         }
     }
 
-    private var action: String {
-        switch run.status {
-        case "approval": "查看交付物并验收"
-        case "planned": "核对计划与分工"
-        case "draft": "核对任务"
-        case "completed", "accepted": "查看交付记录"
-        case "failed": "查看失败原因"
-        default: "查看任务详情"
-        }
-    }
-
-    var body: some View {
-        NavigationLink(value: WorkspaceRoute.task(run.id)) {
-            PICard {
-                VStack(alignment: .leading, spacing: PISpacing.s8) {
-                    HStack(spacing: PISpacing.s8) {
-                        Label(title, systemImage: "checklist")
-                            .font(PIFont.captionStrong)
-                            .foregroundStyle(PIColor.text2)
-                        Spacer(minLength: 0)
-                        WorkspaceRunStatusPill(run: run)
-                    }
-
-                    Text(run.goal).piRowTitle()
-                        .lineLimit(3)
-
-                    if let assignment = run.assignment {
-                        ForEach(assignment.writers, id: \.botId) { writer in
-                            role(writer.botId, detail: writer.task)
-                        }
-                        role(assignment.testerId, detail: "独立验证")
-                        role(assignment.reviewerId, detail: "只读审查")
-                    } else {
-                        role(run.coordinator, detail: run.dispatch == "direct" ? "独立执行 · 人工验收" : "协调")
-                    }
-
-                    if let detail = run.statusDetail {
-                        Text(detail).piCaption()
-                            .lineLimit(2)
-                    }
-                    PIRowDivider(leadingInset: 0, trailingInset: 0)
-                    HStack(spacing: PISpacing.s8) {
-                        if run.repairs > 0 {
-                            Text("返工 \(run.repairs) 次")
-                                .font(PIFont.metaSmall)
-                                .foregroundStyle(PIColor.text2)
-                        }
-                        Spacer(minLength: 0)
-                        Text(action)
-                            .font(PIFont.captionStrong)
-                        Image(systemName: "chevron.right")
-                            .font(.system(size: 11, weight: .semibold))
-                    }
-                    .foregroundStyle(PIColor.accent)
-                }
-                .multilineTextAlignment(.leading)
+    private var taskButton: some View {
+        let chief = topic.botId == store.board?.chiefId
+        let title = topic.isPrivate ? (chief ? "首席分工" : "单独指派") : "派任务"
+        let label = Label(title, systemImage: "checklist")
+            .labelStyle(.titleAndIcon)
+            .font(PIFont.captionStrong)
+            .foregroundStyle(PIColor.accent)
+            .padding(.horizontal, 10)
+            .padding(.vertical, 6)
+            .piGlassCapsule(isInteractive: true, accented: true)
+            .fixedSize(horizontal: true, vertical: false)
+            .frame(minHeight: PIMetrics.minHitTarget)
+        return Group {
+            if topic.isPrivate {
+                Button {
+                    onCompose(topic.taskSeed(goal: text, dispatch: chief ? "chief" : "direct"))
+                } label: { label }
+                .buttonStyle(PIPressableButtonStyle())
+            } else {
+                Menu {
+                    WorkspaceDiscussionTaskActions(
+                        topic: topic,
+                        supportsDispatch: supportsDispatch,
+                        chiefId: store.board?.chiefId,
+                        goalProvider: { text },
+                        onCompose: onCompose
+                    )
+                } label: { label }
             }
         }
-        .buttonStyle(PIPressableButtonStyle())
-        .accessibilityIdentifier("workspace.discussion.task.\(run.id)")
-    }
-
-    private func role(_ id: String, detail: String) -> some View {
-        let member = run.members.first { $0.id == id }
-        let name = member?.name ?? run.member(id)
-        return HStack(alignment: .top, spacing: PISpacing.s8) {
-            WorkspaceBotIcon(name: name, prompt: member?.prompt ?? "", id: id, size: 22)
-            Text(name).piCaptionStrong(PIColor.text)
-                .lineLimit(1)
-            Text(detail).piCaption()
-                .lineLimit(2)
-        }
+        .accessibilityIdentifier("workspace.discussion.assign")
+        .accessibilityHint("带入当前输入，核对后再执行")
     }
 }
 
 struct WorkspaceForward: View {
-    @EnvironmentObject private var store: WorkspaceStore
+    @Environment(WorkspaceStore.self) private var store
     @State private var text: String
     @State private var target = ""
+    @State private var localModel = WorkspaceLocalModelSelection()
     let source: String
 
     init(text: String, source: String) {
@@ -812,7 +1253,9 @@ struct WorkspaceForward: View {
         let groups = (store.board?.topics ?? []).filter { !$0.isPrivate && $0.id != source }
         let destination = groups.first { $0.id == target }
         let responder = destination?.members.first { $0.id == destination?.coordinator }
-        let canForward = !text.workspaceTrimmed.isEmpty && text.utf16.count <= 8192 && store.canSend(to: responder) &&
+        let responderModel = responder.map { localModel.chatModel(for: $0, in: store.providers) }
+        let canSendResponder = responder != nil && !store.blocked && responderModel?.issue(in: store.providers) == nil
+        let canForward = !text.workspaceTrimmed.isEmpty && text.utf16.count <= 8192 && canSendResponder &&
             destination?.pending == nil
 
         WorkspacePage {
@@ -837,22 +1280,29 @@ struct WorkspaceForward: View {
                     TextField("要分享的文字", text: $text, axis: .vertical)
                         .lineLimit(5...14)
                 }
-                WorkspaceFieldNote(text: "只发送框内文字，不附带原讨论、其他消息或私有记忆。由目标群的\(store.board?.chiefId == nil ? "协调人" : "首席")回复。")
+                PIInlineMessage(
+                    kind: .info,
+                    text: "只发送框内文字，不附带原讨论、其他消息或私有记忆。由目标群的\(store.board?.chiefId == nil ? "协调人" : "首席")回复。"
+                )
             }
 
-            if let responder, responder.providerId?.isEmpty == false {
+            if let responder, responder.providerId?.isEmpty == false, let responderModel {
                 PIGroup("群首席的专用模型") {
                     WorkspaceTaskModelRows(
-                        models: [store.chatModel(responder)],
+                        models: [responderModel],
                         providers: store.providers,
                         showsTrailingDivider: false
                     )
                 }
-                if let issue = store.chatModel(responder).issue(in: store.providers) {
+                if let issue = responderModel.issue(in: store.providers) {
                     PIInlineMessage(kind: .warning, text: issue)
                 }
             } else {
-                WorkspaceModelPickerGroup()
+                WorkspaceModelPickerGroup(
+                    title: "模型服务",
+                    providerID: $localModel.providerID,
+                    modelID: $localModel.modelID
+                )
             }
         }
         .safeAreaInset(edge: .bottom, spacing: 0) {
@@ -862,11 +1312,22 @@ struct WorkspaceForward: View {
                     var c = WorkspaceCommand(.send)
                     c.topicId = target
                     c.text = text.workspaceTrimmed
-                    store.configure(&c, for: responder)
+                    localModel.configure(&c, for: responder, providers: store.providers)
                     Task { if await store.apply(c, snapshot: snapshot) != nil { store.back(replacing: .topic(target)) } }
                 }
             }
         }
         .navigationTitle("带到群聊")
+        .onAppear {
+            localModel.syncInitial(providerID: store.providerID, modelID: store.modelID, providers: store.providers)
+        }
+        .onChange(of: store.providers) { _, next in
+            localModel.syncInitial(providerID: store.providerID, modelID: store.modelID, providers: next)
+        }
+        .onChange(of: store.providerID) { _, nextProviderID in
+            if !localModel.initialized {
+                localModel.syncInitial(providerID: nextProviderID, modelID: store.modelID, providers: store.providers)
+            }
+        }
     }
 }

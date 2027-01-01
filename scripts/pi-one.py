@@ -12,7 +12,7 @@ import tempfile
 
 ROOT = Path(__file__).resolve().parents[1]
 IOS = ROOT / 'apps/ios'
-XCODE = '/Applications/Xcode.app/Contents/Developer'
+XCODE = os.environ.get('DEVELOPER_DIR', '/Applications/Xcode.app/Contents/Developer')
 CASE = re.compile(r"Test Case '-\[(?:\w+\.)?(\w+) (test\w+)\]' (passed|failed|skipped) \(")
 
 

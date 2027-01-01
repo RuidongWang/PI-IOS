@@ -6,6 +6,11 @@ import XCTest
 @testable import PIiOSNet
 
 final class RealDirectWSSIntegrationTests: XCTestCase {
+    // Direct WSS allows 60 frames per 10 s, including ACKs and commands.
+    // Keep the 12 s wait budget without flooding the host with workspace/read.
+    private static let workspacePolls = 0..<24
+    private static let workspacePollInterval = Duration.milliseconds(500)
+
     func testRealDirectWSSAuthenticatesAndListsProjectsWithoutSSH() async throws {
         try await withLocalServer(scenario: "reply", verify: Self.verifyModelTurns)
     }
@@ -108,10 +113,10 @@ final class RealDirectWSSIntegrationTests: XCTestCase {
             let id = try XCTUnwrap(board.runs.first?.id)
             XCTAssertNotEqual(id, custom.id)
             _ = try await client.applyWorkspace(.init(.start, id: id), to: board)
-            for _ in 0..<150 {
+            for _ in Self.workspacePolls {
                 board = try await client.workspace(projectID: project.id)
                 if board.runs.first(where: { $0.id == id })?.active == false { break }
-                try await Task.sleep(for: .milliseconds(80))
+                try await Task.sleep(for: Self.workspacePollInterval)
             }
             let run = try XCTUnwrap(board.runs.first { $0.id == id })
             XCTAssertEqual(run.budget, unlimited)
@@ -222,10 +227,10 @@ final class RealDirectWSSIntegrationTests: XCTestCase {
             board = try await client.applyWorkspace(draft, to: board)
             let id = try XCTUnwrap(board.runs.first?.id)
             _ = try await client.applyWorkspace(.init(.start, id: id), to: board)
-            for _ in 0..<150 {
+            for _ in Self.workspacePolls {
                 board = try await client.workspace(projectID: project.id)
                 if board.runs.first?.active == false { break }
-                try await Task.sleep(for: .milliseconds(80))
+                try await Task.sleep(for: Self.workspacePollInterval)
             }
             let run = try XCTUnwrap(board.runs.first { $0.id == id })
             XCTAssertEqual(run.status, "approval", run.note)
@@ -257,10 +262,10 @@ final class RealDirectWSSIntegrationTests: XCTestCase {
             let preview = try await client.previewWorkspaceTemplate(projectID: p, archive: archive)
             XCTAssertEqual(preview.bots.count, 3)
             func waitFor(_ client: RACPClient, _ ready: (WorkspaceBoard) -> Bool) async throws -> WorkspaceBoard {
-                for _ in 0..<150 {
+                for _ in Self.workspacePolls {
                     let snapshot = try await client.workspace(projectID: p)
                     if ready(snapshot) { return snapshot }
-                    try await Task.sleep(for: .milliseconds(80))
+                    try await Task.sleep(for: Self.workspacePollInterval)
                 }
                 throw RACPClientError.timedOut("工作空间")
             }
@@ -384,10 +389,10 @@ final class RealDirectWSSIntegrationTests: XCTestCase {
                 return command
             }
             func waitFor(_ ready: (WorkspaceBoard) -> Bool) async throws -> WorkspaceBoard {
-                for _ in 0..<150 {
+                for _ in Self.workspacePolls {
                     let snapshot = try await client.workspace(projectID: project.id)
                     if ready(snapshot) { return snapshot }
-                    try await Task.sleep(for: .milliseconds(80))
+                    try await Task.sleep(for: Self.workspacePollInterval)
                 }
                 throw RACPClientError.timedOut("等待独立助手模型回复")
             }
@@ -586,10 +591,10 @@ final class RealDirectWSSIntegrationTests: XCTestCase {
                 return command
             }
             func waitFor(_ ready: (WorkspaceBoard) -> Bool) async throws -> WorkspaceBoard {
-                for _ in 0..<150 {
+                for _ in Self.workspacePolls {
                     let snapshot = try await client.workspace(projectID: project.id)
                     if ready(snapshot) { return snapshot }
-                    try await Task.sleep(for: .milliseconds(80))
+                    try await Task.sleep(for: Self.workspacePollInterval)
                 }
                 throw RACPClientError.timedOut("等待首席助手回复或生成草稿")
             }
@@ -677,13 +682,13 @@ final class RealDirectWSSIntegrationTests: XCTestCase {
             }
             func execute(_ board: WorkspaceBoard, id: String) async throws -> WorkspaceBoard {
                 _ = try await client.applyWorkspace(WorkspaceCommand(.start, id: id), to: board)
-                for _ in 0..<150 {
+                for _ in Self.workspacePolls {
                     let next = try await client.workspace(projectID: projectID)
                     if let run = next.runs.first(where: { $0.id == id }), !run.active {
                         XCTAssertEqual(run.status, "approval", run.note)
                         return next
                     }
-                    try await Task.sleep(for: .milliseconds(80))
+                    try await Task.sleep(for: Self.workspacePollInterval)
                 }
                 throw RACPClientError.timedOut("等待 PI Bot 交付")
             }

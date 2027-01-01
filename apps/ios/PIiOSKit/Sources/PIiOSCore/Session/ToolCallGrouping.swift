@@ -1,5 +1,153 @@
 import Foundation
 
+/// 从现有工具调用条目中自动提炼本轮结构化产物摘要（文件变更、命令次数、错误与耗时），零服务端改动。
+public struct TurnArtifactSummary: Equatable, Sendable {
+    public let editedFiles: [String]
+    public let readFiles: [String]
+    public let commandCount: Int
+    public let totalToolCalls: Int
+    public let errorCount: Int
+    public let totalDurationMs: Int?
+
+    public init(
+        editedFiles: [String],
+        readFiles: [String],
+        commandCount: Int,
+        totalToolCalls: Int,
+        errorCount: Int,
+        totalDurationMs: Int?
+    ) {
+        self.editedFiles = editedFiles
+        self.readFiles = readFiles
+        self.commandCount = commandCount
+        self.totalToolCalls = totalToolCalls
+        self.errorCount = errorCount
+        self.totalDurationMs = totalDurationMs
+    }
+
+    public var hasStructuredMetrics: Bool {
+        !editedFiles.isEmpty || commandCount > 0 || errorCount > 0 || totalDurationMs != nil
+    }
+
+    /// 极简一行摘要，例如："改 2 文件 · 3 条命令 · 4.2s"
+    public var compactLine: String {
+        var parts: [String] = []
+        if !editedFiles.isEmpty {
+            parts.append("改 \(editedFiles.count) 文件")
+        }
+        if commandCount > 0 {
+            parts.append("\(commandCount) 条命令")
+        }
+        if parts.isEmpty {
+            if !readFiles.isEmpty {
+                parts.append("读 \(readFiles.count) 文件")
+            } else {
+                parts.append("\(totalToolCalls) 次调用")
+            }
+        }
+        if errorCount > 0 {
+            parts.append("\(errorCount) 失败")
+        }
+        if let durationText {
+            parts.append(durationText)
+        }
+        return parts.joined(separator: " · ")
+    }
+
+    public var durationText: String? {
+        guard let ms = totalDurationMs, ms > 0 else { return nil }
+        if ms < 1_000 { return "\(ms)ms" }
+        let seconds = Double(ms) / 1_000
+        if seconds < 60 {
+            return seconds.formatted(.number.precision(.fractionLength(0...1))) + "s"
+        }
+        let mins = Int(seconds) / 60
+        let rem = Int(seconds) % 60
+        return "\(mins)m\(rem)s"
+    }
+
+    public static func summarize(_ items: [RACPItem]) -> TurnArtifactSummary {
+        var edited: [String] = []
+        var editedSeen: Set<String> = []
+        var read: [String] = []
+        var readSeen: Set<String> = []
+        var commands = 0
+        var tools = 0
+        var errors = 0
+        var durationSum = 0
+        var hasDuration = false
+
+        for item in items where item.isToolItem {
+            tools += 1
+            let name = (item.toolName ?? "").trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+            let isErrorFlag = item.payload.value(at: ["isError"])?.boolValue == true
+                || item.payload.value(at: ["content", "isError"])?.boolValue == true
+            if isErrorFlag || ToolStatusPresentation.isFailure(item.status) {
+                errors += 1
+            }
+            if let ms = extractDurationMs(from: item.payload), ms > 0 {
+                durationSum += ms
+                hasDuration = true
+            }
+            if name == "bash" || name == "shell" || name == "exec" || name == "run_command" {
+                commands += 1
+            }
+            if let path = extractPath(from: item.payload) {
+                let display = shortFileName(path)
+                if name.contains("edit") || name.contains("write") || name.contains("patch") || name.contains("create") {
+                    if editedSeen.insert(display).inserted { edited.append(display) }
+                } else if name.contains("read") || name.contains("view") {
+                    if readSeen.insert(display).inserted { read.append(display) }
+                }
+            }
+        }
+
+        return TurnArtifactSummary(
+            editedFiles: edited,
+            readFiles: read,
+            commandCount: commands,
+            totalToolCalls: tools,
+            errorCount: errors,
+            totalDurationMs: hasDuration ? durationSum : nil
+        )
+    }
+
+    public static func extractDurationMs(from payload: JSONValue) -> Int? {
+        payload.value(at: ["durationMs"])?.intValue
+            ?? payload.value(at: ["content", "durationMs"])?.intValue
+            ?? payload.value(at: ["content", "result", "durationMs"])?.intValue
+    }
+
+    public static func extractPath(from payload: JSONValue) -> String? {
+        let candidatePaths: [[String]] = [
+            ["input", "path"],
+            ["input", "file_path"],
+            ["input", "filePath"],
+            ["input", "target"],
+            ["input", "Path"],
+            ["content", "input", "path"],
+            ["content", "input", "file_path"],
+            ["content", "input", "filePath"],
+            ["arguments", "path"],
+            ["arguments", "file_path"],
+            ["path"],
+        ]
+        for keys in candidatePaths {
+            if let value = payload.value(at: keys)?.stringValue {
+                let trimmed = value.trimmingCharacters(in: .whitespacesAndNewlines)
+                if !trimmed.isEmpty { return trimmed }
+            }
+        }
+        return nil
+    }
+
+    public static func shortFileName(_ path: String) -> String {
+        let components = path.split(separator: "/").map(String.init)
+        guard let last = components.last, !last.isEmpty else { return path }
+        return last
+    }
+}
+
 /// 一轮对话里最终回复之前的中间过程分组。
 ///
 /// 同一轮任务产生的工具调用（bash、grep、read…）以及工具之间的过渡说明都是
@@ -8,11 +156,61 @@ import Foundation
 public struct ToolCallGroup: Equatable, Sendable {
     public let id: String
     public let items: [RACPItem]
+    public let artifactSummary: TurnArtifactSummary
+    public let count: Int
+    public let toolSummary: String
+    public let statusSummary: String
+    public let isRunning: Bool
+    public let hasFailure: Bool
+    public let allItemsCompleted: Bool
 
     public init(id: String, items: [RACPItem]) {
         precondition(!items.isEmpty, "工具调用分组不能为空")
         self.id = id
         self.items = items
+
+        let tools = items.filter(\.isToolItem)
+        self.count = tools.count
+        self.artifactSummary = TurnArtifactSummary.summarize(tools)
+
+        var order: [String] = []
+        var counts: [String: Int] = [:]
+        var running = false
+        var failure = false
+        var cancelled = false
+        var allCompleted = !tools.isEmpty
+        for item in tools {
+            let trimmed = item.toolName?.trimmingCharacters(in: .whitespacesAndNewlines)
+            let name = trimmed.flatMap { $0.isEmpty ? nil : $0 } ?? "工具"
+            if counts[name] == nil { order.append(name) }
+            counts[name, default: 0] += 1
+            let status = item.status
+            if ToolStatusPresentation.isRunning(status) { running = true }
+            if ToolStatusPresentation.isFailure(status) { failure = true }
+            if ToolStatusPresentation.isCancelled(status) { cancelled = true }
+            if !ToolStatusPresentation.isCompleted(status) { allCompleted = false }
+        }
+        let shown = order.prefix(3).map { name in
+            let count = counts[name, default: 0]
+            return count > 1 ? "\(name) ×\(count)" : name
+        }
+        var summaryText = shown.joined(separator: "、")
+        if order.count > 3 { summaryText += " 等" }
+        self.toolSummary = summaryText
+        self.isRunning = running
+        self.hasFailure = failure
+        self.allItemsCompleted = allCompleted
+        if running {
+            self.statusSummary = "运行中"
+        } else if failure {
+            self.statusSummary = "有失败"
+        } else if cancelled {
+            self.statusSummary = "已取消"
+        } else if allCompleted || tools.isEmpty {
+            self.statusSummary = "已完成"
+        } else {
+            self.statusSummary = "已结束"
+        }
     }
 
     /// 以首条 item 作为分组标识的旧入口，只用于没有用户消息锚点的历史片段。
@@ -22,61 +220,17 @@ public struct ToolCallGroup: Equatable, Sendable {
         self.init(id: "tool-group:\(items[0].id)", items: items)
     }
 
+    public static func == (lhs: Self, rhs: Self) -> Bool {
+        lhs.id == rhs.id && lhs.items == rhs.items
+    }
+
     /// 组内的工具调用条目（中间过程可能还包含 Agent 的过渡消息）。
     public var toolItems: [RACPItem] { items.filter(\.isToolItem) }
-
-    /// 组内工具调用次数；过渡消息不计数，折叠行仍以「N 次工具调用」为主信息。
-    public var count: Int { toolItems.count }
 
     /// 组内过渡消息条数。
     public var messageCount: Int { items.count - count }
 
     public var title: String { "\(count) 次工具调用" }
-
-    /// 组内工具名汇总，例如 `bash ×4、grep`。最多列三种，避免窄屏挤成多行。
-    public var toolSummary: String {
-        var order: [String] = []
-        var counts: [String: Int] = [:]
-        for item in toolItems {
-            let trimmed = item.toolName?.trimmingCharacters(in: .whitespacesAndNewlines)
-            let name = trimmed.flatMap { $0.isEmpty ? nil : $0 } ?? "工具"
-            if counts[name] == nil { order.append(name) }
-            counts[name, default: 0] += 1
-        }
-        let shown = order.prefix(3).map { name in
-            let count = counts[name, default: 0]
-            return count > 1 ? "\(name) ×\(count)" : name
-        }
-        var text = shown.joined(separator: "、")
-        if order.count > 3 { text += " 等" }
-        return text
-    }
-
-    /// 组状态汇总：运行中 > 有失败 > 已取消 > 已完成。
-    public var statusSummary: String {
-        if toolItems.contains(where: { ToolStatusPresentation.isRunning($0.status) }) {
-            return "运行中"
-        }
-        if toolItems.contains(where: { ToolStatusPresentation.isFailure($0.status) }) {
-            return "有失败"
-        }
-        if toolItems.contains(where: { ToolStatusPresentation.isCancelled($0.status) }) {
-            return "已取消"
-        }
-        if toolItems.allSatisfy({ ToolStatusPresentation.isCompleted($0.status) }) {
-            return "已完成"
-        }
-        return "已结束"
-    }
-
-    /// 组内条目是否仍在运行（用于转圈/弱化等展示）。
-    public var isRunning: Bool {
-        toolItems.contains { ToolStatusPresentation.isRunning($0.status) }
-    }
-
-    public var hasFailure: Bool {
-        toolItems.contains { ToolStatusPresentation.isFailure($0.status) }
-    }
 }
 
 /// 工具状态的展示映射。PI-adaptor 返回的是协议字符串（`completed` / `running`…），

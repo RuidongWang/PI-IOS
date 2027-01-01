@@ -2,7 +2,8 @@ import Foundation
 import PIHistoryTestSupport
 import XCTest
 import PIiOSCore
-@testable import PIiOSNet
+import PIiOSNet
+@testable import PI_IOS
 
 final class ModelsDevCatalogStoreTests: XCTestCase {
     private static let fixedDate = Date(timeIntervalSince1970: 1_700_000_000)

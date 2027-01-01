@@ -1,52 +1,9 @@
-import Combine
 import Foundation
+import Observation
 import PIiOSCore
+import PIiOSNet
 
-// MARK: - HTTP 边界
-
-/// models.dev 目录下载的最小 HTTP 能力。测试注入桩实现，生产用 URLSession。
-public protocol ModelsDevCatalogHTTP: Sendable {
-    func data(for url: URL) async throws -> (Data, Int)
-}
-
-public enum ModelsDevCatalogHTTPError: Error, Equatable, Sendable {
-    case timedOut
-    case cancelled
-    case network
-    case invalidResponse
-}
-
-extension ModelsDevCatalogHTTPError: CatalogRequestError {}
-
-public struct URLSessionModelsDevCatalogHTTP: ModelsDevCatalogHTTP {
-    private let session: CatalogSession<ModelsDevCatalogHTTPError>
-
-    public init(timeout: TimeInterval = 30) {
-        session = CatalogSession(timeout: timeout)
-    }
-
-    public func data(for url: URL) async throws -> (Data, Int) {
-        try await session.data(for: url, accept: "application/json")
-    }
-}
-
-// MARK: - 缓存元数据
-
-public struct ModelsDevCatalogMetadata: Codable, Equatable, Sendable {
-    public var updatedAt: Date
-    public var providerCount: Int
-    public var modelCount: Int
-    public var sourceURL: String
-
-    public init(updatedAt: Date, providerCount: Int, modelCount: Int, sourceURL: String) {
-        self.updatedAt = updatedAt
-        self.providerCount = providerCount
-        self.modelCount = modelCount
-        self.sourceURL = sourceURL
-    }
-}
-
-public enum ModelsDevCatalogStoreError: Error, Equatable, LocalizedError, Sendable {
+enum ModelsDevCatalogStoreError: Error, Equatable, LocalizedError, Sendable {
     case alreadyUpdating
     case timedOut
     case cancelled
@@ -58,33 +15,31 @@ public enum ModelsDevCatalogStoreError: Error, Equatable, LocalizedError, Sendab
     case emptyCatalog
     case writeFailed(String)
 
-    public var errorDescription: String? {
+    var errorDescription: String? {
         switch self {
         case .alreadyUpdating:
             return "正在更新模型目录，请稍候。"
         case .timedOut:
-            return "连接 models.dev 超时，请检查网络后重试。"
+            return ModelsDevCatalogFetchError.timedOut.errorDescription
         case .cancelled:
-            return "更新已取消。"
+            return ModelsDevCatalogFetchError.cancelled.errorDescription
         case .network:
-            return "无法连接 models.dev，请检查网络后重试。"
+            return ModelsDevCatalogFetchError.network.errorDescription
         case .invalidResponse:
-            return "models.dev 返回了无法识别的响应。"
+            return ModelsDevCatalogFetchError.invalidResponse.errorDescription
         case let .httpStatus(status):
-            return "models.dev 返回 HTTP \(status)。"
+            return ModelsDevCatalogFetchError.httpStatus(status).errorDescription
         case let .responseTooLarge(maximum):
-            return "模型目录超过 \(maximum / 1_024 / 1_024) MB 上限。"
+            return ModelsDevCatalogFetchError.responseTooLarge(maximum).errorDescription
         case .invalidCatalog:
-            return "models.dev 返回的内容不是有效的模型目录。"
+            return ModelsDevCatalogFetchError.invalidCatalog.errorDescription
         case .emptyCatalog:
-            return "models.dev 返回的模型目录为空。"
+            return ModelsDevCatalogFetchError.emptyCatalog.errorDescription
         case let .writeFailed(message):
             return "模型目录写入本机失败：\(message)"
         }
     }
 }
-
-// MARK: - 可更新目录
 
 /// models.dev 目录的运行时快照。
 ///
@@ -92,21 +47,21 @@ public enum ModelsDevCatalogStoreError: Error, Equatable, LocalizedError, Sendab
 ///   没有缓存或缓存损坏时才加载 App 内置快照。
 /// - 设置页手动更新会重新下载、校验并原子写入缓存，成功后立即替换当前目录。
 /// - 目录只影响之后获取/导入模型时的默认参数，不改写已经保存的 provider 记录。
-@MainActor
-public final class ModelsDevCatalogStore: ObservableObject {
-    public enum Source: Equatable, Sendable {
+@Observable @MainActor
+final class ModelsDevCatalogStore {
+    enum Source: Equatable, Sendable {
         case bundled
         case downloaded
     }
 
-    public struct Snapshot: Equatable, Sendable {
-        public var source: Source
-        public var updatedAt: Date?
-        public var providerCount: Int?
-        public var modelCount: Int?
-        public var warning: String?
+    struct Snapshot: Equatable, Sendable {
+        var source: Source
+        var updatedAt: Date?
+        var providerCount: Int?
+        var modelCount: Int?
+        var warning: String?
 
-        public init(
+        init(
             source: Source,
             updatedAt: Date? = nil,
             providerCount: Int? = nil,
@@ -121,29 +76,29 @@ public final class ModelsDevCatalogStore: ObservableObject {
         }
     }
 
-    public nonisolated static let remoteURL = URL(string: "https://models.dev/api.json")!
-    public nonisolated static let maximumBytes = 32 * 1_024 * 1_024
+    nonisolated static let remoteURL = ModelsDevCatalogFetcher.remoteURL
+    nonisolated static let maximumBytes = ModelsDevCatalogFetcher.maximumBytes
 
     private nonisolated static let cacheFileName = "models.dev.api.json"
     private nonisolated static let metadataFileName = "models.dev.api.meta.json"
 
-    @Published public private(set) var snapshot: Snapshot
-    @Published public private(set) var isUpdating = false
+    private(set) var snapshot: Snapshot
+    private(set) var isUpdating = false
 
-    /// 缓存加载完成前回退到内置快照；此时不会阻塞首屏。
-    public var catalog: ModelsDevCatalog {
-        loadedCatalog ?? ModelsDevCatalog.shared
+    /// 缓存加载完成前返回空目录，避免在主线程同步解压内置快照。
+    var catalog: ModelsDevCatalog {
+        loadedCatalog ?? .empty
     }
 
     private var loadedCatalog: ModelsDevCatalog?
-    private var hasLoaded = false
-    private var loadGeneration: UInt64 = 0
-    private let cacheDirectory: URL?
-    private let bundledData: Data?
-    private let http: any ModelsDevCatalogHTTP
-    private let now: @Sendable () -> Date
+    @ObservationIgnored private var hasLoaded = false
+    @ObservationIgnored private var loadTask: Task<Void, Never>?
+    @ObservationIgnored private var loadGeneration: UInt64 = 0
+    @ObservationIgnored private let cacheDirectory: URL?
+    @ObservationIgnored private let bundledData: Data?
+    @ObservationIgnored private let fetcher: ModelsDevCatalogFetcher
 
-    public init(
+    init(
         cacheDirectory: URL?,
         bundledData: Data? = nil,
         http: any ModelsDevCatalogHTTP = URLSessionModelsDevCatalogHTTP(),
@@ -151,37 +106,43 @@ public final class ModelsDevCatalogStore: ObservableObject {
     ) {
         self.cacheDirectory = cacheDirectory
         self.bundledData = bundledData
-        self.http = http
-        self.now = now
+        self.fetcher = ModelsDevCatalogFetcher(http: http, now: now)
         self.snapshot = Snapshot(source: .bundled)
     }
 
-    /// 读取本机缓存或内置快照。由根视图启动时调用；重复调用无副作用。
-    public func loadIfNeeded() async {
-        guard !hasLoaded else { return }
+    /// 读取本机缓存或内置快照。由根视图启动时调用；重复调用复用同一加载任务。
+    func loadIfNeeded() async {
+        if hasLoaded {
+            if let loadTask { await loadTask.value }
+            return
+        }
         hasLoaded = true
 
         let generation = loadGeneration
         let cacheDirectory = cacheDirectory
         let bundledData = bundledData
-        let result = await Task.detached(priority: .utility) {
-            Self.load(cacheDirectory: cacheDirectory, bundledData: bundledData)
-        }.value
-
-        guard !Task.isCancelled, generation == loadGeneration else { return }
-        apply(result)
+        let task = Task { @MainActor [weak self] in
+            let result = await Task.detached(priority: .utility) {
+                Self.load(cacheDirectory: cacheDirectory, bundledData: bundledData)
+            }.value
+            guard let self, !Task.isCancelled, generation == self.loadGeneration else { return }
+            self.apply(result)
+        }
+        loadTask = task
+        await task.value
+        if loadTask == task { loadTask = nil }
     }
 
     /// 从 models.dev 下载并替换本机目录。成功后立即对新解析生效。
-    public func refresh() async throws {
+    func refresh() async throws {
         guard !isUpdating else { throw ModelsDevCatalogStoreError.alreadyUpdating }
         isUpdating = true
         defer { isUpdating = false }
 
-        let response: (Data, Int)
+        let fetched: ModelsDevCatalogFetchResult
         do {
-            response = try await http.data(for: Self.remoteURL)
-        } catch let error as ModelsDevCatalogHTTPError {
+            fetched = try await fetcher.fetch(from: Self.remoteURL)
+        } catch let error as ModelsDevCatalogFetchError {
             throw ModelsDevCatalogStoreError(error)
         } catch is CancellationError {
             throw ModelsDevCatalogStoreError.cancelled
@@ -189,37 +150,10 @@ public final class ModelsDevCatalogStore: ObservableObject {
             throw ModelsDevCatalogStoreError.network
         }
 
-        guard response.1 == 200 else {
-            throw ModelsDevCatalogStoreError.httpStatus(response.1)
-        }
-        guard response.0.count <= Self.maximumBytes else {
-            throw ModelsDevCatalogStoreError.responseTooLarge(Self.maximumBytes)
-        }
-
-        let data = response.0
-        let catalog: ModelsDevCatalog
-        do {
-            catalog = try await Task.detached(priority: .userInitiated) {
-                try ModelsDevCatalog(data: data)
-            }.value
-        } catch {
-            throw ModelsDevCatalogStoreError.invalidCatalog
-        }
-        guard !catalog.isEmpty else {
-            throw ModelsDevCatalogStoreError.emptyCatalog
-        }
-
-        let updatedAt = now()
         if let cacheDirectory {
-            let metadata = ModelsDevCatalogMetadata(
-                updatedAt: updatedAt,
-                providerCount: catalog.providerCount,
-                modelCount: catalog.modelCount,
-                sourceURL: Self.remoteURL.absoluteString
-            )
             do {
                 try await Task.detached(priority: .utility) {
-                    try Self.write(data: data, metadata: metadata, to: cacheDirectory)
+                    try Self.write(data: fetched.data, metadata: fetched.metadata, to: cacheDirectory)
                 }.value
             } catch {
                 throw ModelsDevCatalogStoreError.writeFailed(error.localizedDescription)
@@ -229,16 +163,16 @@ public final class ModelsDevCatalogStore: ObservableObject {
         loadGeneration &+= 1
         apply(
             LoadResult(
-                catalog: catalog,
+                catalog: fetched.catalog,
                 source: .downloaded,
-                updatedAt: updatedAt,
+                updatedAt: fetched.metadata.updatedAt,
                 warning: nil
             )
         )
     }
 
     /// 删除本机下载的目录并恢复 App 内置快照。
-    public func resetToBundled() async throws {
+    func resetToBundled() async throws {
         guard !isUpdating else { throw ModelsDevCatalogStoreError.alreadyUpdating }
         isUpdating = true
         defer { isUpdating = false }
@@ -361,7 +295,7 @@ public final class ModelsDevCatalogStore: ObservableObject {
 }
 
 private extension ModelsDevCatalogStoreError {
-    init(_ error: ModelsDevCatalogHTTPError) {
+    init(_ error: ModelsDevCatalogFetchError) {
         switch error {
         case .timedOut:
             self = .timedOut
@@ -371,6 +305,14 @@ private extension ModelsDevCatalogStoreError {
             self = .network
         case .invalidResponse:
             self = .invalidResponse
+        case let .httpStatus(status):
+            self = .httpStatus(status)
+        case let .responseTooLarge(maximum):
+            self = .responseTooLarge(maximum)
+        case .invalidCatalog:
+            self = .invalidCatalog
+        case .emptyCatalog:
+            self = .emptyCatalog
         }
     }
 }

@@ -1,13 +1,12 @@
 import SwiftUI
 import PIiOSCore
-import PIiOSNet
 
 /// 设置 → 服务器 → 模型服务 → 模型元数据。
 ///
 /// 目录数据来自 `https://models.dev/api.json`。App 内置一份快照；
 /// 这里允许用户手动重新下载并写入本机缓存，下次启动继续使用。
 struct ModelsCatalogScreen: View {
-    @EnvironmentObject private var catalogStore: ModelsDevCatalogStore
+    @Environment(ModelsDevCatalogStore.self) private var catalogStore
 
     @State private var isWorking = false
     @State private var statusMessage: String?

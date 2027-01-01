@@ -2,8 +2,8 @@ import SwiftUI
 import PIiOSCore
 
 struct SessionDefaultsPreferenceScreen: View {
-    @EnvironmentObject private var model: AppModel
-    @EnvironmentObject private var connection: ConnectionModel
+    @Environment(AppModel.self) private var model
+    @Environment(ConnectionModel.self) private var connection
     @State private var changeFailed = false
 
     var body: some View {

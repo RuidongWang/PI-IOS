@@ -7,7 +7,7 @@ extension String {
 }
 
 struct WorkspaceLibrary: View {
-    @EnvironmentObject private var store: WorkspaceStore
+    @Environment(WorkspaceStore.self) private var store
 
     var body: some View {
         let teams = store.board?.teams ?? []
@@ -119,15 +119,13 @@ struct WorkspaceLibrary: View {
                     store.open(.bot(nil))
                 }
             }
-
-            WorkspaceFieldNote(text: "修改角色和分工只影响新讨论和新任务，已开始的协作保留原成员配置。")
         }
         .navigationTitle("角色与团队")
     }
 }
 
 struct WorkspaceBotEditor: View {
-    @EnvironmentObject private var store: WorkspaceStore
+    @Environment(WorkspaceStore.self) private var store
     let bot: WorkspaceBoard.Bot?
     @State private var originalVersion: Int?
     @State private var name: String
@@ -159,8 +157,6 @@ struct WorkspaceBotEditor: View {
         WorkspacePage {
             if stale {
                 PIInlineMessage(kind: .warning, text: "此助手已在别处修改。请返回后重新打开，核对最新配置。")
-            } else if store.board?.sharedLibrary == true {
-                WorkspaceFieldNote(text: "当前配对下的所有项目共用助手资料和模型。已保存的任务和例行计划保留原配置。")
             }
             if let bot, !store.isLibrary {
                 HStack(spacing: PISpacing.s12) {
@@ -181,19 +177,22 @@ struct WorkspaceBotEditor: View {
             skillSection
 
             if let bot {
-                VStack(alignment: .leading, spacing: PISpacing.s8) {
-                    PIGroup {
-                        PIListRow(title: "导出已保存的助手模板", icon: "square.and.arrow.up", iconTint: PIColor.accent,
-                                  showsChevron: false, showsDivider: false) {
-                            do {
-                                document = try PortableTeam(data: WorkspaceStarterTemplate(bot: bot).encoded())
-                                exporting = true
-                            } catch {
-                                store.error = "未能生成助手模板，请重试。"
-                            }
+                PIGroup {
+                    PIListRow(
+                        title: "导出已保存的助手模板",
+                        subtitle: "仅含名称、职责与技能，分享前请核对敏感信息",
+                        icon: "square.and.arrow.up",
+                        iconTint: PIColor.accent,
+                        showsChevron: false,
+                        showsDivider: false
+                    ) {
+                        do {
+                            document = try PortableTeam(data: WorkspaceStarterTemplate(bot: bot).encoded())
+                            exporting = true
+                        } catch {
+                            store.error = "未能生成助手模板，请重试。"
                         }
                     }
-                    WorkspaceFieldNote(text: "只导出名称、职责和技能文本。分享前请检查其中是否有敏感信息。")
                 }
                 if !stale, store.board?.chiefId != bot.id {
                     WorkspaceDeleteGroup(
@@ -201,7 +200,7 @@ struct WorkspaceBotEditor: View {
                         id: bot.id,
                         target: "bot",
                         detail: store.board?.sharedLibrary == true
-                            ? "请先从团队中移除这位助手。删除后，所有项目都会移除该助手及其专属记忆、复盘偏好。已有聊天、任务和交付物保留。"
+                            ? "请先从团队中移除这位助手并删除关联的单人例行任务。删除后，所有项目都会移除该助手及其专属记忆、复盘偏好。已有聊天、任务和交付物保留。"
                             : "请先从团队中移除该成员。删除会一并移除其专属记忆。"
                     )
                 }
@@ -250,10 +249,10 @@ struct WorkspaceBotEditor: View {
     private var skillSection: some View {
         VStack(alignment: .leading, spacing: PISpacing.s8) {
             PIFormField(label: "技能文本（可选）") {
-                TextField("参考规则或技能正文", text: $skill, axis: .vertical)
+                TextField("参考规则或技能正文（仅文本提示，请勿填写密钥）", text: $skill, axis: .vertical)
                     .lineLimit(3...10)
             }
-            WorkspaceFieldNote(text: "仅用于文本提示，不授予系统或文件权限，请勿填写密钥。")
+            PIInlineMessage(kind: .info, text: "仅作文本提示，不授予系统或文件权限，请勿填写密钥。")
         }
     }
 }
@@ -270,7 +269,7 @@ private struct PortableTeam: FileDocument {
 }
 
 struct WorkspaceTeamEditor: View {
-    @EnvironmentObject private var store: WorkspaceStore
+    @Environment(WorkspaceStore.self) private var store
     let team: WorkspaceBoard.Team?
     @State private var originalVersion: Int?
     @State private var name: String
@@ -289,21 +288,20 @@ struct WorkspaceTeamEditor: View {
         let availableBots = (store.board?.bots ?? []).filter { !members.contains($0.id) }
         let stale = originalVersion != team?.version
         let missingMember = members.contains { id in store.board?.bots.contains { $0.id == id } != true }
-        let canSave = !store.blocked && !stale && !missingMember && !members.isEmpty && !name.workspaceTrimmed.isEmpty && name.utf16.count <= 64
+        let minimum = store.usesLegacyWorkspace ? 3 : 2
+        let canSave = !store.blocked && !stale && !missingMember && members.count >= minimum && !name.workspaceTrimmed.isEmpty && name.utf16.count <= 64
         WorkspacePage {
             if stale {
                 PIInlineMessage(kind: .warning, text: "此团队已在别处修改。请返回后重新打开，核对最新配置。")
             } else if missingMember {
                 PIInlineMessage(kind: .warning, text: "所选助手已移除。请从成员列表中移除该助手后再保存。")
-            } else if store.board?.sharedLibrary == true {
-                WorkspaceFieldNote(text: "当前配对下的所有项目共用团队成员与分工。已有群聊和任务保留原成员。")
             }
             if let team, !store.isLibrary {
                 HStack(spacing: PISpacing.s12) {
                     PISecondaryButton(title: "发起群聊") {
                         store.open(.newTopic(nil, team.id))
                     }
-                    if team.members.count >= 3 {
+                    if team.members.count >= minimum {
                         let supportsChief = store.board?.chiefId != nil
                         PIPrimaryButton(title: supportsChief ? "首席分工" : "交给团队") {
                             let seed = supportsChief ? WorkspaceSeed(teamID: team.id, dispatch: "chief") : WorkspaceSeed(teamID: team.id)
@@ -319,34 +317,35 @@ struct WorkspaceTeamEditor: View {
                     .accessibilityLabel("团队名称")
             }
 
-            VStack(alignment: .leading, spacing: PISpacing.s8) {
-                PIGroup("成员与分工 · \(members.count)/6") {
-                    if members.isEmpty {
-                        PIListRow(
-                            title: "尚未添加成员",
-                            subtitle: "从下方点选助手加入团队",
-                            isReadOnly: true,
-                            showsDivider: false
-                        )
-                    } else {
-                        ForEach(Array(members.enumerated()), id: \.element) { index, id in
-                            let role = WorkspaceRoleKind.forIndex(index)
-                            let bot = store.board?.bots.first { $0.id == id }
-                            let botName = bot?.name ?? store.botName(id)
-                            VStack(spacing: 0) {
-                                HStack(spacing: PISpacing.s12) {
-                                    WorkspaceBotIcon(
-                                        name: botName,
-                                        prompt: bot?.prompt ?? "",
-                                        id: id,
-                                        overrideTone: role.tone,
-                                        size: 36
-                                    )
-                                    VStack(alignment: .leading, spacing: 3) {
-                                        Text(botName).piRowTitle()
-                                        Text(role.title).piCaption()
-                                    }
-                                    Spacer(minLength: PISpacing.s4)
+            PIGroup("成员与分工 · \(members.count)/6") {
+                if members.isEmpty {
+                    PIListRow(
+                        title: "尚未添加成员",
+                        subtitle: "从下方点选至少 \(minimum) 位助手加入团队",
+                        isReadOnly: true,
+                        showsDivider: false
+                    )
+                } else {
+                    ForEach(Array(members.enumerated()), id: \.element) { index, id in
+                        let role = WorkspaceRoleKind.forIndex(index, memberCount: members.count)
+                        let bot = store.board?.bots.first { $0.id == id }
+                        let botName = bot?.name ?? store.botName(id)
+                        VStack(spacing: 0) {
+                            HStack(spacing: PISpacing.s12) {
+                                WorkspaceBotIcon(
+                                    name: botName,
+                                    prompt: bot?.prompt ?? "",
+                                    id: id,
+                                    overrideTone: role.tone,
+                                    size: 36
+                                )
+                                VStack(alignment: .leading, spacing: 4) {
+                                    Text(botName).piRowTitle()
+                                        .lineLimit(1)
+                                    PIStatusPill(text: role.title, tone: role.tone)
+                                }
+                                Spacer(minLength: PISpacing.s4)
+                                HStack(spacing: 0) {
                                     if index > 0 {
                                         Button {
                                             PIHaptics.selection()
@@ -363,6 +362,22 @@ struct WorkspaceTeamEditor: View {
                                         .buttonStyle(.plain)
                                         .accessibilityLabel("上移\(botName)")
                                     }
+                                    if index < members.count - 1 {
+                                        Button {
+                                            PIHaptics.selection()
+                                            withAnimation(PIMotion.quick) {
+                                                members.swapAt(index, index + 1)
+                                            }
+                                        } label: {
+                                            Image(systemName: "arrow.down")
+                                                .font(.system(size: 13, weight: .semibold))
+                                                .foregroundStyle(PIColor.text2)
+                                                .frame(minWidth: PIMetrics.minHitTarget, minHeight: PIMetrics.minHitTarget)
+                                                .contentShape(Rectangle())
+                                        }
+                                        .buttonStyle(.plain)
+                                        .accessibilityLabel("下移\(botName)")
+                                    }
                                     Button {
                                         PIHaptics.light()
                                         withAnimation(PIMotion.quick) {
@@ -378,19 +393,16 @@ struct WorkspaceTeamEditor: View {
                                     .buttonStyle(.plain)
                                     .accessibilityLabel("移除\(botName)")
                                 }
-                                .padding(.leading, PISpacing.s16)
-                                .padding(.trailing, PISpacing.s8)
-                                .padding(.vertical, 8)
-                                if index < members.count - 1 {
-                                    PIRowDivider(leadingInset: 62)
-                                }
+                            }
+                            .padding(.leading, PISpacing.s16)
+                            .padding(.trailing, PISpacing.s8)
+                            .padding(.vertical, 8)
+                            if index < members.count - 1 {
+                                PIRowDivider(leadingInset: 62)
                             }
                         }
                     }
                 }
-                WorkspaceFieldNote(text: store.board?.chiefId != nil
-                    ? "第一位是群首席。至少 3 人可由首席按任务分工。选择固定分工时按上面的顺序执行。"
-                    : "第一位协调群聊并实现。执行任务至少需 3 位不同成员，第 4 位起可并行起草。")
             }
 
             if !availableBots.isEmpty {
@@ -433,26 +445,24 @@ struct WorkspaceTeamEditor: View {
             }
 
             if let team {
-                VStack(alignment: .leading, spacing: PISpacing.s8) {
-                    PIGroup {
-                        PIListRow(
-                            title: "导出已保存的团队模板",
-                            icon: "square.and.arrow.up",
-                            iconTint: PIColor.accent,
-                            showsChevron: false,
-                            showsDivider: false
-                        ) {
-                            Task {
-                                do {
-                                    document = try await PortableTeam(data: store.export(team.id))
-                                    exporting = true
-                                } catch {
-                                    store.error = "未能导出，请刷新后重试。"
-                                }
+                PIGroup {
+                    PIListRow(
+                        title: "导出已保存的团队模板",
+                        subtitle: "仅含角色与技能，不含密钥、记忆或聊天",
+                        icon: "square.and.arrow.up",
+                        iconTint: PIColor.accent,
+                        showsChevron: false,
+                        showsDivider: false
+                    ) {
+                        Task {
+                            do {
+                                document = try await PortableTeam(data: store.export(team.id))
+                                exporting = true
+                            } catch {
+                                store.error = "未能导出，请刷新后重试。"
                             }
                         }
                     }
-                    WorkspaceFieldNote(text: "包含角色提示和技能正文，不包含密钥、记忆、聊天或授权。")
                 }
                 if !stale {
                     WorkspaceDeleteGroup(
@@ -573,20 +583,17 @@ struct WorkspaceStarterTemplate: Encodable, Identifiable, Sendable {
 }
 
 private struct WorkspaceStarterLibrary: View {
-    @EnvironmentObject private var store: WorkspaceStore
+    @Environment(WorkspaceStore.self) private var store
     @State private var installing: String?
 
     var body: some View {
         let general = WorkspaceStarterTemplate.generalCatalog
         VStack(alignment: .leading, spacing: PISpacing.s8) {
             section("股票投研", items: WorkspaceStarterTemplate.stockCatalog)
-            WorkspaceFieldNote(text: "请提供财报、公告或行情数据。助手仅分析所给材料，不接入实时行情或交易账户。")
+            PIInlineMessage(kind: .info, text: "仅分析所提供材料，不接入实时行情或交易账户。")
         }
         section("精选助手", items: general.filter { $0.groups.isEmpty })
-        VStack(alignment: .leading, spacing: PISpacing.s8) {
-            section("协作团队", items: general.filter { !$0.groups.isEmpty })
-            WorkspaceFieldNote(text: "只创建 PI 助手和团队，可随时编辑。已有同名助手或团队时可直接查看。")
-        }
+        section("协作团队", items: general.filter { !$0.groups.isEmpty })
     }
 
     private func section(_ title: String, items: [WorkspaceStarterTemplate]) -> some View {
@@ -658,7 +665,7 @@ private struct WorkspaceStarterLibrary: View {
 
 struct WorkspaceTemplateImport: View {
     @State private var source = 0
-    @EnvironmentObject private var store: WorkspaceStore
+    @Environment(WorkspaceStore.self) private var store
     @State private var language = "zh"
     @State private var selecting = false
     @State private var loading = false
@@ -672,9 +679,6 @@ struct WorkspaceTemplateImport: View {
                 items: [PISegmentedItem(value: 0, title: "精选模板"), PISegmentedItem(value: 1, title: "从文件导入")],
                 selection: $source
             )
-            WorkspaceFieldNote(text: store.board?.sharedLibrary == true
-                ? "模板将导入共享库，当前配对下的所有项目都可使用。"
-                : "模板将导入当前项目。")
             if source == 0 { WorkspaceStarterLibrary() } else { fileImport }
         }
         .navigationTitle("Bots 模板库")
@@ -743,9 +747,12 @@ struct WorkspaceTemplateImport: View {
                         }
                     }
                 }
-                WorkspaceFieldNote(text: store.board?.chiefId == nil
-                    ? "支持 PiBot v3，最大 384 KB。由当前主机预览，不安装程序或授予权限。"
-                    : "支持 PiBot v3 和含 name、prompt、可选 skill 的单助手 JSON，最大 384 KB。由当前主机预览，不安装程序或授予权限。")
+                PIInlineMessage(
+                    kind: .info,
+                    text: store.board?.chiefId == nil
+                        ? "支持 PiBot v3（≤ 384 KB），仅文本预览，不授权限。"
+                        : "支持 PiBot v3 与单助手 JSON（≤ 384 KB），仅文本预览，不授权限。"
+                )
             }
 
             if let preview {

@@ -72,12 +72,8 @@ struct ProviderDeletionUseCase {
         do {
             try await connection.deleteAdaptorProvider(id: target.providerId)
             stages.v2Removed = true
-        } catch let error as RACPV2Error {
-            if case .server(let code, _) = error, code == "NOT_FOUND" {
-                stages.v2AlreadyAbsent = true
-            } else {
-                return failureReport(error, stages: stages, target: target)
-            }
+        } catch RACPClientError.server(code: .notFound, _) {
+            stages.v2AlreadyAbsent = true
         } catch {
             return failureReport(error, stages: stages, target: target)
         }

@@ -20,8 +20,13 @@ enum StateFile {
     private static let queueKeySetup: Void = {
         ioQueue.setSpecific(key: queueKey, value: 1)
     }()
-    private static let resultLock = NSLock()
-    private static var latestWriteError: String?
+    private final class WriteErrorBox: @unchecked Sendable {
+        private let lock = NSLock()
+        private var error: String?
+        func get() -> String? { lock.withLock { error } }
+        func set(_ value: String?) { lock.withLock { error = value } }
+    }
+    private static let writeErrorBox = WriteErrorBox()
 
     struct LoadOutcome {
         var state: PersistedState
@@ -180,9 +185,7 @@ enum StateFile {
         await withCheckedContinuation { continuation in
             _ = queueKeySetup
             ioQueue.async {
-                resultLock.lock()
-                let error = latestWriteError
-                resultLock.unlock()
+                let error = writeErrorBox.get()
                 if let error {
                     continuation.resume(returning: .failed(error))
                 } else {
@@ -199,7 +202,7 @@ enum StateFile {
 #endif
         let encoder = JSONEncoder()
         encoder.dateEncodingStrategy = .iso8601
-        encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
+        encoder.outputFormatting = [.sortedKeys]
 #if os(iOS)
         let data = try encoder.encode(state.sealingTitles())
 #else
@@ -210,39 +213,38 @@ enum StateFile {
     }
 
     private static func recordWriteResult(_ error: Error?) {
-        resultLock.lock()
-        latestWriteError = error?.localizedDescription
-        resultLock.unlock()
+        writeErrorBox.set(error?.localizedDescription)
     }
 
 #if DEBUG
-    private static let hookLock = NSLock()
-    private static var beforeWriteHook: (@Sendable (URL) throws -> Void)?
     enum WriteStage: Sendable { case enqueued, began, finished }
-    private static var writeObserver: (@Sendable (WriteStage, URL?) -> Void)?
+    private final class TestingHooksBox: @unchecked Sendable {
+        private let lock = NSLock()
+        var beforeWriteHook: (@Sendable (URL) throws -> Void)?
+        var writeObserver: (@Sendable (WriteStage, URL?) -> Void)?
+        func setObserver(_ observer: (@Sendable (WriteStage, URL?) -> Void)?) { lock.withLock { writeObserver = observer } }
+        func getObserver() -> (@Sendable (WriteStage, URL?) -> Void)? { lock.withLock { writeObserver } }
+        func setBeforeWrite(_ hook: (@Sendable (URL) throws -> Void)?) { lock.withLock { beforeWriteHook = hook } }
+        func getBeforeWrite() -> (@Sendable (URL) throws -> Void)? { lock.withLock { beforeWriteHook } }
+    }
+    private static let testingHooks = TestingHooksBox()
 
     static func setWriteObserverForTesting(_ observer: (@Sendable (WriteStage, URL?) -> Void)?) {
-        hookLock.lock(); writeObserver = observer; hookLock.unlock()
+        testingHooks.setObserver(observer)
     }
 
     private static func invokeWriteObserver(_ stage: WriteStage, url: URL?) {
-        hookLock.lock(); let observer = writeObserver; hookLock.unlock()
-        observer?(stage, url)
+        testingHooks.getObserver()?(stage, url)
     }
 
     static func setBeforeWriteHookForTesting(
         _ hook: (@Sendable (URL) throws -> Void)?
     ) {
-        hookLock.lock()
-        beforeWriteHook = hook
-        hookLock.unlock()
+        testingHooks.setBeforeWrite(hook)
     }
 
     private static func invokeBeforeWriteHook(_ url: URL) throws {
-        hookLock.lock()
-        let hook = beforeWriteHook
-        hookLock.unlock()
-        try hook?(url)
+        try testingHooks.getBeforeWrite()?(url)
     }
 #else
     private static func invokeBeforeWriteHook(_ url: URL) throws {}

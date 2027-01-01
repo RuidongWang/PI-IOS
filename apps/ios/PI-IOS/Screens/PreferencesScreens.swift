@@ -6,8 +6,8 @@ import PIiOSCore
 struct PreferencesScreen: View {
     let push: (SettingsRoute) -> Void
 
-    @EnvironmentObject private var model: AppModel
-    @EnvironmentObject private var appearanceStore: AppearanceStore
+    @Environment(AppModel.self) private var model
+    @Environment(AppearanceStore.self) private var appearanceStore
 
     var body: some View {
         SettingsPage(title: "本机偏好") {
@@ -33,9 +33,10 @@ struct PreferencesScreen: View {
 }
 
 struct AppearancePreferenceScreen: View {
-    @EnvironmentObject private var appearanceStore: AppearanceStore
+    @Environment(AppearanceStore.self) private var appearanceStore
 
     var body: some View {
+        @Bindable var appearanceStore = appearanceStore
         SettingsPage(title: "外观") {
             VStack(alignment: .leading, spacing: PISpacing.s8) {
                 PISectionHeader(text: "明暗模式")
@@ -52,7 +53,7 @@ struct AppearancePreferenceScreen: View {
 }
 
 struct CacheLimitPreferenceScreen: View {
-    @EnvironmentObject private var model: AppModel
+    @Environment(AppModel.self) private var model
 
     var body: some View {
         SettingsPage(title: "离线缓存上限") {
@@ -129,7 +130,7 @@ private struct ColorThemeChoices: View {
         func color(_ key: KeyPath<PIColorTokenSet, UInt32>) -> Color {
             PIColorThemeStore.shared.previewColor(key, theme: theme, scheme: colorScheme)
         }
-        let shape = RoundedRectangle(cornerRadius: PISpacing.s8, style: .continuous)
+        let shape = RoundedRectangle(cornerRadius: PIRadius.inset, style: .continuous)
         return HStack(spacing: PISpacing.s4) {
             Circle().fill(color(\.accent)).frame(width: 10, height: 10)
             Capsule().fill(color(\.text)).frame(width: 18, height: 4)
@@ -142,8 +143,8 @@ private struct ColorThemeChoices: View {
 }
 
 struct UpdateRemindersScreen: View {
-    @EnvironmentObject private var model: AppModel
-    @EnvironmentObject private var connection: ConnectionModel
+    @Environment(AppModel.self) private var model
+    @Environment(ConnectionModel.self) private var connection
     @AppStorage(NotificationPromptPolicy.userEnabledDefaultsKey)
     private var notificationsEnabled: Bool?
     @AppStorage(NotificationPromptPolicy.explainedDefaultsKey)
@@ -161,7 +162,7 @@ struct UpdateRemindersScreen: View {
                     )) {
                         VStack(alignment: .leading, spacing: PISpacing.s4) {
                             Text("锁屏通知").font(PIFont.listTitle)
-                            Text(connection.state.isOnline ? (inbox.reminders?.available == true ? "审批、完成和失败 · 通过 Bark 发送" : "需先配置通知通道") : "连接服务器后可设置").piCaption()
+                            Text(connection.state.isOnline ? (inbox.reminders?.available == true ? "通过 Bark 提醒审批、任务结束和 Bot 例行结果" : "需先配置通知通道") : "连接服务器后可设置").piCaption()
                         }
                     }
                     .tint(PIColor.accent)
@@ -175,12 +176,12 @@ struct UpdateRemindersScreen: View {
                                 preference: notificationsEnabled, status: notificationStatus
                             )
                         },
-                        set: setUpdateReminders
+                        set: { setUpdateReminders($0) }
                     )) {
                         VStack(alignment: .leading, spacing: PISpacing.s4) {
                             Text("返回 App 时提醒")
                                 .font(PIFont.listTitle)
-                            Text(inbox.reminders?.enabled == true ? "锁屏通知开启时不重复提醒" : "汇总离开期间的会话更新").piCaption()
+                            Text(inbox.reminders?.enabled == true ? "锁屏通知开启时不重复提醒" : "汇总会话更新，连接时也提醒 Bot 例行结果").piCaption()
                         }
                     }
                     .tint(PIColor.accent)

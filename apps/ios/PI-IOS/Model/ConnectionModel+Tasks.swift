@@ -19,6 +19,7 @@ final class TaskInbox {
     var continuation: RACPTurnRef?
     @ObservationIgnored var generation = UUID()
     @ObservationIgnored var syncJob: Task<Void, Never>?
+    @ObservationIgnored var initialReminderRefresh: Task<Void, Never>?
     @ObservationIgnored var needsSync = false
     var botsUsageJob: Task<Void, Never>?
     @ObservationIgnored var botsUsagePending = false
@@ -39,6 +40,8 @@ final class TaskInbox {
 
     func cancelSync() {
         generation = UUID()
+        initialReminderRefresh?.cancel()
+        initialReminderRefresh = nil
         syncJob?.cancel()
         botsUsageJob?.cancel()
         botsUsageJob = nil
@@ -110,12 +113,18 @@ extension ConnectionModel {
             return
         }
         selectTaskBinding(binding)
+        if supportsTaskReminders {
+            tasks.initialReminderRefresh = Task { [weak self] in
+                guard !Task.isCancelled, let self, self.onlineTaskBinding == binding else { return }
+                await self.updateTaskReminders()
+            }
+        } else {
+            tasks.initialReminderRefresh = nil
+            tasks.reminders = nil
+        }
         workspaceInbox.refresh(self)
         scheduleBotsUsageSync()
         scheduleTaskSync()
-        if supportsTaskReminders {
-            Task { [weak self] in await self?.updateTaskReminders() }
-        } else { tasks.reminders = nil }
     }
 
     func updateTaskReminders(enabled: Bool? = nil) async {

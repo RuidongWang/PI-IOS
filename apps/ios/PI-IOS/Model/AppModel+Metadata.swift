@@ -1,6 +1,5 @@
 import Foundation
 import PIiOSCore
-import PIiOSNet
 
 
 extension AppModel {
@@ -151,6 +150,7 @@ extension AppModel {
         navigation.lastSessionByHost = next.lastSessionByHost
         navigation.lastProjectId = next.lastProjectId
         navigation.lastSessionId = next.lastSessionId
+        removeOfflineDrafts(hostID: hostID, sessionIDs: removedSessionIDs)
         connection.removeCachedSessions(removedSessionIDs, hostID: hostID)
         return true
     }
@@ -316,6 +316,7 @@ extension AppModel {
     /// is observable but must never short-circuit the independent cache barrier.
     func flushForBackground() async {
         _ = await flushPersistentState()
+        await flushOfflineDrafts()
         await connection.flushPendingCacheWrites()
     }
 
@@ -388,7 +389,7 @@ extension AppModel {
         } else {
             bindings.sessions.append(binding)
         }
-        persist()
+        scheduleAutomaticPersist()
     }
 
     func updateSessionActivity(
@@ -484,6 +485,7 @@ extension AppModel {
         if currentHost?.id == hostID, lastSessionId?.utf8.elementsEqual(sessionID.utf8) == true {
             navigation.lastSessionId = nil
         }
+        removeOfflineDrafts(hostID: hostID, sessionIDs: [sessionID])
         persist()
         persistReadingPositionsIfNeeded()
     }

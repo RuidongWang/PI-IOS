@@ -104,6 +104,7 @@ struct UITestFixture {
         case "token-activity": return tokenActivity([.session])
         case "token-activity-bots": return tokenActivity([.session, .bots])
         case "token-activity-bots-only": return tokenActivity([.bots])
+        case "bots-edit-routine": return pausedBotRoutine()
         case "task-center-approval":
             var fixture = onlineLongHistoryPendingApproval()
             guard let catalog = fixture.catalog, let serverID = catalog.info.hostId else { return nil }
@@ -936,6 +937,38 @@ struct UITestFixture {
         } else {
             fixture.connectionState = .offline(reason: nil)
         }
+        return fixture
+    }
+
+    private static func pausedBotRoutine() -> Self {
+        var fixture = tokenActivity([.bots])
+        guard let catalog = fixture.catalog, let project = catalog.projects.first else { return fixture }
+        var info = catalog.info
+        info.capabilities = .object(["workspace": .bool(true), "workspaceTools": .bool(true), "workspaceHostShared": .bool(true),
+                                     "workspaceSoloRoutines": .bool(true), "workspaceRoutineEdit": .bool(true),
+                                     "workspaceRoutineRunNow": .bool(true), "workspaceFullAccess": .bool(true)])
+        fixture.catalog = Catalog(projects: catalog.projects, sessions: [], info: info)
+        let next = Int(Date.now.addingTimeInterval(86400).timeIntervalSince1970 * 1000)
+        let payload = #"""
+        {"projectId":"\#(project.id)","revision":1,"chiefId":"dev","teams":[],"runs":[],"memories":[],
+         "bots":[{"id":"dev","name":"开发助手","prompt":"","skill":"","modelId":"","thinking":"","version":1}],
+         "topics":[{"id":"dm","name":"开发助手","botId":"dev","teamId":"","coordinator":"dev","messages":[],
+           "members":[{"id":"dev","name":"开发助手","prompt":"","skill":"","modelId":"","thinking":"","version":1}]}],
+         "supportsUnlimitedTaskBudget":true,"supportsUnlimitedRepairs":true,"delegations":[],
+         "routines":[{"id":"test-plan","name":"项目日报","enabled":false,"timeZone":"Asia/Shanghai","nextAt":\#(next),
+           "intervalMinutes":1440,"schedule":"daily","notifyOnResult":true,
+           "plan":{"goal":"检查项目变更","criteria":["contains:进度"],"path":"","teamId":"","topicId":"dm","coordinator":"dev",
+             "providerId":"local","baseUrl":"https://local.invalid","modelId":"example","dispatch":"direct","botId":"dev",
+             "members":[{"id":"dev","name":"开发助手","prompt":"","skill":"","modelId":"","thinking":"","version":1}],
+             "parallel":false,"maxRequests":15,"maxTokens":64000,"maxSeconds":900,"maxRepairs":2,
+             "toolPolicy":"read_only","approvalMode":"ask","deliveryMode":"direct"}}]}
+        """#
+        fixture.workspace = try! JSONDecoder().decode(WorkspaceBoard.self, from: Data(payload.utf8))
+        fixture.updatableProviders = [try! JSONDecoder().decode(RACPV2Provider.self, from: Data(#"""
+        {"id":"local","name":"本地模型","vendorKey":"local","type":"openai_compatible","protocol":"openai_completions",
+         "baseUrl":"https://local.invalid","authKind":"none","hasApiKey":false,"isDefault":true,"createdAt":"","updatedAt":"",
+         "models":[{"id":"example","displayName":"示例模型","contextWindow":32000,"maxTokens":4096,"thinkingLevels":[],"supportsImages":false}]}
+        """#.utf8))]
         return fixture
     }
 

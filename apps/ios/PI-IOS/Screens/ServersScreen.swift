@@ -14,8 +14,8 @@ struct ServersScreen: View {
     let hostCredentials: HostCredentialCache
     let push: (SettingsRoute) -> Void
 
-    @EnvironmentObject private var model: AppModel
-    @EnvironmentObject private var connection: ConnectionModel
+    @Environment(AppModel.self) private var model
+    @Environment(ConnectionModel.self) private var connection
 
     /// 首次「保存」创建记录后把它记下来，让表单转入该记录的编辑态：否则第二次
     /// 保存（例如首次连接测试失败后改了信息再存）会再调用一次 `addHost`，
@@ -34,14 +34,6 @@ struct ServersScreen: View {
     /// 已有设备令牌时，是否展开「使用新的一次性令牌重新配对」表单（U17）。
     @State private var isRepairingWithNewToken = false
     @State private var resultMessage: String?
-    /// 是否正在打开系统文件选择器。
-    @State private var isPickingKey = false
-    /// 选择私钥文件时的失败原因（不可读 / 格式不支持 / 空文件 / 过大）。
-    @State private var keyFileError: String?
-    /// 私钥文件选不进来时的兜底通道：直接把私钥文本粘贴进来。
-    @State private var isPastingKey = false
-    @State private var pastedKeyText = ""
-    @State private var pasteKeyError: String?
 
     /// 当前表单绑定的记录 id：优先本页刚创建的记录，其次是从外层传入的编辑目标。
     private var activeHostID: UUID? { createdHostID ?? hostID }
@@ -100,22 +92,6 @@ struct ServersScreen: View {
         }
         // 指纹核对浮层统一由 AppRootView 呈现（DEF-R4-004）：指纹变化可能在后台重连时
         // 触发，不能只在服务器页可见时才有入口。
-        // 用就地打开的选择器而不是 `.fileImporter`：复制型选择器会把系统判定为 package 的
-        // `.key`（Keynote 类型）置灰，导致私钥文件选不中；选择器本身由透明宿主控制器模态
-        // 弹出（把它内嵌成 sheet 内容时，真机上会「看得见但选不中」）。
-        .sheet(isPresented: $isPickingKey) {
-            PrivateKeyDocumentPicker(
-                onPick: { result in
-                    if case let .success(url) = result { importKeyFile(url) }
-                    isPickingKey = false
-                },
-                onCancel: { isPickingKey = false }
-            )
-            .presentationBackground(.clear)
-        }
-        .sheet(isPresented: $isPastingKey) {
-            pasteKeySheet
-        }
         // 契约 §4：八类破坏性确认统一为同一种系统 alert（标题点名对象 + 一行后果）。
         .modifier(ServerDeleteConfirmation(request: $pendingDeleteRequest) { request, dismiss in
             guard let hostID = request.objectID else {
@@ -164,67 +140,7 @@ struct ServersScreen: View {
                         .accessibilityIdentifier("servers.password")
                 }
             case .privateKey:
-                VStack(alignment: .leading, spacing: PISpacing.s8) {
-                    PIFormField(
-                        label: "私钥文件",
-                        error: errors.secret
-                    ) {
-                        HStack(spacing: PISpacing.s8) {
-                            Text(draft.keyFileName ?? (draft.secret.isEmpty ? "未选择文件" : "已载入私钥内容"))
-                                .lineLimit(1)
-                                .truncationMode(.middle)
-                                .accessibilityIdentifier("servers.keyFileName")
-                            Spacer(minLength: PISpacing.s8)
-                            Button(draft.secret.isEmpty ? "选择文件" : "重新选择") {
-                                isPickingKey = true
-                            }
-                            .buttonStyle(.borderless)
-                            .accessibilityIdentifier("servers.pickKey")
-                            // 兜底通道：真机上系统选择器读不到文件时，直接把私钥文本粘进来。
-                            Button("粘贴") {
-                                pasteKeyError = nil
-                                isPastingKey = true
-                            }
-                            .buttonStyle(.borderless)
-                            .accessibilityIdentifier("servers.pasteKey")
-                        }
-                        .accessibilityElement(children: .contain)
-                    }
-                    if let message = keyFileError {
-                        PIInlineMessage(kind: .danger, text: message)
-                    }
-                    if !draft.secret.isEmpty, let info = try? SSHPrivateKeyParser.info(openSSHPrivateKey: draft.secret) {
-                        Text(
-                            "识别到 \(info.displayName)"
-                                + (info.bits > 0 ? " \(info.bits) 位" : "")
-                                + (info.isEncrypted
-                                    ? "，已加密（\(info.cipherName)）：请填写下面的私钥口令"
-                                    : "，未加密")
-                        )
-                        .font(PIFont.caption)
-                        .foregroundStyle(PIColor.text2)
-                        .fixedSize(horizontal: false, vertical: true)
-                    }
-                    if !draft.secret.isEmpty {
-                        Button("移除已选择的私钥") {
-                            draft.secret = ""
-                            draft.keyFileName = nil
-                            keyFileError = nil
-                        }
-                        .buttonStyle(.borderless)
-                        .font(PIFont.caption)
-                        .accessibilityIdentifier("servers.removeKey")
-                    }
-                    PIFormField(
-                        label: "私钥口令（可选）",
-                        error: errors.passphrase
-                    ) {
-                        SecureField("私钥口令", text: $draft.passphrase)
-                            .textContentType(.oneTimeCode)
-                            .piLiteralInput()
-                            .accessibilityIdentifier("servers.passphrase")
-                    }
-                }
+                ServerPrivateKeyFields(draft: $draft, errors: $errors)
             }
         }
         // U13：认证方式与凭证同样在保存期间冻结，避免「提交 A、界面显示 B」。
@@ -589,103 +505,6 @@ struct ServersScreen: View {
         }
     }
 
-    // MARK: - 私钥文件
-
-    /// 读取并校验所选私钥文件。
-    ///
-    /// iOS 的沙盒约束：外部文件只在选择回调期间可访问（security-scoped），所以这里一次性读入内存，
-    /// 校验通过后只保留「文件名 + 私钥文本」。连接时用 Keychain 里的内容，不再依赖原文件路径。
-    ///
-    /// `url` 由选择器在委托回调里复制到沙盒临时目录，所以这里读到的是普通文件：
-    /// 不再有 file provider 安全作用域过期的问题，读完顺手把这份临时副本删掉。
-    private func importKeyFile(_ url: URL) {
-        defer {
-            let directory = url.deletingLastPathComponent()
-            if directory.path.hasPrefix(FileManager.default.temporaryDirectory.path) {
-                try? FileManager.default.removeItem(at: directory)
-            }
-        }
-        do {
-            let file = try SSHPrivateKeyFileLoader.load(contentsOf: url)
-            draft.secret = file.text
-            draft.keyFileName = file.fileName
-            errors.secret = nil
-            keyFileError = file.info.isEncrypted && draft.passphrase.isEmpty
-                ? "这把私钥带口令保护（\(file.info.cipherName)）：请填写下面的私钥口令"
-                : nil
-        } catch let error as SSHPrivateKeyFileError {
-            // 读不到 / 空 / 过大 / 不是私钥：只报原因，不覆盖已选或已保存的私钥。
-            keyFileError = error.description
-        } catch {
-            keyFileError = "读取私钥文件失败：\(error.localizedDescription)"
-        }
-    }
-
-    /// 粘贴私钥的兜底通道（真机上系统选择器读不到文件时用）。
-    ///
-    /// 与文件选择同一条校验路径（`SSHPrivateKeyFileLoader.load`），所以格式错误、
-    /// 带 WiFi 口令提示等行为完全一致。文本只在内存里流转，进 Keychain，不落盘、不写日志。
-    private var pasteKeySheet: some View {
-        NavigationStack {
-            PIPage {
-                PIGroup("私钥全文（以 -----BEGIN 开头）") {
-                    TextEditor(text: $pastedKeyText)
-                        .font(PIFont.codeMono)
-                        .scrollContentBackground(.hidden)
-                        .frame(minHeight: 160)
-                        .padding(PISpacing.s12)
-                        .piLiteralInput()
-                        .accessibilityIdentifier("servers.pasteKey.text")
-                }
-                // 错误只作为一行原因出现在输入框下面；quiet-v2 不再用分组 footer 承载说明。
-                // 独立标识：弹层固定有「私钥全文…」标题，按“含私钥”查文本会把标题
-                // 当成错误提示，导致导入完全不生效也能通过。
-                if let message = pasteKeyError {
-                    PIInlineMessage(kind: .danger, text: message)
-                        .accessibilityIdentifier("servers.pasteKey.error")
-                }
-            }
-            .piDetailNavBar("粘贴私钥")
-            .toolbar {
-                ToolbarItem(placement: .cancellationAction) {
-                    Button("取消") { isPastingKey = false }
-                }
-                ToolbarItem(placement: .confirmationAction) {
-                    Button("导入") { applyPastedKey() }
-                        .accessibilityIdentifier("servers.pasteKey.import")
-                }
-            }
-        }
-        .presentationDetents([.medium, .large])
-    }
-
-    private func applyPastedKey() {
-        defer { pastedKeyText = "" }
-        let trimmed = pastedKeyText.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !trimmed.isEmpty else {
-            pasteKeyError = "先粘贴私钥全文。"
-            return
-        }
-        do {
-            let file = try SSHPrivateKeyFileLoader.load(
-                fileName: "pasted-key",
-                data: Data(trimmed.utf8)
-            )
-            draft.secret = file.text
-            draft.keyFileName = file.fileName
-            errors.secret = nil
-            pasteKeyError = nil
-            keyFileError = file.info.isEncrypted && draft.passphrase.isEmpty
-                ? "这把私钥带口令保护（\(file.info.cipherName)）：请填写下面的私钥口令"
-                : nil
-            isPastingKey = false
-        } catch let error as SSHPrivateKeyFileError {
-            pasteKeyError = error.description
-        } catch {
-            pasteKeyError = "导入失败：\(error.localizedDescription)"
-        }
-    }
-
     private func saveAndTest() {
         guard !isSaving, !isPairing, !isDeleting else { return }
 
@@ -837,7 +656,7 @@ struct HostKeyConfirmSheet: View {
     @Environment(\.dismiss) private var dismiss
 
     var body: some View {
-        VStack(alignment: .leading, spacing: PISpacing.s16) {
+        PIPage(spacing: PISpacing.s16) {
             VStack(alignment: .leading, spacing: PISpacing.s4) {
                 Text(prompt.status == .firstUse ? "核对主机指纹" : "主机指纹已变化")
                     .font(PIFont.navTitle)
@@ -856,7 +675,7 @@ struct HostKeyConfirmSheet: View {
             PIGroup("SHA256 指纹") {
                 VStack(alignment: .leading, spacing: PISpacing.s8) {
                     Text(prompt.key.fingerprint)
-                        .font(.system(size: 13, design: .monospaced))
+                        .font(PIFont.codeMono)
                         .foregroundStyle(PIColor.text)
                         .textSelection(.enabled)
                         .fixedSize(horizontal: false, vertical: true)
@@ -865,33 +684,29 @@ struct HostKeyConfirmSheet: View {
                 }
                 .piRowInsets()
             }
-
-            Spacer(minLength: 0)
-
-            if case .changed = prompt.status {
-                // DEF-R4-004 / AC-02.2：指纹变化不提供「信任」入口，只能取消连接。
-                PIPrimaryButton(title: "取消（不建立连接）") {
-                    onConfirm(.reject)
-                    dismiss()
+        }
+        .safeAreaInset(edge: .bottom, spacing: 0) {
+            PIBottomActionBar {
+                if case .changed = prompt.status {
+                    // DEF-R4-004 / AC-02.2：指纹变化不提供「信任」入口，只能取消连接。
+                    PIPrimaryButton(title: "取消（不建立连接）") {
+                        onConfirm(.reject)
+                        dismiss()
+                    }
+                } else {
+                    PIPrimaryButton(title: "指纹一致，信任这台服务器") {
+                        onConfirm(.trust)
+                        dismiss()
+                    }
+                    .accessibilityIdentifier("servers.hostKey.trust")
+                    PISecondaryButton(title: "取消（不建立连接）") {
+                        onConfirm(.reject)
+                        dismiss()
+                    }
+                    .accessibilityIdentifier("servers.hostKey.cancel")
                 }
-            } else {
-                PIPrimaryButton(title: "指纹一致，信任这台服务器") {
-                    onConfirm(.trust)
-                    dismiss()
-                }
-                .accessibilityIdentifier("servers.hostKey.trust")
-                PISecondaryButton(title: "取消（不建立连接）") {
-                    onConfirm(.reject)
-                    dismiss()
-                }
-                .accessibilityIdentifier("servers.hostKey.cancel")
             }
         }
-        .padding(.horizontal, PIMetrics.pageMargin)
-        .padding(.top, PISpacing.s24)
-        .padding(.bottom, PIMetrics.safeBottom)
-        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
-        .piPageBackground()
         .presentationDetents([.large])
         .presentationDragIndicator(.visible)
         .presentationCornerRadius(PIRadius.sheet)

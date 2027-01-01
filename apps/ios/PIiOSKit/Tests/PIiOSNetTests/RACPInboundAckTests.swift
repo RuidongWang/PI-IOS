@@ -38,25 +38,27 @@ extension SessionChangeDeliveryTests {
     }
 
     func checkDirectStreamingBatchesAcknowledgementsAndFlushesTheLastSequence() async throws {
-        let socket = AckingSocket()
-        let client = RACPClient(testingSocket: socket, subscriptionId: "sub", subscribedSessionId: "session")
-        await client.setOnlineForTesting(route: .direct)
-        let pump = socket.forwardInbound(to: client)
-        defer { pump.cancel() }
-        for sequence in 1...80 {
-            let event = #"{"jsonrpc":"2.0","method":"events/event","params":{"event":{"scope":"session","kind":"item.delta","sessionId":"session","epoch":"epoch","sequence":\#(sequence),"payload":{"itemId":"item","itemType":"message","delta":"hi"}}}}"#
-            await client.receiveForTesting(Data(event.utf8))
-            try await Task.sleep(for: .milliseconds(10))
+        for (route, maxAcks) in [(ConnectionRoute.direct, 6), (ConnectionRoute.ssh, 12)] {
+            let socket = AckingSocket()
+            let client = RACPClient(testingSocket: socket, subscriptionId: "sub", subscribedSessionId: "session")
+            await client.setOnlineForTesting(route: route)
+            let pump = socket.forwardInbound(to: client)
+            defer { pump.cancel() }
+            for sequence in 1...80 {
+                let event = #"{"jsonrpc":"2.0","method":"events/event","params":{"event":{"scope":"session","kind":"item.delta","sessionId":"session","epoch":"epoch","sequence":\#(sequence),"payload":{"itemId":"item","itemType":"message","delta":"hi"}}}}"#
+                await client.receiveForTesting(Data(event.utf8))
+                try await Task.sleep(for: .milliseconds(10))
+            }
+            let deadline = ContinuousClock.now + .seconds(2)
+            while socket.ackRecords().last?.sequence != 80, ContinuousClock.now < deadline {
+                try await Task.sleep(for: .milliseconds(10))
+            }
+            let records = socket.ackRecords()
+            XCTAssertEqual(records.last, RecordedAck(subscriptionId: "sub", sequence: 80), "\(route)")
+            XCTAssertLessThanOrEqual(records.count, maxAcks, "\(route)")
+            XCTAssertEqual(records.map(\.sequence), Set(records.map(\.sequence)).sorted(), "\(route)")
+            await client.stop()
         }
-        let deadline = ContinuousClock.now + .seconds(2)
-        while socket.ackRecords().last?.sequence != 80, ContinuousClock.now < deadline {
-            try await Task.sleep(for: .milliseconds(10))
-        }
-        let records = socket.ackRecords()
-        XCTAssertEqual(records.last, RecordedAck(subscriptionId: "sub", sequence: 80))
-        XCTAssertLessThanOrEqual(records.count, 6)
-        XCTAssertEqual(records.map(\.sequence), Set(records.map(\.sequence)).sorted())
-        await client.stop()
     }
 
     func checkReceiveLoopAcknowledgesSessionAndWrappedEvents() async {

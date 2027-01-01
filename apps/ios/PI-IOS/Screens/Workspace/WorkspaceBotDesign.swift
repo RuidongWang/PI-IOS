@@ -74,7 +74,7 @@ struct WorkspaceBotDesignDraft {
 
 /// This panel is the last item in the chief's chat and never touches the message composer.
 struct WorkspaceBotDesignPanel: View {
-    @EnvironmentObject private var store: WorkspaceStore
+    @Environment(WorkspaceStore.self) private var store
     let board: WorkspaceBoard
     let topic: WorkspaceBoard.Topic
     let hasUnsentText: Bool
@@ -244,7 +244,7 @@ struct WorkspaceBotDesignPanel: View {
 }
 
 private struct WorkspaceBotDesignPreview: View {
-    @EnvironmentObject private var store: WorkspaceStore
+    @Environment(WorkspaceStore.self) private var store
     @State private var draft: WorkspaceBotDesignDraft
     @State private var editing = false
     let board: WorkspaceBoard

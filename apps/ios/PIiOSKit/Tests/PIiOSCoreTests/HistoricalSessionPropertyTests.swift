@@ -13,7 +13,6 @@ final class HistoricalSessionPropertyTests: XCTestCase {
             var sequence = random.int(in: 0...100)
             session.applySnapshot(.init(cursor: .init(epoch: "previous", sequence: 99), revision: 1), replayComplete: true)
             session.applySnapshot(.init(cursor: .init(epoch: epoch, sequence: sequence), revision: 2), replayComplete: true)
-            session.beginDraft(idempotencyKey: "pending", text: "unsent")
             var order: [String] = []
             var textByID: [String: String] = [:]
             for step in 0..<random.int(in: 4...24) {
@@ -36,7 +35,6 @@ final class HistoricalSessionPropertyTests: XCTestCase {
                 XCTAssertEqual(session.items.map(\.id), order, trial.label)
                 XCTAssertEqual(session.items.map(\.text), order.map { textByID[$0] }, trial.label)
                 XCTAssertEqual(session.cursor, RACPCursor(epoch: epoch, sequence: sequence), trial.label)
-                XCTAssertEqual(session.draft?.text, "unsent", trial.label)
             }
             let before = session.recoverySnapshot
             let nextEpoch = "replacement-\(trial.index)"
@@ -46,7 +44,6 @@ final class HistoricalSessionPropertyTests: XCTestCase {
             XCTAssertEqual(session.recoverySnapshot, before, trial.label)
             session.applySnapshot(.init(cursor: .init(epoch: nextEpoch, sequence: 1), revision: 3), replayComplete: random.bool())
             XCTAssertTrue(session.items.isEmpty, trial.label)
-            XCTAssertNil(session.draft, trial.label)
         }
     }
 
@@ -63,7 +60,6 @@ final class HistoricalSessionPropertyTests: XCTestCase {
             let revision = random.int(in: 1...20)
             session.applySnapshot(.init(cursor: cursor, revision: revision, items: tail,
                                         activeTurn: .init(id: "active"), hasMoreHistory: true), replayComplete: true)
-            session.beginDraft(idempotencyKey: "frozen", text: "pending")
             while first > 0 {
                 let width = random.int(in: 1...first)
                 let start = first - width
@@ -77,7 +73,6 @@ final class HistoricalSessionPropertyTests: XCTestCase {
                 XCTAssertEqual(session.cursor, cursor, trial.label)
                 XCTAssertEqual(session.revision, revision, trial.label)
                 XCTAssertEqual(session.activeTurnId, "active", trial.label)
-                XCTAssertEqual(session.draft, .init(text: "pending", idempotencyKey: "frozen"), trial.label)
                 XCTAssertEqual(session.hasMoreHistory, start > 0, trial.label)
                 first = start
             }

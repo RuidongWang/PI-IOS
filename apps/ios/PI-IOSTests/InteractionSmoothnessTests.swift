@@ -1,5 +1,5 @@
 import Foundation
-import Combine
+import Observation
 import XCTest
 import PIiOSCore
 import PIiOSNet
@@ -18,13 +18,17 @@ final class InteractionSmoothnessTests: XCTestCase {
 
     private func checkKeystrokesDoNotRepublishTheConversation() {
         let session = SessionController()
-        var changes = 0
-        let subscription = session.objectWillChange.sink { changes += 1 }
+        let observed = ObservationCounter()
+        withObservationTracking {
+            _ = session.view
+            _ = session.timeline
+        } onChange: {
+            observed.increment()
+        }
         session.draftText = "继续"
         session.draftText += "提交"
         XCTAssertEqual(session.trimmedDraft, "继续提交")
-        XCTAssertEqual(changes, 0)
-        subscription.cancel()
+        XCTAssertEqual(observed.count, 0)
     }
 
     private func checkComposerOperationDoesNotBlockInterruptAndSwitchInvalidatesTarget() {
@@ -149,5 +153,20 @@ final class InteractionSmoothnessTests: XCTestCase {
             pinnedThinkingLevel: nil, effectiveProviderId: "provider", effectiveModelId: "model",
             available: true, unavailableReason: nil, unknownInputs: [], observedAt: "fixture"
         )
+    }
+}
+
+private final class ObservationCounter: @unchecked Sendable {
+    private let lock = NSLock()
+    private var value = 0
+    func increment() {
+        lock.lock()
+        value += 1
+        lock.unlock()
+    }
+    var count: Int {
+        lock.lock()
+        defer { lock.unlock() }
+        return value
     }
 }

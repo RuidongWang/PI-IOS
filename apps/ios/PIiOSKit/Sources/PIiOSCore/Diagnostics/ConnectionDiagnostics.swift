@@ -163,6 +163,11 @@ public enum ConnectionFailureClassifier {
         case .pairingFailed: return "配对失败"
         case .pairingTokenExpired: return "配对令牌已过期：重启 PI-adaptor 取新令牌"
         case .capabilityUnavailable: return "服务器不支持这个操作"
+        case .endpointRejected: return "模型服务地址不被允许，请检查地址后重试"
+        case .redirectForbidden: return "模型服务地址发生重定向，已按安全策略拦截"
+        case .upstreamResponseInvalid: return "模型服务返回的数据格式无法识别"
+        case .upstreamTimeout: return "模型服务响应超时，请稍后重试"
+        case .upstreamUnavailable: return "模型服务暂不可用，请检查服务地址和网络后重试"
         }
     }
 
@@ -366,16 +371,23 @@ public enum ConnectionDiagnosticRedactor {
         ),
     ]
 
+    private struct CompiledRule {
+        let expression: NSRegularExpression
+        let replacement: String
+    }
+
+    private static let compiledRules: [CompiledRule] = rules.compactMap { rule in
+        guard let expression = try? NSRegularExpression(
+            pattern: rule.pattern,
+            options: rule.options
+        ) else { return nil }
+        return CompiledRule(expression: expression, replacement: rule.replacement)
+    }
+
     public static func redact(_ text: String) -> String {
-        rules.reduce(text) { current, rule in
-            guard let expression = try? NSRegularExpression(
-                pattern: rule.pattern,
-                options: rule.options
-            ) else {
-                return current
-            }
+        compiledRules.reduce(text) { current, rule in
             let range = NSRange(current.startIndex..<current.endIndex, in: current)
-            return expression.stringByReplacingMatches(
+            return rule.expression.stringByReplacingMatches(
                 in: current,
                 options: [],
                 range: range,

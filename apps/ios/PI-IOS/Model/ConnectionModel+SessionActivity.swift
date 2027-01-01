@@ -1,7 +1,6 @@
 import Foundation
 import Observation
 import PIiOSCore
-import PIiOSNet
 
 struct LegacySessionListActivity: Equatable {
     let sessionID: Data

@@ -92,7 +92,7 @@ def kit(out, env):
 
 
 def simulator(out, env, udid):
-    udid = udid or select_simulator(env)
+    udid = select_simulator({**env, 'PI_SIM_UDID': udid or ''})
     print(f"Simulator: {udid}", flush=True)
     xcode = ["arch", "-arm64", "xcodebuild", "-project", "apps/ios/PI-IOS.xcodeproj", "-scheme", "PI-IOS",
              "-destination", f"platform=iOS Simulator,id={udid}", "-derivedDataPath", "apps/ios/build/DerivedData",

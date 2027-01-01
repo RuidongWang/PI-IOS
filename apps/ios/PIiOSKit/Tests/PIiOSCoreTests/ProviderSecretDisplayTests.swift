@@ -6,7 +6,6 @@ final class ProviderSecretDisplayTests: XCTestCase {
     func testKeyMetadataAndBindingControlSecretDisplayAndAvailability() {
         checkSecretLabelsAndGuidanceReflectStorageAndLocalAvailability()
         XCTAssertNoThrow(try RACPV2ProviderKeyStorageChecks().checkDecodesOptionalKeyStorage())
-        checkBindingDistinguishesAvailabilityAndRejectsUnknownFields()
     }
 
     private func checkSecretLabelsAndGuidanceReflectStorageAndLocalAvailability() {

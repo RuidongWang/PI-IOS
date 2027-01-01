@@ -146,7 +146,7 @@ final class LogConfigurationPersistenceTests: XCTestCase {
         model.setLoggingEnabled(false)
 
         let expected = PILogConfiguration(isEnabled: false, level: .warn, timeFormat: .timeOnly)
-        XCTAssertEqual(model.logConfiguration, expected, "setter 必须立即更新 @Published 配置")
+        XCTAssertEqual(model.logConfiguration, expected, "setter 必须立即更新 @Observable 配置")
         XCTAssertEqual(logStore.configuration, expected, "setter 必须立即 configure 日志内核")
 
         let flushed = await model.flushPersistentState()

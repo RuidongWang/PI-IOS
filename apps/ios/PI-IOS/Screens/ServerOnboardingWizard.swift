@@ -99,8 +99,8 @@ struct ServerOnboardingWizard: View {
         }
     }
 
-    @EnvironmentObject private var model: AppModel
-    @EnvironmentObject private var connection: ConnectionModel
+    @Environment(AppModel.self) private var model
+    @Environment(ConnectionModel.self) private var connection
     @Environment(\.dismiss) private var dismiss
 
     @State private var step: Step = .connect
@@ -116,6 +116,7 @@ struct ServerOnboardingWizard: View {
     @State private var showingManualPair = false
 
     var body: some View {
+        @Bindable var connection = connection
         NavigationStack {
             VStack(spacing: 0) {
                 stepIndicator
@@ -171,15 +172,38 @@ struct ServerOnboardingWizard: View {
     }
 
     private var stepIndicator: some View {
-        HStack(spacing: PISpacing.s12) {
+        HStack(spacing: PISpacing.s8) {
+            if step == .deploy {
+                Button {
+                    PIHaptics.selection()
+                    withAnimation(PIMotion.standard) { step = .connect }
+                } label: {
+                    HStack(spacing: PISpacing.s4) {
+                        Image(systemName: "chevron.left")
+                            .font(.caption.weight(.semibold))
+                            .accessibilityHidden(true)
+                        Text(Step.connect.title)
+                            .font(PIFont.captionStrong)
+                    }
+                    .foregroundStyle(PIColor.accent)
+                    .frame(minHeight: PIMetrics.minHitTarget)
+                    .contentShape(Rectangle())
+                }
+                .buttonStyle(PIPressableButtonStyle())
+                .disabled(isPairing)
+                .accessibilityLabel("返回第一步，修改主机")
+                .accessibilityIdentifier("onboarding.step.connect")
+
+                Text("·").piCaption(PIColor.text3).accessibilityHidden(true)
+            }
             Text(step.title).piRowTitle()
             Spacer(minLength: 0)
             Text("\(step.rawValue) / \(Step.allCases.count)").piCaption()
                 .monospacedDigit()
         }
         .padding(.horizontal, PIMetrics.pageMargin)
-        .padding(.vertical, PISpacing.s8)
-        .accessibilityElement(children: .combine)
+        .padding(.vertical, step == .deploy ? 0 : PISpacing.s8)
+        .accessibilityElement(children: step == .deploy ? .contain : .combine)
         .accessibilityLabel("第 \(step.rawValue) 步，共 \(Step.allCases.count) 步，\(step.title)")
         .accessibilityIdentifier("onboarding.stepIndicator")
     }
@@ -205,13 +229,10 @@ struct ServerOnboardingWizard: View {
                     PIFormField(label: "密码", error: errors.secret) {
                         SecureField("服务器登录密码", text: $draft.secret)
                             .textContentType(.oneTimeCode)
+                            .accessibilityIdentifier("servers.password")
                     }
                 } else {
-                    PIFormField(label: "SSH 私钥", error: errors.secret) {
-                        TextField("粘贴 PEM / OpenSSH 私钥", text: $draft.secret, axis: .vertical)
-                            .lineLimit(2...5)
-                            .piLiteralInput()
-                    }
+                    ServerPrivateKeyFields(draft: $draft, errors: $errors)
                 }
             }
             .disabled(isTesting)
@@ -255,7 +276,10 @@ struct ServerOnboardingWizard: View {
 
         let credential: SSHCredential = draft.authKind == .password
             ? .password(draft.secret)
-            : .privateKey(openSSHText: draft.secret)
+            : .privateKey(
+                openSSHText: draft.secret,
+                passphrase: draft.passphrase.isEmpty ? nil : draft.passphrase
+            )
         let hostRecord: HostRecord
         if let existingID = createdHostID,
            model.updateHost(id: existingID, with: draft),
@@ -323,6 +347,11 @@ struct ServerOnboardingWizard: View {
                     .foregroundStyle(PIColor.text)
                 }
             }
+            PISecondaryButton(title: "返回修改主机", isEnabled: !isPairing) {
+                PIHaptics.selection()
+                withAnimation(PIMotion.standard) { step = .connect }
+            }
+            .accessibilityIdentifier("onboarding.backToConnect")
         }
     }
 
@@ -353,7 +382,7 @@ struct ServerOnboardingWizard: View {
 
     private var modelStep: some View {
         VStack(spacing: 0) {
-            ModelsScreen()
+            ModelsSetupContent(embeddedInOnboarding: true)
             PIBottomActionBar {
                 PIPrimaryButton(
                     title: model.currentModelProviders.isEmpty ? "稍后配置，进入工作台" : "进入工作台",

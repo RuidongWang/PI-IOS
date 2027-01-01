@@ -406,7 +406,8 @@ public final class RACPWebSocket: RACPSocket, @unchecked Sendable {
                 buffer.writeBytes(bytes)
                 channel.writeAndFlush(buffer, promise: nil)
             }
-            let force: () -> Void = { channel.close(promise: nil) }
+            let channel = self.channel
+            let force: @Sendable () -> Void = { channel.close(promise: nil) }
             if closeGrace > 0 {
                 let milliseconds = Int64((closeGrace * 1_000).rounded(.up))
                 channel.eventLoop.scheduleTask(in: .milliseconds(milliseconds), force)
@@ -686,7 +687,8 @@ private final class WebSocketClientHandler: ChannelDuplexHandler, @unchecked Sen
         buffer.writeBytes(bytes)
         context.writeAndFlush(wrapOutboundOut(buffer), promise: nil)
 
-        let force: () -> Void = { context.close(promise: nil) }
+        let channel = context.channel
+        let force: @Sendable () -> Void = { channel.close(promise: nil) }
         if closeGrace > 0 {
             let milliseconds = Int64((closeGrace * 1_000).rounded(.up))
             context.eventLoop.scheduleTask(in: .milliseconds(milliseconds), force)

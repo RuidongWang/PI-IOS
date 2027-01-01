@@ -68,6 +68,13 @@ struct ProviderKeyQuery: Equatable, Sendable {
     }
 }
 
+struct ConnectKeychainCredentials: Sendable {
+    let deviceToken: String?
+    let directPin: DirectTLSTrustPin?
+    let sshCredential: SSHCredential?
+    let pinnedHostKey: SSHHostKey?
+}
+
 actor CredentialReader {
     static let shared = CredentialReader()
 
@@ -91,6 +98,104 @@ actor CredentialReader {
     func sshCredentials(account: String) -> (SSHCredential, SSHHostKey?)? {
         guard let credential = KeychainStore.loadCredential(account: account) else { return nil }
         return (credential, KeychainStore.loadHostKey(account: account))
+    }
+
+    func connectCredentials(
+        hostID: UUID,
+        account: String,
+        needsDirectPin: Bool
+    ) -> ConnectKeychainCredentials {
+        ConnectKeychainCredentials(
+            deviceToken: KeychainStore.loadDeviceToken(hostID: hostID),
+            directPin: needsDirectPin ? KeychainStore.loadDirectTLSTrustPin(hostID: hostID) : nil,
+            sshCredential: KeychainStore.loadCredential(account: account),
+            pinnedHostKey: KeychainStore.loadHostKey(account: account)
+        )
+    }
+
+    func deviceToken(hostID: UUID) -> String? {
+        KeychainStore.loadDeviceToken(hostID: hostID)
+    }
+
+    func directTLSTrustPin(hostID: UUID) -> DirectTLSTrustPin? {
+        KeychainStore.loadDirectTLSTrustPin(hostID: hostID)
+    }
+
+    func deviceIds(hostIDs: [UUID]) -> [UUID: String] {
+        var resolved: [UUID: String] = [:]
+        resolved.reserveCapacity(hostIDs.count)
+        for hostID in hostIDs {
+            if Task.isCancelled { break }
+            if let deviceID = KeychainStore.loadDeviceId(hostID: hostID) {
+                resolved[hostID] = deviceID
+            }
+        }
+        return resolved
+    }
+
+    func pendingInstalls(hostIDs: [UUID]) -> [UUID: BootstrapPairingCommit] {
+        var resolved: [UUID: BootstrapPairingCommit] = [:]
+        for hostID in hostIDs {
+            if Task.isCancelled { break }
+            if let commit = KeychainStore.pendingInstall(hostID: hostID) {
+                resolved[hostID] = commit
+            }
+        }
+        return resolved
+    }
+
+    func cleanupHostCredentials(
+        pending: [UUID: String],
+        activeAccounts: Set<String>,
+        pairedHostIDs: Set<UUID>
+    ) -> [UUID: String] {
+        var remaining = pending
+        for (id, account) in pending {
+            if pairedHostIDs.contains(id) { continue }
+            let shared = activeAccounts.contains(account)
+            guard shared || (KeychainStore.deleteCredential(account: account) && KeychainStore.deleteHostKey(account: account)),
+                  KeychainStore.deleteDeviceToken(hostID: id, legacyAccount: account, deleteLegacy: !shared),
+                  KeychainStore.deleteDirectTLSTrustPin(hostID: id),
+                  KeychainStore.deleteAllProviderKeys(hostID: id) else { continue }
+            remaining[id] = nil
+        }
+        return remaining
+    }
+
+    struct LegacyDeviceTokenCandidate: Sendable {
+        let hostID: UUID
+        let isPaired: Bool
+        let hasHostPort: Bool
+    }
+
+    func migrateLegacyDeviceTokens(
+        groups: [String: [LegacyDeviceTokenCandidate]]
+    ) -> Set<UUID> {
+        var unattributableHostIDs: Set<UUID> = []
+        for (legacyAccount, group) in groups {
+            let unscoped = group.filter { !KeychainStore.hasScopedDeviceToken(hostID: $0.hostID) }
+            if group.count == 1,
+               let host = group.first,
+               host.isPaired,
+               host.hasHostPort {
+                if KeychainStore.migrateLegacyDeviceToken(
+                    hostID: host.hostID,
+                    legacyAccount: legacyAccount
+                ) {
+                    KeychainStore.deleteLegacyDeviceToken(account: legacyAccount)
+                    continue
+                }
+            }
+            for host in unscoped where host.isPaired {
+                unattributableHostIDs.insert(host.hostID)
+            }
+            KeychainStore.deleteLegacyDeviceToken(account: legacyAccount)
+        }
+        return unattributableHostIDs
+    }
+
+    func providerKeyRecord(hostID: UUID, providerId: String) -> KeychainStore.ProviderKeyRecord? {
+        KeychainStore.loadProviderKeyRecord(hostID: hostID, providerId: providerId)
     }
 
     func providerKeys(hostID: UUID, ids: [String]) -> [Data: Bool] {

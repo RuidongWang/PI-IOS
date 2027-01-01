@@ -1,5 +1,5 @@
 import Foundation
-import Combine
+import Observation
 import PIHistoryTestSupport
 import XCTest
 import PIiOSCore
@@ -223,8 +223,22 @@ final class SessionExperienceTests: XCTestCase {
         XCTAssertEqual(initial.visible.map(\.id), ["one"])
         XCTAssertEqual(initial.runningCount, 1)
 
-        var notifications = 0
-        let observer = connection.objectWillChange.sink { notifications += 1 }
+        final class Counter: @unchecked Sendable {
+            private let lock = NSLock()
+            private var value = 0
+            func increment() { lock.lock(); value += 1; lock.unlock() }
+            var count: Int { lock.lock(); defer { lock.unlock() }; return value }
+        }
+        let notifications = Counter()
+        withObservationTracking {
+            _ = connection.state
+            _ = connection.hasLoadedCatalog
+            _ = connection.info
+            _ = connection.lastError
+            _ = connection.projects
+        } onChange: {
+            notifications.increment()
+        }
         var catalogChanges = 0
         let merge = connection.onCatalogChange
         connection.onCatalogChange = {
@@ -233,8 +247,7 @@ final class SessionExperienceTests: XCTestCase {
         }
         await connection.apply(activity("one", status: "queued"), client: client,
                                generation: connection.currentConnectionGeneration)
-        observer.cancel()
-        XCTAssertEqual(notifications, 0)
+        XCTAssertEqual(notifications.count, 0)
         XCTAssertEqual(catalogChanges, 0)
         XCTAssertEqual(model.projectSessions()["project"]?.pendingCount, 1)
         XCTAssertEqual(model.sessionBinding(hostID: current.id, sessionID: "one")?.titleOverride, "Local")

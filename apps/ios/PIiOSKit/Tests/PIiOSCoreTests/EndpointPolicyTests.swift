@@ -45,9 +45,20 @@ final class EndpointPolicyTests: XCTestCase {
 
         for denied in ["https://127.3.2.1/v1", "https://[::ffff:127.0.0.1]/v1",
                        "http://[0:0:0:0:0:ffff:127.0.0.1]/v1", "http://[::FFFF:7f00:1]/v1",
-                       "https://100.100.100.200/v1"] {
+                       "https://100.100.100.200/v1",
+                       "http://metadata.google.internal/v1",
+                       "https://sub.metadata.google.internal/v1",
+                       "http://metadata.azure.internal/v1",
+                       "http://metadata.oraclecloud.internal/v1",
+                       "http://[fd00:ec2::254]/v1",
+                       "https://[fd00:0ec2:0:0:0:0:0:254]/v1",
+                       "http://[fd20:ce::254]/v1"] {
             XCTAssertFalse(EndpointPolicy.validate(baseUrl: denied, vendorKey: "custom").isValid, denied)
         }
+        XCTAssertEqual(EndpointPolicy.implicitBaseURL(forVendorKey: "openai"), "https://api.openai.com/v1")
+        XCTAssertEqual(EndpointPolicy.implicitBaseURL(forVendorKey: "anthropic"), "https://api.anthropic.com")
+        XCTAssertEqual(EndpointPolicy.implicitBaseURL(forVendorKey: "google"), "https://generativelanguage.googleapis.com/v1beta")
+        XCTAssertNil(EndpointPolicy.implicitBaseURL(forVendorKey: "custom"))
         XCTAssertNotNil(EndpointPolicy.hostCompatibilityWarning(baseUrl: "https://100.64.0.1/v1"))
         XCTAssertNil(EndpointPolicy.hostCompatibilityWarning(baseUrl: "https://100.128.0.1/v1"))
         for baseUrl in accepted {
@@ -88,6 +99,11 @@ final class EndpointPolicyTests: XCTestCase {
             ("http://0.1.2.3/v1", "custom", .wildcardHost("0.1.2.3")),
             ("http://169.254.1.1/v1", "custom", .linkLocalHost("169.254.1.1")),
             ("http://169.254.10.20/v1", "custom", .linkLocalHost("169.254.10.20")),
+            ("http://metadata.google.internal/v1", "custom", .metadataHost("metadata.google.internal")),
+            ("https://sub.metadata.azure.internal/v1", "custom", .metadataHost("sub.metadata.azure.internal")),
+            ("http://metadata.oraclecloud.internal/v1", "custom", .metadataHost("metadata.oraclecloud.internal")),
+            ("http://[fd00:ec2::254]/v1", "custom", .metadataHost("fd00:ec2::254")),
+            ("https://[fd20:ce::254]/v1", "custom", .metadataHost("fd20:ce::254")),
             ("http://[::]/v1", "custom", .ipv6Unspecified("::")),
             ("https://[::]/v1", "custom", .ipv6Unspecified("::")),
             ("https://[::ffff:10.0.0.1]/v1", "custom", .ipv4MappedIPv6("::ffff:10.0.0.1")),
@@ -119,6 +135,10 @@ final class EndpointPolicyTests: XCTestCase {
         for rejection in EndpointPolicyTests.allRejections {
             XCTAssertFalse(rejection.message.isEmpty)
         }
+        XCTAssertTrue(
+            EndpointRejection.ipv6Loopback("0::1").message.contains("仅允许原生 ::1"),
+            "ipv6Loopback 文案不得误称原生 ::1 被拒绝"
+        )
     }
 
     private static let allRejections: [EndpointRejection] = [
@@ -133,6 +153,7 @@ final class EndpointPolicyTests: XCTestCase {
         .localHostname("box.local"),
         .wildcardHost("0.0.0.0"),
         .linkLocalHost("169.254.1.1"),
+        .metadataHost("metadata.google.internal"),
         .ipv6Unspecified("::"),
         .ipv6Loopback("::1"),
         .ipv4MappedIPv6("::ffff:127.0.0.1"),

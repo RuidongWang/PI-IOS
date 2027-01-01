@@ -161,13 +161,15 @@ enum PISpacing {
     static let s32: CGFloat = 32
 }
 
-/// 圆角 token：同心圆角阶梯（iOS 26/27 液态玻璃曲率）——控件 12、分组/卡片 18、浮层 24。
+/// 圆角 token：同心圆角阶梯（iOS 26/27 液态玻璃曲率）——内嵌 10、控件 12、分组/卡片 18、浮层 24、输入胶囊 26。
 enum PIRadius {
+    static let inset: CGFloat = 10
     static let control: CGFloat = 12
     static let innerHighlight: CGFloat = 14
     static let group: CGFloat = 18
     static let card: CGFloat = 18
     static let sheet: CGFloat = 24
+    static let composer: CGFloat = 26
 }
 
 /// 动效 token：只为表达状态变化，180–240ms。

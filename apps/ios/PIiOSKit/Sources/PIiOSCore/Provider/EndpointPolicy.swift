@@ -14,6 +14,30 @@ public enum EndpointPolicy {
     /// 契约 §4.3：`vendorKey` ∈ {openai, anthropic, google} 时 `baseUrl` 可省略。
     public static let vendorsAllowingImplicitBaseURL: Set<String> = ["openai", "anthropic", "google"]
 
+    /// 与 PI-adaptor `providerCreateInput` 对齐：省略 `baseUrl` 时解析为规范 HTTPS 地址，
+    /// 不在协议层发送空字符串 `baseUrl`。
+    public static let implicitVendorBaseURLs: [String: String] = [
+        "openai": "https://api.openai.com/v1",
+        "anthropic": "https://api.anthropic.com",
+        "google": "https://generativelanguage.googleapis.com/v1beta",
+    ]
+
+    public static func implicitBaseURL(forVendorKey vendorKey: String) -> String? {
+        implicitVendorBaseURLs[vendorKey.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()]
+    }
+
+    private static let metadataHostnames: [String] = [
+        "metadata.google.internal",
+        "metadata.azure.internal",
+        "metadata.oraclecloud.internal",
+    ]
+
+    /// AWS EC2 IMDSv2 (`fd00:ec2::254`) 与 Oracle Cloud (`fd20:ce::254`) IPv6 元数据地址。
+    private static let ipv6MetadataAddresses: [[Int]] = [
+        [0xfd00, 0x0ec2, 0, 0, 0, 0, 0, 0x0254],
+        [0xfd20, 0x00ce, 0, 0, 0, 0, 0, 0x0254],
+    ]
+
     /// 校验结果：要么通过，要么是带中文原因的拒绝。
     public struct Validation: Equatable, Sendable {
         public let rejection: EndpointRejection?
@@ -124,6 +148,9 @@ public enum EndpointPolicy {
         if host == "local" || host.hasSuffix(".local") {
             return .localHostname(host)
         }
+        if metadataHostnames.contains(where: { host == $0 || host.hasSuffix(".\($0)") }) {
+            return .metadataHost(host)
+        }
         if let octets = ipv4Octets(host) {
             if octets == [100, 100, 100, 200] { return .linkLocalHost(host) }
             if octets[0] == 127 {
@@ -150,6 +177,9 @@ public enum EndpointPolicy {
         }
         if groups.prefix(4).allSatisfy({ $0 == 0 }) {
             return .ipv4MappedIPv6(host)
+        }
+        if ipv6MetadataAddresses.contains(groups) {
+            return .metadataHost(host)
         }
         return nil
     }
@@ -287,6 +317,7 @@ public enum EndpointRejection: Equatable, Sendable {
     case localHostname(String)
     case wildcardHost(String)
     case linkLocalHost(String)
+    case metadataHost(String)
     case ipv6Unspecified(String)
     case ipv6Loopback(String)
     case ipv4MappedIPv6(String)
@@ -305,6 +336,7 @@ public enum EndpointRejection: Equatable, Sendable {
         case .localHostname: return "local-hostname"
         case .wildcardHost: return "wildcard-host"
         case .linkLocalHost: return "link-local-host"
+        case .metadataHost: return "metadata-host"
         case .ipv6Unspecified: return "ipv6-unspecified"
         case .ipv6Loopback: return "ipv6-loopback"
         case .ipv4MappedIPv6: return "ipv4-mapped-ipv6"
@@ -337,10 +369,12 @@ public enum EndpointRejection: Equatable, Sendable {
             return "Base URL 使用通配地址「\(host)」，无法作为上游端点，PI-adaptor 会拒绝导入"
         case let .linkLocalHost(host):
             return "Base URL 指向链路本地地址「\(host)」，PI-adaptor 会拒绝导入；请改成公网或内网可达地址"
+        case let .metadataHost(host):
+            return "Base URL 指向云元数据地址「\(host)」，PI-adaptor 会拒绝导入；请改成公网或内网可达地址"
         case .ipv6Unspecified:
             return "Base URL 使用未指定 IPv6 地址「[::]」，PI-adaptor 会拒绝导入"
         case let .ipv6Loopback(host):
-            return "Base URL 指向 IPv6 回环地址「[\(host)]」，在服务器上指向它自己，PI-adaptor 会拒绝导入"
+            return "Base URL 使用了非标准的 IPv6 回环地址「[\(host)]」，PI-adaptor 仅允许原生 ::1，请改写为 [::1] 或服务器可访问的地址"
         case let .ipv4MappedIPv6(host):
             return "Base URL 使用 IPv4 映射的 IPv6 地址「[\(host)]」，PI-adaptor 会拒绝导入"
         }

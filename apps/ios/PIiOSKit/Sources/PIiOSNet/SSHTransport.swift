@@ -128,33 +128,36 @@ public struct SSHExecResult: Sendable, Equatable {
 ///
 /// 依据契约 §2.1：客户端必须自己实现 SSH exec 与 `direct-tcpip`，不得依赖系统 `ssh`——
 /// 这里用的是 Apple 官方 `swift-nio-ssh`（纯 Swift）。
-public final class SSHTransport {
+public final class SSHTransport: @unchecked Sendable {
+    /// Bounded shared NIO event loop group reused across SSH connections so
+    /// reconnecting or opening transient probes does not spawn/destroy OS threads each time.
+    private static let sharedEventLoopGroup = MultiThreadedEventLoopGroup(numberOfThreads: 2)
+
     private let channel: Channel
-    private let group: MultiThreadedEventLoopGroup
-    private let handler: NIOSSHHandler?
+    private let hasSSHHandler: Bool
     let lifecycle: SSHConnectionLifecycle
-    public private(set) var presentedHostKey: SSHHostKey?
+    private let presentedKeyBox: PresentedKeyBox
+    public var presentedHostKey: SSHHostKey? { presentedKeyBox.value }
 
     private init(
         channel: Channel,
-        group: MultiThreadedEventLoopGroup,
-        handler: NIOSSHHandler?,
-        presentedHostKey: SSHHostKey?
+        hasSSHHandler: Bool,
+        presentedKeyBox: PresentedKeyBox,
+        shutdown: @escaping @Sendable () async -> Void = {}
     ) {
         self.channel = channel
-        self.group = group
-        self.handler = handler
-        self.lifecycle = SSHConnectionLifecycle(parent: channel) {
-            try? await group.shutdownGracefully()
-        }
-        self.presentedHostKey = presentedHostKey
+        self.hasSSHHandler = hasSSHHandler
+        self.lifecycle = SSHConnectionLifecycle(parent: channel, shutdown: shutdown)
+        self.presentedKeyBox = presentedKeyBox
     }
 
 #if DEBUG
     /// Uses the production lifecycle owner with a real local NIO channel; tests
-    /// need no remote SSH credentials to exercise shutdown/submission ordering.
+    /// supply their own isolated group so teardown stays deterministic under strict NIO checks.
     static func testing(channel: Channel, group: MultiThreadedEventLoopGroup) -> SSHTransport {
-        SSHTransport(channel: channel, group: group, handler: nil, presentedHostKey: nil)
+        SSHTransport(channel: channel, hasSSHHandler: false, presentedKeyBox: PresentedKeyBox()) {
+            try? await group.shutdownGracefully()
+        }
     }
 #endif
 
@@ -170,16 +173,25 @@ public final class SSHTransport {
         func remainingBudget() -> TimeInterval {
             max(0.1, deadline.timeIntervalSinceNow)
         }
-        // 私钥先本地解析一次：格式/类型不支持要在联网前就报错，不能等到握手里只显示「认证失败」。
-        if case let .privateKey(text, passphrase) = request.credential {
+        // 私钥在联网前于后台任务只解析一次：格式/类型不支持立即可报，且避免在 NIO EventLoop 上重复派生密钥。
+        let preparedCredential: CredentialAuthDelegate.PreparedCredential
+        switch request.credential {
+        case let .password(password):
+            preparedCredential = .password(password)
+        case let .privateKey(text, passphrase):
             do {
-                _ = try SSHPrivateKeyParser.parse(openSSHPrivateKey: text, passphrase: passphrase)
+                let boxed = try await Task.detached(priority: .userInitiated) {
+                    SendablePrivateKeyBox(
+                        key: try SSHPrivateKeyParser.parse(openSSHPrivateKey: text, passphrase: passphrase)
+                    )
+                }.value
+                preparedCredential = .privateKey(boxed.key)
             } catch let error as SSHPrivateKeyError {
                 throw SSHTransportError.invalidPrivateKey(error.description)
             }
         }
 
-        let group = MultiThreadedEventLoopGroup(numberOfThreads: 1)
+        let group = Self.sharedEventLoopGroup
         let presentedBox = PresentedKeyBox()
         let verifier = HostKeyVerifier(
             pinned: request.pinnedHostKey,
@@ -188,8 +200,9 @@ public final class SSHTransport {
         )
         let authDelegate = CredentialAuthDelegate(
             username: request.username,
-            credential: request.credential
+            credential: preparedCredential
         )
+        let handshakeErrors = SSHHandshakeErrors()
         let bootstrap = ClientBootstrap(group: group)
             .connectTimeout(.milliseconds(Int64(remainingBudget() * 1_000)))
             .channelInitializer { channel in
@@ -205,7 +218,7 @@ public final class SSHTransport {
                         inboundChildChannelInitializer: nil
                     )
                     try channel.pipeline.syncOperations.addHandler(ssh)
-                    try channel.pipeline.syncOperations.addHandler(SSHHandshakeErrors())
+                    try channel.pipeline.syncOperations.addHandler(handshakeErrors)
                 }
             }
 
@@ -214,19 +227,15 @@ public final class SSHTransport {
             channel = try await bootstrap.connect(host: request.host, port: request.port).get()
             ConnectionDiagnostics.shared.record(kind: .sshStage, detail: "ssh.tcp-connected")
         } catch {
-            try? await group.shutdownGracefully()
             ConnectionDiagnostics.shared.record(kind: .sshStage, detail: "ssh.tcp-failed")
             throw Self.mapTransportError(error, phase: "建立 TCP 连接")
         }
 
         do {
-            let handler = try await channel.pipeline.handler(type: NIOSSHHandler.self).get()
-            let handshakeErrors = try await channel.pipeline.handler(type: SSHHandshakeErrors.self).get()
             let transport = SSHTransport(
                 channel: channel,
-                group: group,
-                handler: handler,
-                presentedHostKey: presentedBox.value
+                hasSSHHandler: true,
+                presentedKeyBox: presentedBox
             )
             // 握手 + 认证完成的判据：能力激活后才可能开出第一个子通道。这里开一个空 session
             // 通道再立刻关闭，作为「已可认证并可用」的探针；随后 createChannel 都不会再等握手。
@@ -236,11 +245,9 @@ public final class SSHTransport {
                 awaitingUserConfirmation: { verifier.isAwaitingUserConfirmation }
             )
             try await channel.pipeline.removeHandler(handshakeErrors).get()
-            transport.presentedHostKey = presentedBox.value
             return transport
         } catch {
             try? await channel.close().get()
-            try? await group.shutdownGracefully()
             ConnectionDiagnostics.shared.record(kind: .sshStage, detail: "ssh.handshake-failed")
             throw Self.mapTransportError(error, phase: "SSH 握手与认证")
         }
@@ -306,7 +313,7 @@ public final class SSHTransport {
         stdin: Data? = nil,
         timeout: TimeInterval = 30
     ) async throws -> SSHExecResult {
-        var openChildChannel: Channel?
+        let channelBox = ExecChildChannelBox()
         do {
             return try await withTimeout(seconds: timeout, phase: "执行远端命令") {
                 let collector = ExecCollector(maximumOutputBytes: Self.maximumExecOutputBytes)
@@ -315,7 +322,9 @@ public final class SSHTransport {
                         try channel.pipeline.syncOperations.addHandler(collector)
                     }
                 }
-                openChildChannel = childChannel
+                guard channelBox.install(childChannel) else {
+                    throw CancellationError()
+                }
                 let execRequest = SSHChannelRequestEvent.ExecRequest(command: command, wantReply: true)
                 childChannel.triggerUserOutboundEvent(execRequest).whenFailure { _ in }
                 if let stdin {
@@ -325,8 +334,8 @@ public final class SSHTransport {
                     try await childChannel.close(mode: .output).get()
                 }
                 let exitStatus = try await collector.exitStatus()
+                channelBox.clear()
                 try? await childChannel.close().get()
-                openChildChannel = nil
                 return SSHExecResult(
                     exitStatus: exitStatus,
                     stdout: await collector.stdoutData(),
@@ -334,7 +343,7 @@ public final class SSHTransport {
                 )
             }
         } catch {
-            if let openChildChannel {
+            if let openChildChannel = channelBox.cancelAndTake() {
                 try? await openChildChannel.close().get()
             }
             throw Self.mapTransportError(error, phase: "执行远端命令")
@@ -382,9 +391,9 @@ public final class SSHTransport {
     private func createChannel(
         channelType: SSHChannelType,
         handshakeErrors: SSHHandshakeErrors? = nil,
-        initializer: @escaping (Channel) -> EventLoopFuture<Void>
+        initializer: @escaping @Sendable (Channel) -> EventLoopFuture<Void>
     ) async throws -> Channel {
-        guard let handler else { throw SSHTransportError.channelClosed }
+        guard hasSSHHandler else { throw SSHTransportError.channelClosed }
         return try await withCheckedThrowingContinuation { continuation in
             let accepted = lifecycle.execute {
                 let promise = self.channel.eventLoop.makePromise(of: Channel.self)
@@ -397,8 +406,13 @@ public final class SSHTransport {
                     return
                 }
                 handshakeErrors?.pendingProbe = promise
-                handler.createChannel(promise, channelType: channelType) { childChannel, _ in
-                    initializer(childChannel)
+                do {
+                    let handler = try self.channel.pipeline.syncOperations.handler(type: NIOSSHHandler.self)
+                    handler.createChannel(promise, channelType: channelType) { childChannel, _ in
+                        initializer(childChannel)
+                    }
+                } catch {
+                    promise.fail(SSHTransportError.channelClosed)
                 }
             }
             if !accepted { continuation.resume(throwing: SSHTransportError.channelClosed) }
@@ -527,6 +541,40 @@ private final class PresentedKeyBox: @unchecked Sendable {
     }
 }
 
+/// Synchronizes ownership of an `exec` child channel across timeout/cancellation races.
+/// Any channel created after cancellation is closed immediately rather than leaked.
+private final class ExecChildChannelBox: @unchecked Sendable {
+    private let lock = NSLock()
+    private var channel: Channel?
+    private var cancelled = false
+
+    func install(_ child: Channel) -> Bool {
+        let shouldClose = lock.withLock { () -> Bool in
+            if cancelled { return true }
+            channel = child
+            return false
+        }
+        if shouldClose {
+            child.close(promise: nil)
+            return false
+        }
+        return true
+    }
+
+    func clear() {
+        lock.withLock { channel = nil }
+    }
+
+    func cancelAndTake() -> Channel? {
+        lock.withLock {
+            cancelled = true
+            let existing = channel
+            channel = nil
+            return existing
+        }
+    }
+}
+
 private final class HostKeyVerifier: NIOSSHClientServerAuthenticationDelegate, @unchecked Sendable {
     private let pinned: SSHHostKey?
     private let confirmer: any HostKeyConfirming
@@ -574,13 +622,22 @@ private final class HostKeyVerifier: NIOSSHClientServerAuthenticationDelegate, @
     }
 }
 
+private struct SendablePrivateKeyBox: @unchecked Sendable {
+    let key: NIOSSHPrivateKey
+}
+
 private final class CredentialAuthDelegate: NIOSSHClientUserAuthenticationDelegate, @unchecked Sendable {
+    enum PreparedCredential {
+        case password(String)
+        case privateKey(NIOSSHPrivateKey)
+    }
+
     private let username: String
-    private let credential: SSHCredential
+    private let credential: PreparedCredential
     private var attemptedPassword = false
     private var attemptedKey = false
 
-    init(username: String, credential: SSHCredential) {
+    init(username: String, credential: PreparedCredential) {
         self.username = username
         self.credential = credential
     }
@@ -603,26 +660,19 @@ private final class CredentialAuthDelegate: NIOSSHClientUserAuthenticationDelega
                     offer: .password(.init(password: password))
                 )
             )
-        case let .privateKey(text, passphrase):
+        case let .privateKey(key):
             guard !attemptedKey, availableMethods.contains(.publicKey) else {
                 nextChallengePromise.succeed(nil)
                 return
             }
             attemptedKey = true
-            do {
-                let key = try SSHPrivateKeyParser.parse(openSSHPrivateKey: text, passphrase: passphrase)
-                nextChallengePromise.succeed(
-                    NIOSSHUserAuthenticationOffer(
-                        username: username,
-                        serviceName: "ssh-connection",
-                        offer: .privateKey(.init(privateKey: key))
-                    )
+            nextChallengePromise.succeed(
+                NIOSSHUserAuthenticationOffer(
+                    username: username,
+                    serviceName: "ssh-connection",
+                    offer: .privateKey(.init(privateKey: key))
                 )
-            } catch let error as SSHPrivateKeyError {
-                nextChallengePromise.fail(SSHTransportError.invalidPrivateKey(error.description))
-            } catch {
-                nextChallengePromise.fail(SSHTransportError.authenticationFailed)
-            }
+            )
         }
     }
 }

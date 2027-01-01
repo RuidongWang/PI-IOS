@@ -440,16 +440,20 @@ public final class PILogger: @unchecked Sendable {
     public static let maxFileCount = 3
     /// 当前日志文件名；轮转为 `piios.1.log` / `piios.2.log`。
     public static let fileName = "piios.log"
+    /// 内存中最多保留的最近日志条数；超出时淘汰最旧记录，防止长时间调试导致内存无界增长。
+    public static let maxRecentRecords = 2_000
 
     /// 待写批次达到该条数时立即排刷，否则最多等 `autoFlushInterval`。
     private static let immediateFlushLineCount = 64
     private static let autoFlushInterval: TimeInterval = 0.5
     private static let maxDrainPasses = 8
+    private static let recentCompactionThreshold = 256
 
     public let directoryURL: URL
 
     private let maxFileBytes: Int
     private let maxFileCount: Int
+    private let maxRecentCount: Int
     private let clock: @Sendable () -> Date
     private let ioQueue: DispatchQueue
     private let ioQueueKey = DispatchSpecificKey<UInt8>()
@@ -458,22 +462,27 @@ public final class PILogger: @unchecked Sendable {
     private var config: PILogConfiguration
     private var sequence: UInt64 = 0
     private var recent: [PILogRecord] = []
+    private var recentHead = 0
     private var pendingLines: [String] = []
     private var flushScheduled = false
     private var writeObserver: (@Sendable ([String]) -> Void)?
+    /// Confined to `ioQueue`.
+    private var didProtectDirectory = false
 
     public init(
         directoryURL: URL,
         configuration: PILogConfiguration = .default,
         clock: @escaping @Sendable () -> Date = { Date() },
         maxFileBytes: Int = PILogger.maxFileBytes,
-        maxFileCount: Int = PILogger.maxFileCount
+        maxFileCount: Int = PILogger.maxFileCount,
+        maxRecentRecords: Int = PILogger.maxRecentRecords
     ) {
         self.directoryURL = directoryURL
         self.config = configuration
         self.clock = clock
         self.maxFileBytes = max(1, maxFileBytes)
         self.maxFileCount = max(1, maxFileCount)
+        self.maxRecentCount = max(1, maxRecentRecords)
         self.ioQueue = DispatchQueue(label: "dev.piios.log-io", qos: .utility)
         self.ioQueue.setSpecific(key: ioQueueKey, value: 1)
     }
@@ -524,6 +533,14 @@ public final class PILogger: @unchecked Sendable {
             source: source
         )
         recent.append(record)
+        let activeRecentCount = recent.count - recentHead
+        if activeRecentCount > maxRecentCount {
+            recentHead += activeRecentCount - maxRecentCount
+            if recentHead >= Self.recentCompactionThreshold {
+                recent.removeFirst(recentHead)
+                recentHead = 0
+            }
+        }
         pendingLines.append(Self.encodeLine(record))
 
         let shouldFlushNow = pendingLines.count >= Self.immediateFlushLineCount
@@ -561,10 +578,11 @@ public final class PILogger: @unchecked Sendable {
         if let limit, limit <= 0 { return [] }
         stateLock.lock()
         defer { stateLock.unlock() }
-        if let limit, recent.count > limit {
-            return Array(recent.suffix(limit))
+        let slice = recent[recentHead...]
+        if let limit, slice.count > limit {
+            return Array(slice.suffix(limit))
         }
-        return recent
+        return Array(slice)
     }
 
     // MARK: 存储查询 / 清理
@@ -605,6 +623,7 @@ public final class PILogger: @unchecked Sendable {
             self.stateLock.lock()
             self.pendingLines.removeAll(keepingCapacity: false)
             self.recent.removeAll(keepingCapacity: false)
+            self.recentHead = 0
             self.flushScheduled = false
             // sequence 不归零：契约要求进程内单调唯一，ForEach 的 id 依赖它。
             self.stateLock.unlock()
@@ -706,10 +725,28 @@ public final class PILogger: @unchecked Sendable {
         stateLock.unlock()
     }
 
+    private func protectLogItem(at url: URL) {
+        var mutableURL = url
+        var values = URLResourceValues()
+        values.isExcludedFromBackup = true
+        try? mutableURL.setResourceValues(values)
+#if os(iOS)
+        try? FileManager.default.setAttributes(
+            [.protectionKey: FileProtectionType.completeUnlessOpen],
+            ofItemAtPath: url.path
+        )
+#endif
+    }
+
     private func appendLines(_ lines: [String]) throws {
         let fileManager = FileManager.default
         if !fileManager.fileExists(atPath: directoryURL.path) {
             try fileManager.createDirectory(at: directoryURL, withIntermediateDirectories: true)
+            didProtectDirectory = false
+        }
+        if !didProtectDirectory {
+            protectLogItem(at: directoryURL)
+            didProtectDirectory = true
         }
         let currentURL = directoryURL.appendingPathComponent(Self.fileName, isDirectory: false)
 
@@ -724,7 +761,13 @@ public final class PILogger: @unchecked Sendable {
                 try rotateFiles()
             }
             if !fileManager.fileExists(atPath: currentURL.path) {
+#if os(iOS)
+                let attributes: [FileAttributeKey: Any] = [.protectionKey: FileProtectionType.completeUnlessOpen]
+                fileManager.createFile(atPath: currentURL.path, contents: nil, attributes: attributes)
+#else
                 fileManager.createFile(atPath: currentURL.path, contents: nil)
+#endif
+                protectLogItem(at: currentURL)
             }
             let handle = try FileHandle(forWritingTo: currentURL)
             defer { try? handle.close() }
@@ -770,10 +813,12 @@ public final class PILogger: @unchecked Sendable {
                 try fileManager.removeItem(at: target)
             }
             try fileManager.moveItem(at: source, to: target)
+            protectLogItem(at: target)
         }
         let current = directoryURL.appendingPathComponent(Self.fileName, isDirectory: false)
         if fileManager.fileExists(atPath: current.path) {
             try fileManager.moveItem(at: current, to: rotated[0])
+            protectLogItem(at: rotated[0])
         }
     }
 
@@ -871,10 +916,11 @@ public final class PILogger: @unchecked Sendable {
     private static let truncationMarker = "…（日志过长已截断）"
 
     private static func normalizedMessage(_ message: String) -> String {
-        guard message.utf8.count > maxStoredMessageBytes else { return message }
+        let redacted = ConnectionDiagnosticRedactor.redact(message)
+        guard redacted.utf8.count > maxStoredMessageBytes else { return redacted }
         var truncated = ""
         truncated.reserveCapacity(maxStoredMessageBytes + truncationMarker.utf8.count)
-        for character in message {
+        for character in redacted {
             if truncated.utf8.count + String(character).utf8.count > maxStoredMessageBytes {
                 break
             }

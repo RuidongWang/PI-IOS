@@ -55,11 +55,19 @@ enum JSONObjectPayload {
 /// - `payload`：整条原始 JSON，未冻结的字段一律保留原样。
 public struct RACPItem: Equatable, Sendable {
     public let id: String
-    public let payload: JSONValue
+    public private(set) var payload: JSONValue
+    public let attachments: [RACPV2Attachment]
 
     public init(id: String, payload: JSONValue) {
         self.id = id
         self.payload = payload
+        self.attachments = Self.decodeAttachments(from: payload)
+    }
+
+    private init(id: String, payload: JSONValue, attachments: [RACPV2Attachment]) {
+        self.id = id
+        self.payload = payload
+        self.attachments = attachments
     }
 
     public init(payload: JSONValue) throws {
@@ -67,6 +75,10 @@ public struct RACPItem: Equatable, Sendable {
             throw RACPSessionModelError.missingIdentifier(type: "item")
         }
         self.init(id: id, payload: payload)
+    }
+
+    public static func == (lhs: Self, rhs: Self) -> Bool {
+        lhs.id == rhs.id && lhs.payload == rhs.payload
     }
 
     /// PI-adaptor snapshots use `itemType + content`; older fixtures use `kind` and
@@ -175,28 +187,55 @@ public struct RACPItem: Equatable, Sendable {
         return RACPItem(id: id, payload: .object(object))
     }
     public var turnId: String? { payload.value(at: ["turnId"])?.stringValue }
-    public var attachments: [RACPV2Attachment] {
-        guard let values = payload.value(at: ["attachments"])?.arrayValue,
-              let data = try? JSONEncoder().encode(values),
-              let decoded = try? JSONDecoder().decode([RACPV2Attachment].self, from: data)
-        else { return [] }
+
+    private static func decodeAttachments(from payload: JSONValue) -> [RACPV2Attachment] {
+        guard let values = payload.value(at: ["attachments"])?.arrayValue, !values.isEmpty else {
+            return []
+        }
+        var decoded: [RACPV2Attachment] = []
+        decoded.reserveCapacity(values.count)
+        for value in values {
+            guard let attachment = RACPV2Attachment(jsonValue: value) else { return [] }
+            decoded.append(attachment)
+        }
         return decoded
     }
 
     private var contentObject: JSONValue? { payload.value(at: ["content"]) }
 
+    /// Mutate the canonical text buffer in place, releasing intermediate dictionary
+    /// references so Swift's CoW appends to the String buffer in amortized O(1).
+    mutating func appendTextDelta(_ delta: String) {
+        guard !delta.isEmpty, case .object(var object) = payload else { return }
+        payload = .null
+        if case .object = object["content"],
+           case .object(var content)? = object.removeValue(forKey: "content") {
+            if case .string = content["content"],
+               case .string(var existing)? = content.removeValue(forKey: "content") {
+                existing.append(delta)
+                content["content"] = .string(existing)
+            } else {
+                content["content"] = .string(delta)
+            }
+            object["content"] = .object(content)
+        } else {
+            if case .string = object["text"],
+               case .string(var existing)? = object.removeValue(forKey: "text") {
+                existing.append(delta)
+                object["text"] = .string(existing)
+            } else {
+                object["text"] = .string(delta)
+            }
+        }
+        payload = .object(object)
+    }
+
     /// Apply one append-only `item.delta` frame to the canonical message
     /// content while retaining role/tool/model metadata from the snapshot row.
     func applyingTextDelta(_ delta: String) -> RACPItem {
-        guard !delta.isEmpty, var object = payload.objectValue else { return self }
-        if var content = object["content"]?.objectValue {
-            let previous = content["content"]?.stringValue ?? ""
-            content["content"] = .string(previous + delta)
-            object["content"] = .object(content)
-        } else {
-            object["text"] = .string((object["text"]?.stringValue ?? "") + delta)
-        }
-        return RACPItem(id: id, payload: .object(object))
+        var updated = self
+        updated.appendTextDelta(delta)
+        return updated
     }
 }
 

@@ -260,6 +260,8 @@ final class ProviderImportPayloadTests: XCTestCase {
         XCTAssertTrue(issues.contains { $0.kind == .invalidEnumValue && $0.path.hasSuffix(".protocol") })
 
         let cases: [(String, ProviderImportIssue.Kind, (inout ProviderCreateInput) -> Void)] = [
+            ("name", .tooLong, { $0.name = String(repeating: "n", count: ProviderVendorSchema.maxNameLength + 1) }),
+            ("vendorKey", .tooLong, { $0.vendorKey = String(repeating: "v", count: ProviderVendorSchema.maxVendorKeyLength + 1) }),
             ("secretValue", .invalidTextValue, { $0.secretValue = " key\n" }),
             ("baseUrl", .invalidTextValue, { $0.baseUrl = "https://models.example/v1\n" }),
             ("models[0].id", .invalidTextValue, { $0.models[0].id = "model/a\tcopy" }),

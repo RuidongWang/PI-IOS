@@ -1,6 +1,5 @@
 import Foundation
 import UIKit
-import Combine
 import PIiOSCore
 import PIiOSNet
 
@@ -109,7 +108,7 @@ enum AdaptorInstallError: LocalizedError {
     }
 }
 
-struct BootstrapPairingCommit: Codable {
+struct BootstrapPairingCommit: Codable, Sendable {
     let target: InstallTargetSnapshot
     let adaptorHostId: String
     let port: Int
@@ -277,9 +276,6 @@ enum ConnectionErrorText {
         if let error = error as? ProviderImportValidationFailure {
             return error.description
         }
-        if let error = error as? RACPV2Error {
-            return describeV2(error)
-        }
         return ConnectionDiagnosticRedactor.redact(error.localizedDescription)
     }
 
@@ -344,26 +340,6 @@ enum ConnectionErrorText {
             return ConnectionFailureKind.timeout.userMessage
         case .server(let code, _):
             return ConnectionFailureClassifier.userMessage(forRACPCode: code)
-        }
-    }
-
-    /// `RACPV2Error` 来自 PI-adaptor v2 直连（provider 增删、会话配置等）。桥接成 NSError
-    /// 时只会显示「PIiOSCore.RACPV2Error 错误 N」，用户无法据此判断该做什么，
-    /// 因此这里逐项映射为可操作文案。
-    private static func describeV2(_ error: RACPV2Error) -> String {
-        switch error {
-        case .notConnected:
-            return "服务器未连接：先到设置页恢复连接，再重试。"
-        case .protocolViolation(let reason):
-            return "服务器返回的内容无法解析，更新 PI-adaptor 后重试："
-                + ConnectionDiagnosticRedactor.redact(reason)
-        case .server(let code, let message):
-            if let message, !message.isEmpty {
-                return ConnectionDiagnosticRedactor.redact(message)
-            }
-            return ConnectionFailureClassifier.userMessage(
-                forRACPCode: RACPErrorCode(raw: code)
-            )
         }
     }
 

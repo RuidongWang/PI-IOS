@@ -1,3 +1,4 @@
+import Observation
 import SwiftUI
 import PIiOSCore
 import PIiOSNet
@@ -9,10 +10,10 @@ import PIiOSNet
 struct InstallAdaptorScreen: View {
     let hostID: UUID
     let initialDirectEndpoint: String?
-    @EnvironmentObject private var model: AppModel
-    @EnvironmentObject private var connection: ConnectionModel
+    @Environment(AppModel.self) private var model
+    @Environment(ConnectionModel.self) private var connection
     @Environment(\.dismiss) private var dismiss
-    @StateObject private var coordinator = InstallAdaptorCoordinator()
+    @State private var coordinator = InstallAdaptorCoordinator()
 
     @State private var portText = ""
     @State private var didSeedPort = false
@@ -340,10 +341,17 @@ struct InstallAdaptorScreen: View {
                     if let host,
                        let suggestion = DirectRACPWebSocket.suggestedEndpoint(sshHost: host.host)?.absoluteString,
                        directEndpoint != suggestion {
-                        Button("使用服务器地址") { directEndpoint = suggestion }
-                            .font(PIFont.captionStrong)
-                            .foregroundStyle(PIColor.accent)
-                            .accessibilityIdentifier("installHost.directAutofill")
+                        Button {
+                            directEndpoint = suggestion
+                        } label: {
+                            Text("使用服务器地址")
+                                .font(PIFont.captionStrong)
+                                .foregroundStyle(PIColor.accent)
+                                .frame(minHeight: PIMetrics.minHitTarget, alignment: .leading)
+                                .contentShape(Rectangle())
+                        }
+                        .buttonStyle(PIPressableButtonStyle())
+                        .accessibilityIdentifier("installHost.directAutofill")
                     }
                     if let directURL {
                         DisclosureGroup("直连高级设置", isExpanded: $showsDirectAdvanced) {
@@ -601,7 +609,7 @@ struct InstallAdaptorScreen: View {
 }
 
 private struct InstallAdaptorLogSheet: View {
-    @ObservedObject var coordinator: InstallAdaptorCoordinator
+    let coordinator: InstallAdaptorCoordinator
     let reload: () async -> Void
     @Environment(\.dismiss) private var dismiss
 
@@ -646,8 +654,8 @@ private struct InstallAdaptorLogSheet: View {
     }
 }
 
-@MainActor
-final class InstallAdaptorCoordinator: ObservableObject {
+@Observable @MainActor
+final class InstallAdaptorCoordinator {
     enum Phase: Equatable {
         case idle
         case running
@@ -657,33 +665,33 @@ final class InstallAdaptorCoordinator: ObservableObject {
         case failed
     }
 
-    @Published private(set) var phase: Phase = .idle
-    @Published private(set) var state: BootstrapStateFile?
-    @Published private(set) var activity = ""
-    @Published private(set) var stallMessage: String?
-    @Published private(set) var failureCode: BootstrapFailureCode?
-    @Published private(set) var failureDetail: String?
-    @Published private(set) var failureCount = 0
-    @Published private(set) var isFailureAlertDismissed = false
-    @Published private(set) var transitionNotes: [String] = []
-    @Published private(set) var postInstallWarning: String?
-    @Published private(set) var resolvedRelease: AdaptorReleaseResolution?
+    private(set) var phase: Phase = .idle
+    private(set) var state: BootstrapStateFile?
+    private(set) var activity = ""
+    private(set) var stallMessage: String?
+    private(set) var failureCode: BootstrapFailureCode?
+    private(set) var failureDetail: String?
+    private(set) var failureCount = 0
+    private(set) var isFailureAlertDismissed = false
+    private(set) var transitionNotes: [String] = []
+    private(set) var postInstallWarning: String?
+    private(set) var resolvedRelease: AdaptorReleaseResolution?
     /// 仅在回退内置版本时非空，展示固定原因。
-    @Published private(set) var releaseNotice: String?
-    @Published private(set) var logText: String?
-    @Published private(set) var logError: String?
-    @Published private(set) var isLoadingLog = false
-    @Published private(set) var pendingDirectTrust: BootstrapDirectTrust?
-    @Published private(set) var directError: String?
-    @Published private(set) var directAttemptId: String?
+    private(set) var releaseNotice: String?
+    private(set) var logText: String?
+    private(set) var logError: String?
+    private(set) var isLoadingLog = false
+    private(set) var pendingDirectTrust: BootstrapDirectTrust?
+    private(set) var directError: String?
+    private(set) var directAttemptId: String?
 
-    private var runTask: Task<Void, Never>?
-    private var trustContinuation: CheckedContinuation<Bool, Never>?
-    private var runID = UUID()
+    @ObservationIgnored private var runTask: Task<Void, Never>?
+    @ObservationIgnored private var trustContinuation: CheckedContinuation<Bool, Never>?
+    @ObservationIgnored private var runID = UUID()
     /// U09: the immutable request the last attempt started with. The sudo
     /// re-authorization entry replays exactly this request instead of rebuilding it
     /// from a possibly edited form.
-    private var lastRequest: InstallRequest?
+    @ObservationIgnored private var lastRequest: InstallRequest?
 
 #if DEBUG
     init() {

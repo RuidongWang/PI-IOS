@@ -56,8 +56,7 @@ struct WorkspaceReviewScopeList: View {
         if board.reviewSettings != nil {
             VStack(alignment: .leading, spacing: PISpacing.s16) {
                 group("助手", targets: board.bots.map(WorkspaceReviewTarget.bot))
-                group("群组", targets: board.teams.map(WorkspaceReviewTarget.team))
-                WorkspaceFieldNote(text: "个人任务跟随助手，未指定群组的首席分工跟随项目首席。群内任务统一跟随群组，包括单独指派。关闭复盘会暂停进化，保留偏好和记录。")
+                group("团队", targets: board.teams.map(WorkspaceReviewTarget.team))
             }
         }
     }
@@ -93,7 +92,7 @@ struct WorkspaceReviewScopeList: View {
 }
 
 struct WorkspaceReviewSwitches: View {
-    @EnvironmentObject private var store: WorkspaceStore
+    @Environment(WorkspaceStore.self) private var store
     @Environment(\.dynamicTypeSize) private var typeSize
     let target: WorkspaceReviewTarget
     var inList = false
@@ -131,11 +130,8 @@ struct WorkspaceReviewSwitches: View {
                         .padding(.vertical, PISpacing.s4)
                     }
                 } else {
-                    VStack(alignment: .leading, spacing: PISpacing.s8) {
-                        PIGroup("\(target.kind == "team" ? "群组" : "助手") · \(target.name)") {
-                            controls(board, preference, compact: false)
-                        }
-                        WorkspaceFieldNote(text: detail(board))
+                    PIGroup("\(target.kind == "team" ? "团队" : "助手") · \(target.name)") {
+                        controls(board, preference, compact: false)
                     }
                 }
             }
@@ -169,18 +165,6 @@ struct WorkspaceReviewSwitches: View {
                 .fixedSize(horizontal: false, vertical: true)
         }
         .frame(maxWidth: .infinity, alignment: .leading)
-    }
-
-    private func detail(_ board: WorkspaceBoard) -> String {
-        let scope: String
-        switch target {
-        case .team: scope = "适用于本群组所有话题，含群内单独指派。"
-        case .bot where target.id == board.chiefId: scope = "适用于首席的个人任务及未指定群组的首席分工。"
-        case .bot: scope = "适用于该助手的个人任务。群内单独指派跟随群组设置。"
-        }
-        return scope + (board.idleReview == nil
-                        ? "开关单独保存，需在「管理 → 闲时复盘」授权后运行。"
-                        : "开关立即生效，已有记录保留。")
     }
 
     @ViewBuilder

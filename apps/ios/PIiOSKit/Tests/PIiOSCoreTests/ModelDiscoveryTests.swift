@@ -40,6 +40,8 @@ final class ModelDiscoveryTests: XCTestCase {
             )
         }
 
+        XCTAssertTrue(ModelListError.redirectForbidden.errorDescription?.contains("重定向") == true)
+
         do {
             let canary = "PRIVATE_CANARY_\(UUID().uuidString)"
             let cases: [(String, String)] = [
@@ -49,12 +51,10 @@ final class ModelDiscoveryTests: XCTestCase {
                 ("ConnectionRefusedError: [Errno 111] refused \(canary)", "拒绝连接"),
             ]
             for (detail, expected) in cases {
-                let line = #"PI_MODELS_RESULT {"status":0,"url":"https://example.invalid","body":"","error":"\#(detail)"}"#
-                XCTAssertThrowsError(try RemoteModelListEnvelope.parse(stdout: line)) { error in
-                    let message = (error as? LocalizedError)?.errorDescription ?? ""
-                    XCTAssertTrue(message.contains(expected), "\(detail): \(message)")
-                    XCTAssertFalse(message.contains(canary), "不得回显底层错误详情")
-                }
+                let error = ModelListError.network(ModelListNetworkFailure.classify(detail))
+                let message = error.errorDescription ?? ""
+                XCTAssertTrue(message.contains(expected), "\(detail): \(message)")
+                XCTAssertFalse(message.contains(canary), "不得回显底层错误详情")
             }
         }
     }

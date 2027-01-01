@@ -1,6 +1,5 @@
 import SwiftUI
 import PIiOSCore
-import PIiOSNet
 
 struct SettingsPage<Content: View>: View {
     let title: String
@@ -45,11 +44,12 @@ struct SettingsScreen: View {
         }
     }
 
-    @EnvironmentObject private var model: AppModel
-    @EnvironmentObject private var connection: ConnectionModel
+    @Environment(AppModel.self) private var model
+    @Environment(ConnectionModel.self) private var connection
 
     @State private var path: [SettingsRoute] = []
     @State private var workspaceSheet: WorkspaceSettingsDestination?
+    @State private var modelProviderDeletionNotice: ProviderDeletionNotice?
     @State private var hostCredentials = HostCredentialCache()
     @State private var adaptorUnitSnapshot: AdaptorUnitSnapshot?
     @State private var adaptorUnitError: String?
@@ -89,8 +89,26 @@ struct SettingsScreen: View {
             }
             .onChange(of: model.currentHost?.id) { _, _ in
                 workspaceSheet = nil
+                modelProviderDeletionNotice = nil
                 if case .tokenActivity = path.last { path.removeLast() }
+                if case .modelProvider = path.last { path.removeLast() }
             }
+            .piMessageAlert(title: "模型服务已删除", message: Binding(
+                get: {
+                    if case .modelProvider = path.last { return nil }
+                    guard case .success(let message)? = modelProviderDeletionNotice else { return nil }
+                    return message
+                },
+                set: { if $0 == nil { modelProviderDeletionNotice = nil } }
+            ))
+            .piMessageAlert(title: "删除后需要处理", message: Binding(
+                get: {
+                    if case .modelProvider = path.last { return nil }
+                    guard case .needsAttention(let message)? = modelProviderDeletionNotice else { return nil }
+                    return message
+                },
+                set: { if $0 == nil { modelProviderDeletionNotice = nil } }
+            ))
             // 跨页面深链：别人（会话页的恢复入口）可以直接把用户送到子页，
             // 而不是丢到设置根页让他自己再找一次。
             //
@@ -118,7 +136,29 @@ struct SettingsScreen: View {
                 case .installAdaptor(let hostID, let directEndpoint):
                     InstallAdaptorScreen(hostID: hostID, initialDirectEndpoint: directEndpoint)
                 case .models:
-                    ModelsScreen()
+                    ModelsScreen(onSelectProvider: { provider in
+                        path.append(.modelProvider(provider.id))
+                    })
+                case .modelProvider(let providerID):
+                    if let host = model.currentHost,
+                       let provider = model.currentModelProviders.first(where: { $0.id == providerID }) {
+                        ModelProviderDetailSheet(
+                            snapshot: provider,
+                            host: host,
+                            hasLocalProviderKey: nil,
+                            presentsInSheet: false,
+                            onDeleted: { notice in
+                                modelProviderDeletionNotice = notice
+                                if case .modelProvider(providerID) = path.last {
+                                    path.removeLast()
+                                }
+                            }
+                        )
+                    } else {
+                        SettingsPage(title: "模型服务详情") {
+                            PIEmptyState(title: "模型服务已移除", icon: "cpu")
+                        }
+                    }
                 case .modelsCatalog:
                     ModelsCatalogScreen()
                 case .adaptorProviders:
@@ -288,8 +328,8 @@ struct SettingsScreen: View {
 
             PIGroup("默认与用量") {
                 PIListRow(
-                    title: "任务默认预算",
-                    subtitle: taskBudgetUnavailableReason,
+                    title: "Bots 任务默认预算",
+                    subtitle: taskBudgetUnavailableReason ?? "默认预算、工具权限与交付策略",
                     icon: "gauge.with.dots.needle.50percent",
                     isEnabled: supportsTaskBudgetDefaults,
                     showsChevron: supportsTaskBudgetDefaults,
@@ -303,6 +343,7 @@ struct SettingsScreen: View {
                 SettingsLinkRow(
                     title: "会话默认设置",
                     icon: "slider.horizontal.3",
+                    subtitle: "单会话默认模型、权限与持续模式",
                     value: host.defaultSessionPermission == .auto ? "全自动" : "每次询问"
                 ) { path.append(.sessionDefaults) }
                 .accessibilityIdentifier("settings.sessionDefaults")

@@ -30,6 +30,55 @@ final class OfflineSessionCacheIncrementalTests: XCTestCase {
         XCTAssertNoThrow(try checkCompositeKeysPreserveHostSessionAndExactStringBytes())
         try resetFixture()
         XCTAssertNoThrow(try checkInvalidOrFailedBatchNeverPartiallyCommits())
+        try resetFixture()
+        XCTAssertNoThrow(try checkMetadataAndPerSessionEntryAPIsReadAndMutateTargetSessionOnly())
+    }
+
+    private func checkMetadataAndPerSessionEntryAPIsReadAndMutateTargetSessionOnly() throws {
+        let database = try OfflineSessionCacheSQLite(url: url)
+        let seeded = OfflineSessionCacheSnapshot(
+            entries: [
+                OfflineSessionCacheEntry(
+                    id: "item-a", sessionId: "session-a", hostID: host, text: "alpha",
+                    createdAt: date, turnId: "turn:1"
+                ),
+                OfflineSessionCacheEntry(
+                    id: "item-b", sessionId: "session-b", hostID: host, text: "beta",
+                    createdAt: date.addingTimeInterval(10), turnId: "turn:1"
+                ),
+            ],
+            drafts: [draft("draft-a")]
+        )
+        try database.save(seeded)
+
+        let metadata = try database.loadMetadataSnapshot()
+        XCTAssertEqual(metadata.totalEntryCount, 2)
+        XCTAssertEqual(metadata.entrySummaries.count, 2)
+        XCTAssertEqual(metadata.entrySummary(hostID: host, sessionID: "session-a")?.count, 1)
+        XCTAssertEqual(metadata.entrySummary(hostID: host, sessionID: "session-b")?.count, 1)
+        XCTAssertEqual(metadata.drafts.map(\.text), ["draft-a"])
+
+        let entriesA = try database.loadEntries(hostID: host, sessionID: "session-a")
+        XCTAssertEqual(entriesA.map(\.text), ["alpha"])
+
+        let updatedA = [
+            OfflineSessionCacheEntry(
+                id: "item-a", sessionId: "session-a", hostID: host, text: "alpha-updated",
+                createdAt: date, turnId: "turn:1"
+            ),
+        ]
+        let saveStats = try database.saveSessionEntries(hostID: host, sessionID: "session-a", entries: updatedA)
+        XCTAssertEqual(saveStats.changedTables, ["items"])
+        XCTAssertEqual(saveStats.deletedRows, 1)
+        XCTAssertEqual(saveStats.insertedRows, 1)
+        XCTAssertEqual(try database.loadEntries(hostID: host, sessionID: "session-a").map(\.text), ["alpha-updated"])
+        XCTAssertEqual(try database.loadEntries(hostID: host, sessionID: "session-b").map(\.text), ["beta"])
+
+        let deleteStats = try database.deleteSessionEntries(hostID: host, sessionID: "session-a")
+        XCTAssertEqual(deleteStats.changedTables, ["items"])
+        XCTAssertEqual(deleteStats.deletedRows, 1)
+        XCTAssertTrue(try database.loadEntries(hostID: host, sessionID: "session-a").isEmpty)
+        XCTAssertEqual(try database.loadEntries(hostID: host, sessionID: "session-b").map(\.text), ["beta"])
     }
 
     private func checkDraftUpdateLeaves3500EncryptedMessagesUntouchedAndNoOpSkipsTransaction() throws {

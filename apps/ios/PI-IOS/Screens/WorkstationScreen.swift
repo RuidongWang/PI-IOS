@@ -1,16 +1,15 @@
 import SwiftUI
 import Foundation
 import PIiOSCore
-import PIiOSNet
 
 /// 工作台（默认根页）：单手拇指热区的远程 Coding Agent 驾驶舱。
 ///
 /// 聚合多主机状态、待审批快速处置、运行中任务与按项目分组的在线/离线会话；
 /// 点选任意会话后在原生 NavigationStack 中推入会话页，支持边缘右滑返回。
 struct WorkstationScreen: View {
-    @EnvironmentObject private var model: AppModel
-    @EnvironmentObject private var connection: ConnectionModel
-    @ObservedObject var session: SessionController
+    @Environment(AppModel.self) private var model
+    @Environment(ConnectionModel.self) private var connection
+    let session: SessionController
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
 
     @State private var searchText = ""
@@ -45,7 +44,11 @@ struct WorkstationScreen: View {
                         }
                         if searchQuery.isEmpty {
                             let active = model.currentHost.map { model.activeTasks(hostID: $0.id) } ?? []
-                            pendingApprovalsSection(active)
+                            WorkstationLiveApprovalsView(
+                                session: session,
+                                active: active,
+                                openSession: openActiveSession
+                            )
                             runningTasksSection(active)
                         }
                         sessionsSection
@@ -70,7 +73,7 @@ struct WorkstationScreen: View {
             .toolbar {
                 ToolbarItem(placement: .topBarLeading) {
                     if !model.hosts.isEmpty {
-                        hostSwitcherPill
+                        PIHostSwitcherMenu(identifier: "workstation.host")
                     }
                 }
                 ToolbarItem(placement: .topBarTrailing) {
@@ -115,44 +118,7 @@ struct WorkstationScreen: View {
         }
     }
 
-    // MARK: - 顶部主机切换与新建
-
-    private var hostSwitcherPill: some View {
-        Menu {
-            ForEach(model.hosts) { host in
-                Button {
-                    PIHaptics.selection()
-                    Task { await model.setCurrentHost(id: host.id) }
-                } label: {
-                    if host.isCurrent {
-                        Label(host.name, systemImage: "checkmark")
-                    } else {
-                        Text(host.name)
-                    }
-                }
-            }
-            Divider()
-            Button {
-                model.openOnboarding()
-            } label: {
-                Label("接入新服务器", systemImage: "plus.circle")
-            }
-            Button {
-                model.showSettings(.servers)
-            } label: {
-                Label("服务器管理", systemImage: "server.rack")
-            }
-        } label: {
-            PIHostBadge(
-                name: model.currentHost?.name ?? "服务器",
-                statusDot: connection.state.dotTint,
-                showsChevron: true
-            )
-        }
-        .accessibilityLabel("切换服务器")
-        .accessibilityValue("\(model.currentHost?.name ?? "")，\(connection.state.displayText)")
-        .accessibilityIdentifier("workstation.host")
-    }
+    // MARK: - 顶部新建
 
     private var newSessionToolbarButton: some View {
         Button {
@@ -217,144 +183,9 @@ struct WorkstationScreen: View {
         }
     }
 
-    // MARK: - 待审批快速处置区
-
-    @ViewBuilder
-    private func pendingApprovalsSection(_ active: [ActiveTaskRow]) -> some View {
-        let liveApprovals = actionableAttachedApprovals
-        let otherPendingSessions = active.filter {
-            $0.status == .pending && ($0.session.id != session.attachedSessionId || liveApprovals.isEmpty)
-        }
-        if !liveApprovals.isEmpty || !otherPendingSessions.isEmpty {
-            VStack(alignment: .leading, spacing: PISpacing.s8) {
-                PISectionHeader(text: "待审批 · \(liveApprovals.count + otherPendingSessions.count)")
-                ForEach(liveApprovals, id: \.id) { card in
-                    inlineApprovalCard(card)
-                }
-                if !otherPendingSessions.isEmpty {
-                    PIGroup {
-                        ActiveTaskList(rows: otherPendingSessions, hostID: model.currentHost?.id,
-                                       identifier: "workstation.pending", open: openActiveSession)
-                    }
-                }
-            }
-            .accessibilityElement(children: .contain)
-            .accessibilityIdentifier("workstation.approvals")
-        }
-    }
-
-    private var actionableAttachedApprovals: [RACPApprovalRequest] {
-        guard connection.state.isOnline,
-              session.attachedSessionId != nil else { return [] }
-        return session.pendingApprovals.filter {
-            session.availability(for: $0.id).isActionable
-        }
-    }
-
     private func openActiveSession(_ session: RACPSessionSummary) {
         PIHaptics.light()
         openSession(session)
-    }
-
-    private func inlineApprovalCard(_ card: RACPApprovalRequest) -> some View {
-        let isContract = SessionController.isContract(card)
-        let preview = ApprovalInputPreview.text(from: card.payload)
-            ?? card.payload.value(at: ["summary"])?.stringValue
-            ?? card.toolName
-            ?? "等待确认"
-        let assessment = ApprovalRiskClassifier.assess(
-            toolName: card.toolName,
-            commandOrPreview: preview,
-            isContract: isContract
-        )
-        let requiresFullReview = card.inputByteLength != nil
-        let isBusy = session.openingSessionID != nil || session.decidingApprovalIDs.contains(card.id)
-        let sessionTitle = session.attachedSessionId.flatMap { sid in
-            model.currentHost.map { host in
-                model.sessionDisplayTitle(
-                    hostID: host.id,
-                    sessionID: sid,
-                    fallback: connection.catalog.title(for: sid) ?? "当前会话"
-                )
-            }
-        } ?? "当前会话"
-
-        return PICard(contentPadding: PISpacing.s16) {
-            VStack(alignment: .leading, spacing: PISpacing.s12) {
-                HStack(spacing: PISpacing.s8) {
-                    Image(systemName: assessment.level.icon)
-                        .font(.system(size: 16, weight: .medium))
-                        .foregroundStyle(assessment.level.tint)
-                        .frame(width: 22)
-                        .accessibilityHidden(true)
-                    VStack(alignment: .leading, spacing: 2) {
-                        Text(isContract ? "审核计划" : (card.toolName ?? "工具调用")).piCaptionStrong(PIColor.text)
-                            .lineLimit(1)
-                        Text("\(sessionTitle) · \(assessment.summaryLine)")
-                            .font(PIFont.metaSmall)
-                            .foregroundStyle(PIColor.text2)
-                            .lineLimit(1)
-                    }
-                    Spacer(minLength: PISpacing.s4)
-                    PIStatusPill(text: assessment.level.label, tone: assessment.level.pillTone)
-                }
-
-                Text(preview)
-                    .font(isContract ? PIFont.caption : PIFont.codeMono)
-                    .foregroundStyle(PIColor.text)
-                    .lineLimit(3)
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                    .padding(.horizontal, PISpacing.s12)
-                    .padding(.vertical, 8)
-                    .background(PIColor.surface2, in: RoundedRectangle(cornerRadius: PIRadius.control, style: .continuous))
-                    .contentShape(Rectangle())
-                    .onTapGesture {
-                        connection.tasks.focusApprovalID = card.id
-                        model.openConversation()
-                    }
-                    .accessibilityAddTraits(.isButton)
-                    .accessibilityHint("打开会话审阅")
-
-                if requiresFullReview {
-                    PIDecisionButton(kind: .primary, title: "进入会话审阅参数") {
-                        PIHaptics.light()
-                        connection.tasks.focusApprovalID = card.id
-                        model.openConversation()
-                    }
-                } else {
-                    ApprovalDecisions(
-                        isContract: isContract, canDeny: !isBusy, canAllow: !isBusy,
-                        deny: {
-                            if isContract { decideInlineContract(card, decision: .reject) }
-                            else { decideInlineTool(card, decision: .deny) }
-                        },
-                        allow: {
-                            if isContract { decideInlineContract(card, decision: .approve) }
-                            else { decideInlineTool(card, decision: .allowOnce) }
-                        }
-                    )
-                }
-            }
-        }
-        .accessibilityIdentifier("workstation.approval.\(card.id)")
-    }
-
-    private func decideInlineTool(_ card: RACPApprovalRequest, decision: RACPApprovalDecision) {
-        Task {
-            await session.decide(approvalId: card.id, decision: decision, displayed: card)
-            if let error = session.lastError {
-                model.showToast(error)
-            }
-        }
-    }
-
-    private func decideInlineContract(_ card: RACPApprovalRequest, decision: RACPContractDecision) {
-        Task {
-            await session.decideContract(approvalId: card.id, decision: decision, displayed: card)
-            if let error = session.lastError {
-                model.showToast(error)
-            }
-        }
     }
 
     // MARK: - 运行中任务条
@@ -365,7 +196,7 @@ struct WorkstationScreen: View {
         if !running.isEmpty {
             PIGroup("进行中 · \(running.count)") {
                 ActiveTaskList(rows: running, hostID: model.currentHost?.id,
-                               identifier: "workstation.running", open: openActiveSession)
+                               identifier: "workstation.running", open: { openActiveSession($0) })
             }
         }
     }
@@ -391,7 +222,7 @@ struct WorkstationScreen: View {
                 PIEmptyState(
                     title: searchQuery.isEmpty ? "暂无会话" : "没有匹配的会话",
                     actionTitle: searchQuery.isEmpty ? "新建任务" : nil,
-                    action: searchQuery.isEmpty ? triggerNewSession : nil,
+                    action: searchQuery.isEmpty ? { triggerNewSession() } : nil,
                     icon: "bubble.left.and.text.bubble.right"
                 )
                 .padding(.top, PISpacing.s24)
@@ -904,5 +735,147 @@ struct WorkstationScreen: View {
         connection.session.detach()
         model.rememberSession(nil)
         model.closeConversation()
+    }
+}
+
+/// 隔离实时会话审批观察：流式输出期间只有这个轻量视图感知 `SessionController`，
+/// 避免 `WorkstationScreen.body` 在会话页背后按 25 Hz 重复计算会话分组与任务列表。
+private struct WorkstationLiveApprovalsView: View {
+    @Environment(AppModel.self) private var model
+    @Environment(ConnectionModel.self) private var connection
+    let session: SessionController
+    let active: [ActiveTaskRow]
+    let openSession: (RACPSessionSummary) -> Void
+
+    private var actionableAttachedApprovals: [RACPApprovalRequest] {
+        guard connection.state.isOnline,
+              session.attachedSessionId != nil else { return [] }
+        return session.pendingApprovals.filter {
+            session.availability(for: $0.id).isActionable
+        }
+    }
+
+    var body: some View {
+        let liveApprovals = actionableAttachedApprovals
+        let otherPendingSessions = active.filter {
+            $0.status == .pending && ($0.session.id != session.attachedSessionId || liveApprovals.isEmpty)
+        }
+        if !liveApprovals.isEmpty || !otherPendingSessions.isEmpty {
+            VStack(alignment: .leading, spacing: PISpacing.s8) {
+                PISectionHeader(text: "待审批 · \(liveApprovals.count + otherPendingSessions.count)")
+                ForEach(liveApprovals, id: \.id) { card in
+                    inlineApprovalCard(card)
+                }
+                if !otherPendingSessions.isEmpty {
+                    PIGroup {
+                        ActiveTaskList(rows: otherPendingSessions, hostID: model.currentHost?.id,
+                                       identifier: "workstation.pending", open: openSession)
+                    }
+                }
+            }
+            .accessibilityElement(children: .contain)
+            .accessibilityIdentifier("workstation.approvals")
+        }
+    }
+
+    private func inlineApprovalCard(_ card: RACPApprovalRequest) -> some View {
+        let isContract = SessionController.isContract(card)
+        let preview = ApprovalInputPreview.text(from: card.payload)
+            ?? card.payload.value(at: ["summary"])?.stringValue
+            ?? card.toolName
+            ?? "等待确认"
+        let assessment = ApprovalRiskClassifier.assess(
+            toolName: card.toolName,
+            commandOrPreview: preview,
+            isContract: isContract
+        )
+        let requiresFullReview = card.inputByteLength != nil
+        let isBusy = session.openingSessionID != nil || session.decidingApprovalIDs.contains(card.id)
+        let sessionTitle = session.attachedSessionId.flatMap { sid in
+            model.currentHost.map { host in
+                model.sessionDisplayTitle(
+                    hostID: host.id,
+                    sessionID: sid,
+                    fallback: connection.catalog.title(for: sid) ?? "当前会话"
+                )
+            }
+        } ?? "当前会话"
+
+        return PICard(contentPadding: PISpacing.s16) {
+            VStack(alignment: .leading, spacing: PISpacing.s12) {
+                HStack(spacing: PISpacing.s8) {
+                    Image(systemName: assessment.level.icon)
+                        .font(.system(size: 16, weight: .medium))
+                        .foregroundStyle(assessment.level.tint)
+                        .frame(width: 22)
+                        .accessibilityHidden(true)
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text(isContract ? "审核计划" : (card.toolName ?? "工具调用")).piCaptionStrong(PIColor.text)
+                            .lineLimit(1)
+                        Text("\(sessionTitle) · \(assessment.summaryLine)")
+                            .font(PIFont.metaSmall)
+                            .foregroundStyle(PIColor.text2)
+                            .lineLimit(1)
+                    }
+                    Spacer(minLength: PISpacing.s4)
+                    PIStatusPill(text: assessment.level.label, tone: assessment.level.pillTone)
+                }
+
+                Text(preview)
+                    .font(isContract ? PIFont.caption : PIFont.codeMono)
+                    .foregroundStyle(PIColor.text)
+                    .lineLimit(3)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .padding(.horizontal, PISpacing.s12)
+                    .padding(.vertical, 8)
+                    .background(PIColor.surface2, in: RoundedRectangle(cornerRadius: PIRadius.control, style: .continuous))
+                    .contentShape(Rectangle())
+                    .onTapGesture {
+                        connection.tasks.focusApprovalID = card.id
+                        model.openConversation()
+                    }
+                    .accessibilityAddTraits(.isButton)
+                    .accessibilityHint("打开会话审阅")
+
+                if requiresFullReview {
+                    PIDecisionButton(kind: .primary, title: "进入会话审阅参数") {
+                        PIHaptics.light()
+                        connection.tasks.focusApprovalID = card.id
+                        model.openConversation()
+                    }
+                } else {
+                    ApprovalDecisions(
+                        isContract: isContract, canDeny: !isBusy, canAllow: !isBusy,
+                        deny: {
+                            if isContract { decideInlineContract(card, decision: .reject) }
+                            else { decideInlineTool(card, decision: .deny) }
+                        },
+                        allow: {
+                            if isContract { decideInlineContract(card, decision: .approve) }
+                            else { decideInlineTool(card, decision: .allowOnce) }
+                        }
+                    )
+                }
+            }
+        }
+        .accessibilityIdentifier("workstation.approval.\(card.id)")
+    }
+
+    private func decideInlineTool(_ card: RACPApprovalRequest, decision: RACPApprovalDecision) {
+        Task {
+            await session.decide(approvalId: card.id, decision: decision, displayed: card)
+            if let error = session.lastError {
+                model.showToast(error)
+            }
+        }
+    }
+
+    private func decideInlineContract(_ card: RACPApprovalRequest, decision: RACPContractDecision) {
+        Task {
+            await session.decideContract(approvalId: card.id, decision: decision, displayed: card)
+            if let error = session.lastError {
+                model.showToast(error)
+            }
+        }
     }
 }

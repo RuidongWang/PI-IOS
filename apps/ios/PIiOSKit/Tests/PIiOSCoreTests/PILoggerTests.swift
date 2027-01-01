@@ -46,14 +46,16 @@ final class PILoggerTests: XCTestCase {
     private func makeLogger(
         configuration: PILogConfiguration = .default,
         maxFileBytes: Int = PILogger.maxFileBytes,
-        maxFileCount: Int = PILogger.maxFileCount
+        maxFileCount: Int = PILogger.maxFileCount,
+        maxRecentRecords: Int = PILogger.maxRecentRecords
     ) -> PILogger {
         PILogger(
             directoryURL: logsURL,
             configuration: configuration,
             clock: { PILoggerTests.fixedDate },
             maxFileBytes: maxFileBytes,
-            maxFileCount: maxFileCount
+            maxFileCount: maxFileCount,
+            maxRecentRecords: maxRecentRecords
         )
     }
 
@@ -296,6 +298,49 @@ final class PILoggerTests: XCTestCase {
         XCTAssertNoThrow(try checkExportIncludesAllReadableRecordsWithStableHeader())
         try resetFixture()
         XCTAssertNoThrow(try checkExportUsesBoundedSnapshotUnderConcurrentWrites())
+        try resetFixture()
+        XCTAssertNoThrow(try checkRedactionBackupExclusionAndRecentCap())
+    }
+
+    private func checkRedactionBackupExclusionAndRecentCap() throws {
+        // 1. Central redaction protects both memory and disk/export outputs.
+        let logger = makeLogger(maxFileBytes: 400, maxRecentRecords: 10)
+        logger.log(
+            level: .warn,
+            category: "Security",
+            message: "Authorization: Bearer secretToken123456 key=sk-live1234567890 pdt2.device-secret password=hunter2"
+        )
+        logger.flushSync()
+        let redactedRecord = try XCTUnwrap(logger.recentRecords().first)
+        for leaked in ["secretToken123456", "sk-live1234567890", "pdt2.device-secret", "hunter2"] {
+            XCTAssertFalse(redactedRecord.message.contains(leaked), "recent record leaked \(leaked)")
+        }
+        let export = logger.exportText(metadata: makeMetadata(configuration: epochConfiguration(level: .debug)))
+        for leaked in ["secretToken123456", "sk-live1234567890", "pdt2.device-secret", "hunter2"] {
+            XCTAssertFalse(export.contains(leaked), "exported log leaked \(leaked)")
+        }
+
+        // 2. Recent memory buffer stays strictly bounded and drops oldest cleanly.
+        for index in 1...300 {
+            logger.log(level: .info, category: "Cap", message: String(format: "entry-%04d", index))
+        }
+        logger.flushSync()
+        let recent = logger.recentRecords()
+        XCTAssertEqual(recent.count, 10)
+        XCTAssertEqual(recent.first?.message, "entry-0291")
+        XCTAssertEqual(recent.last?.message, "entry-0300")
+        XCTAssertEqual(PILogger.maxRecentRecords, 2_000)
+
+        // 3. Logs directory, active file, and rotated files are excluded from backup.
+        let dirValues = try logsURL.resourceValues(forKeys: [.isExcludedFromBackupKey])
+        XCTAssertEqual(dirValues.isExcludedFromBackup, true)
+        for name in ["piios.log", "piios.1.log"] {
+            let fileURL = logsURL.appendingPathComponent(name)
+            if FileManager.default.fileExists(atPath: fileURL.path) {
+                let values = try fileURL.resourceValues(forKeys: [.isExcludedFromBackupKey])
+                XCTAssertEqual(values.isExcludedFromBackup, true, name)
+            }
+        }
     }
 
     private func checkOversizedMessageUsesSameNormalizedRecordForMemoryDiskMergeAndExport() throws {

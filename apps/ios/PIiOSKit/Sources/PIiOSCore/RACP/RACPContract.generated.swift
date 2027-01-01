@@ -66,10 +66,12 @@ public enum RACPMethod: String, CaseIterable, Sendable {
     case turnUpdatePersistent = "turn/update-persistent"
     case usageTokens = "usage/tokens"
     case workspaceApply = "workspace/apply"
+    case workspaceApprove = "workspace/approve"
     case workspaceExport = "workspace/export"
     case workspaceInbox = "workspace/inbox"
     case workspacePreview = "workspace/preview"
     case workspaceRead = "workspace/read"
+    case workspaceResults = "workspace/results"
     case workspaceSteps = "workspace/steps"
 }
 
@@ -106,8 +108,15 @@ public enum RACPServerCapability: String, CaseIterable, Sendable {
     case turnProgress
     case turnSteering
     case workspace
+    case workspaceFullAccess
+    case workspaceHostShared
     case workspaceLibrary
+    case workspaceRoutineEdit
+    case workspaceRoutineRunNow
+    case workspaceSoloRoutines
+    case workspaceStreaming
     case workspaceTaskBudget
+    case workspaceTools
 }
 
 public enum RACPErrorCode: Equatable, Sendable {
@@ -123,6 +132,7 @@ public enum RACPErrorCode: Equatable, Sendable {
     case conflict
     case cursorExpired
     case deviceNotFound
+    case endpointRejected
     case forbidden
     case idempotencyConflict
     case serverInternal
@@ -138,11 +148,15 @@ public enum RACPErrorCode: Equatable, Sendable {
     case providerSecretMissing
     case queueFull
     case rateLimited
+    case redirectForbidden
     case sessionBusy
     case sessionReadOnly
     case skillConflict
     case skillSourceUnavailable
     case unauthorized
+    case upstreamResponseInvalid
+    case upstreamTimeout
+    case upstreamUnavailable
     case unknown(String)
 
     public init(raw: String) {
@@ -159,6 +173,7 @@ public enum RACPErrorCode: Equatable, Sendable {
         case "CONFLICT": self = .conflict
         case "CURSOR_EXPIRED": self = .cursorExpired
         case "DEVICE_NOT_FOUND": self = .deviceNotFound
+        case "ENDPOINT_REJECTED": self = .endpointRejected
         case "FORBIDDEN": self = .forbidden
         case "IDEMPOTENCY_CONFLICT": self = .idempotencyConflict
         case "INTERNAL": self = .serverInternal
@@ -174,11 +189,15 @@ public enum RACPErrorCode: Equatable, Sendable {
         case "PROVIDER_SECRET_MISSING": self = .providerSecretMissing
         case "QUEUE_FULL": self = .queueFull
         case "RATE_LIMITED": self = .rateLimited
+        case "REDIRECT_FORBIDDEN": self = .redirectForbidden
         case "SESSION_BUSY": self = .sessionBusy
         case "SESSION_READ_ONLY": self = .sessionReadOnly
         case "SKILL_CONFLICT": self = .skillConflict
         case "SKILL_SOURCE_UNAVAILABLE": self = .skillSourceUnavailable
         case "UNAUTHORIZED": self = .unauthorized
+        case "UPSTREAM_RESPONSE_INVALID": self = .upstreamResponseInvalid
+        case "UPSTREAM_TIMEOUT": self = .upstreamTimeout
+        case "UPSTREAM_UNAVAILABLE": self = .upstreamUnavailable
         default: self = .unknown(raw)
         }
     }
@@ -197,6 +216,7 @@ public enum RACPErrorCode: Equatable, Sendable {
         case .conflict: return "CONFLICT"
         case .cursorExpired: return "CURSOR_EXPIRED"
         case .deviceNotFound: return "DEVICE_NOT_FOUND"
+        case .endpointRejected: return "ENDPOINT_REJECTED"
         case .forbidden: return "FORBIDDEN"
         case .idempotencyConflict: return "IDEMPOTENCY_CONFLICT"
         case .serverInternal: return "INTERNAL"
@@ -212,11 +232,15 @@ public enum RACPErrorCode: Equatable, Sendable {
         case .providerSecretMissing: return "PROVIDER_SECRET_MISSING"
         case .queueFull: return "QUEUE_FULL"
         case .rateLimited: return "RATE_LIMITED"
+        case .redirectForbidden: return "REDIRECT_FORBIDDEN"
         case .sessionBusy: return "SESSION_BUSY"
         case .sessionReadOnly: return "SESSION_READ_ONLY"
         case .skillConflict: return "SKILL_CONFLICT"
         case .skillSourceUnavailable: return "SKILL_SOURCE_UNAVAILABLE"
         case .unauthorized: return "UNAUTHORIZED"
+        case .upstreamResponseInvalid: return "UPSTREAM_RESPONSE_INVALID"
+        case .upstreamTimeout: return "UPSTREAM_TIMEOUT"
+        case .upstreamUnavailable: return "UPSTREAM_UNAVAILABLE"
         case .unknown(let raw): return raw
         }
     }

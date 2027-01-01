@@ -78,8 +78,8 @@ struct PIMarkdownView: View {
             .padding(.vertical, 10)
             .frame(maxWidth: .infinity, alignment: .leading)
             .background(
-                PIColor.surface2.opacity(0.55),
-                in: RoundedRectangle(cornerRadius: 10, style: .continuous)
+                PIColor.surface2,
+                in: RoundedRectangle(cornerRadius: PIRadius.inset, style: .continuous)
             )
             .fixedSize(horizontal: false, vertical: true)
 
@@ -137,6 +137,7 @@ struct PIMarkdownView: View {
 
     private func tableView(header: [String], rows: [[String]]) -> some View {
         PIMarkdownTableView(header: header, rows: rows, dynamicTypeSize: dynamicTypeSize)
+            .equatable()
     }
 }
 
@@ -164,9 +165,31 @@ private struct PIMarkdownTableRowLayout: Layout {
     }
 }
 
-private struct PIMarkdownTableView: View {
-    let header: [PIMarkdownInline]
-    let rows: [[PIMarkdownInline]]
+private final class TableColumnWidthsBox: Sendable {
+    let widths: [CGFloat]
+    init(_ widths: [CGFloat]) { self.widths = widths }
+}
+
+private final class PIMarkdownTableWidthsCache: @unchecked Sendable {
+    static let shared = PIMarkdownTableWidthsCache()
+    private let cache = NSCache<NSString, TableColumnWidthsBox>()
+
+    private init() {
+        cache.countLimit = 128
+    }
+
+    func widths(forKey key: NSString) -> [CGFloat]? {
+        cache.object(forKey: key)?.widths
+    }
+
+    func setWidths(_ widths: [CGFloat], forKey key: NSString) {
+        cache.setObject(TableColumnWidthsBox(widths), forKey: key)
+    }
+}
+
+private struct PIMarkdownTableView: View, Equatable {
+    let rawHeader: [String]
+    let rawRows: [[String]]
     let dynamicTypeSize: DynamicTypeSize
 
     @State private var availableWidth: CGFloat = 0
@@ -176,15 +199,23 @@ private struct PIMarkdownTableView: View {
     private static let cellLineSpacing: CGFloat = 4
 
     init(header: [String], rows: [[String]], dynamicTypeSize: DynamicTypeSize) {
+        self.rawHeader = header
+        self.rawRows = rows
         self.dynamicTypeSize = dynamicTypeSize
-        self.header = header.map { PIMarkdownInline($0, role: .tableHeader, dynamicTypeSize: dynamicTypeSize) }
-        self.rows = rows.map { row in
-            row.map { PIMarkdownInline($0, role: .tableCell, dynamicTypeSize: dynamicTypeSize) }
-        }
+    }
+
+    nonisolated static func == (lhs: Self, rhs: Self) -> Bool {
+        lhs.dynamicTypeSize == rhs.dynamicTypeSize
+            && lhs.rawHeader == rhs.rawHeader
+            && lhs.rawRows == rhs.rawRows
     }
 
     var body: some View {
-        let widths = columnWidths
+        let headerCells = rawHeader.map { PIMarkdownInline($0, role: .tableHeader, dynamicTypeSize: dynamicTypeSize) }
+        let bodyRows = rawRows.map { row in
+            row.map { PIMarkdownInline($0, role: .tableCell, dynamicTypeSize: dynamicTypeSize) }
+        }
+        let widths = columnWidths(header: headerCells, rows: bodyRows)
         let isWide = availableWidth > 0 && widths.reduce(0, +) > availableWidth + 1
         return VStack(alignment: .leading, spacing: PISpacing.s4) {
             if isWide {
@@ -194,9 +225,9 @@ private struct PIMarkdownTableView: View {
             }
             ScrollView(.horizontal) {
                 VStack(alignment: .leading, spacing: 0) {
-                    tableRow(header, widths: widths, isHeader: true, showsDivider: !rows.isEmpty)
-                    ForEach(rows.indices, id: \.self) { row in
-                        tableRow(rows[row], widths: widths, isHeader: false, showsDivider: row < rows.count - 1)
+                    tableRow(headerCells, widths: widths, isHeader: true, showsDivider: !bodyRows.isEmpty)
+                    ForEach(bodyRows.indices, id: \.self) { row in
+                        tableRow(bodyRows[row], widths: widths, isHeader: false, showsDivider: row < bodyRows.count - 1)
                     }
                 }
                 .fixedSize(horizontal: true, vertical: true)
@@ -204,7 +235,7 @@ private struct PIMarkdownTableView: View {
             .scrollBounceBehavior(.basedOnSize, axes: .horizontal)
             .fixedSize(horizontal: false, vertical: true)
             .frame(maxWidth: .infinity, alignment: .leading)
-            .background(PIColor.surface.opacity(0.85))
+            .background(PIColor.surface)
             .clipShape(RoundedRectangle(cornerRadius: PIRadius.control, style: .continuous))
             .overlay(
                 RoundedRectangle(cornerRadius: PIRadius.control, style: .continuous)
@@ -232,7 +263,20 @@ private struct PIMarkdownTableView: View {
     }
 
     /// 内容较窄时均分剩余宽度；内容较宽时保留固有列宽，仅由内部 ScrollView 横滚。
-    private var columnWidths: [CGFloat] {
+    private func columnWidths(header: [PIMarkdownInline], rows: [[PIMarkdownInline]]) -> [CGFloat] {
+        let base = baseColumnWidths(header: header, rows: rows)
+        let remaining = availableWidth - base.reduce(0, +)
+        guard remaining > 0 else { return base }
+        let expansion = remaining / CGFloat(base.count)
+        return base.map { $0 + expansion }
+    }
+
+    private func baseColumnWidths(header: [PIMarkdownInline], rows: [[PIMarkdownInline]]) -> [CGFloat] {
+        let sizeCategory = dynamicTypeSize.piMarkdownContentSizeCategory.rawValue
+        let key = Self.cacheKey(sizeCategory: sizeCategory, header: rawHeader, rows: rawRows)
+        if let cached = PIMarkdownTableWidthsCache.shared.widths(forKey: key) {
+            return cached
+        }
         let headerFont = PIMarkdownTypography.uiFont(role: .tableHeader, dynamicTypeSize: dynamicTypeSize)
         let cellFont = PIMarkdownTypography.uiFont(role: .tableCell, dynamicTypeSize: dynamicTypeSize)
         let columnCount = max(header.count, rows.map(\.count).max() ?? 0, 1)
@@ -245,10 +289,26 @@ private struct PIMarkdownTableView: View {
                 base[column] = max(base[column], measuredWidth(of: cell, font: cellFont))
             }
         }
-        let remaining = availableWidth - base.reduce(0, +)
-        guard remaining > 0 else { return base }
-        let expansion = remaining / CGFloat(base.count)
-        return base.map { $0 + expansion }
+        PIMarkdownTableWidthsCache.shared.setWidths(base, forKey: key)
+        return base
+    }
+
+    private static func cacheKey(sizeCategory: String, header: [String], rows: [[String]]) -> NSString {
+        var key = sizeCategory
+        key.append("\u{1E}")
+        for cell in header {
+            key.append(cell)
+            key.append("\u{1F}")
+        }
+        key.append("\u{1E}")
+        for row in rows {
+            for cell in row {
+                key.append(cell)
+                key.append("\u{1F}")
+            }
+            key.append("\u{1D}")
+        }
+        return key as NSString
     }
 
     /// UIFont 测量与 Text 使用同一 Dynamic Type 档位，切换字号后由 body 重新计算。
@@ -458,10 +518,10 @@ struct PIMarkdownInline: View {
                 width = max(width, math.image.size.width)
                 part = Text(Image(uiImage: math.image).renderingMode(.template))
                     .baselineOffset(-math.descent)
-                    .foregroundColor(attributes.foregroundColor ?? role.color)
+                    .foregroundColor(attributes[AttributeScopes.SwiftUIAttributes.ForegroundColorAttribute.self] ?? role.color)
                     .accessibilityLabel(Text(verbatim: formula.latex))
             } else {
-                part = Text(verbatim: formula.source).font(attributes.font).foregroundColor(role.color)
+                part = Text(verbatim: formula.source).font(attributes[AttributeScopes.SwiftUIAttributes.FontAttribute.self]).foregroundColor(role.color)
             }
             output.appendInterpolation(part)
         }
@@ -505,11 +565,13 @@ struct PIMarkdownInline: View {
             value = AttributedString(text)
         }
 
-        value.font = PIMarkdownTypography.font(role: role, dynamicTypeSize: dynamicTypeSize)
-        value.foregroundColor = role.color
+        // Explicit attribute keys avoid non-Sendable dynamic-member key paths in optimized builds.
+        typealias UI = AttributeScopes.SwiftUIAttributes
+        value[UI.FontAttribute.self] = PIMarkdownTypography.font(role: role, dynamicTypeSize: dynamicTypeSize)
+        value[UI.ForegroundColorAttribute.self] = role.color
 
         for run in value.runs {
-            let intent = run.inlinePresentationIntent
+            let intent = run[AttributeScopes.FoundationAttributes.InlinePresentationIntentAttribute.self]
             let isStrong = intent?.contains(.stronglyEmphasized) == true
             let isEmphasized = intent?.contains(.emphasized) == true
             let isCode = intent?.contains(.code) == true
@@ -525,13 +587,13 @@ struct PIMarkdownInline: View {
                 if isEmphasized {
                     font = font.italic()
                 }
-                value[run.range].font = font
+                value[run.range][UI.FontAttribute.self] = font
                 if isCode {
-                    value[run.range].backgroundColor = PIColor.surface2
+                    value[run.range][UI.BackgroundColorAttribute.self] = PIColor.surface2
                 }
             }
-            if run.link != nil {
-                value[run.range].foregroundColor = PIColor.accent
+            if run[AttributeScopes.FoundationAttributes.LinkAttribute.self] != nil {
+                value[run.range][UI.ForegroundColorAttribute.self] = PIColor.accent
             }
         }
 
@@ -567,22 +629,22 @@ private struct PIMarkdownCodeBlock: View {
                 } label: {
                     HStack(spacing: PISpacing.s4) {
                         Image(systemName: copied ? "checkmark" : "doc.on.doc")
-                            .font(.system(size: 11, weight: .semibold))
+                            .font(.caption2.weight(.semibold))
                             .accessibilityHidden(true)
                         Text(copied ? "已复制" : "复制")
                             .font(PIFont.metaSmall.weight(.medium))
                     }
                     .foregroundStyle(copied ? PIColor.success : PIColor.text2)
                     .padding(.horizontal, PISpacing.s8)
-                    .padding(.vertical, 4)
+                    .frame(minWidth: PIMetrics.minHitTarget, minHeight: PIMetrics.minHitTarget)
                     .contentShape(Rectangle())
                 }
                 .buttonStyle(PIPressableButtonStyle())
                 .accessibilityLabel("复制代码")
             }
-            .padding(.horizontal, PISpacing.s12)
-            .padding(.vertical, 6)
-            .background(PIColor.surface.opacity(0.45))
+            .padding(.leading, PISpacing.s12)
+            .padding(.trailing, PISpacing.s4)
+            .background(PIColor.surface)
 
             Rectangle()
                 .fill(PIColor.separator.opacity(0.65))
@@ -612,12 +674,12 @@ private struct PIMarkdownCodeBlock: View {
 // MARK: - 缓存
 
 /// SwiftUI 在滚动时会反复求值整页 body；不缓存的话每条消息、每个段落都会重新解析。
-private final class MarkdownBlockBox {
+private final class MarkdownBlockBox: Sendable {
     let blocks: [MarkdownBlock]
     init(_ blocks: [MarkdownBlock]) { self.blocks = blocks }
 }
 
-final class PIMarkdownBlockCache {
+final class PIMarkdownBlockCache: @unchecked Sendable {
     static let shared = PIMarkdownBlockCache()
 
     private let cache = NSCache<NSString, MarkdownBlockBox>()
@@ -655,12 +717,12 @@ private struct PIMarkdownIdentifier: ViewModifier {
     }
 }
 
-private final class MarkdownAttributedBox {
+private final class MarkdownAttributedBox: Sendable {
     let value: AttributedString
     init(_ value: AttributedString) { self.value = value }
 }
 
-private final class PIMarkdownInlineCache {
+private final class PIMarkdownInlineCache: @unchecked Sendable {
     static let shared = PIMarkdownInlineCache()
 
     private let cache = NSCache<NSString, MarkdownAttributedBox>()

@@ -7,7 +7,7 @@ import PIiOSCore
 /// quiet-v2：页面只承担四件事——开关与等级、时间格式、保留记录列表、导出与清空。
 /// 每个控件都直接写进 `AppModel` 的配置，不做「编辑后保存」的第二层状态。
 struct LogsScreen: View {
-    @EnvironmentObject private var model: AppModel
+    @Environment(AppModel.self) private var model
 
     /// 日志列表：磁盘快照 + 本次运行内存记录合并后的全部可读结果（旧→新）。
     /// 不能只用内存：重启后内存只有新记录、关闭日志后内存为空，都会把磁盘历史从预览里抹掉。
@@ -19,8 +19,11 @@ struct LogsScreen: View {
     @State private var previewGeneration = 0
     @State private var isExporting = false
     @State private var exportFile: LogExportFile?
+    @State private var showingFullLogs = false
     /// 契约 §4：破坏性确认统一请求。
     @State private var pendingClearRequest: PIDestructiveRequest?
+
+    private static let inlinePreviewLimit = 20
 
     var body: some View {
         SettingsPage(title: "运行日志") {
@@ -46,6 +49,9 @@ struct LogsScreen: View {
         }
         .sheet(item: $exportFile) { file in
             LogShareSheet(fileURL: file.url)
+        }
+        .sheet(isPresented: $showingFullLogs) {
+            fullLogsSheet
         }
         // 契约 §4：八类破坏性确认统一为同一种系统 alert。
         .piDestructiveConfirmation(request: $pendingClearRequest) { _ in
@@ -143,29 +149,40 @@ struct LogsScreen: View {
         }
     }
 
-    /// 固定高度的独立滚动区：日志再多也只占框内高度，不再把整页无限拉长。
-    /// 空态与列表共用同一外框，保证空/非空切换时布局不跳动。
+    /// 内嵌预览直接渲染最近条目（无嵌套竖向 ScrollView 抢手势），更多记录提供全屏查看入口。
     private var previewContainer: some View {
-        ScrollView {
+        let recentRecords = Array(records.suffix(Self.inlinePreviewLimit))
+        let hasMore = records.count > Self.inlinePreviewLimit
+        return VStack(alignment: .leading, spacing: 0) {
             if records.isEmpty {
                 Text("暂无日志").piCaption()
-                    .frame(maxWidth: .infinity, minHeight: 320, alignment: .center)
+                    .frame(maxWidth: .infinity, minHeight: 120, alignment: .center)
                     .accessibilityIdentifier("logs.emptyState")
             } else {
-                previewRows
+                logLinesList(recentRecords)
+                if hasMore {
+                    PIRowDivider(leadingInset: 0)
+                    PIListRow(
+                        title: "查看全部 \(records.count) 条日志",
+                        icon: "arrow.up.left.and.arrow.down.right",
+                        iconTint: PIColor.accent,
+                        showsChevron: true,
+                        showsDivider: false
+                    ) {
+                        showingFullLogs = true
+                    }
+                    .accessibilityIdentifier("logs.viewAll")
+                }
             }
         }
-        .frame(height: 320)
-        .clipShape(RoundedRectangle(cornerRadius: PIRadius.control, style: .continuous))
         .piContentSurface(cornerRadius: PIRadius.control)
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier("logs.preview")
     }
 
-    /// 全部可读记录按行惰性挂载；数据仍可能按既有磁盘容量规则轮转。
-    private var previewRows: some View {
+    private func logLinesList(_ items: [PILogRecord]) -> some View {
         LazyVStack(alignment: .leading, spacing: PISpacing.s4) {
-            ForEach(records) { record in
+            ForEach(items) { record in
                 Text(attributedLine(record))
                     .font(PIFont.codeMono)
                     .frame(maxWidth: .infinity, alignment: .leading)
@@ -186,6 +203,21 @@ struct LogsScreen: View {
         .textSelection(.enabled)
     }
 
+    private var fullLogsSheet: some View {
+        NavigationStack {
+            ScrollView {
+                logLinesList(records)
+            }
+            .piPageBackground()
+            .piDetailNavBar("全部日志（\(records.count) 条）")
+            .toolbar {
+                ToolbarItem(placement: .confirmationAction) {
+                    Button("完成") { showingFullLogs = false }
+                }
+            }
+        }
+    }
+
     /// 列表与复制共用同一份格式化口径（时间格式切换后旧记录同样重新渲染）。
     private func formattedLine(_ record: PILogRecord) -> String {
         PILogFormatter.line(record, timeFormat: model.logConfiguration.timeFormat)
@@ -200,10 +232,10 @@ struct LogsScreen: View {
         var attributed = AttributedString(formattedLine(record))
         // 正文统一用次要文本色；级别标记用主文本色（更醒目），
         // 只有 WARN 再额外叠一层状态色。
-        attributed.foregroundColor = PIColor.text2
+        attributed[AttributeScopes.SwiftUIAttributes.ForegroundColorAttribute.self] = PIColor.text2
         let marker = "[\(record.level.label)]"
         if let range = attributed.range(of: marker) {
-            attributed[range].foregroundColor = levelMarkerColor(record.level)
+            attributed[range][AttributeScopes.SwiftUIAttributes.ForegroundColorAttribute.self] = levelMarkerColor(record.level)
         }
         return attributed
     }

@@ -1,9 +1,8 @@
 import SwiftUI
 import PIiOSCore
-import PIiOSNet
 
 struct TaskNoticeHandler: ViewModifier {
-    @EnvironmentObject private var model: AppModel
+    @Environment(AppModel.self) private var model
     @Environment(\.scenePhase) private var scenePhase
     @State private var pending: TaskNotificationRoute?
     @State private var switching: HostRecord?
@@ -41,7 +40,7 @@ struct TaskNoticeHandler: ViewModifier {
                     do { try await Task.sleep(for: .milliseconds(150)) } catch { return }
                 }
                 guard !Task.isCancelled, UIApplication.shared.isProtectedDataAvailable, model.pendingHostID == nil,
-                      let host = model.noticeHost(route) else {
+                      let host = await model.noticeHost(route) else {
                     if !Task.isCancelled { model.showToast("无法确认通知对应的配对，请从任务中心核对。"); pending = nil }
                     return
                 }
@@ -64,16 +63,22 @@ struct TaskNoticeHandler: ViewModifier {
 }
 
 extension AppModel {
-    func noticeHost(_ route: TaskNotificationRoute) -> HostRecord? {
+    func noticeHost(_ route: TaskNotificationRoute) async -> HostRecord? {
+        let candidateIDs = hosts
+            .filter { $0.pairedAt != nil && $0.adaptorHostId?.isEmpty == false }
+            .map(\.id)
+        guard !candidateIDs.isEmpty else { return nil }
+        let deviceIDs = await CredentialReader.shared.deviceIds(hostIDs: candidateIDs)
+        guard !Task.isCancelled else { return nil }
         let known = hosts.filter { host in
             host.pairedAt != nil && host.adaptorHostId?.isEmpty == false &&
-                KeychainStore.loadDeviceId(hostID: host.id).map(route.matches(deviceID:)) == true
+                deviceIDs[host.id].map(route.matches(deviceID:)) == true
         }
         return known.count == 1 ? known.first : nil
     }
 
     func openTaskNotice(_ route: TaskNotificationRoute, hostID: UUID, allowSwitch: Bool) async -> Bool {
-        guard !openingTaskNotice, noticeHost(route)?.id == hostID, !connection.sessionActionInFlight else {
+        guard !openingTaskNotice, await noticeHost(route)?.id == hostID, !connection.sessionActionInFlight else {
             showToast("当前有操作尚未完成，请稍后打开任务中心。")
             return false
         }
@@ -83,14 +88,14 @@ extension AppModel {
             guard allowSwitch else { return false }
             let previousGeneration = hostSwitchGeneration
             await connection.flushPendingCacheWrites()
-            guard !Task.isCancelled, hostSwitchGeneration == previousGeneration, noticeHost(route)?.id == hostID else { return false }
+            guard !Task.isCancelled, hostSwitchGeneration == previousGeneration, await noticeHost(route)?.id == hostID else { return false }
             await setCurrentHost(id: hostID, waitForOnline: false)
         } else if case .offline = connection.state {
             await setCurrentHost(id: hostID, waitForOnline: false)
         }
         guard !Task.isCancelled, currentHost?.id == hostID, await connection.waitUntilOnline(),
               let binding = connection.onlineTaskBinding, binding.hostID == hostID, route.matches(deviceID: binding.deviceID),
-              noticeHost(route)?.adaptorHostId == binding.serverID, let client = connection.activeClient else {
+              await noticeHost(route)?.adaptorHostId == binding.serverID, let client = connection.activeClient else {
             if !Task.isCancelled { showToast("无法连接原服务器或身份已变化，请检查配对。") }
             return false
         }
@@ -102,8 +107,25 @@ extension AppModel {
         }
         do {
             try check()
-            let resolved = try await client.resolveTaskNotice(route)
+            let notice = try await client.resolveNotificationTarget(route)
             try check()
+            if case .workspace(let result) = notice {
+                guard !isProjectHidden(hostID: hostID, projectID: result.projectId) else {
+                    throw RACPClientError.server(code: .notFound, message: nil)
+                }
+                let board = try await client.workspace(projectID: result.projectId)
+                try check()
+                if board.privateResult(for: result.runId)?.topicID != result.topicId {
+                    let (saved, _) = try await client.archivedRoutineResult(projectID: result.projectId, runID: result.runId)
+                    try check()
+                    guard saved.topicId == result.topicId else { throw RACPClientError.server(code: .notFound, message: nil) }
+                }
+                navigation.taskSheet = nil
+                closeConversation()
+                openWorkspace(projectID: result.projectId, runID: result.runId)
+                return true
+            }
+            guard case .session(let resolved) = notice else { return false }
             let target = resolved.notice
             let turn = resolved.turn
             if target.kind == .approval && !resolved.actionable {

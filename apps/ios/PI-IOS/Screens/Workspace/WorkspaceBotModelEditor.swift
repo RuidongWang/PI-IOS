@@ -90,7 +90,7 @@ struct WorkspaceBotModelDraft {
 }
 
 struct WorkspaceBotModelEditor: View {
-    @EnvironmentObject private var store: WorkspaceStore
+    @Environment(WorkspaceStore.self) private var store
     @Binding var draft: WorkspaceBotModelDraft
     let supportsPinning: Bool
 
@@ -130,20 +130,16 @@ struct WorkspaceBotModelEditor: View {
             if let issue = draft.issue(in: store.providers, supportsPinning: supportsPinning) {
                 PIInlineMessage(kind: .warning, text: issue)
                 if provider == nil, let replacement = store.providers.first(where: { $0.id == draft.providerID }) {
-                    WorkspaceFieldNote(text: "原地址 " + draft.baseURL + "\n新地址 " + replacement.baseUrl)
+                    PIInlineMessage(kind: .info, text: "原地址 " + draft.baseURL + "\n新地址 " + replacement.baseUrl)
                     PISecondaryButton(title: "重新绑定并选择模型") { draft.chooseProvider(replacement) }
                         .accessibilityIdentifier("workspace.bot.rebind")
                 }
             } else if store.providers.isEmpty {
-                WorkspaceFieldNote(text: "请先在设置中添加模型服务，再下拉刷新。")
+                PIInlineMessage(kind: .info, text: "请先在设置中添加模型服务，再下拉刷新。")
             } else if !supportsPinning {
-                WorkspaceFieldNote(text: "当前主机只支持在默认服务内指定模型。更新 PI-adaptor 后可独立选择服务。")
+                PIInlineMessage(kind: .info, text: "当前主机只支持在默认服务内指定模型。更新 PI-adaptor 后可独立选择服务。")
             } else if draft.legacyModel {
-                WorkspaceFieldNote(text: "沿用 \(draft.modelID)，服务跟随对话或任务。选择服务商可固定模型。")
-            } else if draft.followsDefault {
-                WorkspaceFieldNote(text: "选择服务商可单独指定模型。")
-            } else {
-                WorkspaceFieldNote(text: "修改仅用于新消息和新任务。")
+                PIInlineMessage(kind: .info, text: "沿用 \(draft.modelID)，服务跟随对话或任务。选择服务商可固定模型。")
             }
         }
     }

@@ -1,6 +1,5 @@
 import Foundation
 import PIiOSCore
-import PIiOSNet
 
 #if DEBUG
 struct SessionControllerFixtureState {

@@ -301,14 +301,31 @@ extension RACPEvent: Codable {
         case sequence, afterSequence, epoch, item
     }
 
+    public init(jsonValue payload: JSONValue) throws {
+        try self.init(jsonObject: payload, codingPath: [])
+    }
+
     public init(from decoder: Decoder) throws {
-        payload = try JSONObjectPayload.decodeObject(from: decoder)
+        let object = try JSONObjectPayload.decodeObject(from: decoder)
+        try self.init(jsonObject: object, codingPath: decoder.codingPath)
+    }
+
+    private init(jsonObject payload: JSONValue, codingPath: [CodingKey]) throws {
+        guard case .object = payload else {
+            throw DecodingError.dataCorrupted(
+                DecodingError.Context(
+                    codingPath: codingPath,
+                    debugDescription: "事件帧必须是 JSON 对象"
+                )
+            )
+        }
+        self.payload = payload
         let durableSequence = payload.value(at: ["sequence"])?.intValue
         let afterSequence = payload.value(at: ["afterSequence"])?.intValue
         guard durableSequence != nil || afterSequence != nil else {
             throw DecodingError.dataCorrupted(
                 DecodingError.Context(
-                    codingPath: decoder.codingPath,
+                    codingPath: codingPath,
                     debugDescription: "事件帧缺少 durable sequence 或 ephemeral afterSequence"
                 )
             )
@@ -400,28 +417,12 @@ extension RACPEvent: Codable {
     }
 }
 
-// MARK: - 草稿
-
-/// 未完成的输入草稿（契约 §6 `drafts` 表：`text` + `idempotency_key`）。
-/// 快照重建时必须整体丢弃（契约 §3.2 规则 1、AC-14.2）。
-public struct SessionDraft: Equatable, Sendable {
-    public var text: String
-    public var idempotencyKey: String
-
-    public init(text: String = "", idempotencyKey: String) {
-        self.text = text
-        self.idempotencyKey = idempotencyKey
-    }
-}
-
 // MARK: - 归约结果
 
 /// 快照应用结果，供界面决定是否提示「已按服务器状态重建」。
 public struct SessionSnapshotOutcome: Equatable, Sendable {
     /// 快照替换后的 `items` 数量。
     public let itemCount: Int
-    /// 是否丢弃了未完成草稿。
-    public let discardedDraft: Bool
     /// 应用快照后应显示为「已过期」的审批卡 id：包含之前已过期、这次仍不在快照里的那些。
     public let newlyExpiredApprovalIds: [String]
 }
@@ -489,8 +490,6 @@ public final class SessionViewModel {
     public private(set) var hasMoreHistory: Bool = false
     /// 快照/会话边界；历史页只能补入发起请求时的同一视图，不能穿过快照重建。
     public private(set) var historySnapshotGeneration: UInt64 = 0
-    /// 未完成草稿；快照重建后为 `nil`。
-    public private(set) var draft: SessionDraft?
     /// 最近一次快照/订阅是否声明重放已完成。
     public private(set) var lastReplayComplete: Bool = false
     /// 曾出现过、但已不在快照 `pendingApprovals` 中的审批卡：界面应显示为过期而非可点击（AC-14.5）。
@@ -499,6 +498,19 @@ public final class SessionViewModel {
     /// 已被快照替换掉的旧 epoch：这些 epoch 的重放帧必须丢弃，不能当成「epoch 变化」触发重建
     /// （重建会丢弃用户未发送的草稿）。
     public private(set) var staleEpochs: Set<String> = []
+    /// Monotonic counter incremented whenever `items` changes, enabling O(1)
+    /// change detection across snapshots and timeline updates.
+    public private(set) var itemsRevision: UInt64 = 0
+    /// Monotonic counter incremented on structural or non-tail item changes;
+    /// stays unchanged across consecutive tail-only in-place mutations.
+    public private(set) var itemsPrefixRevision: UInt64 = 0
+    /// Identifies the snapshot lineage of `items` so two reducers or snapshots
+    /// never collide on revision numbers.
+    public private(set) var itemsSourceID: UUID = UUID()
+    /// True when the latest `items` mutation updated only `items.last` in place.
+    public private(set) var tailOnlyMutated: Bool = false
+    /// Item identifier changed by the latest mutation, if it targeted a single item.
+    public private(set) var lastChangedItemID: String?
 
     private var itemIndexByID: [String: Int] = [:]
 
@@ -539,12 +551,39 @@ public final class SessionViewModel {
         lastTurnFailure = nil
         pendingApprovals = []
         hasMoreHistory = false
-        draft = nil
         lastReplayComplete = false
         expiredApprovalIds = []
         explicitlyExpiredApprovals = [:]
         staleEpochs = []
         itemIndexByID = [:]
+        markItemsReplaced()
+    }
+
+    private func markItemsReplaced() {
+        itemsSourceID = UUID()
+        itemsRevision &+= 1
+        itemsPrefixRevision = itemsRevision
+        tailOnlyMutated = false
+        lastChangedItemID = nil
+    }
+
+    private func markItemsStructurallyChanged(changedItemID: String? = nil) {
+        itemsRevision &+= 1
+        itemsPrefixRevision = itemsRevision
+        tailOnlyMutated = false
+        lastChangedItemID = changedItemID
+    }
+
+    private func markItemUpdatedInPlace(at index: Int, id: String) {
+        itemsRevision &+= 1
+        if index == items.count - 1 {
+            tailOnlyMutated = true
+            lastChangedItemID = id
+        } else {
+            itemsPrefixRevision = itemsRevision
+            tailOnlyMutated = false
+            lastChangedItemID = id
+        }
     }
 
     /// Keep the last good view visible while a CURSOR_EXPIRED rebuild is in flight,
@@ -554,19 +593,6 @@ public final class SessionViewModel {
         cursor = nil
         lastReplayComplete = false
         staleEpochs = []
-    }
-
-    // MARK: 草稿
-
-    public func beginDraft(idempotencyKey: String, text: String = "") {
-        draft = SessionDraft(text: text, idempotencyKey: idempotencyKey)
-    }
-
-    public func updateDraft(text: String) {
-        guard var current = draft else { return }
-        if !equalUTF8(current.text, text) { current.idempotencyKey = "draft_\(UUID().uuidString)" }
-        current.text = text
-        draft = current
     }
 
     // MARK: 快照
@@ -614,6 +640,7 @@ public final class SessionViewModel {
         }
         items = Self.mergingActiveItems(activeItems, into: Self.deduplicatedByID(snapshot.items))
         itemIndexByID = Self.indexByID(items)
+        markItemsReplaced()
         let liveQueue = snapshot.queuedTurns.filter { turn in
             turn.value(at: ["id"])?.stringValue.map { !isSettledTurn($0) } ?? true
         }
@@ -626,9 +653,6 @@ public final class SessionViewModel {
         revision = snapshot.revision
         cursor = snapshot.cursor
         lastReplayComplete = replayComplete
-
-        let discardedDraft = draft != nil
-        draft = nil
 
         // 过期集合 = (原有过期 ∪ 本次从快照里消失的) − 仍然出现在快照 pendingApprovals 里的：
         // Reappearing cards recover, except a revision explicitly rejected by the server.
@@ -650,7 +674,6 @@ public final class SessionViewModel {
 
         return SessionSnapshotOutcome(
             itemCount: items.count,
-            discardedDraft: discardedDraft,
             newlyExpiredApprovalIds: newlyExpired
         )
     }
@@ -669,6 +692,7 @@ public final class SessionViewModel {
         items.removeFirst(count)
         activeItems.removeAll { removedIDs.contains($0.id) }
         itemIndexByID = Self.indexByID(items)
+        markItemsStructurallyChanged()
         return count
     }
 
@@ -678,8 +702,11 @@ public final class SessionViewModel {
     public func prependHistory(_ page: [RACPItem], hasMore: Bool) -> Int {
         var seen = Set(itemIndexByID.keys)
         let earlier = page.filter { seen.insert($0.id).inserted }
-        items.insert(contentsOf: earlier, at: 0)
-        itemIndexByID = Self.indexByID(items)
+        if !earlier.isEmpty {
+            items.insert(contentsOf: earlier, at: 0)
+            itemIndexByID = Self.indexByID(items)
+            markItemsStructurallyChanged()
+        }
         hasMoreHistory = hasMore
         return earlier.count
     }
@@ -753,12 +780,17 @@ public final class SessionViewModel {
             // 「服务器没有返回工具输出正文。」）。
             if (kind == "item.delta" || kind == "tool.updated"), let delta = deltaText {
                 if let index = itemIndexByID[item.id] {
-                    items[index] = items[index].applyingTextDelta(delta)
+                    items[index].appendTextDelta(delta)
+                    if !delta.isEmpty {
+                        markItemUpdatedInPlace(at: index, id: item.id)
+                    }
                     updated += 1
                 } else {
-                    let initialItem = item.applyingTextDelta(delta)
+                    var initialItem = item
+                    initialItem.appendTextDelta(delta)
                     itemIndexByID[item.id] = items.count
                     items.append(initialItem)
+                    markItemsStructurallyChanged(changedItemID: item.id)
                     appended += 1
                 }
                 continue
@@ -771,11 +803,13 @@ public final class SessionViewModel {
                     ignored += 1
                 } else {
                     items[index] = merged
+                    markItemUpdatedInPlace(at: index, id: item.id)
                     updated += 1
                 }
             } else {
                 itemIndexByID[item.id] = items.count
                 items.append(item)
+                markItemsStructurallyChanged(changedItemID: item.id)
                 appended += 1
             }
         }

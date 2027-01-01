@@ -116,6 +116,7 @@ extension RACPClient {
                   initialHistoryPublicationSuspension?.id == publicationID
             else { throw error }
             invalidateCandidateAttachment(attachGeneration: attachGeneration)
+            initialHistoryPublicationSuspension = nil
             throw error
         }
     }
@@ -136,6 +137,7 @@ extension RACPClient {
     /// closing a socket that a newer attachment may already be using.
     func invalidateCandidateAttachment(attachGeneration: Int) {
         guard sessionAttachGeneration == attachGeneration else { return }
+        let leakedSubscriptionId = subscriptionId
         sessionAttachGeneration &+= 1
         sessionId = nil
         subscribedSessionId = nil
@@ -150,6 +152,15 @@ extension RACPClient {
         bufferedSessionEventsDuringAttach.removeAll()
         rebuildingSnapshots.removeAll()
         sessionChangeDelivery.revoke()
+        if let leakedSubscriptionId {
+            Task {
+                let _: JSONValue? = try? await self.requestJSON(
+                    .eventsUnsubscribe,
+                    params: RACPEventsUnsubscribeParams(subscriptionId: leakedSubscriptionId),
+                    timeout: 5
+                )
+            }
+        }
     }
 
     /// 手动补取更早历史；返回实际前置的条数。历史页不参与实时游标/快照恢复。
@@ -1085,7 +1096,12 @@ extension RACPClient {
             runningTurnId: viewModel.activeTurnId,
             lastTurnFailure: viewModel.lastTurnFailure,
             activeTurn: viewModel.activeTurn,
-            lastTurn: viewModel.lastTurn
+            lastTurn: viewModel.lastTurn,
+            itemsRevision: viewModel.itemsRevision,
+            itemsPrefixRevision: viewModel.itemsPrefixRevision,
+            itemsSourceID: viewModel.itemsSourceID,
+            tailOnlyMutated: viewModel.tailOnlyMutated,
+            lastChangedItemID: viewModel.lastChangedItemID
         )
     }
 
@@ -1156,8 +1172,8 @@ extension RACPClient {
         params: P,
         timeout: TimeInterval = 20
     ) async throws -> R {
-        let value = try await requestJSON(method, params: params, timeout: timeout)
-        return try R.decoded(from: value)
+        let payload = try await requestPayload(method, params: params, timeout: timeout)
+        return try decodeResponse(R.self, from: payload)
     }
 
     public func request<R: Decodable & Sendable>(
@@ -1165,8 +1181,8 @@ extension RACPClient {
         params: JSONValue,
         timeout: TimeInterval = 20
     ) async throws -> R {
-        let value = try await requestJSON(method, params: params, timeout: timeout)
-        return try R.decoded(from: value)
+        let payload = try await requestPayload(method, params: params, timeout: timeout)
+        return try decodeResponse(R.self, from: payload)
     }
 
     func requestJSON<P: Encodable & Sendable>(
@@ -1175,6 +1191,40 @@ extension RACPClient {
         timeout: TimeInterval,
         allowReceiveProgress: Bool = false
     ) async throws -> JSONValue {
+        let payload = try await requestPayload(
+            method,
+            params: params,
+            timeout: timeout,
+            allowReceiveProgress: allowReceiveProgress
+        )
+        return try decodeResponse(JSONValue.self, from: payload)
+    }
+
+    private func decodeResponse<R: Decodable>(_ type: R.Type, from payload: PendingRequest.Payload) throws -> R {
+        switch payload {
+        case .jsonValue(let value):
+            if R.self == JSONValue.self, let direct = value as? R {
+                return direct
+            }
+            return try R.decoded(from: value)
+        case .rawEnvelopeData(let data):
+            let envelope = try jsonDecoder.decode(RACPResultEnvelope<R>.self, from: data)
+            if let result = envelope.result {
+                return result
+            }
+            if R.self == JSONValue.self, let nullValue = JSONValue.null as? R {
+                return nullValue
+            }
+            return try jsonDecoder.decode(R.self, from: Data("null".utf8))
+        }
+    }
+
+    private func requestPayload<P: Encodable & Sendable>(
+        _ method: RACPMethod,
+        params: P,
+        timeout: TimeInterval,
+        allowReceiveProgress: Bool = false
+    ) async throws -> PendingRequest.Payload {
         if configuration.deviceToken?.hasPrefix("ppt2.") == true,
            method != .pair && method != .initialize {
             throw RACPClientError.protocolMismatch("配对连接只允许交换设备令牌")
@@ -1183,7 +1233,7 @@ extension RACPClient {
         let id = RACPIdentifier.number(nextRequestId)
         nextRequestId += 1
         let request = RACPRequest(id: id, method: method, params: params)
-        let data = try JSONEncoder().encode(request)
+        let data = try jsonEncoder.encode(request)
         guard let text = String(data: data, encoding: .utf8) else {
             throw RACPClientError.malformedFrame("请求编码失败")
         }
@@ -1195,7 +1245,7 @@ extension RACPClient {
             // 内部心跳按真实入站进度延续空闲预算，写操作/握手期限保持不变。
             let progress = (allowReceiveProgress || method == .sessionAttach || method == .sessionHistory)
                 ? socket.receiveProgress : nil
-            let value = try await box.wait(
+            let value = try await box.waitPayload(
                 timeout: timeout,
                 method: method.rawValue,
                 receiveProgress: progress,

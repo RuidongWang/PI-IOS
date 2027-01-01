@@ -1,14 +1,14 @@
 import SwiftUI
 import Combine
 import PIiOSCore
-import PIiOSNet
 
 /// 底部导航「Bots」一级根页：直接进入当前项目的 Bots 工作空间，
 /// 支持顶部胶囊切换项目、离线只读摘要，以及未连接/不支持时的清晰引导。
 struct WorkspaceRootScreen: View {
-    @EnvironmentObject private var model: AppModel
-    @EnvironmentObject private var connection: ConnectionModel
+    @Environment(AppModel.self) private var model
+    @Environment(ConnectionModel.self) private var connection
     @State private var selectedProjectID: String?
+    @State private var pendingRunTarget: (id: UUID, projectID: String, runID: String)?
 
     private func projectName(_ project: RACPProjectSummary, hostID: UUID) -> String {
         model.projectDisplayName(hostID: hostID, projectID: project.id, fallback: project.label ?? project.id)
@@ -27,13 +27,18 @@ struct WorkspaceRootScreen: View {
 
     var body: some View {
         Group {
-            if let hostID = model.currentHost?.id,
-               connection.currentHostID == hostID,
+            if let host = model.currentHost,
+               connection.currentHostID == host.id,
                connection.state.isOnline,
                connection.info?.supports(.workspace) == true {
+                let hostID = host.id
                 let projects = model.workspaceProjects(hostID: hostID)
                 if let active = resolvedProject(in: projects, hostID: hostID) {
                     let projectOptions = projects.map { (id: $0.id, name: projectName($0, hostID: hostID)) }
+                    let hostOptions = model.hosts.map { (id: $0.id, name: $0.name, isCurrent: $0.isCurrent) }
+                    let activeRunIntent: (id: UUID, runID: String)? = pendingRunTarget.flatMap { target in
+                        target.projectID == active.id ? (id: target.id, runID: target.runID) : nil
+                    }
                     WorkspaceHome(
                         connection: connection,
                         hostID: hostID,
@@ -44,12 +49,25 @@ struct WorkspaceRootScreen: View {
                         projectChoices: projectOptions,
                         onSelectProject: { nextID in
                             selectedProjectID = nextID
+                            pendingRunTarget = nil
                             model.rememberProject(nextID)
+                        },
+                        currentHostName: host.name,
+                        hostChoices: hostOptions,
+                        onSelectHost: { nextHostID in
+                            Task { await model.setCurrentHost(id: nextHostID) }
+                        },
+                        onManageHosts: { model.showSettings(.servers) },
+                        pendingRunIntent: activeRunIntent,
+                        onConsumeRunIntent: { consumedID in
+                            if pendingRunTarget?.id == consumedID {
+                                pendingRunTarget = nil
+                            }
                         },
                         isTabVisible: model.navigation.root == .workspace,
                         popToRootToken: model.navigation.workspacePopToRootToken
                     )
-                    .id("\(hostID.uuidString):\(connection.currentConnectionGeneration):\(active.id)")
+                    .id("\(hostID.uuidString):\(connection.hostConnectionGeneration):\(active.id)")
                 } else {
                     NavigationStack {
                         WorkspacePage {
@@ -69,14 +87,39 @@ struct WorkspaceRootScreen: View {
                             }
                         }
                         .piRootNavBar("Bots")
+                        .toolbar {
+                            if !model.hosts.isEmpty {
+                                ToolbarItem(placement: .topBarLeading) {
+                                    PIHostSwitcherMenu(identifier: "workspace.host")
+                                }
+                            }
+                        }
                     }
                 }
             } else {
                 fallbackRoot
             }
         }
+        .task(id: model.navigation.pendingWorkspaceIntent?.id) {
+            applyPendingWorkspaceIntent()
+        }
         .onChange(of: model.currentHost?.id) { _, _ in
             selectedProjectID = nil
+            pendingRunTarget = nil
+        }
+    }
+
+    private func applyPendingWorkspaceIntent() {
+        guard let intent = model.navigation.pendingWorkspaceIntent,
+              let consumed = model.consumePendingWorkspaceIntent(id: intent.id) else { return }
+        if let projectID = consumed.projectID {
+            selectedProjectID = projectID
+            model.rememberProject(projectID)
+            if let runID = consumed.runID, !runID.isEmpty {
+                pendingRunTarget = (id: consumed.id, projectID: projectID, runID: runID)
+            } else {
+                pendingRunTarget = nil
+            }
         }
     }
 
@@ -94,7 +137,12 @@ struct WorkspaceRootScreen: View {
                 } else if !connection.state.isOnline {
                     TaskRecoveryRow()
                     if let summary = connection.workspaceInbox.visible, !summary.snapshot.items.isEmpty {
-                        WorkspaceOfflineContent(summary: summary)
+                        WorkspaceOfflineContent(
+                            summary: summary,
+                            goalLookup: { projectID, runID in
+                                connection.workspaceInbox.goalTitle(projectID: projectID, runID: runID)
+                            }
+                        )
                     } else {
                         PIEmptyState(
                             title: "连接服务器后使用 Bots",
@@ -116,15 +164,23 @@ struct WorkspaceRootScreen: View {
                 }
             }
             .piRootNavBar("Bots")
+            .toolbar {
+                if !model.hosts.isEmpty {
+                    ToolbarItem(placement: .topBarLeading) {
+                        PIHostSwitcherMenu(identifier: "workspace.host")
+                    }
+                }
+            }
         }
     }
 }
 
 struct WorkspaceEntry: View {
-    @EnvironmentObject private var model: AppModel
-    @EnvironmentObject private var connection: ConnectionModel
+    @Environment(AppModel.self) private var model
+    @Environment(ConnectionModel.self) private var connection
     var projectID: String?
     var destination: WorkspaceRoute?
+    var onOpen: (() -> Void)? = nil
     @State private var showing = false
 
     private func subtitle(for counts: (pending: Int, active: Int)) -> String? {
@@ -149,7 +205,11 @@ struct WorkspaceEntry: View {
                     showsDivider: false,
                     action: {
                         PIHaptics.light()
-                        showing = true
+                        if let onOpen {
+                            onOpen()
+                        } else {
+                            showing = true
+                        }
                     }
                 ) {
                     if let counts {
@@ -170,30 +230,42 @@ struct WorkspaceEntry: View {
 }
 
 private struct WorkspaceOfflineContent: View {
-    @EnvironmentObject private var model: AppModel
+    @Environment(AppModel.self) private var model
     let summary: WorkspaceSummary
+    let goalLookup: (String, String) -> String?
 
     var body: some View {
         PIStatusBanner(
             kind: .info,
             text: "离线只读 · 截至 " + summary.date.formatted(date: .abbreviated, time: .shortened),
-            detail: (summary.snapshot.truncated ? "仅显示前 80 项。" : "") + "本机仅保存状态与用量，请联网后核对最新内容并处理验收。"
+            detail: (summary.snapshot.truncated ? "仅显示前 80 项。" : "") + "离线仅显示已缓存的任务标题、状态与用量，请联网后核对最新内容并处理验收。"
         )
 
         PIGroup("团队任务 · \(summary.snapshot.items.count)") {
             ForEach(Array(summary.snapshot.items.enumerated()), id: \.element.id) { index, item in
+                let projectTitle = model.projectDisplayName(hostID: summary.binding.hostID, projectID: item.projectId, fallback: item.projectId)
+                let cachedGoal = goalLookup(item.projectId, item.id)
+                let kindLabel = item.routine ? "例行任务" : "团队任务"
                 VStack(spacing: 0) {
                     VStack(alignment: .leading, spacing: PISpacing.s8) {
-                        HStack(alignment: .center, spacing: PISpacing.s8) {
-                            Text(model.projectDisplayName(hostID: summary.binding.hostID, projectID: item.projectId, fallback: item.projectId)).piRowTitle()
-                                .lineLimit(1)
+                        HStack(alignment: .top, spacing: PISpacing.s8) {
+                            Text(cachedGoal ?? projectTitle).piRowTitle()
+                                .lineLimit(cachedGoal == nil ? 1 : 2)
+                                .multilineTextAlignment(.leading)
                             Spacer(minLength: PISpacing.s8)
                             PIStatusPill(text: item.stateTitle, tone: .taskStatus(item.status))
                         }
                         HStack(spacing: PISpacing.s8) {
-                            Text("\(item.routine ? "例行任务" : "团队任务") · \(item.id.prefix(8))")
-                                .font(PIFont.metaMono)
-                                .foregroundStyle(PIColor.text3)
+                            if cachedGoal != nil {
+                                Text("\(projectTitle) · \(kindLabel)")
+                                    .font(PIFont.metaSmall)
+                                    .foregroundStyle(PIColor.text3)
+                                    .lineLimit(1)
+                            } else {
+                                Text("\(kindLabel) · \(item.id.prefix(8))")
+                                    .font(PIFont.metaMono)
+                                    .foregroundStyle(PIColor.text3)
+                            }
                             Spacer(minLength: PISpacing.s8)
                             Text("\(item.requests) 次调用 · \(PIFormat.compactTokens(item.tokens)) Token")
                                 .font(PIFont.metaSmall)
@@ -212,8 +284,8 @@ private struct WorkspaceOfflineContent: View {
 }
 
 struct WorkspaceSheet: View {
-    @EnvironmentObject private var model: AppModel
-    @EnvironmentObject private var connection: ConnectionModel
+    @Environment(AppModel.self) private var model
+    @Environment(ConnectionModel.self) private var connection
     @Environment(\.dismiss) private var dismiss
     let hostID: UUID
     let preferred: String?
@@ -257,22 +329,29 @@ struct WorkspaceSheet: View {
             }
         }
         .onChange(of: model.currentHost?.id) { _, id in if id != hostID { dismiss() } }
-        .onChange(of: connection.info?.connectionId) { _, _ in dismiss() }
+        .onChange(of: connection.hostConnectionGeneration) { _, _ in dismiss() }
     }
 }
 
 struct WorkspaceHome: View {
-    @ObservedObject var connection: ConnectionModel
-    @StateObject private var store: WorkspaceStore
+    let connection: ConnectionModel
+    @State private var store: WorkspaceStore
     @Environment(\.scenePhase) private var scenePhase
     let name: String
     let destination: WorkspaceRoute?
     let close: (() -> Void)?
     let projectChoices: [(id: String, name: String)]
     let onSelectProject: ((String) -> Void)?
+    let currentHostName: String?
+    let hostChoices: [(id: UUID, name: String, isCurrent: Bool)]
+    let onSelectHost: ((UUID) -> Void)?
+    let onManageHosts: (() -> Void)?
+    let pendingRunIntent: (id: UUID, runID: String)?
+    let onConsumeRunIntent: ((UUID) -> Void)?
     let isTabVisible: Bool
     let popToRootToken: Int
     @State private var presented = false
+    @State private var showingBudgetDefaults = false
     @State private var page = 1
 
     init(
@@ -284,6 +363,12 @@ struct WorkspaceHome: View {
         close: (() -> Void)?,
         projectChoices: [(id: String, name: String)] = [],
         onSelectProject: ((String) -> Void)? = nil,
+        currentHostName: String? = nil,
+        hostChoices: [(id: UUID, name: String, isCurrent: Bool)] = [],
+        onSelectHost: ((UUID) -> Void)? = nil,
+        onManageHosts: (() -> Void)? = nil,
+        pendingRunIntent: (id: UUID, runID: String)? = nil,
+        onConsumeRunIntent: ((UUID) -> Void)? = nil,
         isTabVisible: Bool = true,
         popToRootToken: Int = 0
     ) {
@@ -293,17 +378,23 @@ struct WorkspaceHome: View {
         self.close = close
         self.projectChoices = projectChoices
         self.onSelectProject = onSelectProject
+        self.currentHostName = currentHostName
+        self.hostChoices = hostChoices
+        self.onSelectHost = onSelectHost
+        self.onManageHosts = onManageHosts
+        self.pendingRunIntent = pendingRunIntent
+        self.onConsumeRunIntent = onConsumeRunIntent
         self.isTabVisible = isTabVisible
         self.popToRootToken = popToRootToken
-        _store = StateObject(wrappedValue: WorkspaceStore(connection: connection, hostID: hostID, projectID: projectID,
-                                                        loadsModels: destination != .taskBudgetDefaults))
+        _store = State(initialValue: WorkspaceStore(connection: connection, hostID: hostID, projectID: projectID,
+                                                    loadsModels: destination != .taskBudgetDefaults))
     }
 
 #if DEBUG
     init(preview: WorkspaceStore, destination: WorkspaceRoute? = nil) {
         self.init(connection: preview.previewConnection, hostID: preview.hostID, projectID: preview.projectID,
                   name: preview.projectID, destination: destination, close: nil, isTabVisible: false)
-        _store = StateObject(wrappedValue: preview)
+        _store = State(initialValue: preview)
     }
 #endif
 
@@ -320,7 +411,8 @@ struct WorkspaceHome: View {
         } else {
             WorkspacePage {
                 if let board = store.board {
-                    let waitingCount = board.runs.filter { !$0.terminal && !$0.active }.count
+                    let effectiveRuns = board.runs.map { store.effectiveRun($0) }
+                    let waitingCount = effectiveRuns.filter { !$0.terminal && !$0.active }.count + store.pendingApprovals.count
                     PISegmentedControl(
                         items: [
                             PISegmentedItem(value: 1, title: "消息"),
@@ -342,8 +434,11 @@ struct WorkspaceHome: View {
     }
 
     var body: some View {
+        @Bindable var store = store
         NavigationStack(path: $store.routes) {
             rootContent
+                .safeAreaInset(edge: .top, spacing: 0) { topStatusBanner }
+                .overlay(alignment: .top) { savingPill }
                 .refreshable { await store.refresh(models: true) }
                 .navigationTitle(pageTitle)
                 .navigationBarTitleDisplayMode(isBudgetSettings ? .inline : .large)
@@ -365,25 +460,34 @@ struct WorkspaceHome: View {
                 .navigationDestination(for: WorkspaceRoute.self) { route in
                     if let b = store.board {
                         destinationView(route, board: b)
+                            .safeAreaInset(edge: .top, spacing: 0) { topStatusBanner }
+                            .overlay(alignment: .top) { savingPill }
                             .navigationBarTitleDisplayMode(.inline)
                             .toolbar(isRootTab ? .hidden : .automatic, for: .tabBar)
                     }
                 }
         }
-        .environmentObject(store)
+        .environment(store)
         .interactiveDismissDisabled(store.saving || (isBudgetSettings && store.board != nil))
-        .safeAreaInset(edge: .bottom, spacing: 0) {
-            bottomOverlay
-        }
         .alert(pageTitle, isPresented: Binding(get: { store.error != nil }, set: { if !$0 { store.error = nil } })) {
             Button("知道了") { store.error = nil }
         } message: {
             Text(store.error ?? "")
         }
         .onChange(of: popToRootToken) { _, _ in
-            if !store.routes.isEmpty {
+            if pendingRunIntent == nil && !store.routes.isEmpty {
                 store.routes.removeAll()
             }
+        }
+        .task(id: store.board == nil ? nil : pendingRunIntent?.id) {
+            guard let intent = pendingRunIntent, store.board != nil else { return }
+            await store.openNoticeTarget(intent.runID)
+            if !Task.isCancelled { onConsumeRunIntent?(intent.id) }
+        }
+        .sheet(isPresented: $showingBudgetDefaults, onDismiss: {
+            Task { await store.refresh() }
+        }) {
+            WorkspaceSheet(hostID: store.hostID, preferred: nil, destination: .taskBudgetDefaults)
         }
         .task(id: "\(scenePhase)-\(isTabVisible)") {
             guard scenePhase == .active, isTabVisible else { return }
@@ -393,15 +497,23 @@ struct WorkspaceHome: View {
                 presented = true
                 store.open(destination)
             }
+            guard !store.supportsStreaming else { return }
             while store.current, !Task.isCancelled {
                 do { try await Task.sleep(for: .seconds(store.busy ? 3 : 30)) } catch { return }
                 await store.refresh()
             }
         }
-        .onReceive(connection.workspaceChanges.filter { $0 == .board }.debounce(for: .milliseconds(180), scheduler: RunLoop.main)) { _ in
+        .onReceive(connection.workspaceStreamEvents) { event in
+            store.applyStreamEvent(event)
+        }
+        .onReceive(
+            connection.workspaceChanges
+                .filter { $0.scope == .board && ($0.projectID == nil || $0.projectID == store.projectID || store.isLibrary) }
+                .debounce(for: .milliseconds(180), scheduler: RunLoop.main)
+        ) { _ in
             if scenePhase == .active && isTabVisible { Task { await store.refresh() } }
         }
-        .onReceive(connection.workspaceChanges.filter { $0 == .boardAndModels }) { _ in
+        .onReceive(connection.workspaceChanges.filter { $0.scope == .boardAndModels }) { _ in
             if scenePhase == .active && isTabVisible { Task { await store.refresh(models: true) } }
         }
     }
@@ -413,6 +525,11 @@ struct WorkspaceHome: View {
                     Button("新建私聊", systemImage: "person") { store.open(.newTopic(nil, nil)) }
                     Button("新建群聊", systemImage: "person.3") { store.open(.newTopic(nil, "")) }
                     Button("新建任务", systemImage: "checklist") { newTask() }
+                    if store.supportsSoloRoutines {
+                        Button("新建例行任务", systemImage: "calendar.badge.plus") {
+                            store.open(.compose(.init(routine: true, dispatch: "direct")))
+                        }
+                    }
                 }
                 Button("新建助手", systemImage: "person.badge.plus") { store.open(.bot(nil)) }
                 if store.isLibrary {
@@ -434,18 +551,30 @@ struct WorkspaceHome: View {
     }
 
     @ViewBuilder
-    private var bottomOverlay: some View {
+    private var topStatusBanner: some View {
         if store.awaitingReceipt {
-            PIBottomActionBar {
-                PIInlineMessage(kind: .warning, text: "未收到上次操作回执，核对状态后再决定是否重试。")
+            let noticeText = store.pendingSummary.map {
+                "上次操作「\($0)」未收到回执，请先核对当前状态，再决定是否按原请求重试。"
+            } ?? "未收到上次操作回执，核对状态后再决定是否重试。"
+            VStack(alignment: .leading, spacing: PISpacing.s8) {
+                PIInlineMessage(kind: .warning, text: noticeText)
                 HStack(spacing: PISpacing.s12) {
                     PISecondaryButton(title: "已核对，不重试", isEnabled: !store.saving) {
                         store.acknowledgeUnknown()
                     }
-                    PIPrimaryButton(title: "按原请求重试", isEnabled: !store.saving) {
+                    PIPrimaryButton(title: "按原请求重试", isEnabled: !store.saving && store.canRetryPending) {
                         Task { await store.retry() }
                     }
                 }
+            }
+            .padding(.horizontal, PIMetrics.pageMargin)
+            .padding(.vertical, PISpacing.s8)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .background(.ultraThinMaterial)
+            .overlay(alignment: .bottom) {
+                Rectangle()
+                    .fill(PIColor.separator.opacity(0.45))
+                    .frame(height: PIMetrics.hairline)
             }
         } else if let warning = store.readError {
             PIStatusBanner(
@@ -457,8 +586,14 @@ struct WorkspaceHome: View {
                 actionIdentifier: "workspace.refresh"
             )
             .padding(.horizontal, PIMetrics.pageMargin)
-            .padding(.bottom, PISpacing.s12)
-        } else if store.saving {
+            .padding(.vertical, PISpacing.s8)
+            .background(PIColor.page)
+        }
+    }
+
+    @ViewBuilder
+    private var savingPill: some View {
+        if store.saving && !store.awaitingReceipt && store.readError == nil {
             HStack(spacing: PISpacing.s8) {
                 ProgressView().controlSize(.small)
                 Text("正在提交…").piCaptionStrong(PIColor.text)
@@ -466,32 +601,80 @@ struct WorkspaceHome: View {
             .piRowInsets(vertical: 10)
             .piGlassCapsule()
             .shadow(color: PIColor.floatingShadow, radius: 12, y: 4)
-            .padding(.bottom, PISpacing.s12)
+            .padding(.top, PISpacing.s8)
+            .allowsHitTesting(false)
             .accessibilityLabel("正在提交")
         }
     }
 
     @ViewBuilder
     private var projectToolbarSwitcher: some View {
-        if projectChoices.count > 1, let onSelectProject {
+        let inbox = connection.workspaceInbox.visible?.snapshot
+        let otherPendingCount = projectChoices.reduce(0) { sum, choice in
+            guard choice.id != store.projectID else { return sum }
+            return sum + (inbox?.counts(in: choice.id).pending ?? 0)
+        }
+        let hasProjectMenu = projectChoices.count > 1 && onSelectProject != nil
+        let hasHostMenu = !hostChoices.isEmpty && (hostChoices.count > 1 || onManageHosts != nil)
+        if hasProjectMenu || hasHostMenu {
             Menu {
-                ForEach(projectChoices, id: \.id) { choice in
-                    Button {
-                        PIHaptics.selection()
-                        onSelectProject(choice.id)
-                    } label: {
-                        if choice.id == store.projectID {
-                            Label(choice.name, systemImage: "checkmark")
-                        } else {
-                            Text(choice.name)
+                if hasProjectMenu, let onSelectProject {
+                    Section("项目") {
+                        ForEach(projectChoices, id: \.id) { choice in
+                            let counts = inbox?.counts(in: choice.id) ?? (pending: 0, active: 0)
+                            let title: String = {
+                                if counts.pending > 0 { return "\(choice.name) · \(counts.pending) 待处理" }
+                                if counts.active > 0 { return "\(choice.name) · \(counts.active) 进行中" }
+                                return choice.name
+                            }()
+                            Button {
+                                PIHaptics.selection()
+                                onSelectProject(choice.id)
+                            } label: {
+                                if choice.id == store.projectID {
+                                    Label(title, systemImage: "checkmark")
+                                } else {
+                                    Text(title)
+                                }
+                            }
+                        }
+                    }
+                }
+                if hasHostMenu {
+                    Section(currentHostName.map { "服务器 · \($0)" } ?? "服务器") {
+                        if let onSelectHost {
+                            ForEach(hostChoices, id: \.id) { host in
+                                Button {
+                                    PIHaptics.selection()
+                                    onSelectHost(host.id)
+                                } label: {
+                                    if host.isCurrent {
+                                        Label(host.name, systemImage: "checkmark")
+                                    } else {
+                                        Text(host.name)
+                                    }
+                                }
+                            }
+                        }
+                        if let onManageHosts {
+                            Button("服务器管理", systemImage: "server.rack", action: onManageHosts)
                         }
                     }
                 }
             } label: {
-                PIHostBadge(name: name, icon: "folder.fill", iconTint: PIColor.accent, showsChevron: true)
+                HStack(spacing: 4) {
+                    PIHostBadge(name: name, icon: "folder.fill", iconTint: PIColor.accent, showsChevron: true)
+                    if otherPendingCount > 0 {
+                        Circle()
+                            .fill(PIColor.warning)
+                            .frame(width: 7, height: 7)
+                            .accessibilityHidden(true)
+                    }
+                }
             }
-            .accessibilityLabel("切换项目")
-            .accessibilityValue(name)
+            .accessibilityLabel("切换项目或服务器")
+            .accessibilityValue(otherPendingCount > 0 ? "\(name)，其他项目有 \(otherPendingCount) 项待处理" : name)
+            .accessibilityIdentifier("workspace.projectSwitcher")
         } else {
             PIHostBadge(name: name, icon: "folder.fill", iconTint: PIColor.accent)
         }
@@ -522,6 +705,14 @@ struct WorkspaceHome: View {
             WorkspaceMemoryEditor(memory: b.memories.first { $0.id == id }, text: text, source: source)
         case .routines: WorkspaceRoutines()
         case .delegation(let id): WorkspaceDelegation(id: id)
+        case .editRoutine(let id):
+            if let routine = b.routines.first(where: { $0.id == id }), store.supportsRoutineEdit {
+                WorkspaceComposer(routine: routine, board: b).id(id)
+            } else {
+                WorkspacePage {
+                    PIEmptyState(title: store.supportsRoutineEdit ? "例行任务已移除" : "请更新主机后再编辑例行任务", icon: "calendar")
+                }
+            }
         case .reflection: WorkspaceReflectionScreen()
         }
     }
@@ -534,9 +725,10 @@ struct WorkspaceHome: View {
 
     @ViewBuilder
     private func tasks(_ board: WorkspaceBoard) -> some View {
-        let waiting = board.runs.filter { !$0.terminal && !$0.active }
-        let active = board.runs.filter(\.active)
-        let past = board.runs.filter(\.terminal)
+        let effectiveRuns = board.runs.map { store.effectiveRun($0) }
+        let waiting = effectiveRuns.filter { !$0.terminal && !$0.active }
+        let active = effectiveRuns.filter(\.active)
+        let past = effectiveRuns.filter(\.terminal)
 
         runGroup("待我决定", runs: waiting, allowsCreation: true)
         runGroup("进行中", runs: active, allowsCreation: waiting.isEmpty)
@@ -609,12 +801,28 @@ struct WorkspaceHome: View {
     }
 
     private func activeRunRow(_ run: WorkspaceBoard.Run) -> some View {
-        WorkspaceLink(route: .task(run.id)) {
+        let liveActors = store.liveActors(forRun: run.id)
+        let runApprovals = store.approvals(forRun: run.id)
+        let liveHint: String? = {
+            if let pending = runApprovals.first { return "\(pending.botName) 正在等待审批" }
+            guard !liveActors.isEmpty else { return nil }
+            if liveActors.count == 1, let actor = liveActors.first {
+                let verb = WorkspacePolicyLabel.stageRole(actor.kind, run: run).verb
+                return "\(run.member(actor.botId)) 正在\(verb)…"
+            }
+            let names = liveActors.prefix(3).map { run.member($0.botId) }.joined(separator: "、")
+            let verb = WorkspacePolicyLabel.stageRole("write", run: run).verb
+            return "\(names) 正在并行\(verb)…"
+        }()
+        return WorkspaceLink(route: .task(run.id)) {
             VStack(alignment: .leading, spacing: PISpacing.s8) {
                 HStack(spacing: PISpacing.s8) {
                     WorkspaceRunStatusPill(run: run)
+                    if !runApprovals.isEmpty {
+                        PIStatusPill(text: "需审批", icon: "hand.raised.fill", tone: .warning)
+                    }
                     if !run.routineId.isEmpty {
-                        Label("例行", systemImage: "clock.arrow.circlepath")
+                        Label(run.manualRoutine == true ? "手动执行" : "例行", systemImage: run.manualRoutine == true ? "play.circle" : "clock.arrow.circlepath")
                             .font(PIFont.metaSmall)
                             .foregroundStyle(PIColor.text2)
                     }
@@ -622,7 +830,14 @@ struct WorkspaceHome: View {
                     Text("第 \(run.taskRevision + 1) 版").piMetadata().monospacedDigit()
                 }
                 Text(run.goal).piRowTitle().lineLimit(2)
-                if let detail = run.statusDetail { Text(detail).piCaption().lineLimit(1) }
+                if let liveHint {
+                    HStack(spacing: 6) {
+                        ProgressView().controlSize(.mini).tint(PIColor.accent)
+                        Text(liveHint).piCaption(PIColor.text2).lineLimit(1)
+                    }
+                } else if let detail = run.statusDetail {
+                    Text(detail).piCaption().lineLimit(1)
+                }
                 WorkspaceBudgetBar(run: run)
             }
             .multilineTextAlignment(.leading)
@@ -639,7 +854,7 @@ struct WorkspaceHome: View {
                         .multilineTextAlignment(.leading)
                     HStack(spacing: 6) {
                         Text(run.stateTitle)
-                            .foregroundStyle(run.statusTone.foreground)
+                            .foregroundStyle(PIColor.text2)
                         Text("·")
                             .foregroundStyle(PIColor.text3)
                         Text("\(run.requests) 次调用 · \(PIFormat.compactTokens(run.tokens)) Token")
@@ -659,9 +874,19 @@ struct WorkspaceHome: View {
 
     // MARK: - 讨论页
 
+    static func matchingPrivateTopic(for bot: WorkspaceBoard.Bot, in topics: [WorkspaceBoard.Topic]) -> WorkspaceBoard.Topic? {
+        let privateTopics = topics.filter { $0.botId == bot.id }
+        let latestActivity: (WorkspaceBoard.Topic, WorkspaceBoard.Topic) -> Bool = {
+            ($0.messages.last?.at ?? 0) < ($1.messages.last?.at ?? 0)
+        }
+        if let exact = privateTopics.filter({ $0.members.first?.version == bot.version }).max(by: latestActivity) {
+            return exact
+        }
+        return privateTopics.max(by: latestActivity)
+    }
+
     private func privateChat(_ bot: WorkspaceBoard.Bot, board: WorkspaceBoard) {
-        if let recent = board.topics.filter({ $0.botId == bot.id && $0.members.first?.version == bot.version })
-            .max(by: { ($0.messages.last?.at ?? 0) < ($1.messages.last?.at ?? 0) }) {
+        if let recent = Self.matchingPrivateTopic(for: bot, in: board.topics) {
             store.open(.topic(recent.id))
         } else {
             var command = WorkspaceCommand(.topic)
@@ -743,7 +968,8 @@ struct WorkspaceHome: View {
 
     @ViewBuilder
     private func discussions(_ board: WorkspaceBoard) -> some View {
-        let activity = Dictionary(grouping: board.runs.filter { !$0.topicId.isEmpty }, by: \.topicId)
+        let effectiveRuns = board.runs.map { store.effectiveRun($0) }
+        let activity = Dictionary(grouping: effectiveRuns.filter { !$0.topicId.isEmpty }, by: \.topicId)
             .compactMapValues { $0.max { ($0.steps.last?.at ?? $0.createdAt) < ($1.steps.last?.at ?? $1.createdAt) } }
         let sortedTopics = board.topics.sorted { topicDate($0, run: activity[$0.id]) > topicDate($1, run: activity[$1.id]) }
         if let chief = board.bots.first(where: { $0.id == board.chiefId }) {
@@ -785,6 +1011,9 @@ struct WorkspaceHome: View {
         let lastTime = date > 0 ? Date(timeIntervalSince1970: Double(date) / 1000) : nil
         let summary = date > (topic.messages.last?.at ?? 0) ? run.map { $0.stateTitle + " · " + $0.goal } : nil
         let primaryBot = topic.members.first { $0.id == topic.botId } ?? topic.members.first
+        let topicApprovals = store.approvals(forTopic: topic.id)
+        let liveChat = store.liveChatActors(forTopic: topic.id)
+        let liveRunActors = run.map { store.liveActors(forRun: $0.id) } ?? []
         return VStack(spacing: 0) {
             WorkspaceLink(route: .topic(topic.id), minHeight: 58) {
                 if topic.isPrivate, let primaryBot {
@@ -796,6 +1025,9 @@ struct WorkspaceHome: View {
                     HStack(spacing: PISpacing.s8) {
                         Text(topic.name).piRowTitle()
                             .lineLimit(1)
+                        if !topicApprovals.isEmpty {
+                            PIStatusPill(text: "需审批", tone: .warning)
+                        }
                         Spacer(minLength: PISpacing.s4)
                         if let lastTime {
                             Text(lastTime.formatted(.relative(presentation: .named)))
@@ -804,9 +1036,18 @@ struct WorkspaceHome: View {
                         }
                     }
                     HStack(spacing: 6) {
-                        if topic.pending != nil {
+                        if let pending = topicApprovals.first {
+                            Text("\(pending.botName) 正在等待审批").piCaption(PIColor.text2).lineLimit(1)
+                        } else if let chatActor = liveChat.first {
+                            ProgressView().controlSize(.mini).tint(PIColor.accent)
+                            Text("\(store.botName(chatActor.botId)) 正在回复…").piCaption(PIColor.text2).lineLimit(1)
+                        } else if let runActor = liveRunActors.first, let run {
+                            ProgressView().controlSize(.mini).tint(PIColor.accent)
+                            let verb = WorkspacePolicyLabel.stageRole(runActor.kind, run: run).verb
+                            Text("\(run.member(runActor.botId)) 正在\(verb)…").piCaption(PIColor.text2).lineLimit(1)
+                        } else if topic.pending != nil {
                             ProgressView().controlSize(.mini)
-                            Text("正在回复…").piCaption(PIColor.accent)
+                            Text("正在回复…").piCaption(PIColor.text2)
                         } else if let error = topic.error {
                             Image(systemName: "exclamationmark.triangle.fill")
                                 .font(.system(size: 11))
@@ -830,6 +1071,8 @@ struct WorkspaceHome: View {
 
     @ViewBuilder
     private func management(_ board: WorkspaceBoard) -> some View {
+        let supportsBudgetDefaults = (connection.info?.supports(.workspaceLibrary) == true && connection.info?.supports(.workspaceTaskBudget) == true)
+            || (board.sharedLibrary == true && board.supportsUnlimitedTaskBudget == true)
         PIGroup {
             PIListRow(
                 title: "角色与团队",
@@ -841,6 +1084,22 @@ struct WorkspaceHome: View {
                 showsDivider: true
             ) {
                 store.open(.library)
+            }
+            if supportsBudgetDefaults {
+                PIListRow(
+                    title: "Bots 任务默认预算",
+                    subtitle: store.usesLegacyWorkspace ? "新任务的执行预算" : board.taskBudgetDefaults.map { defaults in
+                        WorkspacePolicyLabel.compactManagementSubtitle(defaults)
+                    } ?? "默认预算、工具权限与交付策略",
+                    icon: "gauge.with.dots.needle.50percent",
+                    iconTint: PIColor.accent,
+                    showsChevron: true,
+                    showsDivider: true
+                ) {
+                    PIHaptics.light()
+                    showingBudgetDefaults = true
+                }
+                .accessibilityIdentifier("workspace.management.taskBudgetDefaults")
             }
             PIListRow(
                 title: "长期记忆",
@@ -861,6 +1120,7 @@ struct WorkspaceHome: View {
             ) {
                 store.open(.routines)
             }
+            .accessibilityIdentifier("workspace.management.routines")
             if board.chiefId != nil {
                 let ready = board.runs.filter { $0.reflection?.status == "ready" }.count
                 let status = board.reviewSettings?.hasEnabledTargets == false ? "已暂停" : "已授权"
@@ -881,9 +1141,61 @@ struct WorkspaceHome: View {
             .accessibilityIdentifier("workspace.tokenActivity")
         }
 
-        VStack(alignment: .leading, spacing: PISpacing.s8) {
-            WorkspaceModelPickerGroup(title: "默认对话模型")
-            WorkspaceFieldNote(text: "仅用于未指定专用模型的助手。")
+        WorkspaceModelPickerGroup(title: "默认对话模型")
+
+        if isRootTab, !hostChoices.isEmpty {
+            PIGroup("当前服务器") {
+                if hostChoices.count > 1, let onSelectHost {
+                    Menu {
+                        ForEach(hostChoices, id: \.id) { host in
+                            Button {
+                                PIHaptics.selection()
+                                onSelectHost(host.id)
+                            } label: {
+                                if host.isCurrent {
+                                    Label(host.name, systemImage: "checkmark")
+                                } else {
+                                    Text(host.name)
+                                }
+                            }
+                        }
+                        if let onManageHosts {
+                            Divider()
+                            Button("服务器管理", systemImage: "server.rack", action: onManageHosts)
+                        }
+                    } label: {
+                        HStack(spacing: PISpacing.s12) {
+                            PIRowIcon(systemName: "server.rack", tint: PIColor.accent)
+                            VStack(alignment: .leading, spacing: 2) {
+                                Text(currentHostName ?? "服务器").piRowTitle()
+                                Text("共 \(hostChoices.count) 台，点按切换").piCaption()
+                            }
+                            Spacer(minLength: PISpacing.s8)
+                            Image(systemName: "chevron.up.chevron.down")
+                                .font(.caption.weight(.semibold))
+                                .foregroundStyle(PIColor.text3)
+                                .accessibilityHidden(true)
+                        }
+                        .piRowInsets()
+                        .frame(minHeight: PIMetrics.listRowMinHeight)
+                        .contentShape(Rectangle())
+                    }
+                    .buttonStyle(PIPressableButtonStyle())
+                    .accessibilityLabel("切换服务器，当前 \(currentHostName ?? "服务器")")
+                    .accessibilityIdentifier("workspace.management.hostSwitcher")
+                } else if let onManageHosts {
+                    PIListRow(
+                        title: currentHostName ?? "服务器",
+                        subtitle: "查看连接或切换其他服务器",
+                        icon: "server.rack",
+                        iconTint: PIColor.accent,
+                        showsChevron: true,
+                        showsDivider: false,
+                        action: onManageHosts
+                    )
+                    .accessibilityIdentifier("workspace.management.hostSwitcher")
+                }
+            }
         }
     }
 }

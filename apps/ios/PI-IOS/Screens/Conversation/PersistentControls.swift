@@ -38,7 +38,7 @@ extension RACPPersistentState {
 }
 
 struct PersistentToggle: View {
-    @ObservedObject var session: SessionController
+    let session: SessionController
     let model: AppModel
     let isSubmitting: Bool
 
@@ -79,13 +79,13 @@ struct PersistentToggle: View {
 }
 
 struct PersistentStatus: View {
-    @ObservedObject var session: SessionController
+    let session: SessionController
     let isSubmitting: Bool
     @Binding var showingPersistent: Bool
     @Binding var persistentTarget: PersistentEditTarget?
     let answer: (RACPTurnRef) -> Void
     let persistentTurn: RACPTurnRef?
-    @EnvironmentObject private var connection: ConnectionModel
+    @Environment(ConnectionModel.self) private var connection
     @State private var checkpointToResume: RACPTurnRef?
 
     private func statusAction(_ label: String) -> some View {

@@ -82,14 +82,25 @@ extension RACPClient {
     }
 
     public func resolveTaskNotice(_ route: TaskNotificationRoute) async throws -> ResolvedTaskNotice {
-        let result: ResolvedTaskNotice = try await deliveryRequest(.taskResolve, capability: .taskNotifications, params: [
+        guard case .session(let result) = try await resolveNotificationTarget(route) else {
+            throw RACPClientError.protocolMismatch("通知目标无效")
+        }
+        return result
+    }
+
+    public func resolveNotificationTarget(_ route: TaskNotificationRoute) async throws -> ResolvedNotificationTarget {
+        let target: ResolvedNotificationTarget = try await deliveryRequest(.taskResolve, capability: .taskNotifications, params: [
             "locator": .string(route.id.uuidString.lowercased())
         ])
+        guard case .session(let result) = target else {
+            guard serverInfo?.supports(.workspaceSoloRoutines) == true else { throw RACPClientError.protocolMismatch("通知目标无效") }
+            return target
+        }
         guard result.turn.matches(sessionID: result.notice.sessionId, turnID: result.notice.turnId), result.turn.hasKnownStatus,
               result.notice.kind == .approval || result.notice.kind.rawValue == result.turn.status,
               !result.actionable || (result.notice.kind == .approval && result.turn.status == "waiting_approval" &&
                                      result.notice.approvalId?.isEmpty == false && result.notice.revision != nil)
         else { throw RACPClientError.protocolMismatch("通知目标无效") }
-        return result
+        return target
     }
 }

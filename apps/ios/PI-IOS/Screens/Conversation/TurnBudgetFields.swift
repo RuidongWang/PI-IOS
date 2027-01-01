@@ -71,7 +71,7 @@ struct TurnBudgetFields: View {
                           range: "1–1000", value: $draft.requests, last: true)
                 }
                 if !allowsUnlimited {
-                    WorkspaceFieldNote(text: "此服务器暂不支持不限预算。请更新 PI-adaptor 后重新连接。")
+                    PIInlineMessage(kind: .info, text: "此服务器暂不支持不限预算。请更新 PI-adaptor 后重新连接。")
                 } else if draft.budget(persistent: true)?.hasUnlimitedLimit == true {
                     PIInlineMessage(kind: .warning, text: "取消上限可能增加费用，持续无进展时仍会停止。")
                         .accessibilityIdentifier("budget.unlimitedWarning")
@@ -84,7 +84,10 @@ struct TurnBudgetFields: View {
                     input("总 Token", id: "tokens", range: "1–100000000", text: $draft.tokens.text, showsDivider: true)
                     input("执行秒数", id: "seconds", range: "1–86400", text: $draft.seconds.text, showsDivider: false)
                 }
-                WorkspaceFieldNote(text: "运行时间包含等待、审批和重试，不含排队。Token 在模型返回后核算，单次请求可能超额。达到上限后停止，不撤回已执行的操作。")
+                PIInlineMessage(
+                    kind: .info,
+                    text: "运行时间包含等待、审批和重试，不含排队。Token 在模型返回后核算，单次请求可能超额。达到上限后停止，不撤回已执行的操作。"
+                )
             }
         }
     }

@@ -21,6 +21,20 @@ private struct WorkspaceWrite: Encodable, Sendable {
     }
 }
 
+private struct WorkspaceApproveParams: Encodable, Sendable {
+    let projectId: String
+    let approvalId: String
+    let decision: WorkspaceApprovalDecision
+    let expectedRevision: Int?
+}
+
+private struct WorkspaceResultsPage: Decodable, Sendable {
+    let projectId, topicId: String
+    let before: Int?
+    let messages: [WorkspaceBoard.Message]
+    let run: WorkspaceBoard.Run?
+}
+
 extension RACPClient {
     private func requireWorkspace(projectID: String? = nil) throws {
         guard serverInfo?.supports(.workspace) == true else {
@@ -48,6 +62,35 @@ extension RACPClient {
         return board
     }
 
+    public func earlierRoutineResults(projectID: String, topicID: String, before: Int) async throws -> [WorkspaceBoard.Message] {
+        try requireWorkspace(projectID: projectID)
+        guard serverInfo?.supports(.workspaceSoloRoutines) == true, before > 0 else {
+            throw RACPClientError.server(code: .capabilityUnavailable, message: nil)
+        }
+        let page: WorkspaceResultsPage = try await request(.workspaceResults, params: .object([
+            "projectId": .string(projectID), "topicId": .string(topicID), "before": .integer(Int64(before))
+        ]))
+        guard page.projectId == projectID, page.topicId == topicID, page.before == before,
+              (1...min(before, 10)).contains(page.messages.count), page.run == nil,
+              Set(page.messages.compactMap(\.routineRunId)).count == page.messages.count else {
+            throw RACPClientError.malformedFrame("私聊历史结果不匹配")
+        }
+        return page.messages
+    }
+
+    public func archivedRoutineResult(projectID: String, runID: String) async throws -> (WorkspaceBoard.Run, WorkspaceBoard.Message) {
+        try requireWorkspace(projectID: projectID)
+        guard serverInfo?.supports(.workspaceSoloRoutines) == true else {
+            throw RACPClientError.server(code: .capabilityUnavailable, message: nil)
+        }
+        let page: WorkspaceResultsPage = try await request(.workspaceResults, params: ["projectId": projectID, "runId": runID])
+        guard page.projectId == projectID, let run = page.run, run.id == runID, run.dispatch == "direct", run.terminal,
+              run.topicId == page.topicId, run.resultTopicId == page.topicId, !run.routineId.isEmpty,
+              page.messages.count == 1, let message = page.messages.first, message.routineRunId == runID,
+              message.author == run.botId else { throw RACPClientError.malformedFrame("例行任务结果不匹配") }
+        return (run, message)
+    }
+
     public func earlierWorkspaceSteps(projectID: String, runID: String, before: Int) async throws -> [WorkspaceBoard.Step] {
         try requireWorkspace(projectID: projectID)
         guard !projectID.isEmpty, !runID.isEmpty, before > 0 else {
@@ -72,6 +115,29 @@ extension RACPClient {
                                apiKey: String? = nil, binding: RACPProviderKeyBinding? = nil,
                                providerKeys: [WorkspaceProviderKey] = []) async throws -> WorkspaceBoard {
         try requireWorkspace(projectID: board.projectId)
+        if command.action == .runRoutineNow {
+            guard serverInfo?.supports(.workspaceRoutineRunNow) == true else {
+                throw RACPClientError.server(code: .capabilityUnavailable, message: "请更新 PI-adaptor 后再立即执行例行任务。")
+            }
+            guard !board.projectId.isEmpty, let routine = board.routines.first(where: { $0.id == command.id }) else {
+                throw RACPClientError.server(code: .notFound, message: "例行任务已移除。")
+            }
+            if routine.plan.toolPolicy == .fullAccess && serverInfo?.supports(.workspaceFullAccess) != true {
+                throw RACPClientError.server(code: .capabilityUnavailable, message: "当前主机不支持计划的完全权限设置。")
+            }
+        }
+        if command.action == .editRoutine || (command.action == .routine && command.dispatch != "direct" && command.schedule != nil) {
+            guard serverInfo?.supports(.workspaceRoutineEdit) == true else {
+                throw RACPClientError.server(code: .capabilityUnavailable, message: "请更新 PI-adaptor 后再编辑例行任务或使用团队日历计划。")
+            }
+        }
+        if (command.action == .routineSettings || (command.action == .routine && command.dispatch == "direct")),
+           serverInfo?.supports(.workspaceSoloRoutines) != true {
+            throw RACPClientError.server(code: .capabilityUnavailable, message: "请更新 PI-adaptor 后再使用单人例行任务。")
+        }
+        if command.toolPolicy == .fullAccess && serverInfo?.supports(.workspaceFullAccess) != true {
+            throw RACPClientError.server(code: .capabilityUnavailable, message: "请更新 PI-adaptor 后再使用完全权限。")
+        }
         if command.unlimitedRepairs != nil, board.supportsUnlimitedRepairs != true {
             throw RACPClientError.server(code: .capabilityUnavailable, message: "当前主机不支持返工不限，请更新 PI-adaptor。")
         }
@@ -83,7 +149,7 @@ extension RACPClient {
                 throw RACPClientError.server(code: .capabilityUnavailable, message: "当前主机不支持任务默认预算")
             }
         }
-        if [.draft, .edit, .routine].contains(command.action), board.supportsUnlimitedTaskBudget != true {
+        if [.draft, .edit, .routine, .editRoutine].contains(command.action), board.supportsUnlimitedTaskBudget != true {
             if command.maxRequests == 0 || command.maxSeconds == 0 {
                 throw RACPClientError.server(code: .capabilityUnavailable, message: "当前主机不支持取消请求次数或执行时长上限")
             }
@@ -128,5 +194,42 @@ extension RACPClient {
         struct Reply: Decodable, Sendable { let manifest: String }
         let reply: Reply = try await request(.workspaceExport, params: ["projectId": projectID, "teamId": teamID])
         return Data(reply.manifest.utf8)
+    }
+
+    public func approveWorkspaceTool(
+        projectID: String,
+        approvalID: String,
+        decision: WorkspaceApprovalDecision,
+        expectedRevision: Int? = nil
+    ) async throws -> WorkspaceApprovalResponse {
+        try requireWorkspace(projectID: projectID)
+        guard serverInfo?.supports(.workspaceTools) == true else {
+            throw RACPClientError.server(code: .capabilityUnavailable, message: "当前主机不支持工具审批")
+        }
+        guard !projectID.isEmpty, !approvalID.isEmpty else {
+            throw RACPClientError.server(code: .invalidArgument, message: "无效的工具审批参数")
+        }
+        return try await request(
+            .workspaceApprove,
+            params: WorkspaceApproveParams(
+                projectId: projectID,
+                approvalId: approvalID,
+                decision: decision,
+                expectedRevision: expectedRevision
+            )
+        )
+    }
+
+    public func projectFiles(projectID: String, query: String = "") async throws -> RACPProjectFiles {
+        guard serverInfo?.supports(.projectFiles) == true else {
+            throw RACPClientError.server(code: .capabilityUnavailable, message: nil)
+        }
+        guard !projectID.isEmpty else {
+            throw RACPClientError.server(code: .invalidArgument, message: "无效的项目标识")
+        }
+        return try await request(.projectFiles, params: .object([
+            "projectId": .string(projectID),
+            "query": .string(query)
+        ]))
     }
 }

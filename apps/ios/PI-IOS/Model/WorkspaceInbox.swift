@@ -1,7 +1,6 @@
 import Foundation
 import Observation
 import PIiOSCore
-import PIiOSNet
 
 struct WorkspaceSummary: Codable, Sendable {
     let binding: TaskBinding
@@ -18,23 +17,49 @@ struct WorkspaceSummary: Codable, Sendable {
 
     /// No alert on first connection, progress updates, budget changes or replay.
     func notice(comparedTo previous: Self?) -> WorkspaceInboxSnapshot.Item? {
-        guard let previous, binding == previous.binding else { return nil }
-        return snapshot.items.first { item in
+        notices(comparedTo: previous).first
+    }
+
+    func notices(comparedTo previous: Self?, remoteEnabled: Bool = false) -> [WorkspaceInboxSnapshot.Item] {
+        guard let previous, binding == previous.binding else { return [] }
+        var includedTeamUpdate = false
+        return snapshot.items.filter { item in
             let before = previous.snapshot.items.first { $0.id == item.id && $0.projectId == item.projectId }
-            if item.status == "draft" {
-                return item.routine && before == nil && Double(item.createdAt) > previous.date.timeIntervalSince1970 * 1_000
+            if item.notifyOnResult != nil || item.resultTopicId != nil {
+                guard item.notifyOnResult == true, item.resultTopicId != nil, !remoteEnabled,
+                      item.status == "completed" || item.status == "failed" else { return false }
+                if let before { return before.status != item.status || before.resultTopicId == nil }
+                let cutoff = previous.snapshot.observedAt.map(Double.init) ?? previous.date.timeIntervalSince1970 * 1_000
+                return Double(item.resultAt ?? item.createdAt) >= cutoff
             }
-            guard ["planned", "approval", "budget", "conflict", "paused", "uncertain", "failed", "completed", "accepted"].contains(item.status) else { return false }
-            guard let before else { return Double(item.createdAt) > previous.date.timeIntervalSince1970 * 1_000 }
-            return before.status != item.status || before.taskRevision != item.taskRevision || before.attempt != item.attempt
+            guard !includedTeamUpdate else { return false }
+            let changed: Bool
+            if item.status == "draft" {
+                changed = item.routine && before == nil && Double(item.createdAt) > previous.date.timeIntervalSince1970 * 1_000
+            } else {
+                guard ["planned", "approval", "budget", "conflict", "paused", "uncertain", "failed", "completed", "accepted"].contains(item.status) else { return false }
+                if let before {
+                    changed = before.status != item.status || before.taskRevision != item.taskRevision || before.attempt != item.attempt
+                } else {
+                    changed = Double(item.createdAt) > previous.date.timeIntervalSince1970 * 1_000
+                }
+            }
+            if changed { includedTeamUpdate = true }
+            return changed
         }
     }
 }
 
+struct WorkspaceOfflineGoalCacheEntry: Codable, Equatable, Sendable {
+    let binding: TaskBinding
+    var goalsByProject: [String: [String: String]]
+}
+
 /// All writes and removal are ordered. Only encrypted, strictly typed metadata reaches the cache.
-private enum WorkspaceSummaryCache {
+enum WorkspaceSummaryCache {
     static let queue = DispatchQueue(label: "dev.piios.workspace-summary", qos: .utility)
     static func key(_ id: UUID) -> String { "workspace.summary.v1." + id.uuidString }
+    static func goalsKey(_ id: UUID) -> String { "workspace.goals.v1." + id.uuidString }
 
     static func load(_ binding: TaskBinding) async -> WorkspaceSummary? {
         await withCheckedContinuation { reply in
@@ -55,13 +80,43 @@ private enum WorkspaceSummaryCache {
         }
     }
     static func remove(_ hostID: UUID) {
-        queue.async { UserDefaults.standard.removeObject(forKey: key(hostID)) }
+        queue.async {
+            UserDefaults.standard.removeObject(forKey: key(hostID))
+            UserDefaults.standard.removeObject(forKey: goalsKey(hostID))
+        }
+    }
+
+    static func loadGoals(_ binding: TaskBinding) async -> [String: [String: String]] {
+        await withCheckedContinuation { reply in
+            queue.async {
+                guard let data = UserDefaults.standard.string(forKey: goalsKey(binding.hostID)), data.hasPrefix("enc:v1:"),
+                      let json = OfflineCacheCipher.openOrNil(data),
+                      let entry = try? JSONDecoder().decode(WorkspaceOfflineGoalCacheEntry.self, from: Data(json.utf8)),
+                      entry.binding == binding else { reply.resume(returning: [:]); return }
+                reply.resume(returning: entry.goalsByProject)
+            }
+        }
+    }
+
+    static func writeGoals(_ entry: WorkspaceOfflineGoalCacheEntry) {
+        queue.async {
+            guard let data = try? JSONEncoder().encode(entry),
+                  let sealed = try? OfflineCacheCipher.seal(String(decoding: data, as: UTF8.self)) else { return }
+            UserDefaults.standard.set(sealed, forKey: goalsKey(entry.binding.hostID))
+        }
+    }
+
+    static func flush() async {
+        await withCheckedContinuation { (reply: CheckedContinuation<Void, Never>) in
+            queue.async { reply.resume() }
+        }
     }
 }
 
 @Observable @MainActor
 final class WorkspaceInbox {
     private var last: WorkspaceSummary?
+    private(set) var cachedGoals: [String: [String: String]] = [:]
     @ObservationIgnored var filterForDisplay: (WorkspaceSummary) -> WorkspaceSummary? = { _ in nil }
     var visible: WorkspaceSummary? { last.flatMap(filterForDisplay) }
     @ObservationIgnored private var load: Task<Void, Never>?
@@ -70,19 +125,53 @@ final class WorkspaceInbox {
     @ObservationIgnored private var dirty = false
     @ObservationIgnored private var generation = UUID()
 
+    func goalTitle(projectID: String, runID: String) -> String? {
+        cachedGoals[projectID]?[runID]
+    }
+
+    func recordGoals(from board: WorkspaceBoard, binding: TaskBinding?) {
+        guard !board.projectId.isEmpty, let binding, self.binding == binding else { return }
+        var projectGoals: [String: String] = [:]
+        for run in board.runs.prefix(200) {
+            let trimmed = run.goal.trimmingCharacters(in: .whitespacesAndNewlines)
+            if !trimmed.isEmpty {
+                projectGoals[run.id] = String(trimmed.prefix(160))
+            }
+        }
+        guard cachedGoals[board.projectId] != projectGoals else { return }
+        if projectGoals.isEmpty {
+            cachedGoals.removeValue(forKey: board.projectId)
+        } else {
+            cachedGoals[board.projectId] = projectGoals
+        }
+        WorkspaceSummaryCache.writeGoals(
+            WorkspaceOfflineGoalCacheEntry(binding: binding, goalsByProject: cachedGoals)
+        )
+    }
+
     func select(_ next: TaskBinding?) {
         guard binding != next else { return }
         generation = UUID()
         binding = next
         last = nil
+        cachedGoals = [:]
         sync?.cancel()
         sync = nil
         load?.cancel()
         guard let next else { return }
         load = Task { [weak self] in
-            let snapshot = await WorkspaceSummaryCache.load(next)
-            guard !Task.isCancelled, self?.binding == next, self?.last == nil else { return }
-            self?.last = snapshot
+            async let snapshot = WorkspaceSummaryCache.load(next)
+            async let goals = WorkspaceSummaryCache.loadGoals(next)
+            let (loadedSnapshot, loadedGoals) = await (snapshot, goals)
+            guard !Task.isCancelled, let self, self.binding == next else { return }
+            if self.last == nil { self.last = loadedSnapshot }
+            if !loadedGoals.isEmpty {
+                var merged = loadedGoals
+                for (projectID, runs) in self.cachedGoals {
+                    merged[projectID] = runs
+                }
+                self.cachedGoals = merged
+            }
         }
     }
     func clear(_ id: UUID) {
@@ -106,15 +195,22 @@ final class WorkspaceInbox {
                 let current = connection.currentConnectionGeneration
                 do {
                     let items = try await client.workspaceInbox()
+                    // On reconnect the local inbox can arrive before the Bark preference.
+                    if items.items.contains(where: { $0.resultTopicId != nil && $0.notifyOnResult == true }) {
+                        await connection.tasks.initialReminderRefresh?.value
+                    }
                     guard !Task.isCancelled, generation == stamp, current == connection.currentConnectionGeneration,
                           connection.onlineTaskBinding == binding, connection.activeClient === client else { continue }
-                    let changed = last?.snapshot != items
+                    let changed = last?.snapshot.items != items.items || last?.snapshot.truncated != items.truncated ||
+                        (last?.snapshot.observedAt == nil && items.observedAt != nil)
                     guard changed || (last?.date.timeIntervalSinceNow ?? 0) < -60 else { continue }
                     let snapshot = WorkspaceSummary(binding: binding, date: Date(), snapshot: items)
-                    let change = changed ? filterForDisplay(snapshot)?.notice(comparedTo: last) : nil
+                    let changes = changed ? filterForDisplay(snapshot)?.notices(comparedTo: last,
+                        remoteEnabled: connection.tasks.reminders?.enabled == true) ?? [] : []
                     last = snapshot
                     WorkspaceSummaryCache.write(snapshot)
-                    if let change {
+                    for change in changes {
+                        guard generation == stamp, connection.onlineTaskBinding == binding else { return }
                         await LocalNotificationCoordinator.shared.notifyWorkspace(change, binding: binding)
                     }
                 } catch {

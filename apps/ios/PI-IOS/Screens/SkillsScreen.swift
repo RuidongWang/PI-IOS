@@ -2,7 +2,7 @@ import SwiftUI
 import PIiOSCore
 
 struct SkillsScreen: View {
-    @EnvironmentObject private var connection: ConnectionModel
+    @Environment(ConnectionModel.self) private var connection
 
     /// 列表的「五种现实」：idle / loading / loaded / failed(+旧数据)。
     /// 只有 `.loaded([])` 才允许画空态；断线与失败保留上一次成功的数据。
@@ -111,11 +111,13 @@ struct SkillsScreen: View {
         let locked = install.phase.isSubmitting
         PIGroup("安装来源") {
             VStack(alignment: .leading, spacing: PISpacing.s12) {
-                Picker("来源类型", selection: $sourceType) {
-                    Text("公开 Git").tag("git")
-                    Text("服务器目录").tag("directory")
-                }
-                .pickerStyle(.segmented)
+                PISegmentedControl(
+                    items: [
+                        PISegmentedItem(value: "git", title: "公开 Git"),
+                        PISegmentedItem(value: "directory", title: "服务器目录"),
+                    ],
+                    selection: $sourceType
+                )
                 .accessibilityIdentifier("skills.sourceType")
                 PIFormField(label: sourceType == "git" ? "Git URL" : "服务器目录") {
                     TextField(

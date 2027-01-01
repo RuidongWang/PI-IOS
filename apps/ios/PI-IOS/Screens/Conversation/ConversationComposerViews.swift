@@ -15,10 +15,16 @@ extension ConversationScreen {
         return VStack(alignment: .leading, spacing: PISpacing.s4) {
             if session.pendingApprovals.isEmpty && !session.isTurnRunning { composerModelAvailabilityNotice }
             if let review = session.submissionReview, review.intent == session.makeSendIntent() {
-                Button("已核对记录，允许下次作为新指令发送") {
+                Button {
                     Task { await session.confirmReviewedSubmission(review) }
+                } label: {
+                    Text("已核对记录，允许下次作为新指令发送")
+                        .font(PIFont.meta)
+                        .foregroundStyle(PIColor.accent)
+                        .frame(minHeight: PIMetrics.minHitTarget, alignment: .leading)
+                        .contentShape(Rectangle())
                 }
-                .font(PIFont.meta)
+                .buttonStyle(.plain)
                 .disabled(session.isBusy || !session.sendAdmission.isAllowed)
                 .accessibilityIdentifier("composer.reviewSubmission")
             }
@@ -60,19 +66,29 @@ extension ConversationScreen {
                     Spacer(minLength: PISpacing.s4)
                     if photoReadNeedsConfirmation {
                         // U16：部分失败时不允许无提示发送子集，必须显式确认。
-                        Button("仍要发送已读取的图片") {
+                        Button {
                             photoReadAcknowledged = true
+                        } label: {
+                            Text("仍要发送已读取的图片")
+                                .font(PIFont.metaSmall.weight(.semibold))
+                                .foregroundStyle(PIColor.accent)
+                                .frame(minWidth: PIMetrics.minHitTarget, minHeight: PIMetrics.minHitTarget)
+                                .contentShape(Rectangle())
                         }
-                        .font(PIFont.metaSmall.weight(.semibold))
-                        .foregroundStyle(PIColor.accent)
+                        .buttonStyle(.plain)
                         .accessibilityIdentifier("composer.confirmPartialPhotos")
                     } else if photoReadSucceededCount == 0 {
                         // 全部失败：给出明确的关闭入口，保留“失败可见”而不是静默跳过。
-                        Button("知道了") {
+                        Button {
                             photoReadFailureCount = 0
+                        } label: {
+                            Text("知道了")
+                                .font(PIFont.metaSmall.weight(.semibold))
+                                .foregroundStyle(PIColor.text2)
+                                .frame(minWidth: PIMetrics.minHitTarget, minHeight: PIMetrics.minHitTarget)
+                                .contentShape(Rectangle())
                         }
-                        .font(PIFont.metaSmall.weight(.semibold))
-                        .foregroundStyle(PIColor.text2)
+                        .buttonStyle(.plain)
                         .accessibilityIdentifier("composer.dismissPhotoReadFailure")
                     }
                 }
@@ -89,20 +105,23 @@ extension ConversationScreen {
                                     session.removeAttachment(id: attachment.id)
                                 } label: {
                                     Image(systemName: "xmark.circle.fill")
+                                        .frame(width: PIMetrics.minHitTarget, height: PIMetrics.minHitTarget)
+                                        .contentShape(Rectangle())
                                 }
                                 .buttonStyle(.plain)
                                 .accessibilityLabel("移除附件")
                                 .accessibilityIdentifier("composer.removeAttachment.\(attachment.id)")
                             }
                             .font(PIFont.meta)
-                            .padding(.horizontal, PISpacing.s8)
-                            .padding(.vertical, PISpacing.s4)
+                            .padding(.leading, PISpacing.s12)
+                            .padding(.trailing, PISpacing.s4)
                             .piGlassCapsule()
                         }
                     }
                 }
             }
-            HStack(alignment: .bottom, spacing: PISpacing.s4) {
+            PIComposerContainer(horizontalPadding: 5, verticalPadding: 5) {
+                HStack(alignment: .bottom, spacing: PISpacing.s4) {
                 composerActions
                     .photosPicker(isPresented: $showingPhotos, selection: $selectedPhotos,
                                   maxSelectionCount: max(1, 10 - session.pendingAttachments.count), matching: .images)
@@ -229,12 +248,8 @@ extension ConversationScreen {
                 .accessibilityIdentifier(showsAbortButton ? "conversation.interrupt" : "conversation.send")
                 .accessibilityLabel(showsAbortButton ? "中止" : isSubmitting ? "正在提交" : showsQueueButton ? "排入下一轮" : "发送")
                 .accessibilityHint(!showsAbortButton && session.isTurnRunning ? "排入下一轮，不会修改当前任务" : "")
+                }
             }
-            .padding(.leading, 5)
-            .padding(.trailing, 5)
-            .padding(.vertical, 5)
-            .accessibilityElement(children: .contain)
-            .piGlassInputSurface(cornerRadius: 26)
             // 模型入口压在输入框下面：输入区是这一屏的操作焦点，
             // 会话模型只是补充信息，排在最后一行，不抢输入框上方的位置。
             if session.pendingApprovals.isEmpty {
@@ -244,10 +259,8 @@ extension ConversationScreen {
         }
         .padding(.horizontal, PIMetrics.pageMargin)
         .padding(.top, PISpacing.s4)
-        // 外层 VStack 已忽略底部容器安全区（键盘仍正常避让）：
-        // 显示模型 chip 时，chip 靠右与正中 home indicator 错开，留 4pt 呼吸；
-        // 审批期间隐藏 chip 时多留底边距，避免输入胶囊贴上 home indicator。
-        .padding(.bottom, session.pendingApprovals.isEmpty ? PISpacing.s4 : PISpacing.s16)
+        .padding(.bottom, PISpacing.s8)
+        .background(PIColor.page)
     }
 
     func cancelPhotoRead() {
@@ -446,28 +459,16 @@ extension ConversationScreen {
                 .accessibilityLabel("思考档位 · \(thinkingText)")
             }
 
-            Button {
-                PIHaptics.selection()
+            PIComposerModelChip(
+                title: label,
+                usesGlassCapsule: false,
+                isEnabled: !(session.isTurnRunning || session.isBusy || !session.isOnline),
+                accessibilityLabelText: label,
+                accessibilityHintText: "打开会话配置",
+                identifier: "composer.modelChip"
+            ) {
                 showingConfig = true
-            } label: {
-                HStack(spacing: 5) {
-                    Text(label).lineLimit(1).truncationMode(.middle)
-                    Image(systemName: "chevron.up.chevron.down")
-                        .font(.system(size: 9, weight: .semibold))
-                        .foregroundStyle(PIColor.text3)
-                        .accessibilityHidden(true)
-                }
-                .font(PIFont.captionStrong)
-                .foregroundStyle(PIColor.text2)
-                .padding(.horizontal, PISpacing.s8)
-                .frame(minHeight: PIMetrics.minHitTarget)
-                .contentShape(Rectangle())
             }
-            .buttonStyle(PIPressableButtonStyle())
-            .disabled(session.isTurnRunning || session.isBusy || !session.isOnline)
-            .accessibilityIdentifier("composer.modelChip")
-            .accessibilityLabel(label)
-            .accessibilityHint("打开会话配置")
         }
     }
 
@@ -567,31 +568,31 @@ extension ConversationScreen {
     func offlineDraftComposer(hostID: UUID, sessionID: String) -> some View {
         let key = "\(hostID.uuidString):\(sessionID)"
         return VStack(alignment: .leading, spacing: PISpacing.s4) {
-            HStack(spacing: PISpacing.s8) {
-                Image(systemName: "square.and.pencil")
-                    .font(.system(size: 13, weight: .semibold))
-                    .foregroundStyle(PIColor.text3)
-                    .frame(width: 30, height: 30)
-                    .accessibilityHidden(true)
-                TextField("离线暂存草稿，联网后自动带入…", text: $offlineDraftText, axis: .vertical)
-                    .lineLimit(1...4)
-                    .textFieldStyle(.plain)
-                    .font(PIFont.body)
-                    .foregroundStyle(PIColor.text)
-                    .frame(minHeight: PIMetrics.minHitTarget)
-                    .accessibilityLabel("离线暂存草稿")
-                    .accessibilityIdentifier("conversation.offlineDraftComposer")
-                if !offlineDraftText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-                    PIStatusPill(text: "已暂存", tone: .accent)
+            PIComposerContainer(horizontalPadding: 10, verticalPadding: 4) {
+                HStack(spacing: PISpacing.s8) {
+                    Image(systemName: "square.and.pencil")
+                        .font(.footnote.weight(.semibold))
+                        .foregroundStyle(PIColor.text3)
+                        .frame(width: 30, height: 30)
+                        .accessibilityHidden(true)
+                    TextField("离线暂存草稿，联网后自动带入…", text: $offlineDraftText, axis: .vertical)
+                        .lineLimit(1...4)
+                        .textFieldStyle(.plain)
+                        .font(PIFont.body)
+                        .foregroundStyle(PIColor.text)
+                        .frame(minHeight: PIMetrics.minHitTarget)
+                        .accessibilityLabel("离线暂存草稿")
+                        .accessibilityIdentifier("conversation.offlineDraftComposer")
+                    if !offlineDraftText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                        PIStatusPill(text: "已暂存", tone: .accent)
+                    }
                 }
             }
-            .padding(.horizontal, 10)
-            .padding(.vertical, 4)
-            .piGlassInputSurface(cornerRadius: 26)
         }
         .padding(.horizontal, PIMetrics.pageMargin)
         .padding(.top, PISpacing.s4)
-        .padding(.bottom, PISpacing.s16)
+        .padding(.bottom, PISpacing.s8)
+        .background(PIColor.page)
         .onAppear {
             if offlineDraftSessionKey != key {
                 offlineDraftSessionKey = key
@@ -648,7 +649,7 @@ extension ConversationScreen {
         var title: String?
         if let providerID = session.selectedProviderId,
            let modelID = session.selectedModelId {
-            let credential = session.providerCredential?(providerID)
+            let credential = await session.providerCredential?(providerID)
             let binding = credential?.baseURL.flatMap { baseURL in
                 baseURL.isEmpty ? nil : RACPProviderKeyBinding(providerId: providerID, baseUrl: baseURL)
             }
@@ -728,8 +729,8 @@ private struct AttachmentReadSource {
 
 struct AttachmentThumbnailView: View {
     let attachment: RACPV2Attachment
-    @EnvironmentObject private var connection: ConnectionModel
-    @EnvironmentObject private var model: AppModel
+    @Environment(ConnectionModel.self) private var connection
+    @Environment(AppModel.self) private var model
     @State private var uiImage: UIImage?
     @State private var isLoading = false
     @State private var loadFailed = false
@@ -822,9 +823,9 @@ private struct AttachmentImageDetail: View {
     let attachment: RACPV2Attachment
     let key: AttachmentImageKey
     let read: AttachmentImageLoader.Read
-    @ObservedObject var session: SessionController
-    @EnvironmentObject private var connection: ConnectionModel
-    @EnvironmentObject private var model: AppModel
+    let session: SessionController
+    @Environment(ConnectionModel.self) private var connection
+    @Environment(AppModel.self) private var model
     @Environment(\.dismiss) private var dismiss
     @State private var content: AttachmentImageContent?
     @State private var failed = false

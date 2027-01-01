@@ -1,6 +1,5 @@
 import SwiftUI
 import PIiOSCore
-import PIiOSNet
 
 struct TaskSheet: Identifiable {
     let id = UUID()
@@ -38,7 +37,7 @@ extension SessionStatusDisplay {
 
 /// 工作台与任务中心展示同一会话时，使用相同的状态、图标和项目名。
 struct ActiveTaskList: View {
-    @EnvironmentObject private var model: AppModel
+    @Environment(AppModel.self) private var model
     let rows: [ActiveTaskRow]
     let hostID: UUID?
     let identifier: String
@@ -102,8 +101,8 @@ extension AppModel {
 }
 
 struct TaskCenterButton: View {
-    @EnvironmentObject private var model: AppModel
-    @EnvironmentObject private var connection: ConnectionModel
+    @Environment(AppModel.self) private var model
+    @Environment(ConnectionModel.self) private var connection
     var onlyPending = false
     var excludingSessionID: String?
 
@@ -131,8 +130,8 @@ struct TaskCenterButton: View {
 }
 
 struct ActiveTasksSection: View {
-    @EnvironmentObject private var model: AppModel
-    @EnvironmentObject private var connection: ConnectionModel
+    @Environment(AppModel.self) private var model
+    @Environment(ConnectionModel.self) private var connection
     let hostID: UUID?
 
     private var history: TaskIndex? {
@@ -224,8 +223,8 @@ extension ConnectionModel {
 }
 
 struct TaskRecoveryRow: View {
-    @EnvironmentObject private var model: AppModel
-    @EnvironmentObject private var connection: ConnectionModel
+    @Environment(AppModel.self) private var model
+    @Environment(ConnectionModel.self) private var connection
 
     private var canReconnect: Bool {
         switch connection.state {
@@ -260,11 +259,11 @@ struct TaskRecoveryRow: View {
 }
 
 private struct TurnHistoryView: View {
-    @EnvironmentObject private var model: AppModel
-    @EnvironmentObject private var connection: ConnectionModel
+    @Environment(AppModel.self) private var model
+    @Environment(ConnectionModel.self) private var connection
     let index: TaskIndex
     @State private var selection: String?
-    @State private var reviewing: TaskIndex.Submission?
+    @State private var pendingReviewRequest: PIDestructiveRequest?
     @State private var reviewError: String?
     @State private var recentLimit = 10
 
@@ -301,11 +300,23 @@ private struct TurnHistoryView: View {
                                 }
                                 .accessibilityHint("核对原提交，不会重发")
                                 if connection.onlineTaskBinding == index.binding {
-                                    Button("已核对，移除标记") { reviewing = entry }
-                                        .font(PIFont.captionStrong)
-                                        .foregroundStyle(PIColor.accent)
-                                        .padding(.horizontal, PISpacing.s16)
-                                        .padding(.bottom, PISpacing.s12)
+                                    Button {
+                                        pendingReviewRequest = PIDestructiveRequest(
+                                            id: "tasks.submission.retire",
+                                            title: "确定已核对原提交？",
+                                            consequence: "会再次查询服务器，不会重发或取消任务。如果仍没有回执，移除后再次发送会成为新任务，可能重复执行。",
+                                            confirmTitle: "移除标记",
+                                            payload: entry
+                                        )
+                                    } label: {
+                                        Text("已核对，移除标记")
+                                            .font(PIFont.captionStrong)
+                                            .foregroundStyle(PIColor.accent)
+                                            .frame(minHeight: PIMetrics.minHitTarget, alignment: .leading)
+                                            .contentShape(Rectangle())
+                                    }
+                                    .buttonStyle(.plain)
+                                    .padding(.horizontal, PISpacing.s16)
                                     if hasMore { PIRowDivider() }
                                 }
                             }
@@ -333,16 +344,12 @@ private struct TurnHistoryView: View {
         .refreshable { await connection.refreshTasks() }
         .piDetailNavBar("任务中心")
         .navigationDestination(item: $selection) { turnID in TaskReportScreen(binding: index.binding, turnID: turnID) }
-        .alert("确定已核对原提交？", isPresented: Binding(get: { reviewing != nil }, set: { if !$0 { reviewing = nil } }), presenting: reviewing) { entry in
-            Button("取消", role: .cancel) {}
-            Button("移除标记", role: .destructive) {
-                Task {
-                    do { try await connection.retireReviewedSubmission(entry, binding: index.binding) }
-                    catch { reviewError = "未能核对回执，请稍后再试。" }
-                }
+        .piDestructiveConfirmation(request: $pendingReviewRequest) { request in
+            guard let entry = request.payload as? TaskIndex.Submission else { return }
+            Task {
+                do { try await connection.retireReviewedSubmission(entry, binding: index.binding) }
+                catch { reviewError = "未能核对回执，请稍后再试。" }
             }
-        } message: { _ in
-            Text("会再次查询服务器，不会重发或取消任务。如果仍没有回执，移除后再次发送会成为新任务，可能重复执行。")
         }
         .piMessageAlert(title: "核对未完成", message: $reviewError)
     }

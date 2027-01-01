@@ -146,7 +146,7 @@ enum PIColorThemeValues {
 /// `PIColor.*` 的视图会重绘——`@Observable` 的依赖是在 body 求值期间建立的，
 /// `PIColor.page` 这类计算属性读取 `current` 时同样会被记录。
 @Observable
-final class PIColorThemeStore {
+final class PIColorThemeStore: @unchecked Sendable {
     static let shared = PIColorThemeStore()
 
     /// 当前方案。写入即持久化。
@@ -159,6 +159,7 @@ final class PIColorThemeStore {
 
     /// 按方案和色值路径缓存动态 UIColor。SwiftUI 布局时会按需填充缓存，
     /// 只有切换 `current` 才应触发视图刷新。
+    @ObservationIgnored private let cacheLock = NSLock()
     @ObservationIgnored private var cache: [PIColorTheme: [ObjectIdentifier: UIColor]] = [:]
 
     private let defaults: UserDefaults
@@ -216,7 +217,7 @@ final class PIColorThemeStore {
         let lightOverride = appliesOverride ? lightHighContrast : nil
         let darkOverride = appliesOverride ? darkHighContrast : nil
         let cacheKey = ObjectIdentifier(keyPath)
-        if let cached = cache[theme]?[cacheKey] { return cached }
+        if let cached = cacheLock.withLock({ cache[theme]?[cacheKey] }) { return cached }
         guard let values = PIColorThemeValues.parsed[theme] else { return .clear }
         let light = UIColor(rgb: values.light[keyPath: keyPath])
         let dark = UIColor(rgb: values.dark[keyPath: keyPath])
@@ -229,7 +230,7 @@ final class PIColorThemeStore {
             }
             return isDark ? dark : light
         }
-        cache[theme, default: [:]][cacheKey] = resolved
+        cacheLock.withLock { cache[theme, default: [:]][cacheKey] = resolved }
         return resolved
     }
 }

@@ -45,7 +45,7 @@ if architecture.returncode != 0:
 
 common = [
     "arch", "-arm64", "env",
-    "DEVELOPER_DIR=/Applications/Xcode.app/Contents/Developer",
+    "DEVELOPER_DIR=" + os.environ.get("DEVELOPER_DIR", "/Applications/Xcode.app/Contents/Developer"),
     "xcodebuild",
     "-project", f"{root}/apps/ios/PI-IOS.xcodeproj",
     "-scheme", "PI-IOS",

@@ -1,6 +1,5 @@
 import Foundation
 import PIiOSCore
-import PIiOSNet
 
 
 extension AppModel {
@@ -67,14 +66,14 @@ extension AppModel {
     }
 
     @discardableResult
-    func persistAsync() async -> Bool {
-        let attempt = await persistAsyncTracked()
+    func persistAsync(_ preparedState: PersistedState? = nil) async -> Bool {
+        let attempt = await persistAsyncTracked(preparedState)
         return attempt.succeeded
     }
 
     /// Async save that reports the generation it owns, so a barrier caller can
     /// tell whether a newer accepted write superseded its result.
-    func persistAsyncTracked() async -> PersistAttempt {
+    func persistAsyncTracked(_ preparedState: PersistedState? = nil) async -> PersistAttempt {
         persistenceGeneration &+= 1
         let generation = persistenceGeneration
         func attempt(_ succeeded: Bool) -> PersistAttempt {
@@ -90,7 +89,7 @@ extension AppModel {
             }
             return attempt(false)
         }
-        let state = snapshot
+        let state = preparedState ?? snapshot
         do {
             if let stateFileURL {
                 try await StateFile.saveAsync(state, to: stateFileURL)

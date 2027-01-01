@@ -1,7 +1,6 @@
 import SwiftUI
 import PhotosUI
 import PIiOSCore
-import PIiOSNet
 
 /// Latest frame geometry for synchronous restore confirmation. Kept as an
 /// unobserved reference so scrolling does not schedule another SwiftUI render.
@@ -21,9 +20,9 @@ struct ConversationScreen: View {
         var body: some View { content() }
     }
 
-    @EnvironmentObject var model: AppModel
-    @EnvironmentObject var connection: ConnectionModel
-    @ObservedObject var session: SessionController
+    @Environment(AppModel.self) var model
+    @Environment(ConnectionModel.self) var connection
+    @Bindable var session: SessionController
 
     @State var showingConfig = false
     @State var showingUsage = false
@@ -82,6 +81,7 @@ struct ConversationScreen: View {
     @State var readingPositionHoldAnchorID: String?
     @State var approvalFullInput: ApprovalFullInput?
     @State var approvalPreviewHeight: CGFloat = 24
+    @ScaledMetric(relativeTo: .body) var approvalPreviewMaxHeight: CGFloat = 104
     @State var sessionGrant: RACPApprovalRequest?
     @State var reviewedApprovalDigests: [String: (revision: Int?, digest: String)] = [:]
     /// 选图批次的读取/上传仍在进行时禁止发送，避免用户看不到尚未完成的图片。
@@ -115,7 +115,7 @@ struct ConversationScreen: View {
             && (cachedSessionId == nil || cachedSessionId == attachedSessionId)
     }
 
-    var historyTextLoader: @MainActor (RACPItem) async -> String? {
+    var historyTextLoader: @MainActor @Sendable (RACPItem) async -> String? {
         let selection = session.attachmentSelectionGeneration
         return { item in
             guard session.attachmentSelectionGeneration == selection else { return nil }
@@ -201,54 +201,20 @@ struct ConversationScreen: View {
                                 cancelReadingPositionRestore()
                             }.onEnded { _ in isDraggingThread = false }
                         )
-                        .onPreferenceChange(ConversationItemFrameKey.self) { frames in
-                            guard let context, context == liveReadingContext else { return }
-                            if frameSnapshot.contextKey == context, frameSnapshot.frames == frames {
-                                return
+                        .onAppear {
+                            viewportMeasurement.viewportHeight = viewportHeight
+                            viewportMeasurement.onMeasure = { frames, height in
+                                handleMeasuredFrames(frames, viewportHeight: height)
                             }
-                            frameSnapshot.contextKey = context
-                            frameSnapshot.frames = frames
-                            let visibleItemID = ConversationViewportGeometry.firstVisibleItemID(
-                                frames: frames, viewportBottom: viewportHeight
-                            )
-                            lastMeasuredTopItemID = visibleItemID
-#if DEBUG
-                            measuredTopY = visibleItemID.flatMap { frames[$0]?.minY } ?? 0
-                            activeAnchorCount = viewportMeasurement.activeAnchorCount
-                            if let lastID = session.view.items.last?.id {
-                                let anchor = rowIndex.anchorItemID(for: lastID)
-                                let frame = frames[anchor].map { "minY=\($0.minY),maxY=\($0.maxY)" } ?? "missing"
-                                debugLastRowFrame = "last=\(lastID),anchor=\(anchor),frame=\(frame)"
-                            } else {
-                                debugLastRowFrame = "empty"
-                            }
-#endif
-
-                            guard isReadingCurrentContext else { return }
-                            if isRestoringReadingPosition {
-                                confirmReadingRestoreIfAligned(in: frames)
-                                return
-                            }
-
-                            if let lastAnchor = rowIndex.rows.last?.anchorItemID {
-                                let lastFrame = frames[lastAnchor]
-                                let near = lastFrame.map {
-                                    $0.maxY > 0 && $0.minY <= viewportHeight + 96
-                                } ?? false
-                                if isNearBottom != near {
-                                    isNearBottom = near
-                                    if near { hasNewBelow = false }
-                                    recordReadingPosition()
-                                }
-                            }
-                            guard let visibleItemID,
-                                  visibleItemID != topVisibleItemID
-                            else { return }
-                            topVisibleItemID = visibleItemID
-                            recordReadingPosition()
+                            viewportMeasurement.scheduleMeasurement()
+                        }
+                        .onChange(of: viewportHeight) { _, newHeight in
+                            viewportMeasurement.viewportHeight = newHeight
+                            viewportMeasurement.scheduleMeasurement()
                         }
                         .onChange(of: session.timeline) { previous, current in
                             recordVisibleMessageCount()
+                            viewportMeasurement.scheduleMeasurement()
                             guard isReadingCurrentContext else { return }
                             // 前置旧历史不是新消息，不应把读者拉回底部或显示“新消息”。
                             if historyPagingID != nil {
@@ -305,6 +271,7 @@ struct ConversationScreen: View {
                 }
                 if showsComposer {
                     ComposerRegion { composer }
+                        .background(PIColor.page, ignoresSafeAreaEdges: .bottom)
                         .onChange(of: automaticInput, initial: true) { _, key in
                             guard let key, key != shownInput, let target = pendingPersistentInput else { return }
                             openPersistentInput(for: target, fromSend: false)
@@ -317,10 +284,9 @@ struct ConversationScreen: View {
                         }
                 } else if !connection.state.isOnline, let sessionId = cachedSessionId, let hostID = currentHost?.id {
                     offlineDraftComposer(hostID: hostID, sessionID: sessionId)
+                        .background(PIColor.page, ignoresSafeAreaEdges: .bottom)
                 }
             }
-            // 仅忽略底部容器安全区（键盘安全区仍正常避让），避免外层 VStack 在滚动区与输入栏之间留出安全区空白带。
-            .ignoresSafeArea(.container, edges: .bottom)
             .toolbar(.hidden, for: .tabBar)
             .environment(\.conversationHistoryTextLoader, historyTextLoader)
             .environment(\.branchConversation, branchAction)
@@ -591,6 +557,7 @@ struct ConversationScreen: View {
         let id: String
         let text: String
         let tint: Color
+        var isDanger: Bool = false
         var dismiss: (() -> Void)?
     }
 
@@ -598,11 +565,11 @@ struct ConversationScreen: View {
         guard session.openingSessionID == nil else { return nil }
         if let error = connection.offlineCacheLoadError,
            error == OfflineCacheEncryptionError.unavailable.localizedDescription {
-            return StatusLine(id: "conversation.cacheEncryptionError", text: error, tint: PIColor.danger)
+            return StatusLine(id: "conversation.cacheEncryptionError", text: error, tint: PIColor.text, isDanger: true)
         }
         if isSubmitting { return StatusLine(id: "conversation.submitting", text: "正在提交…", tint: PIColor.text2) }
         if let error = session.lastError, session.isTurnRunning || !duplicatesModelAvailabilityWarning(error) {
-            return StatusLine(id: "conversation.errorNotice", text: error, tint: PIColor.danger, dismiss: session.clearError)
+            return StatusLine(id: "conversation.errorNotice", text: error, tint: PIColor.text, isDanger: true, dismiss: session.clearError)
         }
         if session.sendAdmission == .blockedReadOnly {
             return StatusLine(id: "conversation.readOnly", text: RACPErrorCode.sessionReadOnly.userMessage, tint: PIColor.text2)
@@ -660,14 +627,19 @@ struct ConversationScreen: View {
                 }
                 if let line = currentStatus {
                     HStack(spacing: 6) {
-                        if session.isTurnRunning && line.id == "conversation.streamingCount" {
+                        if line.isDanger {
+                            Image(systemName: "exclamationmark.octagon.fill")
+                                .font(.caption2.weight(.semibold))
+                                .foregroundStyle(PIColor.danger)
+                                .accessibilityHidden(true)
+                        } else if session.isTurnRunning && line.id == "conversation.streamingCount" {
                             Circle()
                                 .fill(PIColor.success)
                                 .frame(width: 6, height: 6)
                                 .accessibilityHidden(true)
                         }
                         Text(line.text)
-                            .foregroundStyle(line.tint)
+                            .foregroundStyle(line.isDanger ? PIColor.text : line.tint)
                             .fixedSize(horizontal: false, vertical: true)
                             .accessibilityIdentifier(line.id)
                     }
@@ -737,7 +709,7 @@ struct ConversationScreen: View {
         }
     }
 
-    var quoteAction: @MainActor (String) -> Void {
+    var quoteAction: @MainActor @Sendable (String) -> Void {
         { rawText in
             let cleaned = rawText
                 .trimmingCharacters(in: .whitespacesAndNewlines)

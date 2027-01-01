@@ -1,4 +1,4 @@
-import Combine
+import Observation
 import Foundation
 import PIHistoryTestSupport
 import XCTest
@@ -425,10 +425,32 @@ final class AppModelInstallCommitTests: XCTestCase {
 
         let recoveryRequired = RACPTunnelState.offline(reason: "配对记录待恢复：请重新连接以重试保存。")
         let pending = expectation(description: "connection stops until the pending receipt can be saved")
-        let observation = model.connection.$state.filter { $0 == recoveryRequired }.prefix(1).sink { _ in pending.fulfill() }
-        defer { observation.cancel() }
+        @MainActor
+        final class StateWaiter {
+            var fulfilled = false
+            func watch(_ connection: ConnectionModel, target: RACPTunnelState, expectation: XCTestExpectation) {
+                withObservationTracking {
+                    if connection.state == target, !fulfilled {
+                        fulfilled = true
+                        expectation.fulfill()
+                    }
+                } onChange: {
+                    Task { @MainActor [weak self, weak connection] in
+                        guard let self, let connection, !self.fulfilled else { return }
+                        self.watch(connection, target: target, expectation: expectation)
+                    }
+                }
+            }
+        }
+        let waiter = StateWaiter()
+        waiter.watch(model.connection, target: recoveryRequired, expectation: pending)
+        let launchGeneration = model.hostSwitchGeneration
+        let launchIntent = model.connection.connectionIntentGeneration
         await model.setCurrentHost(id: host.id, waitForOnline: false)
         await fulfillment(of: [pending], timeout: 3)
+        // Reproduce a delayed launch task even when the real warm-up finished early.
+        await model.connectCurrentHostIfPaired(hostGeneration: launchGeneration, connectionIntent: launchIntent)
+        XCTAssertEqual(model.hostSwitchGeneration, launchGeneration + 1)
         XCTAssertEqual(model.connection.state, recoveryRequired)
         XCTAssertEqual(model.currentHost?.hostPort, host.hostPort)
         XCTAssertEqual(KeychainStore.pendingInstall(hostID: host.id)?.attemptId, commit.attemptId)

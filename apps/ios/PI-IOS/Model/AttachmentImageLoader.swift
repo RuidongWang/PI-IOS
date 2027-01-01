@@ -240,6 +240,10 @@ actor AttachmentImageLoader {
             && response.state == "ready"
     }
 
+    private nonisolated static func reportThread(_ observer: (@Sendable (Bool) -> Void)?) {
+        observer?(Thread.isMainThread)
+    }
+
     private static func decode(
         _ data: Data,
         maximumPixel: Int,
@@ -247,7 +251,7 @@ actor AttachmentImageLoader {
     ) async throws -> AttachmentBitmap {
         let worker = Task.detached(priority: .userInitiated) { () throws -> AttachmentBitmap in
             try Task.checkCancellation()
-            observer?(Thread.isMainThread)
+            reportThread(observer)
             return try autoreleasepool {
                 let sourceOptions = [kCGImageSourceShouldCache: false] as CFDictionary
                 guard let source = CGImageSourceCreateWithData(data as CFData, sourceOptions),

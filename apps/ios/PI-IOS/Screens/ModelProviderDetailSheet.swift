@@ -1,6 +1,5 @@
 import SwiftUI
 import PIiOSCore
-import PIiOSNet
 
 /// 已配置模型服务的详情页。
 ///
@@ -8,16 +7,18 @@ import PIiOSNet
 /// 服务信息（名称 / Base URL / API Key）单独编辑；模型清单可以随时从
 /// 服务端 `/models` 重新获取并合并。
 struct ModelProviderDetailSheet: View {
-    @EnvironmentObject private var model: AppModel
-    @EnvironmentObject private var connection: ConnectionModel
-    @EnvironmentObject private var catalogStore: ModelsDevCatalogStore
+    @Environment(AppModel.self) private var model
+    @Environment(ConnectionModel.self) private var connection
+    @Environment(ModelsDevCatalogStore.self) private var catalogStore
     @Environment(\.dismiss) private var dismiss
 
     @State private(set) var snapshot: StoredModelProvider
     let host: HostRecord
     let hasLocalProviderKey: Bool?
+    var presentsInSheet: Bool = true
     let onDeleted: (ProviderDeletionNotice) -> Void
 
+    @State private var loadedHasLocalKey: Bool?
     @State private var isDeleting = false
     /// 契约 §4：破坏性确认统一请求。
     @State private var pendingDeleteRequest: PIDestructiveRequest?
@@ -33,150 +34,181 @@ struct ModelProviderDetailSheet: View {
         connection.state.isOnline
     }
 
+    private var resolvedHasLocalKey: Bool? {
+        loadedHasLocalKey ?? hasLocalProviderKey
+    }
+
     var body: some View {
-        NavigationStack {
-            SettingsPage(title: "模型服务详情") {
-                // 顶部身份摘要用 inset 表面，和下面的模型清单区分开。
-                PICard(surface: .inset) {
-                    Text(snapshot.name)
-                        .font(PIFont.display)
-                        .foregroundStyle(PIColor.text)
-                    Text(snapshot.baseURL)
-                        .font(PIFont.metaMono)
-                        .foregroundStyle(PIColor.text2)
-                        .textSelection(.enabled)
-                        .fixedSize(horizontal: false, vertical: true)
-                    HStack(spacing: PISpacing.s8) {
-                        Text("\(snapshot.models.count) 个模型").piMetadata(PIColor.text3)
-                        if let hasLocalProviderKey {
-                            Text("·").piMetadata(PIColor.text3)
-                                .accessibilityHidden(true)
-                            Text(ProviderSecretDisplay.localText(hasLocalKey: hasLocalProviderKey))
-                                .font(PIFont.meta)
-                                .foregroundStyle(hasLocalProviderKey ? PIColor.text3 : PIColor.warning)
-                                .accessibilityIdentifier("models.provider.keyStatus")
+        if presentsInSheet {
+            NavigationStack {
+                detailContent
+                    .toolbar {
+                        ToolbarItem(placement: .confirmationAction) {
+                            Button("完成") { dismiss() }
                         }
                     }
+            }
+        } else {
+            detailContent
+        }
+    }
+
+    private var detailContent: some View {
+        let keyQuery = ProviderKeyQuery(
+            hostID: host.id,
+            ids: [snapshot.providerId],
+            revision: KeychainStore.changes.providers
+        )
+        return SettingsPage(title: "模型服务详情") {
+            // 顶部身份摘要用 inset 表面，和下面的模型清单区分开。
+            PICard(surface: .inset) {
+                Text(snapshot.name)
+                    .font(PIFont.display)
+                    .foregroundStyle(PIColor.text)
+                Text(snapshot.baseURL)
+                    .font(PIFont.metaMono)
+                    .foregroundStyle(PIColor.text2)
+                    .textSelection(.enabled)
                     .fixedSize(horizontal: false, vertical: true)
-                }
-                if let hasLocalProviderKey, let guidance = ProviderSecretDisplay.missingKeyGuidance(
-                    .localOnly(hasLocalKey: hasLocalProviderKey)
-                ) {
-                    PIInlineMessage(kind: .warning, text: guidance)
-                }
-                if let keyWarning {
-                    PIInlineMessage(kind: .warning, text: keyWarning)
-                        .accessibilityIdentifier("models.provider.keyWarning")
-                }
-                if isSaving {
-                    PIStatusBanner(kind: .info, text: "正在保存模型更新")
-                }
-                if let statusMessage {
-                    PIInlineMessage(kind: .success, text: statusMessage)
-                        .accessibilityIdentifier("models.provider.status")
-                }
-
-                PIGroup("模型") {
-                    ForEach(Array(snapshot.models.enumerated()), id: \.element.idBytes) { index, item in
-                        modelRow(item, isDefault: snapshot.defaultModelId?.utf8.elementsEqual(item.id.utf8) == true)
-                        if index < snapshot.models.count - 1 { PIRowDivider() }
+                HStack(spacing: PISpacing.s8) {
+                    Text("\(snapshot.models.count) 个模型").piMetadata(PIColor.text3)
+                    if let hasKey = resolvedHasLocalKey {
+                        Text("·").piMetadata(PIColor.text3)
+                            .accessibilityHidden(true)
+                        if hasKey {
+                            Text(ProviderSecretDisplay.localText(hasLocalKey: true))
+                                .font(PIFont.meta)
+                                .foregroundStyle(PIColor.text3)
+                                .accessibilityIdentifier("models.provider.keyStatus")
+                        } else {
+                            PIStatusPill(
+                                text: ProviderSecretDisplay.localText(hasLocalKey: false),
+                                icon: "key.fill",
+                                tone: .warning
+                            )
+                            .accessibilityIdentifier("models.provider.keyStatus")
+                        }
                     }
                 }
+                .fixedSize(horizontal: false, vertical: true)
+            }
+            if let hasKey = resolvedHasLocalKey, let guidance = ProviderSecretDisplay.missingKeyGuidance(
+                .localOnly(hasLocalKey: hasKey)
+            ) {
+                PIInlineMessage(kind: .warning, text: guidance)
+            }
+            if let keyWarning {
+                PIInlineMessage(kind: .warning, text: keyWarning)
+                    .accessibilityIdentifier("models.provider.keyWarning")
+            }
+            if isSaving {
+                PIStatusBanner(kind: .info, text: "正在保存模型更新")
+            }
+            if let statusMessage {
+                PIInlineMessage(kind: .success, text: statusMessage)
+                    .accessibilityIdentifier("models.provider.status")
+            }
 
-                PIGroup {
-                    PIListRow(
-                        title: isSaving ? "正在更新…" : "重新获取模型",
-                        icon: "arrow.clockwise",
-                        iconTint: PIColor.accent,
-                        isEnabled: canUpdate && !isDeleting && !isSaving,
-                        showsChevron: true,
-                        showsDivider: true,
-                        action: { Task { await refetchModels() } }
-                    )
-                    .accessibilityIdentifier("models.provider.refetch")
-                    PIListRow(
-                        title: "编辑服务信息",
-                        icon: "slider.horizontal.3",
-                        iconTint: PIColor.accent,
-                        isEnabled: canUpdate && !isDeleting && !isSaving,
-                        showsChevron: true,
-                        showsDivider: false,
-                        action: { showingServiceEditor = true }
-                    )
-                    .accessibilityIdentifier("models.provider.editService")
-                }
-                if !connection.state.isOnline {
-                    Text("连接后可更新。").piCaption(PIColor.text3)
-                }
-
-                PIGroup {
-                    PIDangerRow(
-                        title: isDeleting ? "正在删除…" : "删除模型服务",
-                        isEnabled: connection.state.isOnline && !isDeleting,
-                        disabledReason: connection.state.isOnline ? nil : "服务器离线，无法确认删除结果",
-                        action: {
-                            pendingDeleteRequest = PIDestructiveRequest(
-                                id: "model.delete",
-                                title: "删除「\(snapshot.name)」？",
-                                consequence: "服务器记录与本机密钥都会删除。",
-                                confirmIdentifier: "model.delete.confirm",
-                                cancelIdentifier: "model.delete.cancel"
-                            )
-                        }
-                    )
-                    .accessibilityIdentifier("models.provider.delete")
+            PIGroup("模型") {
+                ForEach(Array(snapshot.models.enumerated()), id: \.element.idBytes) { index, item in
+                    modelRow(item, isDefault: snapshot.defaultModelId?.utf8.elementsEqual(item.id.utf8) == true)
+                    if index < snapshot.models.count - 1 { PIRowDivider() }
                 }
             }
-            .toolbar {
-                ToolbarItem(placement: .confirmationAction) {
-                    Button("完成") { dismiss() }
-                }
+
+            PIGroup {
+                PIListRow(
+                    title: isSaving ? "正在更新…" : "重新获取模型",
+                    icon: "arrow.clockwise",
+                    iconTint: PIColor.accent,
+                    isEnabled: canUpdate && !isDeleting && !isSaving,
+                    showsChevron: true,
+                    showsDivider: true,
+                    action: { Task { await refetchModels() } }
+                )
+                .accessibilityIdentifier("models.provider.refetch")
+                PIListRow(
+                    title: "编辑服务信息",
+                    icon: "slider.horizontal.3",
+                    iconTint: PIColor.accent,
+                    isEnabled: canUpdate && !isDeleting && !isSaving,
+                    showsChevron: true,
+                    showsDivider: false,
+                    action: { showingServiceEditor = true }
+                )
+                .accessibilityIdentifier("models.provider.editService")
             }
-            .sheet(isPresented: $showingServiceEditor) {
-                ProviderServiceEditSheet(
+            if !connection.state.isOnline {
+                Text("连接后可更新。").piCaption(PIColor.text3)
+            }
+
+            PIGroup {
+                PIDangerRow(
+                    title: isDeleting ? "正在删除…" : "删除模型服务",
+                    isEnabled: connection.state.isOnline && !isDeleting,
+                    disabledReason: connection.state.isOnline ? nil : "服务器离线，无法确认删除结果",
+                    action: {
+                        pendingDeleteRequest = PIDestructiveRequest(
+                            id: "model.delete",
+                            title: "删除「\(snapshot.name)」？",
+                            consequence: "服务器记录与本机密钥都会删除。",
+                            confirmIdentifier: "model.delete.confirm",
+                            cancelIdentifier: "model.delete.cancel"
+                        )
+                    }
+                )
+                .accessibilityIdentifier("models.provider.delete")
+            }
+        }
+        .task(id: keyQuery) {
+            let present = await CredentialReader.shared.providerKeys(hostID: keyQuery.hostID, ids: keyQuery.ids)
+            guard !Task.isCancelled, KeychainStore.changes.providers == keyQuery.revision else { return }
+            loadedHasLocalKey = present[Data(snapshot.providerId.utf8)]
+        }
+        .sheet(isPresented: $showingServiceEditor) {
+            ProviderServiceEditSheet(
+                name: snapshot.name,
+                baseURL: snapshot.baseURL,
+                hasStoredKey: resolvedHasLocalKey == true
+            ) { name, baseURL, apiKey in
+                await persist(
+                    models: snapshot.models.map(\.providerSpec),
+                    defaultModelID: snapshot.defaultModelId,
+                    name: name,
+                    baseURL: baseURL,
+                    apiKey: apiKey
+                )
+            }
+        }
+        .sheet(item: $editingModel) { target in
+            ProviderModelEditSheet(
+                spec: target.binding.providerSpec,
+                isDefault: snapshot.defaultModelId?.utf8.elementsEqual(target.binding.id.utf8) == true
+            ) { spec, makeDefault in
+                await saveSingleModel(spec, replacing: target.binding.id, makeDefault: makeDefault)
+            }
+        }
+        .sheet(item: $refetchPresentation) { presentation in
+            RefetchModelsSheet(
+                candidates: presentation.candidates
+            ) { selected in
+                await persist(
+                    models: selected,
+                    defaultModelID: snapshot.defaultModelId,
                     name: snapshot.name,
                     baseURL: snapshot.baseURL,
-                    hasStoredKey: hasLocalProviderKey == true
-                ) { name, baseURL, apiKey in
-                    await persist(
-                        models: snapshot.models.map(\.providerSpec),
-                        defaultModelID: snapshot.defaultModelId,
-                        name: name,
-                        baseURL: baseURL,
-                        apiKey: apiKey
-                    )
-                }
+                    apiKey: nil
+                )
             }
-            .sheet(item: $editingModel) { target in
-                ProviderModelEditSheet(
-                    spec: target.binding.providerSpec,
-                    isDefault: snapshot.defaultModelId?.utf8.elementsEqual(target.binding.id.utf8) == true
-                ) { spec, makeDefault in
-                    await saveSingleModel(spec, replacing: target.binding.id, makeDefault: makeDefault)
-                }
-            }
-            .sheet(item: $refetchPresentation) { presentation in
-                RefetchModelsSheet(
-                    candidates: presentation.candidates
-                ) { selected in
-                    await persist(
-                        models: selected,
-                        defaultModelID: snapshot.defaultModelId,
-                        name: snapshot.name,
-                        baseURL: snapshot.baseURL,
-                        apiKey: nil
-                    )
-                }
-            }
-            // 契约 §4：八类破坏性确认统一为同一种系统 alert。
-            .piDestructiveConfirmation(request: $pendingDeleteRequest) { _ in
-                Task { await deleteProvider() }
-            }
-            .piMessageAlert(title: messageAlert?.title ?? "", message: Binding(
-                get: { messageAlert?.message },
-                set: { if $0 == nil { messageAlert = nil } }
-            ))
         }
+        // 契约 §4：八类破坏性确认统一为同一种系统 alert。
+        .piDestructiveConfirmation(request: $pendingDeleteRequest) { _ in
+            Task { await deleteProvider() }
+        }
+        .piMessageAlert(title: messageAlert?.title ?? "", message: Binding(
+            get: { messageAlert?.message },
+            set: { if $0 == nil { messageAlert = nil } }
+        ))
     }
 
     private func modelRow(_ item: StoredModelBinding, isDefault: Bool) -> some View {
@@ -203,21 +235,29 @@ struct ModelProviderDetailSheet: View {
             )
             .font(PIFont.meta)
             .foregroundStyle(PIColor.text3)
-            HStack(spacing: PISpacing.s8) {
+            HStack(spacing: PISpacing.s12) {
                 if !isDefault {
-                    Button("设为默认") {
+                    Button {
                         Task { await setDefaultModel(item.id) }
+                    } label: {
+                        Text("设为默认")
+                            .font(PIFont.captionStrong)
+                            .foregroundStyle(canUpdate && !isSaving ? PIColor.accent : PIColor.text3)
+                            .frame(minWidth: PIMetrics.minHitTarget, minHeight: PIMetrics.minHitTarget)
+                            .contentShape(Rectangle())
                     }
-                    .font(PIFont.captionStrong)
-                    .foregroundStyle(PIColor.accent)
                     .accessibilityIdentifier("models.provider.setDefault.\(item.id)")
                     .disabled(!canUpdate || isSaving)
                 }
-                Button("编辑模型") {
+                Button {
                     editingModel = ModelEditTarget(binding: item)
+                } label: {
+                    Text("编辑模型")
+                        .font(PIFont.captionStrong)
+                        .foregroundStyle(canUpdate && !isSaving ? PIColor.text2 : PIColor.text3)
+                        .frame(minWidth: PIMetrics.minHitTarget, minHeight: PIMetrics.minHitTarget)
+                        .contentShape(Rectangle())
                 }
-                .font(PIFont.captionStrong)
-                .foregroundStyle(PIColor.text2)
                 .accessibilityIdentifier("models.provider.editModel.\(item.id)")
                 .disabled(!canUpdate || isSaving)
                 Spacer()
@@ -288,7 +328,7 @@ struct ModelProviderDetailSheet: View {
             messageAlert = .failure("操作未完成", "当前 PI-adaptor 不支持更新或已切换，请在原 PI-adaptor 上重试。")
             return
         }
-        guard let credential = model.providerCredentialForTurn(providerId: snapshot.providerId, hostID: snapshot.hostID) else {
+        guard let credential = await model.providerCredentialForTurn(providerId: snapshot.providerId, hostID: snapshot.hostID) else {
             messageAlert = .failure("操作未完成", "本机没有保存这条服务的 API Key，请先「编辑服务信息」填写后再重新获取。")
             return
         }

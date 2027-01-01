@@ -1,10 +1,8 @@
 import Foundation
-import Combine
 import Observation
 import SwiftUI
 import UIKit
 import PIiOSCore
-import PIiOSNet
 
 /// 本机「默认模型」：哪条服务的哪个模型，以及它声明的默认思考档位。
 ///
@@ -22,8 +20,8 @@ struct DefaultModelSelection: Equatable {
 ///
 /// 本机记录 + 偏好 + 提示；隧道/RACP 的实时状态在 `connection`（`ConnectionModel`）里，
 /// 界面只读它的真实值，不自行推断在线。
-@MainActor
-final class AppModel: ObservableObject {
+@Observable @MainActor
+final class AppModel {
     /// 四个一级入口（工作台 / Bots / 项目 / 设置）。
     enum Root: String, CaseIterable, Identifiable {
         case projects
@@ -52,12 +50,25 @@ final class AppModel: ObservableObject {
         }
     }
 
+    struct WorkspaceNavigationIntent: Identifiable, Equatable {
+        let id: UUID
+        let projectID: String?
+        let runID: String?
+
+        init(id: UUID = UUID(), projectID: String?, runID: String? = nil) {
+            self.id = id
+            self.projectID = projectID
+            self.runID = runID
+        }
+    }
+
     @MainActor
     @Observable
     final class NavigationState {
         var root: Root = .settings
         var isShowingConversation = false
         var workspacePopToRootToken = 0
+        var pendingWorkspaceIntent: WorkspaceNavigationIntent?
         var showingOnboarding = false
         var taskSheet: TaskSheet?
         var lastSessionId: String?
@@ -69,14 +80,14 @@ final class AppModel: ObservableObject {
         var resumedSessionUpdates = ForegroundSessionUpdateMarkers()
     }
 
-    @Published var hosts: [HostRecord] = []
-    var pendingHostCredentialCleanup: [UUID: String] = [:]
-    @Published var offlineCacheLimit: Int = PersistedState.defaultOfflineCacheLimit
+    var hosts: [HostRecord] = []
+    @ObservationIgnored var pendingHostCredentialCleanup: [UUID: String] = [:]
+    var offlineCacheLimit: Int = PersistedState.defaultOfflineCacheLimit
     /// 运行日志配置（设置 → 日志）。读取自本机状态文件，改动立即生效并持久化。
-    @Published var logConfiguration: PILogConfiguration = .default
+    var logConfiguration: PILogConfiguration = .default
     /// 运行日志内核。默认即全局单例；测试可注入临时目录，避免污染真实 App 容器。
     let logStore: PILogger
-    @Published var modelProviders: [StoredModelProvider] = []
+    var modelProviders: [StoredModelProvider] = []
     let bindings = CatalogBindings()
     var projectBindings: [StoredProjectBinding] {
         get { bindings.projects.values }
@@ -87,51 +98,53 @@ final class AppModel: ObservableObject {
         set { bindings.sessions.replace(with: newValue) }
     }
     let navigation = NavigationState()
-    var readingPositionsByHost: [String: [String: ConversationReadingPosition]] = [:]
+    @ObservationIgnored var readingPositionsByHost: [String: [String: ConversationReadingPosition]] = [:]
     /// 本机状态文件读取异常时的说明；nil 表示正常。
-    @Published var loadWarning: String?
+    var loadWarning: String?
     /// 最近一次写入本机文件失败的原因；nil 表示正常。
-    @Published var saveError: String?
+    var saveError: String?
     /// 唯一待交付的设置域导航意图（契约 §2）。见 `AppModel+Hosts.swift` 的 `showSettings(_:)`。
-    @Published var pendingSettingsIntent: SettingsNavigationIntent?
+    var pendingSettingsIntent: SettingsNavigationIntent?
 
     /// 隧道与 RACP 的实时状态（服务器页测试连接、设置页状态、项目页列表都读它）。
     let connection: ConnectionModel
     let usesUITestFixture: Bool
-    var tunnelObservation: AnyCancellable?
-    var pendingMetadataHostID: UUID?
-    var connectionErrorObservation: AnyCancellable?
-    var hostSwitchGeneration = 0
-    var openingTaskNotice = false
-    var foregroundNotificationTransitionID: UUID?
-    var deferredReadingPositionTask: Task<Void, Never>?
-    var readingPositionsDirty = false
-    var readingPositionMigrationPending = false
-    var readingPositionWriteGeneration: UInt64 = 0
-    var automaticStatePersistenceTask: Task<Void, Never>?
-    var automaticStatePersistencePending = false
-    var canPersistLoadedState = true
+    @ObservationIgnored var pendingMetadataHostID: UUID?
+    @ObservationIgnored var hostSwitchGeneration = 0
+    @ObservationIgnored var openingTaskNotice = false
+    @ObservationIgnored var foregroundNotificationTransitionID: UUID?
+    @ObservationIgnored var deferredReadingPositionTask: Task<Void, Never>?
+    @ObservationIgnored var readingPositionsDirty = false
+    @ObservationIgnored var readingPositionMigrationPending = false
+    @ObservationIgnored var readingPositionWriteGeneration: UInt64 = 0
+    @ObservationIgnored var automaticStatePersistenceTask: Task<Void, Never>?
+    @ObservationIgnored var automaticStatePersistencePending = false
+    @ObservationIgnored var canPersistLoadedState = true
     let stateFileURL: URL?
-    var persistenceGeneration: UInt64 = 0
-    var pendingHostID: UUID?
-    var providerConnectionGeneration = 0
-    var providerIdentityGeneration = 0
+    @ObservationIgnored var persistenceGeneration: UInt64 = 0
+    @ObservationIgnored var pendingHostID: UUID?
+    @ObservationIgnored var providerConnectionGeneration = 0
+    @ObservationIgnored var providerIdentityGeneration = 0
     /// U15: monotonic per-host-record identity generation. Bumped whenever an
     /// install target's SSH identity or endpoint-port fields change, so an install
     /// that started before the edit can never commit its token to the new record.
-    var installIdentityGenerations: [UUID: Int] = [:]
+    @ObservationIgnored var installIdentityGenerations: [UUID: Int] = [:]
+    /// In-memory cache of paired `deviceId` per host to avoid synchronous Keychain
+    /// IPC on `@MainActor` during `taskBindingProvider` lookups.
+    @ObservationIgnored var cachedDeviceIDs: [UUID: String] = [:]
+    @ObservationIgnored var cachedDeviceIDsRevision: UInt64 = 0
 #if DEBUG
     /// Test-only persistence override; never set outside PI-IOSTests.
-    var persistenceOverrideForTesting: (() -> Bool)?
+    @ObservationIgnored var persistenceOverrideForTesting: (() -> Bool)?
     /// Test-only interleave point after the state-file barrier produced a result
     /// but before the flush applies it. Lets tests make a newer accepted write
     /// fail in that gap.
-    var afterPersistBarrierHookForTesting: (() -> Void)?
+    @ObservationIgnored var afterPersistBarrierHookForTesting: (() -> Void)?
 #endif
-    var foregroundResumeTracker = ForegroundResumeTracker()
-    @Published var toast: PIToast?
+    @ObservationIgnored var foregroundResumeTracker = ForegroundResumeTracker()
+    var toast: PIToast?
     /// 离线草稿暂存（key = "<hostID>:<sessionID>"），联网附着后自动带入输入栏。
-    @Published var offlineDrafts: [String: String] = [:]
+    var offlineDrafts: [String: String] = [:]
     /// 上次打开的会话与项目（AC-18.6：切回 host / 重启后恢复上下文）。
     var lastSessionId: String? { navigation.lastSessionId }
     var lastProjectId: String? { navigation.lastProjectId }
@@ -197,11 +210,12 @@ final class AppModel: ObservableObject {
         logConfiguration = outcome.state.logConfiguration
         if !usesUITestFixture { restoreOfflineDrafts() }
         applyLogConfiguration()
-        installProviderAPIKeyResolver()
+        bindProviderCredentials()
         if let warning = outcome.warning {
             self.logStore.log(level: .warn, category: "StateFile", message: warning)
         }
-        if seed == nil, !usesUITestFixture {
+        let defersColdLaunchHousekeeping = seed == nil && stateFileURL == nil && !usesUITestFixture
+        if seed == nil, !usesUITestFixture, !defersColdLaunchHousekeeping {
             retryHostCredentialCleanup()
             migrateLegacyDeviceTokens()
             recoverPromotedInstallReceipts()
@@ -227,7 +241,7 @@ final class AppModel: ObservableObject {
         }
         connection.taskBindingProvider = { [weak self] hostID, verifiedID in
             guard let self, !self.usesUITestFixture, let index = self.hosts.firstIndex(where: { $0.id == hostID }),
-                  self.hosts[index].pairedAt != nil, let deviceID = KeychainStore.loadDeviceId(hostID: hostID),
+                  self.hosts[index].pairedAt != nil, let deviceID = self.cachedDeviceID(for: hostID),
                   !deviceID.isEmpty else { return nil }
             if self.hosts[index].adaptorHostId == nil, let verifiedID, !verifiedID.isEmpty {
                 self.hosts[index].adaptorHostId = verifiedID
@@ -237,7 +251,10 @@ final class AppModel: ObservableObject {
                   verifiedID == nil || verifiedID == serverID else { return nil }
             return TaskBinding(hostID: hostID, serverID: serverID, deviceID: deviceID)
         }
-        connection.setCacheHostID(hosts.first(where: { $0.isCurrent })?.id ?? hosts.first?.id)
+        connection.setCacheHostID(
+            hosts.first(where: { $0.isCurrent })?.id ?? hosts.first?.id,
+            resolveTaskBinding: !defersColdLaunchHousekeeping
+        )
         connection.onResolvedHostPort = { [weak self] hostID, port in
             self?.applyDiscoveredHostPort(hostID: hostID, port: port)
         }
@@ -280,9 +297,64 @@ final class AppModel: ObservableObject {
             return
         }
 #endif
+        // Record the launch intent before scheduling any work. A manual reconnect,
+        // switch or disconnect during Keychain warm-up takes precedence.
+        let launchHostGeneration = hostSwitchGeneration
+        let launchConnectionIntent = connection.connectionIntentGeneration
         Task { [weak self] in
-            await self?.connectCurrentHostIfPaired()
+            guard let self else { return }
+            if defersColdLaunchHousekeeping {
+                await self.runColdLaunchHousekeeping()
+                await self.warmDeviceIDCache()
+                self.connection.selectTaskBindingIfNeeded(for: self.currentHost?.id)
+            } else {
+                await self.warmDeviceIDCache()
+            }
+            await self.connectCurrentHostIfPaired(
+                hostGeneration: launchHostGeneration,
+                connectionIntent: launchConnectionIntent
+            )
         }
+    }
+
+    func cachedDeviceID(for hostID: UUID) -> String? {
+        if cachedDeviceIDsRevision != KeychainStore.changes.hosts {
+            cachedDeviceIDs.removeAll()
+            cachedDeviceIDsRevision = KeychainStore.changes.hosts
+        }
+        if let cached = cachedDeviceIDs[hostID] {
+            return cached
+        }
+        guard let loaded = KeychainStore.loadDeviceId(hostID: hostID), !loaded.isEmpty else { return nil }
+        cachedDeviceIDs[hostID] = loaded
+        return loaded
+    }
+
+    func invalidateCachedDeviceID(for hostID: UUID) {
+        cachedDeviceIDs.removeValue(forKey: hostID)
+    }
+
+    func warmDeviceIDCache() async {
+        guard !usesUITestFixture else { return }
+        let revision = KeychainStore.changes.hosts
+        let pairedIDs = hosts.filter { $0.pairedAt != nil }.map(\.id)
+        guard !pairedIDs.isEmpty else { return }
+        let resolved = await CredentialReader.shared.deviceIds(hostIDs: pairedIDs)
+        guard !Task.isCancelled, KeychainStore.changes.hosts == revision else { return }
+        cachedDeviceIDsRevision = revision
+        for hostID in pairedIDs {
+            if let deviceID = resolved[hostID], !deviceID.isEmpty {
+                cachedDeviceIDs[hostID] = deviceID
+            } else {
+                cachedDeviceIDs.removeValue(forKey: hostID)
+            }
+        }
+    }
+
+    private func runColdLaunchHousekeeping() async {
+        await retryHostCredentialCleanupAsync()
+        await migrateLegacyDeviceTokensAsync()
+        await recoverPromotedInstallReceiptsAsync()
     }
 
     /// Migrate endpoint-scoped device tokens from pre-UUID builds without ever
@@ -379,6 +451,9 @@ final class AppModel: ObservableObject {
 
     private static let offlineDraftsDefaultsKey = "piios.offlineDrafts.v2"
     private static let legacyDraftsKey = "piios.offlineDrafts.v1"
+    private static let offlineDraftIOQueue = DispatchQueue(label: "dev.piios.offline-drafts", qos: .utility)
+    @ObservationIgnored private var pendingOfflineDraftWrites: [String: String?] = [:]
+    @ObservationIgnored private var offlineDraftPersistTask: Task<Void, Never>?
 
     private func restoreOfflineDrafts() {
         let defaults = UserDefaults.standard
@@ -407,25 +482,129 @@ final class AppModel: ObservableObject {
     func setOfflineDraft(_ text: String, hostID: UUID, sessionID: String) {
         let key = offlineDraftKey(hostID: hostID, sessionID: sessionID)
         let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
-        if trimmed.isEmpty {
-            offlineDrafts.removeValue(forKey: key)
+        let nextValue: String? = trimmed.isEmpty ? nil : text
+        if offlineDrafts[key] == nextValue { return }
+        if let nextValue {
+            offlineDrafts[key] = nextValue
         } else {
-            offlineDrafts[key] = text
+            offlineDrafts.removeValue(forKey: key)
         }
         guard !usesUITestFixture else { return }
-        var stored = (UserDefaults.standard.dictionary(forKey: Self.offlineDraftsDefaultsKey) as? [String: String]) ?? [:]
-        if trimmed.isEmpty {
-            stored.removeValue(forKey: key)
-        } else {
-            guard let encrypted = try? OfflineCacheCipher.seal(text) else {
-                loadWarning = "无法加密草稿，本次修改仅保留在内存中。"
+        pendingOfflineDraftWrites[key] = nextValue
+        scheduleOfflineDraftPersist()
+    }
+
+    func removeOfflineDrafts(forHostID hostID: UUID) {
+        let prefix = "\(hostID.uuidString):"
+        let matchingKeys = offlineDrafts.keys.filter { $0.hasPrefix(prefix) }
+        for key in matchingKeys {
+            offlineDrafts.removeValue(forKey: key)
+        }
+        for key in pendingOfflineDraftWrites.keys where key.hasPrefix(prefix) {
+            pendingOfflineDraftWrites[key] = nil
+        }
+        guard !usesUITestFixture else { return }
+        for key in matchingKeys {
+            pendingOfflineDraftWrites[key] = nil
+        }
+        let defaultsKey = Self.offlineDraftsDefaultsKey
+        let legacyKey = Self.legacyDraftsKey
+        Self.offlineDraftIOQueue.async {
+            let defaults = UserDefaults.standard
+            if var stored = defaults.dictionary(forKey: defaultsKey) as? [String: String] {
+                let before = stored.count
+                stored = stored.filter { !$0.key.hasPrefix(prefix) }
+                if stored.count != before {
+                    defaults.set(stored, forKey: defaultsKey)
+                }
+            }
+            if var legacy = defaults.dictionary(forKey: legacyKey) as? [String: String] {
+                let before = legacy.count
+                legacy = legacy.filter { !$0.key.hasPrefix(prefix) }
+                if legacy.count != before {
+                    defaults.set(legacy.isEmpty ? nil : legacy, forKey: legacyKey)
+                }
+            }
+        }
+    }
+
+    func removeOfflineDrafts(hostID: UUID, sessionIDs: [String]) {
+        guard !sessionIDs.isEmpty else { return }
+        var removedKeys: [String] = []
+        for sessionID in sessionIDs {
+            let key = offlineDraftKey(hostID: hostID, sessionID: sessionID)
+            offlineDrafts.removeValue(forKey: key)
+            removedKeys.append(key)
+        }
+        guard !usesUITestFixture else { return }
+        for key in removedKeys {
+            pendingOfflineDraftWrites[key] = nil
+        }
+        scheduleOfflineDraftPersist()
+    }
+
+    private func scheduleOfflineDraftPersist() {
+        offlineDraftPersistTask?.cancel()
+        offlineDraftPersistTask = Task { @MainActor [weak self] in
+            do {
+                try await Task.sleep(for: .milliseconds(300))
+            } catch {
                 return
             }
-            stored[key] = encrypted
+            guard !Task.isCancelled, let self else { return }
+            self.offlineDraftPersistTask = nil
+            await self.flushOfflineDrafts()
         }
-        UserDefaults.standard.set(stored, forKey: Self.offlineDraftsDefaultsKey)
-        if var legacy = UserDefaults.standard.dictionary(forKey: Self.legacyDraftsKey), legacy.removeValue(forKey: key) != nil {
-            UserDefaults.standard.set(legacy.isEmpty ? nil : legacy, forKey: Self.legacyDraftsKey)
+    }
+
+    func flushOfflineDrafts() async {
+        offlineDraftPersistTask?.cancel()
+        offlineDraftPersistTask = nil
+        guard !usesUITestFixture else {
+            pendingOfflineDraftWrites.removeAll()
+            return
+        }
+        let batch = pendingOfflineDraftWrites
+        pendingOfflineDraftWrites.removeAll()
+        if batch.isEmpty {
+            await withCheckedContinuation { (continuation: CheckedContinuation<Void, Never>) in
+                Self.offlineDraftIOQueue.async { continuation.resume() }
+            }
+            return
+        }
+        let defaultsKey = Self.offlineDraftsDefaultsKey
+        let legacyKey = Self.legacyDraftsKey
+        let failedToSeal: Bool = await withCheckedContinuation { continuation in
+            Self.offlineDraftIOQueue.async {
+                let defaults = UserDefaults.standard
+                var stored = (defaults.dictionary(forKey: defaultsKey) as? [String: String]) ?? [:]
+                var legacy = defaults.dictionary(forKey: legacyKey)
+                var legacyChanged = false
+                var sealedError = false
+                for (key, value) in batch {
+                    if let text = value {
+                        if let encrypted = try? OfflineCacheCipher.seal(text) {
+                            stored[key] = encrypted
+                        } else {
+                            sealedError = true
+                            continue
+                        }
+                    } else {
+                        stored.removeValue(forKey: key)
+                    }
+                    if legacy?.removeValue(forKey: key) != nil {
+                        legacyChanged = true
+                    }
+                }
+                defaults.set(stored, forKey: defaultsKey)
+                if legacyChanged, let legacy {
+                    defaults.set(legacy.isEmpty ? nil : legacy, forKey: legacyKey)
+                }
+                continuation.resume(returning: sealedError)
+            }
+        }
+        if failedToSeal {
+            loadWarning = "无法加密草稿，本次修改仅保留在内存中。"
         }
     }
 

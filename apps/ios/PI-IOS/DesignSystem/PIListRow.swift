@@ -20,9 +20,10 @@ struct PIListRow<Trailing: View>: View {
 
     var body: some View {
         VStack(spacing: 0) {
-            if let action, isEnabled {
+            if let action {
                 Button(action: action) { content }
                     .buttonStyle(PIPressableButtonStyle())
+                    .disabled(!isEnabled)
                     .accessibilityElement(children: .combine)
             } else if Trailing.self == EmptyView.self {
                 content.accessibilityElement(children: .combine).accessibilityAddTraits(.isStaticText)
@@ -80,7 +81,7 @@ struct PIListRow<Trailing: View>: View {
 struct PIRowChevron: View {
     var body: some View {
         Image(systemName: "chevron.right")
-            .font(.system(size: 12, weight: .semibold))
+            .font(.caption.weight(.semibold))
             .foregroundStyle(PIColor.text3)
             .accessibilityHidden(true)
     }
@@ -93,7 +94,7 @@ struct PIRowIcon: View {
 
     var body: some View {
         Image(systemName: systemName)
-            .font(.system(size: 18, weight: .regular))
+            .font(.body)
             .foregroundStyle(isDimmed ? PIColor.text2 : tint)
             .frame(width: 24)
             .accessibilityHidden(true)

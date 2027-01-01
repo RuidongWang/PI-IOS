@@ -1,6 +1,5 @@
 import SwiftUI
 import PIiOSCore
-import PIiOSNet
 
 extension RACPTurnRef {
     var needsDecision: Bool { status == "waiting_approval" || status == "waiting_input" }
@@ -71,8 +70,8 @@ extension RACPTurnProgress {
 }
 
 struct TaskReportScreen: View {
-    @EnvironmentObject private var connection: ConnectionModel
-    @EnvironmentObject private var model: AppModel
+    @Environment(ConnectionModel.self) private var connection
+    @Environment(AppModel.self) private var model
     let binding: TaskBinding
     let turnID: String
     @State private var fetched: TurnReport?

@@ -102,15 +102,21 @@ public struct RACPConnectionBudgets: Equatable, Sendable {
     public var directConnect: TimeInterval
     public var sshConnect: TimeInterval
     public var restore: TimeInterval
+    public var sshAckCoalesceDelay: TimeInterval
+    public var directAckCoalesceDelay: TimeInterval
 
     public init(
         directConnect: TimeInterval = 8,
         sshConnect: TimeInterval = 20,
-        restore: TimeInterval = 30
+        restore: TimeInterval = 30,
+        sshAckCoalesceDelay: TimeInterval = 0.15,
+        directAckCoalesceDelay: TimeInterval = 0.5
     ) {
         self.directConnect = directConnect
         self.sshConnect = sshConnect
         self.restore = restore
+        self.sshAckCoalesceDelay = sshAckCoalesceDelay
+        self.directAckCoalesceDelay = directAckCoalesceDelay
     }
 
     public static let `default` = RACPConnectionBudgets()

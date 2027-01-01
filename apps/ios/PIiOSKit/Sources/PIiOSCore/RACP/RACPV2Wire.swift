@@ -96,6 +96,63 @@ public struct RACPV2Attachment: Codable, Equatable, Sendable {
     public var sha256: String
     public var state: String
     public var createdAt: String
+
+    public init(
+        id: String,
+        sessionId: String,
+        kind: String,
+        fileName: String,
+        mimeType: String,
+        byteLength: Int,
+        sha256: String,
+        state: String,
+        createdAt: String
+    ) {
+        self.id = id
+        self.sessionId = sessionId
+        self.kind = kind
+        self.fileName = fileName
+        self.mimeType = mimeType
+        self.byteLength = byteLength
+        self.sha256 = sha256
+        self.state = state
+        self.createdAt = createdAt
+    }
+
+    public init?(jsonValue: JSONValue) {
+        guard case let .object(object) = jsonValue,
+              let id = object["id"]?.stringValue,
+              let sessionId = object["sessionId"]?.stringValue,
+              let kind = object["kind"]?.stringValue,
+              let fileName = object["fileName"]?.stringValue,
+              let mimeType = object["mimeType"]?.stringValue,
+              let sha256 = object["sha256"]?.stringValue,
+              let state = object["state"]?.stringValue,
+              let createdAt = object["createdAt"]?.stringValue
+        else { return nil }
+        let byteLength: Int
+        switch object["byteLength"] {
+        case let .integer(raw):
+            guard let exact = Int(exactly: raw) else { return nil }
+            byteLength = exact
+        case let .number(raw):
+            guard let exact = Int(exactly: raw) else { return nil }
+            byteLength = exact
+        default:
+            return nil
+        }
+        self.init(
+            id: id,
+            sessionId: sessionId,
+            kind: kind,
+            fileName: fileName,
+            mimeType: mimeType,
+            byteLength: byteLength,
+            sha256: sha256,
+            state: state,
+            createdAt: createdAt
+        )
+    }
 }
 
 public struct RACPV2AttachmentReadResult: Codable, Equatable, Sendable {
@@ -123,19 +180,5 @@ public struct RACPV2RevokeParams: Encodable, Equatable, Sendable {
     public init(deviceId: String, context: RACPV2Context) {
         self.deviceId = deviceId
         self.context = context
-    }
-}
-
-public enum RACPV2Error: Error, Equatable, Sendable, CustomStringConvertible {
-    case server(code: String, message: String?)
-    case protocolViolation(String)
-    case notConnected
-
-    public var description: String {
-        switch self {
-        case .server(let code, let message): return message ?? code
-        case .protocolViolation(let message): return message
-        case .notConnected: return "PI-adaptor v2 未连接"
-        }
     }
 }

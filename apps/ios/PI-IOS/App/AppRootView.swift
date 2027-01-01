@@ -1,18 +1,16 @@
 import SwiftUI
 import UIKit
-import Combine
 import PIiOSCore
-import PIiOSNet
 
 /// 单手底部原生导航（工作台 / Bot / 项目 / 设置）+ 根级全局浮层。
 ///
 /// iOS 26+ 自动呈液态玻璃浮岛 TabView，iOS 17–25 呈现系统原生半透明标签栏；
 /// 进入会话页或工作空间子页时自动隐藏底部标签栏，支持原生左边缘右滑返回。
 struct AppRootView: View {
-    @EnvironmentObject private var model: AppModel
-    @EnvironmentObject private var connection: ConnectionModel
-    @EnvironmentObject private var catalogStore: ModelsDevCatalogStore
-    @ObservedObject private var notificationCoordinator = LocalNotificationCoordinator.shared
+    @Environment(AppModel.self) private var model
+    @Environment(ConnectionModel.self) private var connection
+    @Environment(ModelsDevCatalogStore.self) private var catalogStore
+    private let notificationCoordinator = LocalNotificationCoordinator.shared
     @Environment(\.scenePhase) private var scenePhase
 
     @AppStorage(NotificationPromptPolicy.userEnabledDefaultsKey)
@@ -22,6 +20,7 @@ struct AppRootView: View {
     @State private var notificationStatus: LocalNotificationAuthorizationStatus = .notDetermined
     @State private var showingNotificationPrompt = false
     @State private var workspaceTarget: LocalNotificationRoute?
+    @State private var pendingWorkspaceNotice: LocalNotificationRoute?
     @State private var backgroundFlush: BackgroundFlushLease?
 
     private var selectedRoot: Binding<AppModel.Root> {
@@ -121,21 +120,15 @@ struct AppRootView: View {
                 }
             }
         }
-        .sheet(item: $workspaceTarget) { route in
-            if case let .workspace(host, scope, project, task) = route.kind,
-               let binding = connection.onlineTaskBinding, binding.hostID == host, binding.usageScope == scope,
-               connection.info?.supports(.workspace) == true {
-                WorkspaceSheet(hostID: host, preferred: project, destination: .task(task))
-            } else {
-                NavigationStack {
-                    PIPage {
-                        PIEmptyState(title: "无法打开此任务", detail: "请连接通知对应的主机并核对设备身份。", icon: "lock")
-                    }
-                    .piDetailNavBar("团队任务")
-                    .toolbar {
-                        ToolbarItem(placement: .confirmationAction) {
-                            Button("完成") { workspaceTarget = nil }
-                        }
+        .sheet(item: $workspaceTarget) { _ in
+            NavigationStack {
+                PIPage {
+                    PIEmptyState(title: "无法打开此任务", detail: "请连接通知对应的主机并核对设备身份。", icon: "lock")
+                }
+                .piDetailNavBar("团队任务")
+                .toolbar {
+                    ToolbarItem(placement: .confirmationAction) {
+                        Button("完成") { workspaceTarget = nil }
                     }
                 }
             }
@@ -149,7 +142,33 @@ struct AppRootView: View {
             guard let route else { return }
             handleLocalNotificationRoute(route)
         }
-        .modifier(LiveActivitySyncObserver(session: connection.session))
+        .task(id: scenePhase == .active ? pendingWorkspaceNotice?.id : nil) {
+            guard scenePhase == .active, let route = pendingWorkspaceNotice,
+                  case let .workspace(host, scope, project, task) = route.kind else { return }
+            // A local notification can cold-launch the app before the credential binding is restored.
+            for _ in 0..<150 {
+                if let selected = model.currentHost?.id, selected != host { break }
+                if let binding = connection.onlineTaskBinding {
+                    guard binding.hostID == host, binding.usageScope == scope,
+                          connection.info?.supports(.workspace) == true, !model.isProjectHidden(hostID: host, projectID: project) else { break }
+                    if model.workspaceProjects(hostID: host).contains(where: { $0.id == project }) {
+                        guard !Task.isCancelled, pendingWorkspaceNotice?.id == route.id else { return }
+                        pendingWorkspaceNotice = nil
+                        workspaceTarget = nil
+                        model.closeConversation()
+                        model.openWorkspace(projectID: project, runID: task)
+                        return
+                    }
+                }
+                do { try await Task.sleep(for: .milliseconds(150)) } catch { return }
+            }
+            guard !Task.isCancelled, pendingWorkspaceNotice?.id == route.id else { return }
+            pendingWorkspaceNotice = nil
+            workspaceTarget = route
+        }
+        .background {
+            LiveActivitySyncBridge(session: connection.session)
+        }
         .piMessageAlert(title: "本机设置读取异常", message: Binding(
             get: { model.loadWarning },
             set: { if $0 == nil { model.dismissLoadWarning() } }
@@ -227,11 +246,10 @@ struct AppRootView: View {
 
     private func handleLocalNotificationRoute(_ route: LocalNotificationRoute) {
         notificationCoordinator.consumePendingRoute(id: route.id)
+        pendingWorkspaceNotice = nil
         switch route.kind {
         case .workspace:
-            model.closeConversation()
-            model.switchRoot(.workspace)
-            workspaceTarget = route
+            pendingWorkspaceNotice = route
         case .openWorkstation:
             model.closeConversation()
             model.switchRoot(.conversation)
@@ -332,51 +350,48 @@ struct AppRootView: View {
     }
 }
 
-/// 独立订阅 SessionController，确保任务运行/审批/完成状态变化实时驱动 Live Activity，
-/// 不必让根视图整体高频重绘。
-private struct LiveActivitySyncObserver: ViewModifier {
-    @EnvironmentObject private var model: AppModel
-    @EnvironmentObject private var connection: ConnectionModel
-    @ObservedObject var session: SessionController
+/// 零布局叶视图：仅通过 `@Observable` 监听 `SessionController` 去重后的
+/// 5 字段 `liveActivityState`，既不在根 `TabView` 触发重绘，也不会在 25 Hz
+/// 流式文本增量期间重新计算 `body`。
+private struct LiveActivitySyncBridge: View {
+    @Environment(AppModel.self) private var model
+    @Environment(ConnectionModel.self) private var connection
+    let session: SessionController
 
-    private var syncKey: String {
-        let approvalTool = session.pendingApprovals.first(where: { session.availability(for: $0.id).isActionable })?.toolName ?? ""
-        let toolCount = session.activeItems.filter(\.isToolItem).count
-        return "\(session.attachedSessionId ?? "")|\(session.isTurnRunning)|\(approvalTool)|\(toolCount)|\(session.view.lastTurn?.status ?? "")"
-    }
-
-    func body(content: Content) -> some View {
-        content
-            .onChange(of: syncKey, initial: true) { _, _ in
-                sync()
+    var body: some View {
+        Color.clear
+            .frame(width: 0, height: 0)
+            .accessibilityHidden(true)
+            .onChange(of: session.liveActivityState, initial: true) { _, payload in
+                sync(payload: payload)
             }
     }
 
-    private func sync() {
-        let sessionID = session.attachedSessionId
+    private func sync(payload: LiveActivitySyncPayload) {
+        let key = payload.key
+        let sessionID = key.sessionID
+        let summary = payload.summary ?? session.attachedSummary
         let hostName = model.currentHost?.name ?? "PI-adaptor"
         let hostID = model.currentHost?.id
         let sessionTitle: String = {
             guard let sessionID, let hostID else { return "会话" }
             let fallback = connection.catalog.title(for: sessionID)
-                ?? session.attachedSummary?.title
+                ?? summary?.title
                 ?? "会话"
             return model.sessionDisplayTitle(hostID: hostID, sessionID: sessionID, fallback: fallback)
         }()
         let projectName: String? = {
             guard let sessionID, let hostID,
-                  let pid = session.attachedSummary?.projectId ?? model.sessionBinding(hostID: hostID, sessionID: sessionID)?.projectID
+                  let pid = summary?.projectId ?? model.sessionBinding(hostID: hostID, sessionID: sessionID)?.projectID
             else { return nil }
             return model.projectDisplayName(hostID: hostID, projectID: pid, fallback: pid)
         }()
-        let pendingTool = session.pendingApprovals.first(where: { session.availability(for: $0.id).isActionable })?.toolName
-        let toolCount = session.activeItems.filter(\.isToolItem).count
 
         LiveActivityManager.shared.sync(
-            isRunning: session.isTurnRunning,
-            pendingApprovalTool: pendingTool,
-            toolCount: toolCount,
-            lastTurnStatus: session.view.lastTurn?.status,
+            isRunning: key.isRunning,
+            pendingApprovalTool: key.approvalTool,
+            toolCount: key.toolCount,
+            lastTurnStatus: key.lastTurnStatus,
             sessionID: sessionID,
             sessionTitle: sessionTitle,
             hostName: hostName,
@@ -391,7 +406,6 @@ private struct LiveActivitySyncObserver: ViewModifier {
 /// non-interactive and exists only when the explicit launch environment opts in.
 private struct UIClipboardProbe: View {
     @State private var text = "<empty>"
-    private let timer = Timer.publish(every: 0.1, on: .main, in: .common).autoconnect()
 
     var body: some View {
         Text(text)
@@ -399,11 +413,13 @@ private struct UIClipboardProbe: View {
             .frame(width: 1, height: 1)
             .opacity(0.01)
             .allowsHitTesting(false)
-            .onReceive(timer) { _ in
-                let raw = UIPasteboard.general.string ?? ""
-                let current = raw.isEmpty ? "<empty>" : raw
-                guard current != text else { return }
-                text = current
+            .task {
+                while !Task.isCancelled {
+                    let raw = UIPasteboard.general.string ?? ""
+                    let current = raw.isEmpty ? "<empty>" : raw
+                    if current != text { text = current }
+                    try? await Task.sleep(for: .milliseconds(100))
+                }
             }
     }
 }

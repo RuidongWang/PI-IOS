@@ -1,8 +1,6 @@
 import Foundation
-import Combine
 import UIKit
 import PIiOSCore
-import PIiOSNet
 
 
 extension AppModel {
@@ -32,6 +30,26 @@ extension AppModel {
 
     func openOnboarding() {
         navigation.showingOnboarding = true
+    }
+
+    /// 切到 Bots 根页并预选指定项目（可选直达指定任务），避免从通知或项目详情叠出重复模态。
+    func openWorkspace(projectID: String?, runID: String? = nil) {
+        navigation.pendingWorkspaceIntent = WorkspaceNavigationIntent(projectID: projectID, runID: runID)
+        if let projectID {
+            rememberProject(projectID)
+        }
+        if runID == nil {
+            navigation.workspacePopToRootToken &+= 1
+        }
+        switchRoot(.workspace)
+    }
+
+    /// 原子消费待交付的 Bots 项目导航意图。
+    @discardableResult
+    func consumePendingWorkspaceIntent(id: UUID) -> WorkspaceNavigationIntent? {
+        guard let pending = navigation.pendingWorkspaceIntent, pending.id == id else { return nil }
+        navigation.pendingWorkspaceIntent = nil
+        return pending
     }
 
     /// 切换到设置根页。
@@ -153,6 +171,7 @@ extension AppModel {
             if wasCurrent { foregroundResumeTracker.capture(nil) }
         }
         if pairingChanged {
+            invalidateCachedDeviceID(for: id)
             pendingHostCredentialCleanup = next.pendingHostCredentialCleanup ?? [:]
             applyHostDataRemoval(next, hostID: id, wasCurrent: wasCurrent)
             retryHostCredentialCleanup()
@@ -187,19 +206,20 @@ extension AppModel {
         var pending = pendingHostCredentialCleanup
         pending[id] = account
         next.pendingHostCredentialCleanup = pending
-        guard persist(next) else { return false }
+        guard await persistAsync(next) else { return false }
         pendingHostCredentialCleanup = pending
+        await connection.clearBootstrapStateAsync(for: id)
         applyHostDataRemoval(next, hostID: id, wasCurrent: wasCurrent)
         if wasCurrent { connection.setCacheHostID(currentHost?.id) }
         if pendingHostID == id { pendingHostID = nil }
-        retryHostCredentialCleanup()
+        await retryHostCredentialCleanupAsync()
         let cleaned = pendingHostCredentialCleanup[id] == nil
+        await flushOfflineDrafts()
         await connection.flushPendingCacheWrites()
         return cleaned
     }
 
-    func retryHostCredentialCleanup() {
-        guard !pendingHostCredentialCleanup.isEmpty else { return }
+    private func computeRemainingHostCredentialCleanup() -> [UUID: String] {
         var remaining = pendingHostCredentialCleanup
         for (id, account) in pendingHostCredentialCleanup {
             if let record = hosts.first(where: { $0.id == id }), record.pairedAt != nil { continue }
@@ -210,6 +230,12 @@ extension AppModel {
                   KeychainStore.deleteAllProviderKeys(hostID: id) else { continue }
             remaining[id] = nil
         }
+        return remaining
+    }
+
+    func retryHostCredentialCleanup() {
+        guard !pendingHostCredentialCleanup.isEmpty else { return }
+        let remaining = computeRemainingHostCredentialCleanup()
         if remaining != pendingHostCredentialCleanup {
             var next = snapshot
             next.pendingHostCredentialCleanup = remaining.isEmpty ? nil : remaining
@@ -218,7 +244,73 @@ extension AppModel {
         if !pendingHostCredentialCleanup.isEmpty { saveError = "旧服务器凭证清理尚未完成。请解锁后重启应用重试，清理前无法重新连接或配对。" }
     }
 
+    func retryHostCredentialCleanupAsync() async {
+        guard !pendingHostCredentialCleanup.isEmpty else { return }
+        let snapshotPending = pendingHostCredentialCleanup
+        let activeAccounts = Set(hosts.map(\.sshAccount))
+        let pairedHostIDs = Set(hosts.filter { $0.pairedAt != nil }.map(\.id))
+        let remaining = await CredentialReader.shared.cleanupHostCredentials(
+            pending: snapshotPending,
+            activeAccounts: activeAccounts,
+            pairedHostIDs: pairedHostIDs
+        )
+        let merged = pendingHostCredentialCleanup.filter { key, value in
+            snapshotPending[key] != value || remaining[key] != nil
+        }
+        if merged != pendingHostCredentialCleanup {
+            var next = snapshot
+            next.pendingHostCredentialCleanup = merged.isEmpty ? nil : merged
+            if await persistAsync(next) { pendingHostCredentialCleanup = merged }
+        }
+        if !pendingHostCredentialCleanup.isEmpty { saveError = "旧服务器凭证清理尚未完成。请解锁后重启应用重试，清理前无法重新连接或配对。" }
+    }
+
+    func migrateLegacyDeviceTokensAsync() async {
+        guard !hosts.isEmpty else { return }
+        let groups = Dictionary(grouping: hosts, by: \.sshAccount).mapValues { group in
+            group.map {
+                CredentialReader.LegacyDeviceTokenCandidate(
+                    hostID: $0.id,
+                    isPaired: $0.pairedAt != nil,
+                    hasHostPort: $0.hostPort != nil
+                )
+            }
+        }
+        let unattributable = await CredentialReader.shared.migrateLegacyDeviceTokens(groups: groups)
+        guard !unattributable.isEmpty else { return }
+        var changed = false
+        for hostID in unattributable {
+            guard let index = hosts.firstIndex(where: { $0.id == hostID }),
+                  hosts[index].pairedAt != nil
+            else { continue }
+            hosts[index].pairedAt = nil
+            hosts[index].tunnelUpAt = nil
+            invalidateCachedDeviceID(for: hostID)
+            changed = true
+        }
+        if changed {
+            _ = await persistAsync()
+            if loadWarning == nil {
+                loadWarning = "旧版本的部分设备令牌无法唯一归属到 PI-adaptor，已要求重新配对。"
+            }
+        }
+    }
+
+    func recoverPromotedInstallReceiptsAsync() async {
+        let candidateIDs = hosts.map(\.id).filter { pendingHostCredentialCleanup[$0] == nil }
+        guard !candidateIDs.isEmpty else { return }
+        let pendingByHost = await CredentialReader.shared.pendingInstalls(hostIDs: candidateIDs)
+        guard !pendingByHost.isEmpty else { return }
+        for hostID in candidateIDs where pendingByHost[hostID] != nil {
+            guard pendingHostCredentialCleanup[hostID] == nil,
+                  let index = hosts.firstIndex(where: { $0.id == hostID })
+            else { continue }
+            _ = recoverPromotedInstallReceipt(at: index, afterReload: true)
+        }
+    }
+
     func applyHostDataRemoval(_ state: PersistedState, hostID id: UUID, wasCurrent: Bool) {
+        invalidateCachedDeviceID(for: id)
         hosts = state.hosts
         modelProviders = state.modelProviders
         projectBindings = state.projectBindings
@@ -229,6 +321,8 @@ extension AppModel {
         navigation.projectBrowserPaths = state.projectBrowserPaths
         readingPositionsByHost[id.uuidString] = nil
         persistReadingPositionsIfNeeded()
+        removeOfflineDrafts(forHostID: id)
+        WorkspaceStore.clearPersistedState(forHostID: id)
         navigation.lastProjectId = state.lastProjectId
         navigation.lastSessionId = state.lastSessionId
         navigation.resumedSessionUpdates.removeHost(id)
@@ -273,12 +367,14 @@ extension AppModel {
     /// 配对成功后更新本机记录；设备令牌本身只存 Keychain。
     func markHostPaired(id: UUID, adaptorHostId: String? = nil) {
         guard let index = hosts.firstIndex(where: { $0.id == id }) else { return }
+        invalidateCachedDeviceID(for: id)
         connection.resetTaskBinding(id)
         hosts[index].pairedAt = Date()
         if let adaptorHostId, !adaptorHostId.isEmpty {
             hosts[index].adaptorHostId = adaptorHostId
         }
         persist()
+        Task { [weak self] in await self?.warmDeviceIDCache() }
     }
 
     @discardableResult
@@ -394,6 +490,7 @@ extension AppModel {
             directListenerPortOverride: commit.directListenerPortOverride
         )
         if persistHostChanges(next, invalidatingDirectPinFor: endpointChanged ? commit.hostID : nil) {
+            invalidateCachedDeviceID(for: commit.hostID)
             connection.resetTaskBinding(commit.hostID)
             hosts = next.hosts
             KeychainStore.clearPendingInstall(hostID: commit.hostID, attemptId: commit.attemptId)
@@ -474,21 +571,19 @@ extension AppModel {
         modelProviders.first { $0.hostID == hostID && $0.providerId == providerId }
     }
 
-    func providerCredentialForTurn(providerId: String, hostID: UUID) -> KeychainStore.ProviderKeyRecord? {
-        guard pendingHostCredentialCleanup[hostID] == nil else { return nil }
-        let stored = storedProvider(hostID: hostID, providerId: providerId)
-        var key = KeychainStore.loadProviderKeyRecord(hostID: hostID, providerId: providerId)
-        if key?.baseURL == nil, let endpoint = stored?.baseURL, !endpoint.isEmpty {
-            key?.baseURL = endpoint
-        }
-        return key
+    func providerCredentialForTurn(providerId: String, hostID: UUID) async -> KeychainStore.ProviderKeyRecord? {
+        await connection.providerCredentials.credential(hostID: hostID, providerId: providerId)
     }
 
-    func installProviderAPIKeyResolver() {
-        connection.session.providerCredential = { [weak self] providerId in
-            guard let self, let hostID = self.currentHost?.id else { return nil }
-            return self.providerCredentialForTurn(providerId: providerId, hostID: hostID)
-        }
+    func bindProviderCredentials() {
+        connection.providerCredentials.bindHostState(
+            isHostCleanupPending: { [weak self] hostID in
+                self?.pendingHostCredentialCleanup[hostID] != nil
+            },
+            storedBaseURL: { [weak self] hostID, providerId in
+                self?.storedProvider(hostID: hostID, providerId: providerId)?.baseURL
+            }
+        )
     }
 
     func canApplyProviderOperation(_ context: ProviderOperationContext) -> Bool {
@@ -553,7 +648,7 @@ extension AppModel {
     }
 
     func observeTunnelState() {
-        tunnelObservation = connection.$state.sink { [weak self] state in
+        let handleState: @MainActor (RACPTunnelState) -> Void = { [weak self] state in
             PILog.debug("Connection", "隧道状态=\(state.displayText)")
             self?.providerConnectionGeneration &+= 1
             guard state.isOnline else { return }
@@ -563,16 +658,19 @@ extension AppModel {
                 self.scheduleAutomaticPersist()
             }
         }
+        connection.onStateChange = handleState
+        handleState(connection.state)
     }
 
     /// 连接错误按分类写日志：用于实机排查断线/重连失败，不记录任何凭证。
     func observeConnectionErrors() {
-        connectionErrorObservation = connection.$lastError
-            .removeDuplicates()
-            .sink { error in
-                guard let error else { return }
-                PILog.warn("Connection", "最近错误：\(ConnectionDiagnosticRedactor.redact(error))")
-            }
+        connection.onLastErrorChange = { error in
+            guard let error else { return }
+            PILog.warn("Connection", "最近错误：\(ConnectionDiagnosticRedactor.redact(error))")
+        }
+        if let error = connection.lastError {
+            PILog.warn("Connection", "最近错误：\(ConnectionDiagnosticRedactor.redact(error))")
+        }
     }
 
     func observeRemoteMetadata() {
@@ -674,10 +772,15 @@ extension AppModel {
         if projectsChanged || sessionsChanged { scheduleAutomaticPersist() }
     }
 
-    func connectCurrentHostIfPaired() async {
-        guard let host = currentHost else { return }
+    func connectCurrentHostIfPaired(hostGeneration: Int, connectionIntent: Int) async {
+        func isCurrentIntent() -> Bool {
+            !Task.isCancelled && hostSwitchGeneration == hostGeneration
+                && connection.connectionIntentGeneration == connectionIntent
+        }
+        guard isCurrentIntent(), let host = currentHost else { return }
         await connection.recoverStagedPairings(record: host)
-        guard host.pairedAt != nil || KeychainStore.pendingInstall(hostID: host.id) != nil else { return }
+        guard isCurrentIntent(), let currentHost, currentHost.id == host.id,
+              currentHost.pairedAt != nil || KeychainStore.pendingInstall(hostID: host.id) != nil else { return }
         await setCurrentHost(id: host.id)
     }
 
@@ -706,8 +809,10 @@ extension AppModel {
             hosts[index].isCurrent = (hosts[index].id == id)
         }
         connection.setCacheHostID(id)
-        persist()
-        guard let host = currentHost else { return }
+        _ = await persistAsync()
+        guard hostSwitchGeneration == generation,
+              let host = currentHost, host.id == id
+        else { return }
         await connection.connect(record: host, preserveSessionView: preserveSameHostSession)
         if hostSwitchGeneration == generation {
             pendingHostID = nil
@@ -779,9 +884,10 @@ extension AppModel {
             KeychainStore.deleteCredential(account: account)
         }
         hosts[index].pairedAt = nil
+        invalidateCachedDeviceID(for: hostID)
         connection.resetTaskBinding(hostID)
         hosts[index].tunnelUpAt = nil
-        persist()
+        _ = await persistAsync()
         await connection.disconnect(ifHostID: hostID)
         showToast(outcome)
         return outcome

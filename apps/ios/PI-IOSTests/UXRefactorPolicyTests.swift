@@ -192,8 +192,10 @@ extension UXRefactorPolicyTests {
         XCTAssertNil(SettingsRoute.preferences.parent)
         XCTAssertNil(SettingsRoute.logs.parent)
 
+        let providerID = "prv_alpha"
         XCTAssertEqual(SettingsRoute.models.chain, [.models])
         XCTAssertEqual(SettingsRoute.skills.chain, [.skills])
+        XCTAssertEqual(SettingsRoute.modelProvider(providerID).chain, [.models, .modelProvider(providerID)])
         XCTAssertEqual(SettingsRoute.modelsCatalog.chain, [.models, .modelsCatalog])
         XCTAssertEqual(SettingsRoute.adaptorProviders.chain, [.models, .adaptorProviders])
         XCTAssertEqual(SettingsRoute.editServer(hostID).chain, [.servers, .editServer(hostID)])

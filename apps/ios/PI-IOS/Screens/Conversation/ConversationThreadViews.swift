@@ -1,8 +1,6 @@
 import SwiftUI
 import UIKit
-import QuartzCore
 import PIiOSCore
-import PIiOSNet
 
 extension ConversationScreen {
     // MARK: - 线程
@@ -70,16 +68,6 @@ extension ConversationScreen {
                                     }
                                 )
                             }
-                            .background {
-                                GeometryReader { frame in
-                                    Color.clear.preference(
-                                        key: ConversationItemFrameKey.self,
-                                        value: [
-                                            row.anchorItemID: frame.frame(in: .named("conversation-scroll"))
-                                        ]
-                                    )
-                                }
-                            }
                     }
                 }
             }
@@ -100,6 +88,66 @@ extension ConversationScreen {
     @ViewBuilder
     func conversationRowView(_ row: ConversationRow) -> some View {
         ConversationRowContentView(row: row)
+            .equatable()
+    }
+
+    func handleMeasuredFrames(_ frames: [String: CGRect], viewportHeight: CGFloat) {
+        guard let context = liveReadingContext else { return }
+        if frameSnapshot.contextKey == context, frameSnapshot.frames == frames {
+            return
+        }
+        frameSnapshot.contextKey = context
+        frameSnapshot.frames = frames
+        let visibleItemID = ConversationViewportGeometry.firstVisibleItemID(
+            frames: frames, viewportBottom: viewportHeight
+        )
+        if lastMeasuredTopItemID != visibleItemID {
+            lastMeasuredTopItemID = visibleItemID
+        }
+#if DEBUG
+        let nextTopY = visibleItemID.flatMap { frames[$0]?.minY } ?? 0
+        if abs(measuredTopY - nextTopY) > 0.25 {
+            measuredTopY = nextTopY
+        }
+        let nextActiveCount = viewportMeasurement.activeAnchorCount
+        if activeAnchorCount != nextActiveCount {
+            activeAnchorCount = nextActiveCount
+        }
+        let nextLastRowFrame: String
+        if let lastID = session.view.items.last?.id {
+            let anchor = rowIndex.anchorItemID(for: lastID)
+            let frame = frames[anchor].map { "minY=\($0.minY),maxY=\($0.maxY)" } ?? "missing"
+            nextLastRowFrame = "last=\(lastID),anchor=\(anchor),frame=\(frame)"
+        } else {
+            nextLastRowFrame = "empty"
+        }
+        if debugLastRowFrame != nextLastRowFrame {
+            debugLastRowFrame = nextLastRowFrame
+        }
+#endif
+
+        guard isReadingCurrentContext else { return }
+        if isRestoringReadingPosition {
+            confirmReadingRestoreIfAligned(in: frames)
+            return
+        }
+
+        if let lastAnchor = rowIndex.rows.last?.anchorItemID {
+            let lastFrame = frames[lastAnchor]
+            let near = lastFrame.map {
+                $0.maxY > 0 && $0.minY <= viewportHeight + 96
+            } ?? false
+            if isNearBottom != near {
+                isNearBottom = near
+                if near { hasNewBelow = false }
+                recordReadingPosition()
+            }
+        }
+        guard let visibleItemID,
+              visibleItemID != topVisibleItemID
+        else { return }
+        topVisibleItemID = visibleItemID
+        recordReadingPosition()
     }
 
     /// Coalesce message, status and queue updates without restarting animations.
@@ -150,9 +198,12 @@ extension ConversationScreen {
     func updateContentLayout(_ layout: ConversationContentLayout) {
         let distance = layout.bottomDistance
 #if DEBUG
-        debugBottomDistance = distance
+        if abs(debugBottomDistance - distance) > 0.25 {
+            debugBottomDistance = distance
+        }
 #endif
         frameSnapshot.layout = layout
+        viewportMeasurement.scheduleMeasurement()
         if laidOutReadingContext != layout.context { laidOutReadingContext = layout.context }
         if layout.context != nil {
             guard isReadingCurrentContext else { return }
@@ -366,17 +417,14 @@ extension ConversationScreen {
            let anchorID = rowIndex.anchors[itemID] {
             isNearBottom = false
             hasNewBelow = newMessagesDuringRestore
-            // Arm the target before the scroll. If the scroll settles in the
-            // same run loop, assigning the target afterwards produces no new
-            // frame preference and the restore times out even though the row is
-            // already at the viewport top.
+            // Arm the target before the scroll so immediate alignment confirms cleanly.
             readingRestoreTargetItemID = itemID
             readingRestoreRequestID &+= 1
-            // A restarted restore can start with the view already at the saved
-            // row. Arming the target then produces no new frame preference, so
-            // confirm against the last geometry before waiting for one.
-            let confirmed = frameSnapshot.contextKey == contextKey
-                && confirmReadingRestoreIfAligned(in: frameSnapshot.frames)
+            if let measured = viewportMeasurement.measureCurrentFrames() {
+                handleMeasuredFrames(measured.frames, viewportHeight: measured.viewportHeight)
+            }
+            let confirmed = !isRestoringReadingPosition
+                || (frameSnapshot.contextKey == contextKey && confirmReadingRestoreIfAligned(in: frameSnapshot.frames))
             if !confirmed {
                 proxy.scrollTo(anchorID, anchor: .top)
                 let retries = [100, 150, 250, 500, 1_000, 1_000]
@@ -385,6 +433,10 @@ extension ConversationScreen {
                     guard !Task.isCancelled, readingRestoreGeneration == generation,
                           liveReadingContext == contextKey, isRestoringReadingPosition,
                           readingRestoreTargetItemID == itemID else { return }
+                    if let measured = viewportMeasurement.measureCurrentFrames() {
+                        handleMeasuredFrames(measured.frames, viewportHeight: measured.viewportHeight)
+                        guard isRestoringReadingPosition, readingRestoreTargetItemID == itemID else { return }
+                    }
                     if attempt == retries.count - 1 { break }
                     let currentAnchor = rowIndex.anchorItemID(for: itemID)
                     if frameSnapshot.contextKey == contextKey, frameSnapshot.frames[currentAnchor] != nil {
@@ -423,6 +475,7 @@ extension ConversationScreen {
             }
             isNearBottom = (frameSnapshot.layout?.bottomDistance ?? 0) <= 96
             topVisibleItemID = lastMeasuredTopItemID
+            viewportMeasurement.scheduleMeasurement()
         }
     }
 
@@ -584,72 +637,6 @@ extension ConversationScreen {
         )
         .equatable()
     }
-
-}
-
-private struct ConversationRowContentView: View {
-    let row: ConversationRow
-
-    var body: some View {
-        switch row {
-        case let .item(item):
-            itemRow(item)
-        case let .toolGroup(group):
-            ToolRunCard(group: group)
-        }
-    }
-
-    @ViewBuilder
-    private func itemRow(_ item: RACPItem) -> some View {
-        if item.isCompactionItem {
-            CompactionCard(item: item)
-        } else if item.isToolItem {
-            ToolItemCard(item: item)
-        } else if item.role == "user" {
-            // 用户消息右对齐，短文本自然贴合宽度。
-            HStack(alignment: .top, spacing: 0) {
-                Spacer(minLength: 48)
-                VStack(alignment: .leading, spacing: PISpacing.s8) {
-                    if !item.attachments.isEmpty {
-                        VStack(alignment: .leading, spacing: PISpacing.s8) {
-                            ForEach(item.attachments, id: \.id) { attachment in
-                                AttachmentThumbnailView(attachment: attachment)
-                            }
-                        }
-                    }
-                    SelectableUserMessage(item: item)
-                        .fixedSize(horizontal: false, vertical: true)
-                    if let status = item.status {
-                        Text(status).piMetadata(PIColor.text3)
-                    }
-                }
-                .piRowInsets(vertical: 10)
-                .background(PIColor.accentSoft, in: RoundedRectangle(cornerRadius: PIRadius.card, style: .continuous))
-            }
-        } else {
-            // Agent / 系统消息：直接排在页面上，无气泡、无头像、无角色标签。
-            HStack(alignment: .top, spacing: 0) {
-                VStack(alignment: .leading, spacing: PISpacing.s8) {
-                    if !item.attachments.isEmpty {
-                        VStack(alignment: .leading, spacing: PISpacing.s8) {
-                            ForEach(item.attachments, id: \.id) { attachment in
-                                AttachmentThumbnailView(attachment: attachment)
-                            }
-                        }
-                    }
-                    // Agent 输出几乎都是 Markdown（表格、围栏代码块、粗体、列表），
-                    // 纯 Text 会把标记原样画出来；用户气泡保持纯文本，避免把用户输入的
-                    // `*`、`_` 当成语法解释。
-                    ConversationAssistantMarkdown(item: item)
-                    if let status = item.status {
-                        Text(status).piMetadata(PIColor.text3)
-                    }
-                }
-                Spacer(minLength: 0)
-            }
-            .modifier(MessageActions(item: item))
-        }
-    }
 }
 
 /// 隔离打开会话前的本地预览，避免连接状态或目录更新时重排缓存历史。
@@ -663,7 +650,7 @@ struct ConversationOpeningThreadView: View, Equatable {
     let onRetry: () -> Void
     let onLoadMore: (String?) -> Void
 
-    static func == (lhs: Self, rhs: Self) -> Bool {
+    nonisolated static func == (lhs: Self, rhs: Self) -> Bool {
         lhs.sessionID == rhs.sessionID
             && lhs.entries == rhs.entries
             && lhs.anchorID == rhs.anchorID
@@ -726,8 +713,10 @@ struct ConversationOpeningThreadView: View, Equatable {
     private func cachedConversationRow(_ row: ConversationRow, namespace: String) -> some View {
         if row.isToolLike {
             ConversationRowContentView(row: row)
+                .equatable()
         } else {
             ConversationRowContentView(row: row)
+                .equatable()
                 .accessibilityElement(children: .contain)
                 .accessibilityIdentifier("conversation.\(namespace).\(row.anchorItemID)")
         }
@@ -741,7 +730,7 @@ struct ConversationOfflineThreadView: View, Equatable {
     let offlineCacheReady: Bool
     let offlineCacheLoadError: String?
 
-    static func == (lhs: Self, rhs: Self) -> Bool {
+    nonisolated static func == (lhs: Self, rhs: Self) -> Bool {
         lhs.sessionId == rhs.sessionId
             && lhs.cached == rhs.cached
             && lhs.offlineCacheReady == rhs.offlineCacheReady
@@ -880,759 +869,9 @@ struct ConversationContentLayout: Equatable {
     }
 }
 
-struct ConversationItemFrameKey: PreferenceKey {
-    static var defaultValue: [String: CGRect] = [:]
-
-    static func reduce(value: inout [String: CGRect], nextValue: () -> [String: CGRect]) {
-        value.merge(nextValue(), uniquingKeysWith: { _, new in new })
-    }
-}
-
-struct ConversationHistoryTextLoaderKey: EnvironmentKey {
-    static let defaultValue: (@MainActor (RACPItem) async -> String?)? = nil
-}
-
-struct QuoteMessageKey: EnvironmentKey {
-    static let defaultValue: (@MainActor (String) -> Void)? = nil
-}
-
-extension EnvironmentValues {
-    var conversationHistoryTextLoader: (@MainActor (RACPItem) async -> String?)? {
-        get { self[ConversationHistoryTextLoaderKey.self] }
-        set { self[ConversationHistoryTextLoaderKey.self] = newValue }
-    }
-
-    var quoteMessage: (@MainActor (String) -> Void)? {
-        get { self[QuoteMessageKey.self] }
-        set { self[QuoteMessageKey.self] = newValue }
-    }
-}
-
-private struct SelectableUserMessage: UIViewRepresentable {
-    let item: RACPItem
-    @Environment(\.branchConversation) private var branch
-    @Environment(\.conversationHistoryTextLoader) private var loadHistoryText
-    @Environment(\.quoteMessage) private var quoteMessage
-
-    func makeUIView(context: Context) -> UITextView {
-        let view = UITextView()
-        view.backgroundColor = .clear
-        view.isEditable = false
-        view.isSelectable = true
-        view.isScrollEnabled = false
-        view.textContainerInset = .zero
-        view.textContainer.lineFragmentPadding = 0
-        view.adjustsFontForContentSizeCategory = true
-        view.font = .preferredFont(forTextStyle: .callout)
-        view.delegate = context.coordinator
-        return view
-    }
-
-    func updateUIView(_ view: UITextView, context: Context) {
-        context.coordinator.message = self
-        view.accessibilityIdentifier = "conversation.userMessage.\(item.id)"
-        view.textColor = UIColor(PIColor.text)
-        let text = item.text ?? item.kind ?? "条目"
-        if view.text != text { view.text = text }
-    }
-
-    func sizeThatFits(_ proposal: ProposedViewSize, uiView: UITextView, context: Context) -> CGSize? {
-        guard let maxWidth = proposal.width, maxWidth > 0 else { return nil }
-        let text = uiView.text ?? ""
-        let fontSize = uiView.font?.pointSize ?? 0
-        if let cached = context.coordinator.cachedSize,
-           context.coordinator.cachedText == text,
-           context.coordinator.cachedWidth == maxWidth,
-           context.coordinator.cachedFontSize == fontSize {
-            return cached
-        }
-        let unconstrained = uiView.sizeThatFits(
-            CGSize(width: CGFloat.greatestFiniteMagnitude, height: .greatestFiniteMagnitude)
-        )
-        let targetWidth = min(ceil(unconstrained.width) + 1, maxWidth)
-        let fitted = uiView.sizeThatFits(CGSize(width: targetWidth, height: .greatestFiniteMagnitude))
-        let size = CGSize(width: min(ceil(fitted.width), targetWidth), height: ceil(fitted.height))
-        context.coordinator.cachedText = text
-        context.coordinator.cachedWidth = maxWidth
-        context.coordinator.cachedFontSize = fontSize
-        context.coordinator.cachedSize = size
-        return size
-    }
-
-    func makeCoordinator() -> Coordinator { Coordinator(message: self) }
-
-    final class Coordinator: NSObject, UITextViewDelegate {
-        var message: SelectableUserMessage
-        var cachedText: String?
-        var cachedWidth: CGFloat?
-        var cachedFontSize: CGFloat?
-        var cachedSize: CGSize?
-
-        init(message: SelectableUserMessage) { self.message = message }
-
-        func textView(_ textView: UITextView, editMenuForTextIn range: NSRange, suggestedActions: [UIMenuElement]) -> UIMenu? {
-            let target = message
-            var actions: [UIMenuElement] = [UIAction(title: "复制消息") { _ in
-                PIHaptics.light()
-                Task { await copyOriginal(target.item, loader: target.loadHistoryText) }
-            }]
-            if let quote = target.quoteMessage {
-                let selectedText: String? = {
-                    guard range.length > 0, let swiftRange = Range(range, in: textView.text ?? "") else {
-                        return target.item.text
-                    }
-                    return String((textView.text ?? "")[swiftRange])
-                }()
-                if let selectedText, !selectedText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-                    actions.append(UIAction(title: "引用追问") { _ in quote(selectedText) })
-                }
-            }
-            if let branch = target.branch, let entryID = target.item.branchEntryID {
-                actions.append(UIAction(title: "从这里创建分支") { _ in
-                    PIHaptics.light()
-                    branch(entryID)
-                })
-            }
-            return UIMenu(children: actions + suggestedActions)
-        }
-    }
-}
-
-@MainActor private func copyOriginal(_ item: RACPItem, loader: (@MainActor (RACPItem) async -> String?)?) async {
-    if item.historyTextByteLength != nil {
-        if let text = await loader?(item) { UIPasteboard.general.string = text }
-    } else {
-        UIPasteboard.general.string = item.text ?? ""
-    }
-}
-
-private struct MessageActions: ViewModifier {
-    let item: RACPItem
-    @Environment(\.branchConversation) private var branch
-    @Environment(\.conversationHistoryTextLoader) private var loadHistoryText
-    @Environment(\.quoteMessage) private var quoteMessage
-    @State private var isLoading = false
-
-    func body(content: Content) -> some View {
-        content
-            .contentShape(Rectangle())
-            .contextMenu {
-                Button("复制消息", systemImage: "doc.on.doc", action: copy)
-                    .disabled(isLoading)
-                    .accessibilityIdentifier("conversation.copyMessage.\(item.id)")
-                if let quoteMessage, let text = item.text, !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-                    Button("引用追问", systemImage: "quote.bubble") { quoteMessage(text) }
-                        .accessibilityIdentifier("conversation.quote.\(item.id)")
-                }
-                if let branch, let entryID = item.branchEntryID {
-                    Button("从这里创建分支", systemImage: "arrow.triangle.branch") {
-                        PIHaptics.light()
-                        branch(entryID)
-                    }
-                    .accessibilityIdentifier("conversation.branch.\(item.id)")
-                }
-            }
-            .accessibilityActions {
-                Button("复制消息", action: copy)
-                if let quoteMessage, let text = item.text, !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-                    Button("引用追问") { quoteMessage(text) }
-                }
-                if let branch, let entryID = item.branchEntryID {
-                    Button("从这里创建分支") { branch(entryID) }
-                }
-            }
-    }
-
-    private func copy() {
-        guard !isLoading else { return }
-        PIHaptics.light()
-        isLoading = true
-        Task { @MainActor in
-            defer { isLoading = false }
-            await copyOriginal(item, loader: loadHistoryText)
-        }
-    }
-}
-
-/// Pi compaction is a transcript event, not a regular assistant reply. Keep the
-/// summary collapsed by default so a long compaction does not push the current
-/// turn off screen, but make the event and its token count unmistakably visible.
-private struct CompactionCard: View {
-    let item: RACPItem
-    @State private var expanded = false
-
-    var body: some View {
-        VStack(alignment: .leading, spacing: 0) {
-            ToolRowHeader(
-                icon: statusFailed ? "exclamationmark.triangle" : "rectangle.compress.vertical",
-                iconTint: statusFailed ? PIColor.danger : PIColor.text2,
-                title: statusFailed ? "上下文压缩失败" : "上下文已压缩",
-                statusText: tokenText,
-                // token 数是普通元数据，失败已由标题与图标表达，不再重复染色。
-                statusTint: PIColor.text2,
-                summary: statusFailed ? "未生成可用摘要" : "历史已折叠为摘要",
-                isExpanded: expanded,
-                titleIdentifier: "compaction.\(item.id).title",
-                statusIdentifier: tokenText == nil ? nil : "compaction.\(item.id).tokens"
-            )
-            .contentShape(Rectangle())
-            .onTapGesture {
-                withAnimation(.easeInOut(duration: 0.22)) {
-                    expanded.toggle()
-                }
-            }
-            .accessibilityElement(children: .contain)
-            .accessibilityIdentifier("compaction.\(item.id).toggle")
-            .accessibilityValue(expanded ? "expanded" : "collapsed")
-            .accessibilityAddTraits(.isButton)
-
-            if expanded {
-                VStack(alignment: .leading, spacing: PISpacing.s8) {
-                    PIRowDivider(leadingInset: 0)
-                    if let summary = summaryText {
-                        PIMarkdownView(
-                            text: summary,
-                            identifier: "compaction.\(item.id).summary"
-                        )
-                        .textSelection(.enabled)
-                    } else {
-                        Text("服务器没有提供压缩摘要正文。").piCaption()
-                            .accessibilityIdentifier("compaction.\(item.id).emptySummary")
-                    }
-                }
-                .modifier(MessageActions(item: item))
-                .padding(.top, PISpacing.s4)
-                .padding(.bottom, PISpacing.s8)
-                .transition(.opacity)
-                .accessibilityElement(children: .contain)
-                .accessibilityIdentifier("compaction.\(item.id).body")
-            }
-        }
-        .padding(.horizontal, PISpacing.s12)
-        .accessibilityElement(children: .contain)
-        .piContentSurface(cornerRadius: PIRadius.innerHighlight)
-        .animation(.easeInOut(duration: 0.22), value: expanded)
-    }
-
-    private var statusFailed: Bool {
-        item.status?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() == "failed"
-    }
-
-    private var summaryText: String? {
-        let value = item.text?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
-        return value.isEmpty ? nil : item.text
-    }
-
-    private var tokenText: String? {
-        item.compactionTokensBefore.map { "压缩前 \(PIFormat.compactTokens($0)) tokens" }
-    }
-}
-
-private struct ToolItemCard: View {
-    enum Style {
-        /// 线程里单独出现的一条工具调用。
-        case standalone
-        /// 分组展开后的子条目：底色更浅、层级更紧凑。
-        case nested
-    }
-
-    let item: RACPItem
-    var style: Style = .standalone
-    var showsStatus: Bool = true
-    private let presentation: ToolResultPresentation
-    @State private var expanded = false
-    @State private var renderStartedAt: TimeInterval?
-    @State private var renderMilliseconds: Double?
-    @State private var firstFrameMilliseconds: Double?
-    private let measuresRender: Bool
-
-    /// 超过这个体积才把正文放进定高滚动区，短结果仍然随卡片自然增高。
-    private static let inlineBodyByteLimit = 1_200
-    private static let maxBodyHeight: CGFloat = 280
-
-    init(item: RACPItem, style: Style = .standalone, showsStatus: Bool = true) {
-        self.item = item
-        self.style = style
-        self.showsStatus = showsStatus
-        presentation = ToolResultPresentation(text: item.text ?? "")
-#if DEBUG
-        measuresRender = ProcessInfo.processInfo.environment["PI_IOS_MEASURE_TOOL_RENDER"] == "1"
-#else
-        measuresRender = false
-#endif
-    }
-
-    var body: some View {
-        VStack(alignment: .leading, spacing: 0) {
-            ToolRowHeader(
-                icon: ToolVisuals.icon(for: item.status),
-                iconTint: ToolVisuals.iconTint(for: item.status),
-                title: toolTitle,
-                statusText: toolStatusText,
-                statusTint: ToolVisuals.statusTint(for: item.status),
-                summary: collapsedSummary,
-                isExpanded: expanded,
-                titleIdentifier: "toolCard.\(item.id).title",
-                statusIdentifier: showsStatus ? "toolCard.\(item.id).status" : nil
-            )
-            .contentShape(Rectangle())
-            .onTapGesture { toggleExpansion() }
-            .accessibilityElement(children: .contain)
-            .accessibilityIdentifier("toolCard.\(item.id).toggle")
-            .accessibilityValue(renderMeasurementValue)
-            .accessibilityAddTraits(.isButton)
-
-            if expanded {
-                VStack(alignment: .leading, spacing: PISpacing.s8) {
-                    if let text = item.text, !text.isEmpty {
-                        if presentation.preview.utf8.count > Self.inlineBodyByteLimit {
-                            ScrollView(.vertical) {
-                                resultText
-                            }
-                            .frame(height: Self.maxBodyHeight)
-                            .scrollIndicators(.visible)
-                            .clipShape(RoundedRectangle(cornerRadius: PISpacing.s8, style: .continuous))
-                        } else {
-                            resultText
-                        }
-                        if let notice = presentation.truncationNotice {
-                            Text(notice).piMetadata()
-                                .accessibilityIdentifier("toolCard.\(item.id).truncation")
-                        }
-                    }
-                    if let emptyBodyNotice {
-                        Text(emptyBodyNotice).piCaption()
-                            .accessibilityIdentifier("toolCard.\(item.id).emptyBody")
-                    }
-                }
-                .modifier(MessageActions(item: item))
-                .padding(PISpacing.s12)
-                // 结果区用 `surface2`（数据槽）跟操作标题分开，留足四周内边距让输出清晰易读。
-                .background(
-                    PIColor.surface2,
-                    in: RoundedRectangle(cornerRadius: 10, style: .continuous)
-                )
-                .padding(.top, PISpacing.s4)
-                .padding(.bottom, PISpacing.s12)
-                .transition(.opacity)
-                .accessibilityElement(children: .contain)
-                .accessibilityIdentifier("toolCard.\(item.id).body")
-            }
-        }
-        .padding(.horizontal, style == .nested ? 0 : PISpacing.s12)
-        .modifier(ToolCardSurfaceModifier(isStandalone: style == .standalone))
-        .animation(.easeInOut(duration: 0.22), value: expanded)
-    }
-
-    private var resultText: some View {
-        Group {
-            if ToolOutputDiffLineKind.looksLikeDiff(presentation.preview) {
-                DiffColoredOutputView(text: presentation.preview)
-            } else {
-                Text(presentation.preview)
-                    .font(PIFont.codeMono)
-                    .foregroundStyle(PIColor.text)
-                    .textSelection(.enabled)
-                    .fixedSize(horizontal: false, vertical: true)
-                    .frame(maxWidth: .infinity, alignment: .leading)
-            }
-        }
-        .accessibilityIdentifier("toolCard.\(item.id).preview")
-        .onAppear { finishRenderMeasurement() }
-        .background {
-#if DEBUG
-            if measuresRender, let renderStartedAt {
-                ToolFirstFrameProbe(startedAt: renderStartedAt) { milliseconds in
-                    guard firstFrameMilliseconds == nil else { return }
-                    firstFrameMilliseconds = milliseconds
-                }
-            }
-#endif
-        }
-    }
-
-    /// 无输出时把提示移到展开区，让长按复制有可命中的目标。
-    private var collapsedSummary: String? {
-        if let summary = presentation.summary() { return summary }
-        if expanded || ToolStatusPresentation.isRunning(item.status) { return nil }
-        return "无输出"
-    }
-
-    private func toggleExpansion() {
-        if !expanded {
-            renderStartedAt = CACurrentMediaTime()
-            renderMilliseconds = nil
-            firstFrameMilliseconds = nil
-        }
-        withAnimation(.easeInOut(duration: 0.22)) {
-            expanded.toggle()
-        }
-    }
-
-    private func finishRenderMeasurement() {
-        guard measuresRender,
-              renderMilliseconds == nil,
-              let started = renderStartedAt
-        else { return }
-        renderMilliseconds = (CACurrentMediaTime() - started) * 1_000
-    }
-
-    private var renderMeasurementValue: String {
-        guard let renderMilliseconds, let firstFrameMilliseconds else { return "" }
-        return String(
-            format: "renderMs=%.3f;firstFrameMs=%.3f",
-            renderMilliseconds,
-            firstFrameMilliseconds
-        )
-    }
-
-    /// 工具名就是标题：图标已经说明这是工具调用，不再加「工具 · 」前缀。
-    private var toolStatusText: String? {
-        let status = showsStatus ? ToolStatusPresentation.label(for: item.status) ?? "状态未知" : nil
-        guard let milliseconds = item.toolDurationMs else { return status }
-        let duration = milliseconds < 1000 ? "\(milliseconds) ms" : String(format: "%.1f s", Double(milliseconds) / 1000)
-        return [status, duration].compactMap { $0 }.joined(separator: " · ")
-    }
-
-    private var toolTitle: String {
-        let name = item.toolName?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
-        return name.isEmpty ? "工具调用" : name
-    }
-
-    private var emptyBodyNotice: String? {
-        if item.status == nil || ToolStatusPresentation.isRunning(item.status) {
-            return "执行中"
-        }
-        return (item.text ?? "").isEmpty ? "无输出" : nil
-    }
-}
-
-/// 一轮对话的中间过程分组：默认折叠成一行「N 次工具调用 + 工具名汇总 + 状态」，
-/// 展开后逐条显示紧凑的工具行与工具之间的过渡消息；工具行仍可再展开查看完整结果。
-private struct ToolRunCard: View {
-    let group: ToolCallGroup
-    @State private var expanded = false
-
-    private var artifactSummary: TurnArtifactSummary {
-        TurnArtifactSummary.summarize(group.items)
-    }
-
-    var body: some View {
-        let summary = artifactSummary
-        VStack(alignment: .leading, spacing: 0) {
-            ToolRowHeader(
-                icon: "wrench.and.screwdriver",
-                iconTint: group.hasFailure ? PIColor.danger : PIColor.text2,
-                title: group.title,
-                statusText: group.statusSummary,
-                statusTint: PIColor.text3,
-                summary: summary.hasStructuredMetrics ? summary.compactLine : group.toolSummary,
-                isExpanded: expanded,
-                titleIdentifier: "toolGroup.\(group.items.first?.id ?? group.id).title",
-                statusIdentifier: "toolGroup.\(group.items.first?.id ?? group.id).status"
-            )
-            .contentShape(Rectangle())
-            .onTapGesture {
-                PIHaptics.selection()
-                withAnimation(.easeInOut(duration: 0.22)) {
-                    expanded.toggle()
-                }
-            }
-            .accessibilityElement(children: .contain)
-            .accessibilityIdentifier("toolGroup.\(group.items.first?.id ?? group.id).toggle")
-            .accessibilityValue(expanded ? "expanded" : "collapsed")
-            .accessibilityAddTraits(.isButton)
-
-            if expanded {
-                VStack(alignment: .leading, spacing: 0) {
-                    if !summary.editedFiles.isEmpty {
-                        ScrollView(.horizontal, showsIndicators: false) {
-                            HStack(spacing: 6) {
-                                ForEach(summary.editedFiles, id: \.self) { fileName in
-                                    HStack(spacing: 4) {
-                                        Image(systemName: "doc.badge.gearshape")
-                                            .font(.system(size: 10, weight: .semibold))
-                                            .foregroundStyle(PIColor.accent)
-                                        Text(fileName)
-                                            .font(PIFont.metaMono)
-                                            .foregroundStyle(PIColor.text)
-                                    }
-                                    .padding(.horizontal, 8)
-                                    .padding(.vertical, 4)
-                                    .background(PIColor.surface2, in: Capsule())
-                                }
-                            }
-                            .padding(.vertical, 6)
-                        }
-                    }
-                    PIRowDivider(leadingInset: 0)
-                        .padding(.top, PISpacing.s4)
-                    ForEach(Array(group.items.enumerated()), id: \.element.id) { index, item in
-                        if index > 0 { PIRowDivider(leadingInset: 0) }
-                        if item.isToolItem {
-                            ToolItemCard(
-                                item: item,
-                                style: .nested,
-                                showsStatus: !allItemsCompleted
-                            )
-                        } else {
-                            ToolRunMessage(item: item)
-                        }
-                    }
-                }
-                .padding(.bottom, PISpacing.s8)
-                .transition(.opacity)
-            }
-        }
-        .padding(.horizontal, PISpacing.s12)
-        .piContentSurface(cornerRadius: PIRadius.innerHighlight)
-        .animation(.easeInOut(duration: 0.22), value: expanded)
-    }
-
-    private var allItemsCompleted: Bool {
-        !group.toolItems.isEmpty
-            && group.toolItems.allSatisfy { ToolStatusPresentation.isCompleted($0.status) }
-    }
-}
-
-/// 轻量原生 Diff 着色视图：单 Text + AttributedString 实现，避免在外部 LazyVStack 内再嵌套 LazyVStack，
-/// 同时完整保留跨行文本选择与原生性能。
-private struct DiffColoredOutputView: View {
-    let text: String
-
-    var body: some View {
-        Text(Self.attributedDiff(from: text))
-            .font(PIFont.codeMono)
-            .textSelection(.enabled)
-            .fixedSize(horizontal: false, vertical: true)
-            .frame(maxWidth: .infinity, alignment: .leading)
-    }
-
-    private static func attributedDiff(from text: String) -> AttributedString {
-        var result = AttributedString()
-        let lines = text.split(separator: "\n", omittingEmptySubsequences: false)
-        for (index, rawLine) in lines.enumerated() {
-            let line = String(rawLine)
-            let kind = ToolOutputDiffLineKind.classify(line)
-            var chunk = AttributedString(index < lines.count - 1 ? line + "\n" : line)
-            chunk.foregroundColor = foreground(for: kind)
-            if let bg = background(for: kind) {
-                chunk.backgroundColor = bg
-            }
-            result.append(chunk)
-        }
-        return result
-    }
-
-    private static func foreground(for kind: ToolOutputDiffLineKind) -> Color {
-        switch kind {
-        case .addition: PIColor.success
-        case .deletion: PIColor.danger
-        case .hunk: PIColor.accent
-        case .header: PIColor.text2
-        case .context: PIColor.text
-        }
-    }
-
-    private static func background(for kind: ToolOutputDiffLineKind) -> Color? {
-        switch kind {
-        case .addition: PIColor.successSoft.opacity(0.65)
-        case .deletion: PIColor.dangerSoft.opacity(0.65)
-        case .hunk: PIColor.accentSoft.opacity(0.55)
-        case .header, .context: nil
-        }
-    }
-}
-
-/// 分组内的中间过程消息：工具调用之间的过渡说明，展开分组后按正文样式展示。
-private struct ToolRunMessage: View {
-    let item: RACPItem
-
-    var body: some View {
-        PIMarkdownView(text: item.text ?? item.kind ?? "条目")
-            .padding(.horizontal, PISpacing.s8)
-            .padding(.vertical, PISpacing.s4)
-            .frame(maxWidth: .infinity, alignment: .leading)
-            .accessibilityIdentifier("toolGroup.message.\(item.id)")
-            .modifier(MessageActions(item: item))
-    }
-}
-
-private struct ToolCardSurfaceModifier: ViewModifier {
-    let isStandalone: Bool
-
-    @ViewBuilder
-    func body(content: Content) -> some View {
-        if isStandalone {
-            content
-                .accessibilityElement(children: .contain)
-                .piContentSurface(cornerRadius: PIRadius.innerHighlight)
-        } else {
-            content
-        }
-    }
-}
-
-/// 工具行标题，窄屏与辅助字号下将结果摘要放到下一行。
-private struct ToolRowHeader: View {
-    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
-
-    let icon: String
-    let iconTint: Color
-    let title: String
-    let statusText: String?
-    let statusTint: Color
-    let summary: String?
-    let isExpanded: Bool
-    var titleIdentifier: String? = nil
-    var statusIdentifier: String? = nil
-
-    var body: some View {
-        if dynamicTypeSize.isAccessibilitySize {
-            VStack(alignment: .leading, spacing: PISpacing.s4) {
-                HStack(spacing: PISpacing.s8) {
-                    leadingContent
-                    Spacer(minLength: PISpacing.s4)
-                    chevron
-                }
-                summaryContent
-                    .padding(.leading, 26)
-            }
-            .padding(.vertical, PISpacing.s4)
-            .frame(minHeight: PIMetrics.minHitTarget, alignment: .leading)
-        } else {
-            HStack(spacing: PISpacing.s8) {
-                leadingContent
-                summaryContent
-                if let statusText, !statusText.isEmpty {
-                    Text(statusText)
-                        .font(PIFont.metaSmall.weight(.medium))
-                        .foregroundStyle(statusTint)
-                        .lineLimit(1)
-                        .layoutPriority(1)
-                        .piOptionalIdentifier(statusIdentifier)
-                }
-                chevron
-            }
-            .frame(minHeight: PIMetrics.minHitTarget)
-        }
-    }
-
-    private var leadingContent: some View {
-        HStack(spacing: PISpacing.s8) {
-            Image(systemName: icon)
-                .font(.system(size: 13, weight: .medium))
-                .foregroundStyle(iconTint)
-                .frame(width: 18)
-                .accessibilityHidden(true)
-            Text(title).piCaptionStrong(PIColor.text)
-                .lineLimit(dynamicTypeSize.isAccessibilitySize ? 2 : 1)
-                .fixedSize(horizontal: false, vertical: dynamicTypeSize.isAccessibilitySize)
-                .layoutPriority(2)
-                .piOptionalIdentifier(titleIdentifier)
-            if dynamicTypeSize.isAccessibilitySize, let statusText, !statusText.isEmpty {
-                Text(statusText)
-                    .font(PIFont.metaSmall.weight(.semibold))
-                    .foregroundStyle(statusTint)
-                    .lineLimit(1)
-                    .layoutPriority(1)
-                    .piOptionalIdentifier(statusIdentifier)
-            }
-        }
-    }
-
-    @ViewBuilder
-    private var summaryContent: some View {
-        if let summary, !summary.isEmpty {
-            Text(summary)
-                .font(PIFont.metaMono)
-                .foregroundStyle(PIColor.text2)
-                .lineLimit(dynamicTypeSize.isAccessibilitySize ? 2 : 1)
-                .truncationMode(.tail)
-                .fixedSize(horizontal: false, vertical: dynamicTypeSize.isAccessibilitySize)
-                .frame(maxWidth: .infinity, alignment: .leading)
-        } else if !dynamicTypeSize.isAccessibilitySize {
-            Spacer(minLength: 0)
-        }
-    }
-
-    private var chevron: some View {
-        Image(systemName: "chevron.right")
-            .font(.system(size: 11, weight: .semibold))
-            .foregroundStyle(PIColor.text3)
-            .rotationEffect(.degrees(isExpanded ? 90 : 0))
-            .accessibilityHidden(true)
-    }
-}
-
-private enum ToolVisuals {
-    static func icon(for status: String?) -> String {
-        if ToolStatusPresentation.isFailure(status) { return "exclamationmark.triangle" }
-        if ToolStatusPresentation.isRunning(status) { return "clock" }
-        if ToolStatusPresentation.isCancelled(status) { return "xmark.circle" }
-        return "wrench.and.screwdriver"
-    }
-
-    static func iconTint(for status: String?) -> Color {
-        if ToolStatusPresentation.isFailure(status) { return PIColor.danger }
-        if ToolStatusPresentation.isRunning(status) { return PIColor.text2 }
-        return PIColor.text2
-    }
-
-    static func statusTint(for status: String?) -> Color {
-        // 状态文案本身已说明「已完成 / 运行中 / 失败 / 已取消」，
-        // 颜色只是重复表达（quiet-v2：状态色给图标，文案用文本色）。
-        // 图标那一列已经带了失败/完成的语义色。
-        return PIColor.text3
-    }
-}
-
-#if DEBUG
-private struct ToolFirstFrameProbe: UIViewRepresentable {
-    let startedAt: TimeInterval
-    let onFirstFrame: (Double) -> Void
-
-    func makeUIView(context: Context) -> ProbeView {
-        let view = ProbeView()
-        view.startedAt = startedAt
-        view.onFirstFrame = onFirstFrame
-        return view
-    }
-
-    func updateUIView(_ uiView: ProbeView, context: Context) {
-        uiView.startedAt = startedAt
-        uiView.onFirstFrame = onFirstFrame
-    }
-
-    final class ProbeView: UIView {
-        var startedAt: TimeInterval = 0
-        var onFirstFrame: ((Double) -> Void)?
-        private var displayLink: CADisplayLink?
-
-        override func didMoveToWindow() {
-            super.didMoveToWindow()
-            if window == nil {
-                displayLink?.invalidate()
-                displayLink = nil
-                return
-            }
-            guard displayLink == nil else { return }
-            let link = CADisplayLink(target: self, selector: #selector(frameCommitted(_:)))
-            link.add(to: .main, forMode: .common)
-            displayLink = link
-        }
-
-        @objc private func frameCommitted(_ link: CADisplayLink) {
-            let milliseconds = (link.timestamp - startedAt) * 1_000
-            link.invalidate()
-            displayLink = nil
-            onFirstFrame?(milliseconds)
-        }
-    }
-}
-#endif
-
-
+/// Tracks currently mounted `LazyVStack` row anchors and observes the enclosing
+/// `UIScrollView` directly via UIKit KVO (`contentOffset`/`contentSize`/`bounds`),
+/// eliminating per-row SwiftUI `GeometryReader` + `PreferenceKey` dictionary merges.
 @MainActor
 final class ConversationViewportMeasurement {
     private final class WeakAnchor {
@@ -1641,22 +880,129 @@ final class ConversationViewportMeasurement {
     }
 
     private var anchors: [String: WeakAnchor] = [:]
+    private weak var observedScrollView: UIScrollView?
+    private var offsetObservation: NSKeyValueObservation?
+    private var contentSizeObservation: NSKeyValueObservation?
+    private var boundsObservation: NSKeyValueObservation?
+    private var measurementScheduled = false
+
+    var viewportHeight: CGFloat = 0
+    var onMeasure: (([String: CGRect], CGFloat) -> Void)?
+
     private(set) var requestID: UUID?
     private(set) var itemID: String?
     private(set) var viewportY: CGFloat?
     private(set) var appliedRequestID: UUID?
 
 #if DEBUG
-    var activeAnchorCount: Int { anchors.values.filter { $0.view?.window != nil }.count }
+    var activeAnchorCount: Int {
+        guard let scrollView = observedScrollView else {
+            return anchors.values.filter { $0.view?.window != nil }.count
+        }
+        return anchors.values.filter {
+            $0.view?.window != nil && $0.view?.enclosingScrollView === scrollView
+        }.count
+    }
     var registeredAnchorCount: Int { anchors.count }
 #endif
 
     func register(_ view: UIView, itemID: String) {
         anchors[itemID] = WeakAnchor(view)
+        attachScrollViewIfNeeded(from: view)
+        scheduleMeasurement()
     }
 
     func unregister(_ view: UIView, itemID: String) {
-        if anchors[itemID]?.view === view { anchors.removeValue(forKey: itemID) }
+        if anchors[itemID]?.view === view {
+            anchors.removeValue(forKey: itemID)
+            scheduleMeasurement()
+        }
+    }
+
+    func attachScrollViewIfNeeded(from view: UIView) {
+        guard view.window != nil, let scrollView = view.enclosingScrollView else { return }
+        guard observedScrollView !== scrollView else { return }
+        detachScrollView()
+        observedScrollView = scrollView
+        let notify: @Sendable () -> Void = { [weak self] in
+            if Thread.isMainThread {
+                MainActor.assumeIsolated {
+                    self?.scheduleMeasurement()
+                }
+            } else {
+                Task { @MainActor [weak self] in
+                    self?.scheduleMeasurement()
+                }
+            }
+        }
+        offsetObservation = scrollView.observe(\.contentOffset, options: [.new]) { _, _ in notify() }
+        contentSizeObservation = scrollView.observe(\.contentSize, options: [.new]) { _, _ in notify() }
+        boundsObservation = scrollView.observe(\.bounds, options: [.new]) { _, _ in notify() }
+        scheduleMeasurement()
+    }
+
+    private func detachScrollView() {
+        offsetObservation?.invalidate()
+        offsetObservation = nil
+        contentSizeObservation?.invalidate()
+        contentSizeObservation = nil
+        boundsObservation?.invalidate()
+        boundsObservation = nil
+        observedScrollView = nil
+    }
+
+    func scheduleMeasurement() {
+        guard !measurementScheduled else { return }
+        measurementScheduled = true
+        DispatchQueue.main.async { [weak self] in
+            MainActor.assumeIsolated {
+                guard let self else { return }
+                self.measurementScheduled = false
+                self.measureAndNotify()
+            }
+        }
+    }
+
+    func measureCurrentFrames() -> (frames: [String: CGRect], viewportHeight: CGFloat)? {
+        if observedScrollView == nil || observedScrollView?.window == nil {
+            for anchor in anchors.values {
+                if let view = anchor.view, view.window != nil {
+                    attachScrollViewIfNeeded(from: view)
+                    if observedScrollView != nil { break }
+                }
+            }
+        }
+        guard let scrollView = observedScrollView, scrollView.window != nil else { return nil }
+        let inset = scrollView.adjustedContentInset
+        let originX = scrollView.contentOffset.x + inset.left
+        let originY = scrollView.contentOffset.y + inset.top
+        let height = viewportHeight > 0
+            ? viewportHeight
+            : max(0, scrollView.bounds.height - inset.top - inset.bottom)
+        guard height > 0 else { return nil }
+
+        var frames: [String: CGRect] = [:]
+        frames.reserveCapacity(anchors.count)
+        var staleIDs: [String] = []
+        for (itemID, anchor) in anchors {
+            guard let view = anchor.view else {
+                staleIDs.append(itemID)
+                continue
+            }
+            guard view.window != nil, view.enclosingScrollView === scrollView else { continue }
+            let contentRect = view.convert(view.bounds, to: scrollView)
+            guard contentRect.height > 0 || contentRect.width > 0 else { continue }
+            frames[itemID] = contentRect.offsetBy(dx: -originX, dy: -originY)
+        }
+        for id in staleIDs {
+            anchors.removeValue(forKey: id)
+        }
+        return (frames, height)
+    }
+
+    private func measureAndNotify() {
+        guard let measured = measureCurrentFrames() else { return }
+        onMeasure?(measured.frames, measured.viewportHeight)
     }
 
     func begin(requestID: UUID, itemID: String?, topSpacing: CGFloat) {
@@ -1692,8 +1038,8 @@ final class ConversationViewportMeasurement {
 
 /// SwiftUI's item-level `ScrollViewReader.scrollTo` can keep the
 /// previous offset when session content is swapped in place. This anchor applies
-/// the restore directly to the enclosing UIScrollView, then the measured frame is
-/// used by `ConversationScreen` to confirm success.
+/// the restore directly to the enclosing UIScrollView and registers the mounted
+/// row with `ConversationViewportMeasurement` for UIKit-driven visibility probes.
 private struct ReadingRestoreAnchor: UIViewRepresentable {
     private static let historySettlePasses = 8
 
@@ -1706,6 +1052,20 @@ private struct ReadingRestoreAnchor: UIViewRepresentable {
     let viewportMeasurement: ConversationViewportMeasurement
     let onUserInteraction: () -> Void
 
+    final class AnchorView: UIView {
+        var onHierarchyChange: ((AnchorView) -> Void)?
+
+        override func didMoveToWindow() {
+            super.didMoveToWindow()
+            onHierarchyChange?(self)
+        }
+
+        override func layoutSubviews() {
+            super.layoutSubviews()
+            onHierarchyChange?(self)
+        }
+    }
+
     final class Coordinator {
         var itemID: String?
         var viewportMeasurement: ConversationViewportMeasurement?
@@ -1716,15 +1076,20 @@ private struct ReadingRestoreAnchor: UIViewRepresentable {
 
     func makeCoordinator() -> Coordinator { Coordinator() }
 
-    func makeUIView(context: Context) -> UIView {
-        let view = UIView(frame: .zero)
+    func makeUIView(context: Context) -> AnchorView {
+        let view = AnchorView(frame: .zero)
         view.backgroundColor = .clear
         view.isUserInteractionEnabled = false
         view.isAccessibilityElement = false
+        view.onHierarchyChange = { [weak coordinator = context.coordinator] anchorView in
+            guard let measurement = coordinator?.viewportMeasurement else { return }
+            measurement.attachScrollViewIfNeeded(from: anchorView)
+            measurement.scheduleMeasurement()
+        }
         return view
     }
 
-    func updateUIView(_ uiView: UIView, context: Context) {
+    func updateUIView(_ uiView: AnchorView, context: Context) {
         if context.coordinator.itemID != itemID,
            let oldItemID = context.coordinator.itemID {
             viewportMeasurement.unregister(uiView, itemID: oldItemID)
@@ -1779,6 +1144,8 @@ private struct ReadingRestoreAnchor: UIViewRepresentable {
                 ),
                 animated: false
             )
+            viewportMeasurement.attachScrollViewIfNeeded(from: uiView)
+            viewportMeasurement.scheduleMeasurement()
         }
     }
 
@@ -1841,6 +1208,7 @@ private struct ReadingRestoreAnchor: UIViewRepresentable {
                     animated: false
                 )
             }
+            viewportMeasurement.scheduleMeasurement()
             if pass + 1 >= ReadingRestoreAnchor.historySettlePasses {
                 viewportMeasurement.markApplied(requestID)
             } else {
@@ -1855,14 +1223,14 @@ private struct ReadingRestoreAnchor: UIViewRepresentable {
         }
     }
 
-    static func dismantleUIView(_ uiView: UIView, coordinator: Coordinator) {
+    static func dismantleUIView(_ uiView: AnchorView, coordinator: Coordinator) {
+        uiView.onHierarchyChange = nil
         coordinator.appliedRequestID = 0
         coordinator.historyRequestID = nil
         guard let itemID = coordinator.itemID,
               let viewportMeasurement = coordinator.viewportMeasurement else { return }
         viewportMeasurement.unregister(uiView, itemID: itemID)
     }
-
 }
 
 private extension UIView {

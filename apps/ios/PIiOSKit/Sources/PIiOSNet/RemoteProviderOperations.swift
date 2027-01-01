@@ -95,44 +95,44 @@ public enum RemoteProviderOperations {
     /// 旧版 Host 会把不认识的 `protocol` 参数当作 INVALID_ARGUMENT 拒绝。
     private static func isRejectedProtocolArgument(_ error: Error) -> Bool {
         if let error = error as? RACPProviderDiscoveryError {
-            return error.code == "INVALID_ARGUMENT"
+            return RACPErrorCode(raw: error.code) == .invalidArgument
         }
-        if let error = error as? RACPClientError, case let .server(code, _) = error {
+        if case .server(let code, _) = error as? RACPClientError {
             return code == .invalidArgument
-        }
-        if let error = error as? RACPV2Error, case let .server(code, _) = error {
-            return code == "INVALID_ARGUMENT"
         }
         return false
     }
 
     private static func discoveryError(_ error: Error) -> ModelListError {
         if let error = error as? RACPProviderDiscoveryError {
-            if error.code == "UPSTREAM_UNAVAILABLE" {
+            let code = RACPErrorCode(raw: error.code)
+            if code == .upstreamUnavailable {
                 return .remote(status: error.upstreamStatus ?? 0, message: error.code)
             }
-            return discoveryError(code: error.code)
-        }
-        if case .server(let code, _) = error as? RACPClientError {
-            return discoveryError(code: code.rawValue)
-        }
-        if case .server(let code, _) = error as? RACPV2Error {
             return discoveryError(code: code)
         }
-        if case .timedOut = error as? RACPClientError {
-            return .network(.timeout)
+        if let error = error as? RACPClientError {
+            switch error {
+            case .server(let code, _):
+                return discoveryError(code: code)
+            case .timedOut:
+                return .network(.timeout)
+            case .notConnected, .protocolMismatch, .malformedFrame:
+                return .network(.unknown)
+            }
         }
         return .network(.unknown)
     }
 
-    private static func discoveryError(code: String) -> ModelListError {
+    private static func discoveryError(code: RACPErrorCode) -> ModelListError {
         switch code {
-        case "UNAUTHORIZED": return .remote(status: 401, message: code)
-        case "INVALID_ARGUMENT", "ENDPOINT_REJECTED": return .invalidEndpoint
-        case "UPSTREAM_TIMEOUT": return .network(.timeout)
-        case "UPSTREAM_RESPONSE_INVALID", "PAYLOAD_TOO_LARGE": return .invalidResponse
-        case "UPSTREAM_UNAVAILABLE": return .network(.unknown)
-        default: return .remote(status: 0, message: code)
+        case .unauthorized: return .remote(status: 401, message: code.rawValue)
+        case .invalidArgument, .endpointRejected: return .invalidEndpoint
+        case .redirectForbidden: return .redirectForbidden
+        case .upstreamTimeout: return .network(.timeout)
+        case .upstreamResponseInvalid, .payloadTooLarge: return .invalidResponse
+        case .upstreamUnavailable: return .network(.unknown)
+        default: return .remote(status: 0, message: code.rawValue)
         }
     }
 
@@ -149,7 +149,9 @@ public enum RemoteProviderOperations {
         var defaultSet = false
         for entry in payload.providers {
             do {
-                let providerValue = providerCreateValue(for: entry)
+                guard let providerValue = providerCreateValue(for: entry) else {
+                    return .failure(ProviderImportFailure(code: .invalidRequest))
+                }
                 let result: ProviderEnvelope = try await client.request(
                     .providerCreate,
                     params: .object([
@@ -175,14 +177,8 @@ public enum RemoteProviderOperations {
                 }
             } catch is ProviderOperationDeadlineExceeded {
                 return .failure(ProviderImportFailure(code: .timeout))
-            } catch let error as RACPV2Error {
-                return .failure(ProviderImportFailure(code: importFailure(for: error)))
             } catch let error as RACPClientError {
-                // 真实 RACP 客户端抛的是 `RACPClientError`；只匹配 `RACPV2Error`
-                // 会让服务端错误码退化成「导入失败」，用户看不到可行动的原因。
-                return .failure(
-                    ProviderImportFailure(code: importFailure(forServerCode: serverCode(of: error)))
-                )
+                return .failure(ProviderImportFailure(code: importFailure(for: error)))
             }
         }
         return .success(
@@ -237,26 +233,13 @@ public enum RemoteProviderOperations {
             )
         } catch is ProviderOperationDeadlineExceeded {
             return .failure(.timeout)
-        } catch let error as RACPV2Error {
-            if case .server(let code, _) = error, code == "NOT_FOUND" {
+        } catch let error as RACPClientError {
+            // NOT_FOUND 是幂等删除的正常结局：服务端已经没有这条记录，
+            // 本机残留应由调用方清理，而不是报「删除未完成」。
+            if case .server(.notFound, _) = error {
                 return absentReceipt(providerId: providerId)
             }
             return .failure(removeFailure(for: error))
-        } catch let error as RACPClientError {
-            // 真实 RACP 客户端抛 `RACPClientError`。NOT_FOUND 是幂等删除的正常结局：
-            // 服务端已经没有这条记录，本机残留应由调用方清理，而不是报「删除未完成」。
-            switch error {
-            case .server(let code, _) where code == .notFound:
-                return absentReceipt(providerId: providerId)
-            case .server(let code, _):
-                return .failure(removeFailure(forServerCode: code.rawValue))
-            case .notConnected:
-                return .failure(.adminUnavailable)
-            case .timedOut:
-                return .failure(.timeout)
-            case .protocolMismatch, .malformedFrame:
-                return .failure(.responseInvalid)
-            }
         }
     }
 
@@ -272,13 +255,6 @@ public enum RemoteProviderOperations {
                 remainingEligible: 0
             )
         )
-    }
-
-    /// 两种客户端错误类型里取服务端错误码（`nil` 表示不是服务端拒绝）。
-    private static func serverCode(of error: Error) -> String? {
-        if case .server(let code, _) = error as? RACPV2Error { return code }
-        if case .server(let code, _) = error as? RACPClientError { return code.rawValue }
-        return nil
     }
 
     public static func bindingStatus(
@@ -341,7 +317,7 @@ public enum RemoteProviderOperations {
             return .success(status(available: true, reason: nil, effective: true))
         } catch is ProviderOperationDeadlineExceeded {
             return .failure(.timeout)
-        } catch let error as RACPV2Error {
+        } catch let error as RACPClientError {
             return .failure(importFailure(for: error))
         }
     }
@@ -405,14 +381,23 @@ public enum RemoteProviderOperations {
 
     private static func providerCreateValue(
         for entry: ProviderImportEntry
-    ) -> JSONValue {
+    ) -> JSONValue? {
         let input = entry.input
+        let explicitBaseURL = input.baseUrl.map(ECMAScriptString.trim) ?? ""
+        let resolvedBaseURL: String
+        if !explicitBaseURL.isEmpty {
+            resolvedBaseURL = explicitBaseURL
+        } else if let canonical = EndpointPolicy.implicitBaseURL(forVendorKey: input.vendorKey) {
+            resolvedBaseURL = canonical
+        } else {
+            return nil
+        }
         var fields: [String: JSONValue] = [
             "name": .string(input.name),
             "vendorKey": .string("pi-ios-\(entry.sourceId)"),
             "type": .string(input.type),
             "protocol": .string(input.protocol),
-            "baseUrl": .string(input.baseUrl ?? ""),
+            "baseUrl": .string(resolvedBaseURL),
             "authKind": .string(
                 input.authKind == "none" ? "none" : "api_key"
             ),
@@ -496,32 +481,34 @@ public enum RemoteProviderOperations {
         return out
     }
 
-    private static func importFailure(for error: RACPV2Error) -> ProviderImportFailureCode {
-        guard case .server(let code, _) = error else { return .importFailed }
-        return importFailure(forServerCode: code)
-    }
-
-    private static func importFailure(forServerCode code: String?) -> ProviderImportFailureCode {
-        switch code {
-        case "INVALID_ARGUMENT", "INVALID_REQUEST": return .invalidRequest
-        case "PAYLOAD_TOO_LARGE": return .payloadTooLarge
-        case "TIMEOUT", "DEADLINE_EXCEEDED": return .timeout
-        case "CONFLICT", "IDEMPOTENCY_CONFLICT": return .conflict
-        default: return .importFailed
+    private static func importFailure(for error: RACPClientError) -> ProviderImportFailureCode {
+        switch error {
+        case .timedOut: return .timeout
+        case .notConnected: return .adminUnavailable
+        case .server(let code, _):
+            switch code {
+            case .invalidArgument, .endpointRejected, .unknown("INVALID_REQUEST"): return .invalidRequest
+            case .payloadTooLarge: return .payloadTooLarge
+            case .upstreamTimeout, .unknown("TIMEOUT"), .unknown("DEADLINE_EXCEEDED"): return .timeout
+            case .conflict, .idempotencyConflict: return .conflict
+            default: return .importFailed
+            }
+        case .protocolMismatch, .malformedFrame: return .importFailed
         }
     }
 
-    private static func removeFailure(for error: RACPV2Error) -> ProviderRemoveFailureCode {
-        guard case .server(let code, _) = error else { return .removeFailed }
-        return removeFailure(forServerCode: code)
-    }
-
-    private static func removeFailure(forServerCode code: String?) -> ProviderRemoveFailureCode {
-        switch code {
-        case "INVALID_ARGUMENT", "INVALID_REQUEST": return .invalidRequest
-        case "PAYLOAD_TOO_LARGE": return .payloadTooLarge
-        case "TIMEOUT", "DEADLINE_EXCEEDED": return .timeout
-        default: return .removeFailed
+    private static func removeFailure(for error: RACPClientError) -> ProviderRemoveFailureCode {
+        switch error {
+        case .notConnected: return .adminUnavailable
+        case .timedOut: return .timeout
+        case .protocolMismatch, .malformedFrame: return .responseInvalid
+        case .server(let code, _):
+            switch code {
+            case .invalidArgument, .unknown("INVALID_REQUEST"): return .invalidRequest
+            case .payloadTooLarge: return .payloadTooLarge
+            case .upstreamTimeout, .unknown("TIMEOUT"), .unknown("DEADLINE_EXCEEDED"): return .timeout
+            default: return .removeFailed
+            }
         }
     }
 

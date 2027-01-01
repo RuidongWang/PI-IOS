@@ -67,16 +67,18 @@ public struct DiscoveredModel: Equatable, Sendable {
 
 public enum ModelListError: Error, Equatable, LocalizedError {
     case invalidEndpoint
+    case redirectForbidden
     case invalidResponse
     case emptyList
     case network(ModelListNetworkFailure)
     case remote(status: Int, message: String)
-    case malformedEnvelope(String)
 
     public var errorDescription: String? {
         switch self {
         case .invalidEndpoint:
             return "模型请求地址不合法"
+        case .redirectForbidden:
+            return "模型服务地址发生重定向，已按安全策略拦截，请直接填写最终地址"
         case .invalidResponse:
             return "模型列表不是可识别的 JSON"
         case .emptyList:
@@ -102,8 +104,6 @@ public enum ModelListError: Error, Equatable, LocalizedError {
             default:
                 return "模型列表请求失败（HTTP \(status)）"
             }
-        case let .malformedEnvelope(detail):
-            return "服务器模型发现结果无法解析：\(detail)"
         }
     }
 }
@@ -259,54 +259,6 @@ public enum ModelListParser {
 
 }
 
-/// Envelope printed by the SSH-side discovery helper.
-public struct RemoteModelListEnvelope: Codable, Equatable, Sendable {
-    public var status: Int
-    public var url: String
-    public var body: String
-    public var error: String?
-
-    public init(status: Int, url: String, body: String, error: String? = nil) {
-        self.status = status
-        self.url = url
-        self.body = body
-        self.error = error
-    }
-
-    public static let stdoutPrefix = "PI_MODELS_RESULT "
-
-    public static func parse(stdout: String, exitStatus: Int32? = nil) throws -> [DiscoveredModel] {
-        guard exitStatus == nil || exitStatus == 0 else {
-            throw ModelListError.malformedEnvelope("远端命令退出码 \(exitStatus ?? -1)")
-        }
-        guard let line = stdout
-            .split(whereSeparator: \.isNewline)
-            .last(where: { $0.hasPrefix(stdoutPrefix) })
-        else {
-            throw ModelListError.malformedEnvelope("没有找到 \(stdoutPrefix.trimmingCharacters(in: .whitespaces)) 结果行")
-        }
-        let payload = String(line.dropFirst(stdoutPrefix.count))
-        guard let data = payload.data(using: .utf8),
-              let envelope = try? JSONDecoder().decode(RemoteModelListEnvelope.self, from: data)
-        else {
-            throw ModelListError.malformedEnvelope("结果行不是合法 JSON")
-        }
-        if envelope.status == 0 {
-            throw ModelListError.network(ModelListNetworkFailure.classify(envelope.error))
-        }
-        if let error = envelope.error, !error.isEmpty {
-            throw ModelListError.remote(status: envelope.status, message: error)
-        }
-        guard (200..<300).contains(envelope.status) else {
-            throw ModelListError.remote(status: envelope.status, message: envelope.body)
-        }
-        guard let body = envelope.body.data(using: .utf8) else {
-            throw ModelListError.invalidResponse
-        }
-        return try ModelListParser.parse(data: body)
-    }
-}
-
 // MARK: - models.dev 标准配置
 
 public enum ModelMetadataSource: Equatable, Sendable {
@@ -340,11 +292,13 @@ public struct ModelsDevCatalog: Sendable {
     }
 
     private var entries: [Entry]
+    private var keyIndex: [String: [Int]]
 
     public static let shared = bundledData().flatMap { try? ModelsDevCatalog(data: $0) } ?? ModelsDevCatalog.empty
 
     public init(data: Data) throws {
         entries = []
+        keyIndex = [:]
         let root = try JSONSerialization.jsonObject(with: data)
         guard let providers = root as? [String: Any] else {
             throw ModelListError.invalidResponse
@@ -392,10 +346,25 @@ public struct ModelsDevCatalog: Sendable {
                 ? $0.profile.modelId < $1.profile.modelId
                 : $0.providerKey < $1.providerKey
         }
+        var index: [String: [Int]] = [:]
+        index.reserveCapacity(entries.count * 3)
+        for (offset, entry) in entries.enumerated() {
+            for key in entry.keys {
+                index[key, default: []].append(offset)
+            }
+        }
+        keyIndex = index
     }
 
     private init(entries: [Entry]) {
         self.entries = entries
+        var index: [String: [Int]] = [:]
+        for (offset, entry) in entries.enumerated() {
+            for key in entry.keys {
+                index[key, default: []].append(offset)
+            }
+        }
+        self.keyIndex = index
     }
 
     /// 唯一服务数（同一服务可能贡献多个模型）。
@@ -421,13 +390,22 @@ public struct ModelsDevCatalog: Sendable {
     public func match(modelId: String) -> (profile: ModelsDevProfile, providerKey: String)? {
         let requested = modelKeys(modelId)
         guard !requested.isEmpty else { return nil }
+        var candidateIndices = Set<Int>()
+        for key in requested {
+            if let indices = keyIndex[key] {
+                candidateIndices.formUnion(indices)
+            }
+        }
+        guard !candidateIndices.isEmpty else { return nil }
         let hint = vendorHint(modelId)
+        let aliases = hint.map(providerAliases)
         var matches: [(entry: Entry, score: Int)] = []
-        for entry in entries {
-            guard !entry.keys.isDisjoint(with: requested) else { continue }
+        matches.reserveCapacity(candidateIndices.count)
+        for index in candidateIndices {
+            let entry = entries[index]
             let exact = requested.contains(normalizedModelId(entry.profile.modelId))
             var score = exact ? 100 : 60
-            if let hint, providerAliases(hint).contains(normalizedProvider(entry.providerKey)) {
+            if let aliases, aliases.contains(normalizedProvider(entry.providerKey)) {
                 score += 40
             }
             matches.append((entry, score))

@@ -31,6 +31,22 @@ private struct RecoveryHostKeyConfirmer: HostKeyConfirming {
 /// `matches` 不打扰用户；`firstUse` / `changed` 都要界面参与，`changed` 只允许拒绝（AC-02.2）。
 
 extension ConnectionModel {
+    func clearBootstrapState(for hostID: UUID) {
+        installOutcomes.removeValue(forKey: hostID)
+        guard let pending = pendingBootstrapTransports.removeValue(forKey: hostID) else { return }
+        if let transport = pending.transport {
+            Task { await transport.close() }
+        }
+    }
+
+    func clearBootstrapStateAsync(for hostID: UUID) async {
+        installOutcomes.removeValue(forKey: hostID)
+        guard let pending = pendingBootstrapTransports.removeValue(forKey: hostID) else { return }
+        if let transport = pending.transport {
+            await transport.close()
+        }
+    }
+
     func completeInstallSSHOnly(hostID: UUID, attemptId: String) async {
         guard await discardBootstrapDirect(hostID: hostID, attemptId: attemptId) else { return }
         guard var outcome = installOutcomes[hostID], outcome.attemptId == attemptId else { return }

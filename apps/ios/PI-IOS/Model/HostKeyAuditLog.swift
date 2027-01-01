@@ -1,6 +1,5 @@
 import Foundation
 import PIiOSCore
-import PIiOSNet
 
 /// 主机指纹审计日志（AC-02.3）：只记指纹与时间，不含任何凭证。
 enum HostKeyAuditLog {

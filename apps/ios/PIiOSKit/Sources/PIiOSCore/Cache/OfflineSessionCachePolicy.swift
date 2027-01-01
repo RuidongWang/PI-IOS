@@ -17,7 +17,33 @@ public struct OfflineSessionCacheEntry: Codable, Equatable, Sendable {
     /// Stable turn key projected from ordered history; nil for legacy caches.
     public var turnId: String?
     /// Redacted wire metadata for rich messages. Older rows have only the typed columns.
-    public var payload: JSONValue?
+    public var payload: JSONValue? {
+        didSet {
+            payload = payload.map(CacheFieldPolicy.redactedForCache)
+        }
+    }
+
+    private enum CodingKeys: String, CodingKey {
+        case id, sessionId, hostID, text, createdAt, kind, role, toolName, status, epoch, sequence, turnId, payload
+    }
+
+    public init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        self.id = try container.decode(String.self, forKey: .id)
+        self.sessionId = try container.decode(String.self, forKey: .sessionId)
+        self.hostID = try container.decodeIfPresent(UUID.self, forKey: .hostID)
+        self.text = try container.decode(String.self, forKey: .text)
+        self.createdAt = try container.decode(Date.self, forKey: .createdAt)
+        self.kind = try container.decodeIfPresent(String.self, forKey: .kind)
+        self.role = try container.decodeIfPresent(String.self, forKey: .role)
+        self.toolName = try container.decodeIfPresent(String.self, forKey: .toolName)
+        self.status = try container.decodeIfPresent(String.self, forKey: .status)
+        self.epoch = try container.decodeIfPresent(String.self, forKey: .epoch)
+        self.sequence = try container.decodeIfPresent(Int.self, forKey: .sequence)
+        self.turnId = try container.decodeIfPresent(String.self, forKey: .turnId)
+        self.payload = try container.decodeIfPresent(JSONValue.self, forKey: .payload)
+            .map(CacheFieldPolicy.redactedForCache)
+    }
 
     public init(
         id: String,

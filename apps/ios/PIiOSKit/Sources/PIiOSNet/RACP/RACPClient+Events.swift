@@ -7,12 +7,12 @@ extension RACPClient {
     func receive(_ data: Data, from socket: any RACPSocket) async {
         // 旧 socket 的尾部帧不能在新连接上触发订阅、ack 或会话归约。
         guard self.socket === socket else { return }
-        guard let envelope = try? JSONDecoder().decode(RACPInboundEnvelope.self, from: data) else {
+        guard let header = try? jsonDecoder.decode(RACPInboundHeader.self, from: data) else {
             return
         }
-        if let id = envelope.id, envelope.method == nil {
+        if let id = header.id, header.method == nil {
             guard let waiter = pending.removeValue(forKey: id) else { return }
-            if let error = envelope.error {
+            if let error = header.error {
                 let code = error.normalizedCode
                 if code == .conflict, waiter.method == RACPMethod.turnStart.rawValue || waiter.method == RACPMethod.sessionCreate.rawValue {
                     let reason = error.data?.value(at: ["reason"])?.stringValue
@@ -38,17 +38,17 @@ extension RACPClient {
                     await emit(.error(code: code, message: error.message))
                 }
             } else {
-                waiter.resolve(.success(envelope.result ?? .null))
+                waiter.resolveRawEnvelope(data)
             }
             return
         }
         // 通知帧：契约没有冻结事件通知的方法名，因此不按前缀判定；
         // 只要求「无 id + 载荷能解出整数 sequence」——这是契约 §3.2 归约的必需字段。
-        guard envelope.id == nil, let method = envelope.method else {
+        guard header.id == nil, let method = header.method else {
             // 通知类请求（如 `notifications/initialized`）失败时，adaptor 回的是
             // `{id:null, error:{...}}`：既无 id 也无 method，以前被静默丢弃，
             // 用户只能在下一请求上看到 UNAUTHORIZED。这里补一条非秘密诊断，不改协议行为。
-            if envelope.id == nil, envelope.method == nil, let error = envelope.error {
+            if header.id == nil, header.method == nil, let error = header.error {
                 Self.recordUndeliverableNotificationError(
                     error,
                     phase: status.phase,
@@ -57,23 +57,27 @@ extension RACPClient {
             }
             return
         }
-        if let error = envelope.error {
+        if let error = header.error {
             await emit(.error(code: error.normalizedCode, message: error.message))
             return
         }
-        let payload = envelope.params ?? envelope.result
-        if method == "events/closed",
-           let payload,
-           let notice = try? RACPSubscriptionClosedNotice.decoded(from: payload) {
-            Task { [weak self] in
-                await self?.handleSubscriptionClosed(notice, from: socket)
+        if method == "events/closed" {
+            if let closed = try? jsonDecoder.decode(RACPClosedNoticeEnvelope.self, from: data),
+               let notice = closed.params ?? closed.result {
+                Task { [weak self] in
+                    await self?.handleSubscriptionClosed(notice, from: socket)
+                }
             }
             return
         }
+        guard let notification = try? jsonDecoder.decode(RACPNotificationPayloadEnvelope.self, from: data) else {
+            return
+        }
+        let payload = notification.params ?? notification.result
         // v2 PI-adaptor 把事件包成 `params.event`（见 golden 的 `events/event`）；旧 v1 PI-adaptor
         // 直接把事件放在 `params`。两种都接受，避免实时事件被静默丢弃。
         let eventPayload = payload?.value(at: ["event"]) ?? payload
-        guard let eventPayload, let event = try? RACPEvent.decoded(from: eventPayload) else {
+        guard let eventPayload, let event = try? RACPEvent(jsonValue: eventPayload) else {
             return
         }
         // Capture the subscription lease before any await. A delayed frame from
@@ -90,6 +94,27 @@ extension RACPClient {
         ) {
         case .host:
             guard hostLease != nil || isHostSubscriptionPending else { return }
+            if let wsEvent = WorkspaceStreamEvent.parse(event) {
+                if let durableSequence = event.durableSequence {
+                    if let observation = hostSubscription.observe(event) {
+                        if observation.change.reason == .epochChanged {
+                            await emit(.hostChanged(observation.change))
+                        }
+                        await emit(.workspaceEvent(wsEvent))
+                    }
+                    if let hostLease {
+                        scheduleLiveAck(.host, subscription: hostLease, sequence: durableSequence, from: socket)
+                    } else if isHostSubscriptionPending {
+                        pendingHostAckDuringSubscribe = max(
+                            pendingHostAckDuringSubscribe ?? 0,
+                            durableSequence
+                        )
+                    }
+                } else {
+                    await emit(.workspaceEvent(wsEvent))
+                }
+                return
+            }
             if let observation = hostSubscription.observe(event),
                observation.requiresCatalogRefresh || observation.change.reason == .sessionActivityChanged {
                 if event.kind == "session.changed",
@@ -188,21 +213,29 @@ extension RACPClient {
         liveAcks[scope] = RACPEventsAckParams(subscriptionId: subscription, sequence: sequence)
         guard liveAckTimer == nil else { return }
         let direct = status.activeRoute == .direct || status.phase == .restoring(.direct)
+        let delay = direct ? budgets.directAckCoalesceDelay : budgets.sshAckCoalesceDelay
         liveAckTimer = Task { [weak self] in
-            if direct {
-                do { try await Task.sleep(for: .milliseconds(500)) } catch { return }
+            if delay > 0 {
+                do { try await Task.sleep(for: .seconds(delay)) } catch { return }
             }
             guard !Task.isCancelled else { return }
             await self?.flushLiveAcks(from: socket)
         }
     }
 
-    private func flushLiveAcks(from socket: any RACPSocket) {
+    private func flushLiveAcks(from socket: any RACPSocket) async {
         guard self.socket === socket, !Task.isCancelled else { return }
         liveAckTimer = nil
-        for scope in [RACPSubscriptionScope.session, .host] {
-            guard let ack = liveAcks.removeValue(forKey: scope) else { continue }
-            Task { [weak self] in await self?.queueAck(scope, ack, from: socket) }
+        let sessionAck = liveAcks.removeValue(forKey: .session)
+        let hostAck = liveAcks.removeValue(forKey: .host)
+        if let sessionAck, let hostAck {
+            async let sessionDrain: Void = queueAck(.session, sessionAck, from: socket)
+            async let hostDrain: Void = queueAck(.host, hostAck, from: socket)
+            _ = await (sessionDrain, hostDrain)
+        } else if let sessionAck {
+            await queueAck(.session, sessionAck, from: socket)
+        } else if let hostAck {
+            await queueAck(.host, hostAck, from: socket)
         }
     }
 

@@ -1,13 +1,12 @@
 import SwiftUI
 import PIiOSCore
-import PIiOSNet
 
 private struct BranchConversationKey: EnvironmentKey {
-    static let defaultValue: (@MainActor (String) -> Void)? = nil
+    static let defaultValue: (@MainActor @Sendable (String) -> Void)? = nil
 }
 
 extension EnvironmentValues {
-    var branchConversation: (@MainActor (String) -> Void)? {
+    var branchConversation: (@MainActor @Sendable (String) -> Void)? {
         get { self[BranchConversationKey.self] }
         set { self[BranchConversationKey.self] = newValue }
     }
@@ -48,7 +47,7 @@ extension ConversationScreen {
         Binding(get: { compactionIntent != nil }, set: { if !$0 { compactionIntent = nil } })
     }
 
-    var branchAction: (@MainActor (String) -> Void)? {
+    var branchAction: (@MainActor @Sendable (String) -> Void)? {
         guard supports(.sessionBranches), session.isOnline, session.openingSessionID == nil,
               session.view.summary?.readOnlyReason == nil, let hostID = currentHost?.id,
               connection.currentCatalogHostID == hostID else { return nil }
@@ -85,9 +84,16 @@ extension ConversationScreen {
                     .lineLimit(1)
                 Spacer(minLength: 0)
                 if let branchAction, let entryID = session.view.items.last(where: { $0.turnId == source.id && $0.branchEntryID != nil })?.branchEntryID {
-                    Button("创建分支") { branchAction(entryID) }
-                        .font(PIFont.metaSmall.weight(.semibold))
-                        .foregroundStyle(PIColor.accent)
+                    Button {
+                        branchAction(entryID)
+                    } label: {
+                        Text("创建分支")
+                            .font(PIFont.metaSmall.weight(.semibold))
+                            .foregroundStyle(PIColor.accent)
+                            .frame(minWidth: PIMetrics.minHitTarget, minHeight: PIMetrics.minHitTarget)
+                            .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
                 }
                 Button { connection.tasks.continuation = nil } label: {
                     Image(systemName: "xmark")
@@ -155,8 +161,8 @@ private extension RACPTurnBudget {
 }
 
 struct TurnUsageSheet: View {
-    @ObservedObject var session: SessionController
-    @EnvironmentObject private var connection: ConnectionModel
+    let session: SessionController
+    @Environment(ConnectionModel.self) private var connection
     @Environment(\.dismiss) private var dismiss
 
     var body: some View {
@@ -216,7 +222,10 @@ struct TurnUsageSheet: View {
                                     }
                                 }
                             }
-                            WorkspaceFieldNote(text: "用量以模型返回的数据为准，未上报的 Token 不计入统计。上下文占用不等于累计用量。")
+                            PIInlineMessage(
+                                kind: .info,
+                                text: "用量以模型返回的数据为准，未上报的 Token 不计入统计。上下文占用不等于累计用量。"
+                            )
                         }
                     }
                 } else {
@@ -235,9 +244,9 @@ struct TurnUsageSheet: View {
 }
 
 struct TurnBudgetSheet: View {
-    @ObservedObject var session: SessionController
+    let session: SessionController
     @Environment(\.dismiss) private var dismiss
-    @EnvironmentObject private var connection: ConnectionModel
+    @Environment(ConnectionModel.self) private var connection
     @State private var draft: TurnBudgetDraft
     private let selection: Int
 

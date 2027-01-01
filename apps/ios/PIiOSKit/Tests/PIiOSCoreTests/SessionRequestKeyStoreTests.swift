@@ -338,9 +338,7 @@ final class SessionRequestKeyStoreTests: XCTestCase {
         }
 
         let model = SessionViewModel()
-        model.beginDraft(idempotencyKey: "draft-fixture", text: "fixture")
         model.applySnapshot(RACPSnapshot(cursor: RACPCursor(epoch: "new", sequence: 1), revision: 20), replayComplete: false)
-        XCTAssertNil(model.draft)
         XCTAssertEqual(try store.prepare(request), attempt)
     }
 }

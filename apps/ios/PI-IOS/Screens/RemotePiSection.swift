@@ -1,11 +1,11 @@
 import SwiftUI
-import PIiOSNet
+import PIiOSCore
 
 /// 展示当前服务器由 PI-adaptor 自带并返回的 Pi 版本信息。
 struct RemotePiSection: View {
     let host: HostRecord
 
-    @EnvironmentObject private var connection: ConnectionModel
+    @Environment(ConnectionModel.self) private var connection
 
     private var activeServerInfo: RACPServerInfo? {
         guard connection.currentCatalogHostID == host.id,

@@ -23,15 +23,26 @@ public enum OfflineSessionCacheSQLiteError: Error, LocalizedError {
 /// 表的主键使用 `(host_id, ...)` 复合键。契约表格只写了逻辑主键 `id`，
 /// 但同一份本地库必须同时保存多个 PI-adaptor；若只按 `id` 建主键，A/B 两个
 /// PI-adaptor 的同名 session/item/approval 会互相覆盖，违反 AC-18.3。
-public final class OfflineSessionCacheSQLite {
+public final class OfflineSessionCacheSQLite: @unchecked Sendable {
     public struct DatabaseError: Error, CustomStringConvertible, Equatable {
         public let message: String
         public var description: String { message }
     }
 
+    private struct TokenUsageCacheKey: Hashable {
+        let hostID: UUID
+        let scope: String
+        let digest: String
+    }
+
     private var database: OpaquePointer?
     private let lock = NSLock()
     private let seal: (String) throws -> String
+    private let encoder = JSONEncoder()
+    private let decoder = JSONDecoder()
+    private var statementCache: [String: OpaquePointer] = [:]
+    private var cachedTokenUsage: [TokenUsageCacheKey: TokenSample] = [:]
+    private var lastTokenUsageDataVersion: Int32?
 
     public convenience init(url: URL) throws {
         try self.init(url: url, seal: OfflineCacheCipher.seal)
@@ -51,15 +62,16 @@ public final class OfflineSessionCacheSQLite {
         database = handle
         sqlite3_busy_timeout(handle, 5_000)
         do {
-            if let version = try query("PRAGMA user_version", { sqlite3_column_int($0, 0) }).first, !(0...2).contains(version) {
+            if let version = try query("PRAGMA user_version", cache: false, { sqlite3_column_int($0, 0) }).first, !(0...2).contains(version) {
                 throw OfflineSessionCacheSQLiteError.unsupportedVersion(version)
             }
-            try execute("PRAGMA journal_mode=WAL")
-            try execute("PRAGMA synchronous=NORMAL")
-            try execute("PRAGMA secure_delete=ON")
+            try execute("PRAGMA journal_mode=WAL", cache: false)
+            try execute("PRAGMA synchronous=NORMAL", cache: false)
+            try execute("PRAGMA secure_delete=ON", cache: false)
             try migrate()
             Self.applyFileProtection(to: url)
         } catch {
+            finalizeCachedStatements()
             sqlite3_close(handle)
             database = nil
             throw error
@@ -67,6 +79,7 @@ public final class OfflineSessionCacheSQLite {
     }
 
     deinit {
+        finalizeCachedStatements()
         if let database { sqlite3_close(database) }
     }
 
@@ -141,6 +154,223 @@ public final class OfflineSessionCacheSQLite {
             approvals: try loadApprovals(),
             drafts: try loadDrafts()
         )
+    }
+
+    /// Loads lightweight metadata tables (`sessions`, `cursors`, `approvals`, `drafts`)
+    /// plus per-session `items` counts/timestamps WITHOUT decrypting all sessions' message bodies.
+    /// Probes at most one `items` row so Keychain unavailability or ciphertext corruption still fails closed.
+    public func loadMetadataSnapshot() throws -> OfflineSessionCacheMetadataSnapshot {
+        lock.lock()
+        defer { lock.unlock() }
+        try requireDatabase()
+        let sessions = try loadSessions()
+        let cursors = try loadCursors()
+        let approvals = try loadApprovals()
+        let drafts = try loadDrafts()
+        let summaries = try loadItemSummaries()
+        if let sample = try query("SELECT text FROM items LIMIT 1", { text($0, 0) ?? "" }).first {
+            _ = try decrypted(sample)
+        }
+        return OfflineSessionCacheMetadataSnapshot(
+            sessions: sessions,
+            cursors: cursors,
+            approvals: approvals,
+            drafts: drafts,
+            entrySummaries: summaries
+        )
+    }
+
+    /// Decrypts and decodes ONLY the requested `(hostID, sessionID)` rows from `items`.
+    public func loadEntries(hostID: UUID?, sessionID: String) throws -> [OfflineSessionCacheEntry] {
+        lock.lock()
+        defer { lock.unlock() }
+        try requireDatabase()
+        return try loadItems(hostID: hostID, sessionID: sessionID)
+    }
+
+    /// Incrementally upserts/deletes `items` rows for a single `(hostID, sessionID)` using cached
+    /// prepared statements; unchanged items retain their original encrypted bytes.
+    @discardableResult
+    public func saveSessionEntries(
+        hostID: UUID?,
+        sessionID: String,
+        entries: [OfflineSessionCacheEntry]
+    ) throws -> WriteStatistics {
+        let clock = ContinuousClock()
+        let started = clock.now
+        var statistics = WriteStatistics()
+        lock.lock()
+        defer { lock.unlock() }
+        try requireDatabase()
+        let existing = try loadItems(hostID: hostID, sessionID: sessionID)
+        let scoped = entries.filter { $0.hostID == hostID && equalUTF8($0.sessionId, sessionID) }
+        let itemsDelta = try delta(existing, scoped) { [Self.hostID($0.hostID), $0.sessionId, $0.id] }
+        if !itemsDelta.isEmpty {
+            try transaction {
+                try apply(
+                    itemsDelta,
+                    table: "items",
+                    columns: ["host_id", "session_id", "id"],
+                    insert: insertItem,
+                    statistics: &statistics
+                )
+            }
+        }
+        let elapsed = started.duration(to: clock.now).components
+        statistics.elapsedMilliseconds = Double(elapsed.seconds) * 1_000 + Double(elapsed.attoseconds) / 1e15
+        return statistics
+    }
+
+    /// Deletes all `items` rows for a single `(hostID, sessionID)` without decrypting them.
+    @discardableResult
+    public func deleteSessionEntries(
+        hostID: UUID?,
+        sessionID: String
+    ) throws -> WriteStatistics {
+        let clock = ContinuousClock()
+        let started = clock.now
+        var statistics = WriteStatistics()
+        lock.lock()
+        defer { lock.unlock() }
+        try requireDatabase()
+        if try hasItems(hostID: hostID, sessionID: sessionID) {
+            try transaction {
+                try execute(
+                    "DELETE FROM items WHERE host_id = ? AND session_id = ?",
+                    bindings: [.text(Self.hostID(hostID)), .text(sessionID)]
+                )
+                let deleted = Int(sqlite3_changes(database))
+                if deleted > 0 {
+                    statistics.deletedRows += deleted
+                    statistics.changedTables.append("items")
+                }
+            }
+        }
+        let elapsed = started.duration(to: clock.now).components
+        statistics.elapsedMilliseconds = Double(elapsed.seconds) * 1_000 + Double(elapsed.attoseconds) / 1e15
+        return statistics
+    }
+
+    public struct EntryMutation: Sendable {
+        public var hostID: UUID?
+        public var sessionID: String
+        /// `nil` deletes all items for this session; non-nil reconciles this session's rows.
+        public var entries: [OfflineSessionCacheEntry]?
+        /// Optional baseline for avoiding a disk read when the caller already holds the durable rows.
+        public var previousEntries: [OfflineSessionCacheEntry]?
+
+        public init(
+            hostID: UUID?,
+            sessionID: String,
+            entries: [OfflineSessionCacheEntry]?,
+            previousEntries: [OfflineSessionCacheEntry]? = nil
+        ) {
+            self.hostID = hostID
+            self.sessionID = sessionID
+            self.entries = entries
+            self.previousEntries = previousEntries
+        }
+    }
+
+    /// Atomically commits metadata-table deltas together with targeted per-session `items`
+    /// deltas/deletions in a single SQLite transaction without loading unrelated sessions.
+    public func saveIncrementalChanges(
+        from durableMetadata: OfflineSessionCacheMetadataSnapshot,
+        to desiredMetadata: OfflineSessionCacheMetadataSnapshot,
+        entryMutations: [EntryMutation] = [],
+        deletedHosts: Set<UUID> = []
+    ) throws -> WriteStatistics {
+        let clock = ContinuousClock()
+        let started = clock.now
+        let sessions = try delta(durableMetadata.sessions, desiredMetadata.sessions) { [Self.hostID($0.hostID), $0.id] }
+        let cursors = try delta(durableMetadata.cursors, desiredMetadata.cursors) { [Self.hostID($0.hostID), $0.sessionId] }
+        let approvals = try delta(durableMetadata.approvals, desiredMetadata.approvals) { [Self.hostID($0.hostID), $0.sessionId, $0.id] }
+        let drafts = try delta(durableMetadata.drafts, desiredMetadata.drafts) { [Self.hostID($0.hostID), $0.sessionId] }
+
+        var statistics = WriteStatistics()
+        lock.lock()
+        defer { lock.unlock() }
+        try requireDatabase()
+
+        var effectiveDeletedHosts: [UUID] = []
+        for hostID in deletedHosts.sorted(by: { $0.uuidString < $1.uuidString }) {
+            if try hasItems(hostID: hostID) {
+                effectiveDeletedHosts.append(hostID)
+            }
+        }
+
+        var effectiveDeletedSessions: [(hostID: UUID?, sessionID: String)] = []
+        var itemDeltas: [Delta<OfflineSessionCacheEntry>] = []
+        for mutation in entryMutations {
+            if let hostID = mutation.hostID, deletedHosts.contains(hostID) {
+                continue
+            }
+            if let desiredEntries = mutation.entries {
+                let oldEntries: [OfflineSessionCacheEntry]
+                if let previous = mutation.previousEntries {
+                    oldEntries = previous
+                } else {
+                    oldEntries = try loadItems(hostID: mutation.hostID, sessionID: mutation.sessionID)
+                }
+                let itemDelta = try delta(oldEntries, desiredEntries) {
+                    [Self.hostID($0.hostID), $0.sessionId, $0.id]
+                }
+                if !itemDelta.isEmpty {
+                    itemDeltas.append(itemDelta)
+                }
+            } else if try hasItems(hostID: mutation.hostID, sessionID: mutation.sessionID) {
+                effectiveDeletedSessions.append((mutation.hostID, mutation.sessionID))
+            }
+        }
+
+        let hasItemWork = !effectiveDeletedHosts.isEmpty || !effectiveDeletedSessions.isEmpty || !itemDeltas.isEmpty
+        if !sessions.isEmpty || !cursors.isEmpty || !approvals.isEmpty || !drafts.isEmpty || hasItemWork {
+            try transaction {
+                try apply(sessions, table: "sessions", columns: ["host_id", "id"], insert: insertSession, statistics: &statistics)
+                var itemsChanged = false
+                for hostID in effectiveDeletedHosts {
+                    try execute("DELETE FROM items WHERE host_id = ?", bindings: [.text(Self.hostID(hostID))])
+                    let deleted = Int(sqlite3_changes(database))
+                    if deleted > 0 {
+                        statistics.deletedRows += deleted
+                        itemsChanged = true
+                    }
+                }
+                for target in effectiveDeletedSessions {
+                    try execute(
+                        "DELETE FROM items WHERE host_id = ? AND session_id = ?",
+                        bindings: [.text(Self.hostID(target.hostID)), .text(target.sessionID)]
+                    )
+                    let deleted = Int(sqlite3_changes(database))
+                    if deleted > 0 {
+                        statistics.deletedRows += deleted
+                        itemsChanged = true
+                    }
+                }
+                for itemDelta in itemDeltas {
+                    let predicate = "host_id = ? AND session_id = ? AND id = ?"
+                    for key in itemDelta.removed {
+                        try execute("DELETE FROM items WHERE \(predicate)", bindings: key.map { .text($0) })
+                        statistics.deletedRows += Int(sqlite3_changes(database))
+                    }
+                    for row in itemDelta.inserted {
+                        try insertItem(row)
+                        statistics.insertedRows += Int(sqlite3_changes(database))
+                    }
+                    itemsChanged = true
+                }
+                if itemsChanged {
+                    statistics.changedTables.append("items")
+                }
+                try apply(cursors, table: "cursors", columns: ["host_id", "session_id"], insert: insertCursor, statistics: &statistics)
+                try apply(approvals, table: "approvals", columns: ["host_id", "session_id", "id"], insert: insertApproval, statistics: &statistics)
+                try apply(drafts, table: "drafts", columns: ["host_id", "session_id"], insert: insertDraft, statistics: &statistics)
+            }
+        }
+
+        let elapsed = started.duration(to: clock.now).components
+        statistics.elapsedMilliseconds = Double(elapsed.seconds) * 1_000 + Double(elapsed.attoseconds) / 1e15
+        return statistics
     }
 
     public func save(_ snapshot: OfflineSessionCacheSnapshot) throws {
@@ -259,6 +489,7 @@ public final class OfflineSessionCacheSQLite {
                 try execute("DELETE FROM \(table) WHERE host_id = ?", bindings: [.text(host)])
             }
         }
+        cachedTokenUsage = cachedTokenUsage.filter { $0.key.hostID != hostID }
     }
 
     public func loadTaskIndex(hostID: UUID) throws -> Data? {
@@ -275,13 +506,31 @@ public final class OfflineSessionCacheSQLite {
     public func loadTokenUsage(hostID: UUID, scope: String) throws -> [TokenSample] {
         lock.lock()
         defer { lock.unlock() }
-        return try query("SELECT digest, payload FROM token_usage WHERE host_id = ? AND scope = ?",
-                         bindings: [.text(hostID.uuidString), .text(scope)], decodeSample)
+        do {
+            let version = try currentDataVersion()
+            if lastTokenUsageDataVersion != version {
+                cachedTokenUsage.removeAll()
+                lastTokenUsageDataVersion = version
+            }
+            let samples = try query("SELECT digest, payload FROM token_usage WHERE host_id = ? AND scope = ?",
+                                    bindings: [.text(hostID.uuidString), .text(scope)], decodeSample)
+            for sample in samples {
+                let cacheKey = TokenUsageCacheKey(hostID: hostID, scope: scope, digest: sample.digest)
+                if sample.improves(cachedTokenUsage[cacheKey]) {
+                    cachedTokenUsage[cacheKey] = sample
+                }
+            }
+            return samples
+        } catch {
+            cachedTokenUsage.removeAll()
+            lastTokenUsageDataVersion = nil
+            throw error
+        }
     }
 
     private func decodeSample(_ statement: OpaquePointer) throws -> TokenSample {
         guard let raw = text(statement, 1), raw.hasPrefix("enc:v1:"), let json = OfflineCacheCipher.openOrNil(raw),
-              let sample = try? JSONDecoder().decode(TokenSample.self, from: Data(json.utf8)),
+              let sample = try? decoder.decode(TokenSample.self, from: Data(json.utf8)),
               sample.digest == text(statement, 0) else { throw OfflineSessionCacheSQLiteError.decryptionFailed }
         return sample
     }
@@ -290,37 +539,72 @@ public final class OfflineSessionCacheSQLite {
     public func saveTaskIndex(_ data: Data?, hostID: UUID, scope: String = "", usage: [TokenSample] = []) throws {
         lock.lock()
         defer { lock.unlock() }
+        try requireDatabase()
         let key = Binding.text(hostID.uuidString)
+        var stagedSamples: [TokenUsageCacheKey: TokenSample] = [:]
+        var clearedHost = false
+        var observedVersion: Int32?
+        var cacheWasValid = false
         try transaction {
             if let data {
+                let version = try currentDataVersion()
+                observedVersion = version
+                cacheWasValid = (lastTokenUsageDataVersion == version)
                 guard let payload = String(data: data, encoding: .utf8) else { throw CocoaError(.fileWriteInapplicableStringEncoding) }
                 try execute("INSERT OR REPLACE INTO task_index(host_id, payload) VALUES(?, ?)", bindings: [key, .text(try seal(payload))])
                 for sample in usage {
+                    let cacheKey = TokenUsageCacheKey(hostID: hostID, scope: scope, digest: sample.digest)
+                    let known = stagedSamples[cacheKey] ?? (cacheWasValid ? cachedTokenUsage[cacheKey] : nil)
+                    if let known, !sample.improves(known) {
+                        continue
+                    }
                     let identity: [Binding] = [key, .text(scope), .text(sample.digest)]
                     let prior = try query("SELECT digest, payload FROM token_usage WHERE host_id = ? AND scope = ? AND digest = ?",
                                           bindings: identity, decodeSample).first
-                    guard sample.improves(prior) else { continue }
-                    let raw = String(decoding: try JSONEncoder().encode(sample), as: UTF8.self)
+                    if let prior, !sample.improves(prior) {
+                        stagedSamples[cacheKey] = prior
+                        continue
+                    }
+                    let raw = String(decoding: try encoder.encode(sample), as: UTF8.self)
                     try execute("INSERT OR REPLACE INTO token_usage(host_id, scope, digest, payload) VALUES(?, ?, ?, ?)",
                                 bindings: identity + [.text(try seal(raw))])
+                    stagedSamples[cacheKey] = sample
                 }
             } else {
                 try execute("DELETE FROM task_index WHERE host_id = ?", bindings: [key])
                 try execute("DELETE FROM token_usage WHERE host_id = ?", bindings: [key])
+                clearedHost = true
             }
         }
+        if clearedHost {
+            cachedTokenUsage = cachedTokenUsage.filter { $0.key.hostID != hostID }
+        } else {
+            if !cacheWasValid {
+                cachedTokenUsage.removeAll()
+            }
+            if let observedVersion {
+                lastTokenUsageDataVersion = observedVersion
+            }
+            for (cacheKey, sample) in stagedSamples {
+                cachedTokenUsage[cacheKey] = sample
+            }
+        }
+    }
+
+    private func currentDataVersion() throws -> Int32 {
+        try query("PRAGMA data_version", cache: false) { sqlite3_column_int($0, 0) }.first ?? 0
     }
 
     // MARK: - Schema
 
     private func migrate() throws {
-        try execute("CREATE TABLE IF NOT EXISTS task_index (host_id TEXT PRIMARY KEY, payload TEXT NOT NULL)")
+        try execute("CREATE TABLE IF NOT EXISTS task_index (host_id TEXT PRIMARY KEY, payload TEXT NOT NULL)", cache: false)
         try execute("""
             CREATE TABLE IF NOT EXISTS token_usage (
                 host_id TEXT NOT NULL, scope TEXT NOT NULL, digest TEXT NOT NULL, payload TEXT NOT NULL,
                 PRIMARY KEY(host_id, scope, digest)
             ) WITHOUT ROWID
-            """)
+            """, cache: false)
         try execute("""
             CREATE TABLE IF NOT EXISTS sessions (
                 host_id TEXT NOT NULL,
@@ -336,7 +620,7 @@ public final class OfflineSessionCacheSQLite {
                 updated_at REAL NOT NULL,
                 PRIMARY KEY (host_id, id)
             )
-            """)
+            """, cache: false)
         try execute("""
             CREATE TABLE IF NOT EXISTS items (
                 host_id TEXT NOT NULL,
@@ -354,7 +638,7 @@ public final class OfflineSessionCacheSQLite {
                 payload_json TEXT,
                 PRIMARY KEY (host_id, session_id, id)
             )
-            """)
+            """, cache: false)
         try execute("""
             CREATE TABLE IF NOT EXISTS cursors (
                 host_id TEXT NOT NULL,
@@ -364,7 +648,7 @@ public final class OfflineSessionCacheSQLite {
                 updated_at REAL NOT NULL,
                 PRIMARY KEY (host_id, session_id)
             )
-            """)
+            """, cache: false)
         try execute("""
             CREATE TABLE IF NOT EXISTS approvals (
                 host_id TEXT NOT NULL,
@@ -377,7 +661,7 @@ public final class OfflineSessionCacheSQLite {
                 created_at REAL NOT NULL,
                 PRIMARY KEY (host_id, session_id, id)
             )
-            """)
+            """, cache: false)
         try execute("""
             CREATE TABLE IF NOT EXISTS drafts (
                 host_id TEXT NOT NULL,
@@ -387,19 +671,19 @@ public final class OfflineSessionCacheSQLite {
                 updated_at REAL NOT NULL,
                 PRIMARY KEY (host_id, session_id)
             )
-            """)
-        let itemColumns = try query("PRAGMA table_info(items)") { statement in
+            """, cache: false)
+        let itemColumns = try query("PRAGMA table_info(items)", cache: false) { statement in
             text(statement, 1) ?? ""
         }
         if !itemColumns.contains("turn_id") {
-            try execute("ALTER TABLE items ADD COLUMN turn_id TEXT")
+            try execute("ALTER TABLE items ADD COLUMN turn_id TEXT", cache: false)
         }
         // Optional, additive column: a legacy v2 reader can still read the text projection.
         if !itemColumns.contains("payload_json") {
-            try execute("ALTER TABLE items ADD COLUMN payload_json TEXT")
+            try execute("ALTER TABLE items ADD COLUMN payload_json TEXT", cache: false)
         }
         // Publish the new schema version only after every CREATE/ALTER succeeds.
-        try execute("PRAGMA user_version=2")
+        try execute("PRAGMA user_version=2", cache: false)
     }
 
     // MARK: - Reads
@@ -439,26 +723,74 @@ public final class OfflineSessionCacheSQLite {
             SELECT host_id, id, session_id, kind, role, text, tool_name,
                    status, epoch, sequence, created_at, turn_id, payload_json
             FROM items
+            """, decodeItem)
+    }
+
+    private func loadItems(hostID: UUID?, sessionID: String) throws -> [OfflineSessionCacheEntry] {
+        try query("""
+            SELECT host_id, id, session_id, kind, role, text, tool_name,
+                   status, epoch, sequence, created_at, turn_id, payload_json
+            FROM items
+            WHERE host_id = ? AND session_id = ?
+            """, bindings: [.text(Self.hostID(hostID)), .text(sessionID)], decodeItem)
+    }
+
+    private func decodeItem(_ statement: OpaquePointer) throws -> OfflineSessionCacheEntry {
+        let itemText = try decrypted(text(statement, 5) ?? "")
+        let payload = try text(statement, 12).map { ciphertext in
+            try decoder.decode(JSONValue.self, from: Data(decrypted(ciphertext).utf8))
+        }
+        return OfflineSessionCacheEntry(
+            id: text(statement, 1) ?? "",
+            sessionId: text(statement, 2) ?? "",
+            hostID: Self.hostID(text(statement, 0)),
+            text: itemText,
+            createdAt: date(statement, 10),
+            kind: text(statement, 3),
+            role: text(statement, 4),
+            toolName: text(statement, 6),
+            status: text(statement, 7),
+            epoch: text(statement, 8),
+            sequence: integer(statement, 9),
+            turnId: text(statement, 11), payload: payload
+        )
+    }
+
+    private func loadItemSummaries() throws -> [OfflineSessionEntrySummary] {
+        let rows = try query("""
+            SELECT host_id, session_id, COUNT(*), MAX(created_at),
+                   SUM(CASE WHEN turn_id IS NULL THEN 1 ELSE 0 END),
+                   COUNT(DISTINCT turn_id)
+            FROM items
+            GROUP BY host_id, session_id
             """) { statement in
-            let itemText = try decrypted(text(statement, 5) ?? "")
-            let payload = try text(statement, 12).map { ciphertext in
-                try JSONDecoder().decode(JSONValue.self, from: Data(decrypted(ciphertext).utf8))
-            }
-            return OfflineSessionCacheEntry(
-                id: text(statement, 1) ?? "",
-                sessionId: text(statement, 2) ?? "",
+            OfflineSessionEntrySummary(
                 hostID: Self.hostID(text(statement, 0)),
-                text: itemText,
-                createdAt: date(statement, 10),
-                kind: text(statement, 3),
-                role: text(statement, 4),
-                toolName: text(statement, 6),
-                status: text(statement, 7),
-                epoch: text(statement, 8),
-                sequence: integer(statement, 9),
-                turnId: text(statement, 11), payload: payload
+                sessionId: text(statement, 1) ?? "",
+                count: integer(statement, 2) ?? 0,
+                latestCreatedAt: date(statement, 3),
+                hasUnprojectedTurns: (integer(statement, 4) ?? 0) > 0,
+                distinctTurnCount: integer(statement, 5) ?? 0
             )
         }
+        return rows.sorted {
+            OfflineSessionCachePolicy.sessionKey(hostID: $0.hostID, sessionID: $0.sessionId)
+                < OfflineSessionCachePolicy.sessionKey(hostID: $1.hostID, sessionID: $1.sessionId)
+        }
+    }
+
+    private func hasItems(hostID: UUID?, sessionID: String) throws -> Bool {
+        try !query(
+            "SELECT 1 FROM items WHERE host_id = ? AND session_id = ? LIMIT 1",
+            bindings: [.text(Self.hostID(hostID)), .text(sessionID)]
+        ) { _ in 1 }.isEmpty
+    }
+
+    private func hasItems(hostID: UUID) throws -> Bool {
+        try !query(
+            "SELECT 1 FROM items WHERE host_id = ? LIMIT 1",
+            bindings: [.text(Self.hostID(hostID))]
+        ) { _ in 1 }.isEmpty
     }
 
     private func loadCursors() throws -> [OfflineSessionCursor] {
@@ -482,7 +814,7 @@ public final class OfflineSessionCacheSQLite {
             FROM approvals
             """) { statement in
             let payloadText = try decrypted(text(statement, 3) ?? "null")
-            let payload = (try? JSONDecoder().decode(JSONValue.self, from: Data(payloadText.utf8))) ?? .null
+            let payload = (try? decoder.decode(JSONValue.self, from: Data(payloadText.utf8))) ?? .null
             return OfflineSessionApproval(
                 id: text(statement, 1) ?? "",
                 sessionId: text(statement, 2) ?? "",
@@ -554,7 +886,8 @@ public final class OfflineSessionCacheSQLite {
                 .real(entry.createdAt.timeIntervalSince1970),
                 .text(entry.turnId),
                 .text(try entry.payload.map { value in
-                    let json = try JSONEncoder().encode(CacheFieldPolicy.redactedForCache(value))
+                    // `OfflineSessionCacheEntry` enforces redaction at initialization/decoding/assignment.
+                    let json = try encoder.encode(value)
                     return try seal(String(decoding: json, as: UTF8.self))
                 }),
             ])
@@ -575,7 +908,7 @@ public final class OfflineSessionCacheSQLite {
     }
 
     private func insertApproval(_ approval: OfflineSessionApproval) throws {
-        let payloadData = try JSONEncoder().encode(approval.payload)
+        let payloadData = try encoder.encode(approval.payload)
         let payload = String(decoding: payloadData, as: UTF8.self)
         try execute("""
             INSERT INTO approvals
@@ -633,21 +966,44 @@ public final class OfflineSessionCacheSQLite {
         }
     }
 
+    private func finalizeCachedStatements() {
+        for statement in statementCache.values {
+            sqlite3_finalize(statement)
+        }
+        statementCache.removeAll()
+    }
+
     private func withStatement<Value>(
-        _ sql: String, bindings: [Binding], perform: (OpaquePointer) throws -> Value
+        _ sql: String, bindings: [Binding], cache: Bool = true, perform: (OpaquePointer) throws -> Value
     ) throws -> Value {
         guard let database else { throw DatabaseError(message: "database is closed") }
-        var statement: OpaquePointer?
-        guard sqlite3_prepare_v2(database, sql, -1, &statement, nil) == SQLITE_OK, let statement else {
-            throw DatabaseError(message: String(cString: sqlite3_errmsg(database)))
+        let statement: OpaquePointer
+        if cache, let cached = statementCache[sql] {
+            statement = cached
+        } else {
+            var prepared: OpaquePointer?
+            guard sqlite3_prepare_v2(database, sql, -1, &prepared, nil) == SQLITE_OK, let prepared else {
+                throw DatabaseError(message: String(cString: sqlite3_errmsg(database)))
+            }
+            statement = prepared
+            if cache {
+                statementCache[sql] = statement
+            }
         }
-        defer { sqlite3_finalize(statement) }
+        defer {
+            if cache {
+                sqlite3_reset(statement)
+                sqlite3_clear_bindings(statement)
+            } else {
+                sqlite3_finalize(statement)
+            }
+        }
         try bind(bindings, to: statement, database: database)
         return try perform(statement)
     }
 
-    private func execute(_ sql: String, bindings: [Binding] = []) throws {
-        try withStatement(sql, bindings: bindings) { statement in
+    private func execute(_ sql: String, bindings: [Binding] = [], cache: Bool = true) throws {
+        try withStatement(sql, bindings: bindings, cache: cache) { statement in
             let result = sqlite3_step(statement)
             guard result == SQLITE_DONE || result == SQLITE_ROW else {
                 throw DatabaseError(message: String(cString: sqlite3_errmsg(database)))
@@ -656,9 +1012,9 @@ public final class OfflineSessionCacheSQLite {
     }
 
     private func query<Row>(
-        _ sql: String, bindings: [Binding] = [], _ row: (OpaquePointer) throws -> Row
+        _ sql: String, bindings: [Binding] = [], cache: Bool = true, _ row: (OpaquePointer) throws -> Row
     ) throws -> [Row] {
-        try withStatement(sql, bindings: bindings) { statement in
+        try withStatement(sql, bindings: bindings, cache: cache) { statement in
             var rows: [Row] = []
             while true {
                 switch sqlite3_step(statement) {
@@ -716,8 +1072,9 @@ public final class OfflineSessionCacheSQLite {
         lock.lock()
         defer { lock.unlock() }
         try requireDatabase()
-        try execute("PRAGMA wal_checkpoint(TRUNCATE)")
-        try execute("PRAGMA journal_mode=DELETE")
+        try execute("PRAGMA wal_checkpoint(TRUNCATE)", cache: false)
+        try execute("PRAGMA journal_mode=DELETE", cache: false)
+        finalizeCachedStatements()
         if let database {
             sqlite3_close(database)
             self.database = nil

@@ -8,7 +8,7 @@ struct PIInlineMessage: View {
     var body: some View {
         HStack(alignment: .firstTextBaseline, spacing: PISpacing.s8) {
             Image(systemName: kind.icon)
-                .font(.system(size: 13, weight: .semibold))
+                .font(PIFont.captionStrong)
                 .foregroundStyle(kind.tint)
                 .accessibilityHidden(true)
             Text(text).piCaption()

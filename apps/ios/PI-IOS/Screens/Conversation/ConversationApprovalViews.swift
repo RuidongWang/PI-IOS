@@ -1,6 +1,5 @@
 import SwiftUI
 import PIiOSCore
-import PIiOSNet
 
 /// 两处审批使用同一按钮顺序和手势反馈。允许与拒绝可独立禁用，防止跳过参数审阅。
 struct ApprovalDecisions: View {
@@ -41,7 +40,7 @@ extension ConversationScreen {
             let canAllow = canDecide && (card.inputByteLength == nil || reviewedDigest != nil)
             let full = ApprovalInputPreview.fullText(from: card.payload)
             let reviewRequired = card.inputByteLength != nil
-            let showDetails = reviewRequired || (full != nil && (approvalPreviewHeight > 104 || (card.payload.value(at: ["input"])?.objectValue?.count ?? 0) > 1))
+            let showDetails = reviewRequired || (full != nil && (approvalPreviewHeight > approvalPreviewMaxHeight || (card.payload.value(at: ["input"])?.objectValue?.count ?? 0) > 1))
             let previewText = summary(of: card)
             let assessment = ApprovalRiskClassifier.assess(
                 toolName: card.toolName,
@@ -74,30 +73,36 @@ extension ConversationScreen {
                         }
                         Spacer(minLength: PISpacing.s4)
                         if cards.count > 1 {
-                            HStack(spacing: 2) {
+                            HStack(spacing: 0) {
                                 Button {
                                     PIHaptics.selection()
                                     let prev = (currentIdx - 1 + cards.count) % cards.count
                                     connection.tasks.focusApprovalID = cards[prev].id
                                 } label: {
                                     Image(systemName: "chevron.left")
-                                        .font(.system(size: 10, weight: .bold))
+                                        .font(.caption2.weight(.bold))
                                         .foregroundStyle(PIColor.text2)
-                                        .frame(width: 22, height: 26)
+                                        .frame(minWidth: PIMetrics.minHitTarget, minHeight: PIMetrics.minHitTarget)
+                                        .contentShape(Rectangle())
                                 }
                                 .buttonStyle(.plain)
                                 .accessibilityLabel("上一项审批")
 
-                                Menu("\(currentIdx + 1)/\(cards.count)") {
+                                Menu {
                                     ForEach(Array(cards.enumerated()), id: \.element.id) { position, option in
                                         Button("\(position + 1) · \(option.toolName ?? "请求")") {
                                             PIHaptics.selection()
                                             connection.tasks.focusApprovalID = option.id
                                         }
                                     }
+                                } label: {
+                                    Text("\(currentIdx + 1)/\(cards.count)")
+                                        .font(PIFont.metaSmall.weight(.semibold))
+                                        .monospacedDigit()
+                                        .foregroundStyle(PIColor.text)
+                                        .frame(minWidth: PIMetrics.minHitTarget, minHeight: PIMetrics.minHitTarget)
+                                        .contentShape(Rectangle())
                                 }
-                                .font(PIFont.metaSmall.weight(.semibold))
-                                .monospacedDigit()
                                 .accessibilityHint("切换审批请求")
 
                                 Button {
@@ -106,14 +111,14 @@ extension ConversationScreen {
                                     connection.tasks.focusApprovalID = cards[next].id
                                 } label: {
                                     Image(systemName: "chevron.right")
-                                        .font(.system(size: 10, weight: .bold))
+                                        .font(.caption2.weight(.bold))
                                         .foregroundStyle(PIColor.text2)
-                                        .frame(width: 22, height: 26)
+                                        .frame(minWidth: PIMetrics.minHitTarget, minHeight: PIMetrics.minHitTarget)
+                                        .contentShape(Rectangle())
                                 }
                                 .buttonStyle(.plain)
                                 .accessibilityLabel("下一项审批")
                             }
-                            .padding(.horizontal, 4)
                             .background(PIColor.surface2, in: Capsule())
                         }
                         if let status = availability.statusText {
@@ -160,7 +165,7 @@ extension ConversationScreen {
                             .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { approvalPreviewHeight = $0 }
                     }
                     .id("\(card.id):\(card.revision ?? -1)")
-                    .frame(height: min(104, max(24, approvalPreviewHeight)))
+                    .frame(height: min(approvalPreviewMaxHeight, max(24, approvalPreviewHeight)))
                     .onChange(of: card.id) { _, _ in
                         approvalPreviewHeight = 24
                     }

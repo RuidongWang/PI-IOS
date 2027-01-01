@@ -7,6 +7,7 @@ struct ConnectionFixtureState {
     var isActive = false
     var tasks: TaskIndex?
     var workspace: WorkspaceBoard?
+    var projectFiles: [String: [String]] = [:]
     var providerBindingStatuses: [String: ProviderBindingStatus] = [:]
     var adaptorUnitSnapshot: AdaptorUnitSnapshot?
     var updatableProviders: [RACPV2Provider] = []
@@ -164,7 +165,7 @@ extension ConnectionModel {
 #if DEBUG
         guard fixtureState.isActive else { return nil }
         guard let existing = fixtureState.updatableProviders.first(where: { $0.id == id }) else {
-            throw RACPV2Error.server(code: "NOT_FOUND", message: "模型服务不存在")
+            throw RACPClientError.server(code: .notFound, message: "模型服务不存在")
         }
         let composition = ProviderUpdateComposer.compose(existing: existing, input: input)
         guard composition.isValid else {
@@ -321,6 +322,20 @@ extension ConnectionModel {
 #if DEBUG
         guard fixtureState.isActive, fixtureState.supportsRevoke else { return nil }
         return Self.deviceRevokedMessage
+#else
+        nil
+#endif
+    }
+
+    func fixtureProjectFilesIfApplicable(projectID: String, query: String) throws -> RACPProjectFiles? {
+#if DEBUG
+        guard fixtureState.isActive, state.isOnline else { return nil }
+        let candidates = fixtureState.projectFiles[projectID] ?? []
+        let filtered = candidates.filter { query.isEmpty || $0.localizedCaseInsensitiveContains(query) }
+        return try RACPProjectFiles.decoded(from: .object([
+            "paths": .array(filtered.map(JSONValue.string)),
+            "truncated": .bool(false)
+        ]))
 #else
         nil
 #endif

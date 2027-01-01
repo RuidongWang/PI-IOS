@@ -24,7 +24,7 @@ struct PIFormField<Field: View>: View {
                 // 错误本身已是文字说明，颜色不必再染一遍正文。
                 HStack(alignment: .firstTextBaseline, spacing: PISpacing.s8) {
                     Image(systemName: "exclamationmark.circle.fill")
-                        .font(.system(size: 12, weight: .regular))
+                        .font(.caption)
                         .foregroundStyle(PIColor.danger)
                         .accessibilityHidden(true)
                     Text(error).piCaption()

@@ -20,8 +20,8 @@ struct TokenActivityLink: View {
 }
 
 struct TokenActivityScreen: View {
-    @EnvironmentObject private var model: AppModel
-    @EnvironmentObject private var connection: ConnectionModel
+    @Environment(AppModel.self) private var model
+    @Environment(ConnectionModel.self) private var connection
     @Environment(\.timeZone) private var timeZone
     let hostID: UUID
 
@@ -73,7 +73,7 @@ struct TokenActivityScreen: View {
 }
 
 private struct TokenActivityContent: View {
-    @EnvironmentObject private var connection: ConnectionModel
+    @Environment(ConnectionModel.self) private var connection
     let index: TaskIndex
     let timeZone: TimeZone
     @State private var activity: TokenActivity?
@@ -166,7 +166,7 @@ private struct TokenActivityContent: View {
                 Text("会话 \(total.turns) 轮").piCaption().monospacedDigit()
             }
             if total.missing + total.partial > 0 {
-                Text("有 \(total.missing + total.partial) 条记录的用量未上报或不完整").piCaption(PIColor.warning)
+                PIInlineMessage(kind: .warning, text: "有 \(total.missing + total.partial) 条记录的用量未上报或不完整")
             }
         }
         .toolbar {

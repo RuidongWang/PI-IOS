@@ -1,6 +1,5 @@
 import SwiftUI
 import PIiOSCore
-import PIiOSNet
 
 struct ProjectFilePickerTarget: Identifiable {
     let id = UUID()
@@ -41,7 +40,7 @@ extension ConversationScreen {
 }
 
 struct ProjectFileSuggestions: View {
-    @ObservedObject var session: SessionController
+    let session: SessionController
     let target: ProjectFilePickerTarget
     let query: String
     let preview: (String?) -> Void
@@ -72,7 +71,7 @@ struct ProjectFileSuggestions: View {
 }
 
 private struct ProjectMatches<Row: View>: View {
-    @ObservedObject var session: SessionController
+    let session: SessionController
     let target: ProjectFilePickerTarget
     let query: String
     let inline: Bool
@@ -137,7 +136,7 @@ private struct ProjectMatches<Row: View>: View {
 }
 
 struct ProjectFilePicker: View {
-    @ObservedObject var session: SessionController
+    let session: SessionController
     let target: ProjectFilePickerTarget
     @Environment(\.dismiss) private var dismiss
     @State private var query: String
@@ -158,7 +157,6 @@ struct ProjectFilePicker: View {
                         paths.append(path)
                     }
                 }
-                WorkspaceFieldNote(text: "引用仅插入相对路径。读取文件仍需会话权限。")
             }
             .searchable(text: $query, prompt: "搜索文件名或相对路径")
             .piDetailNavBar("项目文件")
@@ -175,7 +173,7 @@ struct ProjectFilePicker: View {
 }
 
 private struct FilePreview: View {
-    @ObservedObject var session: SessionController
+    let session: SessionController
     let target: ProjectFilePickerTarget
     let path: String
     let insert: () -> Void

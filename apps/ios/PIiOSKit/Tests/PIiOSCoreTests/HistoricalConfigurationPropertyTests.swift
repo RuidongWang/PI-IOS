@@ -138,7 +138,6 @@ final class HistoricalConfigurationPropertyTests: XCTestCase {
             let token = "value\u{2028}\(random.int(in: 1...1_000))\u{2029}end"
             let uuid = String(format: "00000000-0000-0000-0000-%012d", trial.index)
             let imported = #"PI_HOST_PROVIDERS {"imported":[{"sourceId":"9f2c1a7b4e6d8053","providerId":"\#(token)"}],"skipped":[],"defaultSet":true}"#
-            let binding = #"PI_HOST_BINDING {"sessionId":"\#(token)","pinned":{"providerId":null,"modelId":null,"thinkingLevel":null},"effective":null,"available":null,"unavailableReason":"unknown","checks":{"providerKnown":null,"providerEnabled":null,"modelsEmpty":null,"modelPresent":null,"secretPresent":null,"oauth":null,"pluginOwned":null,"secretMismatch":null},"unknownInputs":[],"consistency":{"reads":2,"snapshotStable":true},"isDefault":false,"revision":null,"sessionUpdatedAt":null,"maxAgeMs":10000,"observedAt":"2026-11-03T00:00:00Z"}"#
             let removed = #"PI_HOST_REMOVED {"providerId":"\#(uuid)","effect":"deleted","secretCleared":true,"remaining":0,"remainingEligible":0}"#
             let failure = #"PI_HOST_FAILED {"ok":false,"code":"\#(token)"}"#
             let endings = ["\r\n", "\n", "\r"]
@@ -147,16 +146,13 @@ final class HistoricalConfigurationPropertyTests: XCTestCase {
                 let note = "\(trial.label) separators=\(before.debugDescription),\(after.debugDescription)"
                 func output(_ frame: String) -> String { "progress\u{2028}not a record" + before + frame + after + "finished" }
                 guard case .success(let summary) = ProviderImportReceiptParser.parse(stdout: output(imported), exitCode: 0),
-                      case .success(let status) = ProviderBindingReceiptParser.parse(stdout: output(binding), exitCode: 0),
                       case .success(let deletion) = ProviderRemoveReceiptParser.parse(stdout: output(removed), exitCode: 0) else {
                     XCTFail("\(note) valid atomic JSON receipt must be accepted"); continue
                 }
                 XCTAssertEqual(summary.imported.map(\.providerId), [token], note)
-                XCTAssertEqual(status.sessionId, token, note)
                 XCTAssertEqual(deletion.providerId, uuid, note)
                 let exit: Int32 = Int32(random.int(in: 1...127))
                 guard case .unparseable = ProviderImportReceiptParser.parse(stdout: output(imported), exitCode: exit),
-                      case .unparseable = ProviderBindingReceiptParser.parse(stdout: output(binding), exitCode: exit),
                       case .unparseable = ProviderRemoveReceiptParser.parse(stdout: output(removed), exitCode: exit) else {
                     XCTFail("\(note) a nonzero exit cannot confirm success"); continue
                 }
@@ -164,7 +160,6 @@ final class HistoricalConfigurationPropertyTests: XCTestCase {
                     XCTFail("\(note) missing structured failure"); continue
                 }
                 XCTAssertEqual(problem.code, .unknown(token), note)
-                XCTAssertEqual(ProviderBindingReceiptParser.parse(stdout: output(failure), exitCode: exit), .failure(.unknown(token)), note)
                 XCTAssertEqual(ProviderRemoveReceiptParser.parse(stdout: output(failure), exitCode: exit), .failure(.unknown(token)), note)
             }
         }

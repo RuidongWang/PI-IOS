@@ -1,6 +1,7 @@
 import ActivityKit
 import WidgetKit
 import SwiftUI
+import UIKit
 
 /// 灵动岛和锁屏共享任务状态，运行时由系统维护计时。
 struct PITaskLiveActivityWidget: Widget {
@@ -25,6 +26,8 @@ struct PITaskLiveActivityWidget: Widget {
                             .font(.caption.monospacedDigit().weight(.semibold))
                             .foregroundStyle(.primary)
                             .multilineTextAlignment(.trailing)
+                            .frame(maxWidth: 64, alignment: .trailing)
+                            .accessibilityLabel("已执行时间")
                     } else if context.state.toolCount > 0 {
                         stepCount(context.state.toolCount)
                     }
@@ -59,15 +62,19 @@ struct PITaskLiveActivityWidget: Widget {
                 if context.state.phase == .awaitingApproval {
                     Text("审批")
                         .font(.caption2.weight(.bold))
-                        .foregroundStyle(.orange)
+                        .foregroundStyle(accentColor(for: .awaitingApproval))
+                        .accessibilityLabel(phaseAccessibilityLabel(for: .awaitingApproval))
                 } else if context.state.phase == .running {
                     Text(context.attributes.startedAt, style: .timer)
                         .font(.caption2.monospacedDigit().weight(.semibold))
-                        .frame(maxWidth: 48)
+                        .multilineTextAlignment(.trailing)
+                        .frame(maxWidth: 48, alignment: .trailing)
+                        .accessibilityLabel("已执行时间")
                 } else {
                     Image(systemName: context.state.phase == .completed ? "checkmark" : "xmark")
-                        .font(.system(size: 11, weight: .bold))
+                        .font(.caption2.weight(.bold))
                         .foregroundStyle(accentColor(for: context.state.phase))
+                        .accessibilityLabel(phaseAccessibilityLabel(for: context.state.phase))
                 }
             } minimal: {
                 phaseIcon(context.state.phase)
@@ -96,15 +103,19 @@ struct PITaskLiveActivityWidget: Widget {
                         .lineLimit(1)
                 }
             }
-
-            Spacer(minLength: 8)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .layoutPriority(1)
 
             if context.state.phase == .running || context.state.phase == .awaitingApproval {
                 Text(context.attributes.startedAt, style: .timer)
                     .font(.callout.monospacedDigit().weight(.semibold))
                     .foregroundStyle(.primary)
+                    .multilineTextAlignment(.trailing)
+                    .frame(maxWidth: 76, alignment: .trailing)
+                    .accessibilityLabel("已执行时间")
             } else if context.state.toolCount > 0 {
                 stepCount(context.state.toolCount)
+                    .fixedSize()
             }
         }
         .padding(.horizontal, 16)
@@ -117,6 +128,16 @@ struct PITaskLiveActivityWidget: Widget {
         Image(systemName: iconName(for: phase))
             .font(font)
             .foregroundStyle(accentColor(for: phase))
+            .accessibilityLabel(phaseAccessibilityLabel(for: phase))
+    }
+
+    private func phaseAccessibilityLabel(for phase: PITaskActivityAttributes.Phase) -> String {
+        switch phase {
+        case .running: "执行中"
+        case .awaitingApproval: "待审批"
+        case .completed: "已完成"
+        case .failed: "失败"
+        }
     }
 
     private func stepCount(_ count: Int) -> some View {
@@ -134,13 +155,30 @@ struct PITaskLiveActivityWidget: Widget {
         }
     }
 
+    /// 对齐 quiet-v2 高对比度语义色（浅色 / 深色）。
     private func accentColor(for phase: PITaskActivityAttributes.Phase) -> Color {
         switch phase {
-        case .running: .blue
-        case .awaitingApproval: .orange
-        case .completed: .green
-        case .failed: .red
+        case .running:
+            Self.dynamicColor(light: 0x315FD5, dark: 0x9DB8FF)
+        case .awaitingApproval:
+            Self.dynamicColor(light: 0x754500, dark: 0xE7B96A)
+        case .completed:
+            Self.dynamicColor(light: 0x146344, dark: 0x72C9A5)
+        case .failed:
+            Self.dynamicColor(light: 0xA92835, dark: 0xFF918B)
         }
+    }
+
+    private static func dynamicColor(light: UInt32, dark: UInt32) -> Color {
+        Color(uiColor: UIColor { traits in
+            let rgb = traits.userInterfaceStyle == .dark ? dark : light
+            return UIColor(
+                red: CGFloat((rgb >> 16) & 0xFF) / 255,
+                green: CGFloat((rgb >> 8) & 0xFF) / 255,
+                blue: CGFloat(rgb & 0xFF) / 255,
+                alpha: 1
+            )
+        })
     }
 
     private func deepLinkURL(for sessionID: String) -> URL? {

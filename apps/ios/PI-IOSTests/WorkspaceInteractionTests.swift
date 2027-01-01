@@ -3,6 +3,7 @@ import SwiftUI
 import UIKit
 import XCTest
 import PIiOSCore
+import PIiOSNet
 @testable import PI_IOS
 
 @MainActor
@@ -112,6 +113,271 @@ final class WorkspaceInteractionTests: XCTestCase {
         XCTAssertTrue(try board(4).shouldReplace(current))
         XCTAssertTrue(try current.shouldReplace(board(grant: true)))
         XCTAssertTrue(try current.shouldReplace(board(review: true)))
+    }
+
+    func testWorkspaceStorePreservesStateAcrossDirectPromotionAndRespectsCredentialCleanup() async throws {
+        let host = HostRecord(
+            id: UUID(),
+            name: "WS Host",
+            host: "127.0.0.1",
+            port: 22,
+            username: "tester",
+            authKind: .password,
+            createdAt: Date(),
+            isCurrent: true,
+            pairedAt: Date()
+        )
+        let storeCache = SessionCacheStore(offlineCacheLimit: 100, inMemory: .init())
+        let connection = ConnectionModel(cacheStoreOverride: storeCache)
+        let app = AppModel(seed: PersistedState(hosts: [host]), connectionOverride: connection)
+        let sshClient = makeDisconnectedClient()
+        let directClient = makeDisconnectedClient()
+        defer {
+            Task {
+                await sshClient.stop()
+                await directClient.stop()
+            }
+        }
+        connection.installConnectionPiecesForTesting(oldClient: sshClient, candidate: nil, hostID: host.id)
+        connection.info = RACPServerInfo(
+            protocolVersion: RACPInitializeParams.protocolVersion,
+            serverName: "pi-adaptor",
+            serverVersion: "0.4.0",
+            hostId: "host-1",
+            connectionId: "conn-1",
+            roles: ["owner"],
+            capabilities: .object(["workspace": .bool(true)])
+        )
+        var remote = try previewProvider()
+        remote.id = "remote-keyed"
+        remote.authKind = "api_key"
+        remote.hasApiKey = true
+        remote.baseUrl = "https://ws-provider.invalid/v1"
+        let board = try fixture(authorized: false)
+        let store = WorkspaceStore(connection: connection, hostID: host.id, projectID: board.projectId)
+        store.installProviders([remote])
+        store.open(.task("pending"))
+        XCTAssertTrue(store.current)
+        XCTAssertEqual(store.routes, [.task("pending")])
+
+        // Same-host SSH→Direct route promotion swaps the client without bumping hostConnectionGeneration.
+        connection.advanceTransportPromotionGeneration()
+        connection.client = directClient
+        XCTAssertTrue(store.current, "same-host SSH→Direct promotion must preserve WorkspaceStore")
+        XCTAssertEqual(store.routes, [.task("pending")])
+
+        // Pending host credential cleanup must block WorkspaceStore authorization even if a Keychain record exists.
+        if KeychainStore.saveProviderKey("sk-ws-secret", hostID: host.id, providerId: remote.id, baseURL: remote.baseUrl) {
+            defer { _ = KeychainStore.deleteProviderKey(hostID: host.id, providerId: remote.id) }
+            var send = WorkspaceCommand(.send)
+            send.topicId = "group"
+            send.botId = "fact"
+            store.configure(&send)
+            let allowed = try await store.authorizationForTesting(send, board: board)
+            XCTAssertEqual(allowed.map(\.apiKey), ["sk-ws-secret"])
+
+            app.pendingHostCredentialCleanup[host.id] = host.sshAccount
+            do {
+                _ = try await store.authorizationForTesting(send, board: board)
+                XCTFail("pendingHostCredentialCleanup must block WorkspaceStore authorization")
+            } catch RACPClientError.server(let code, _) {
+                XCTAssertEqual(code, .providerSecretMissing)
+            }
+            app.pendingHostCredentialCleanup.removeValue(forKey: host.id)
+        }
+
+        // Disconnect / fresh connect bumps hostConnectionGeneration and invalidates the old store.
+        connection.advanceHostConnectionGeneration()
+        XCTAssertFalse(store.current)
+    }
+
+    func testLocalModelSelectionDoesNotPolluteGlobalStoreAndPersistsDefaultModel() throws {
+        let hostID = UUID()
+        defer { WorkspaceStore.clearPersistedState(forHostID: hostID) }
+
+        let local = try previewProvider()
+        var secondary = local
+        secondary.id = "deepseek"
+        secondary.name = "DeepSeek"
+        secondary.isDefault = false
+        secondary.baseUrl = "https://deepseek.invalid/v1"
+        var dsChat = local.models[0]
+        dsChat.id = "ds-chat"
+        dsChat.displayName = "DeepSeek Chat"
+        var dsReasoner = local.models[0]
+        dsReasoner.id = "ds-reasoner"
+        dsReasoner.displayName = "DeepSeek Reasoner"
+        dsReasoner.thinkingLevels = ["high"]
+        secondary.models = [dsChat, dsReasoner]
+
+        let cache = SessionCacheStore(offlineCacheLimit: 100, inMemory: .init())
+        let connection = ConnectionModel(cacheStoreOverride: cache)
+        let store = WorkspaceStore(connection: connection, hostID: hostID, projectID: "proj-alpha")
+        store.installProviders([local, secondary])
+        XCTAssertEqual(store.providerID, local.id)
+        XCTAssertEqual(store.modelID, local.models[0].id)
+
+        // Picking a local model for Idle Review / Forwarding must NEVER mutate store.providerID / store.modelID.
+        var localSelection = WorkspaceLocalModelSelection()
+        localSelection.syncInitial(providerID: store.providerID, modelID: store.modelID, providers: store.providers)
+        XCTAssertEqual(localSelection.providerID, local.id)
+        localSelection.providerID = secondary.id
+        localSelection.modelID = "ds-reasoner"
+        var reviewCommand = WorkspaceCommand(.idleReview)
+        reviewCommand.enabled = true
+        localSelection.configure(&reviewCommand, providers: store.providers)
+        XCTAssertEqual(reviewCommand.providerId, secondary.id)
+        XCTAssertEqual(reviewCommand.modelId, "ds-reasoner")
+        XCTAssertEqual(reviewCommand.baseUrl, secondary.baseUrl)
+        XCTAssertEqual(store.providerID, local.id, "local selection must not pollute project default provider")
+        XCTAssertEqual(store.modelID, local.models[0].id, "local selection must not pollute project default model")
+
+        // Changing default model in store persists per (hostID, projectID) and restores on reload.
+        store.select(secondary.id)
+        store.selectModel("ds-reasoner")
+        let reloaded = WorkspaceStore(connection: connection, hostID: hostID, projectID: "proj-alpha")
+        reloaded.installProviders([local, secondary])
+        XCTAssertEqual(reloaded.providerID, secondary.id)
+        XCTAssertEqual(reloaded.modelID, "ds-reasoner")
+
+        // Different project on the same host remains isolated.
+        let otherProject = WorkspaceStore(connection: connection, hostID: hostID, projectID: "proj-beta")
+        otherProject.installProviders([local, secondary])
+        XCTAssertEqual(otherProject.providerID, local.id)
+        XCTAssertEqual(otherProject.modelID, local.models[0].id)
+
+        // If the persisted model is no longer available, gracefully fall back to the default provider.
+        let fallbackStore = WorkspaceStore(connection: connection, hostID: hostID, projectID: "proj-alpha")
+        fallbackStore.installProviders([local])
+        XCTAssertEqual(fallbackStore.providerID, local.id)
+        XCTAssertEqual(fallbackStore.modelID, local.models[0].id)
+    }
+
+    func testMissingProviderKeyErrorNamesExactBotAndProvider() async throws {
+        let hostID = UUID()
+        defer { WorkspaceStore.clearPersistedState(forHostID: hostID) }
+
+        var deepseek = try previewProvider()
+        deepseek.id = "deepseek-keyed"
+        deepseek.name = "DeepSeek"
+        deepseek.authKind = "api_key"
+        deepseek.hasApiKey = false
+        deepseek.baseUrl = "https://api.deepseek.invalid/v1"
+        deepseek.models[0].id = "deepseek-chat"
+
+        let botJSON: [String: Any] = [
+            "id": "analyst", "name": "财报分析师", "prompt": "分析财报", "skill": "",
+            "providerId": deepseek.id, "baseUrl": deepseek.baseUrl, "modelId": "deepseek-chat",
+            "thinking": "", "version": 1,
+        ]
+        let topicJSON: [String: Any] = [
+            "id": "t1", "name": "财报私聊", "botId": "analyst", "teamId": "", "coordinator": "analyst",
+            "members": [botJSON], "messages": [],
+        ]
+        let boardJSON: [String: Any] = [
+            "projectId": "finance", "revision": 2, "supportsBotModels": true,
+            "bots": [botJSON], "teams": [], "topics": [topicJSON],
+            "runs": [], "memories": [], "routines": [], "delegations": [],
+        ]
+        let board = try JSONDecoder().decode(WorkspaceBoard.self, from: JSONSerialization.data(withJSONObject: boardJSON))
+        let cache = SessionCacheStore(offlineCacheLimit: 100, inMemory: .init())
+        let connection = ConnectionModel(cacheStoreOverride: cache)
+        let store = WorkspaceStore(connection: connection, hostID: hostID, projectID: board.projectId, persistsLocalState: false)
+        store.installProviders([deepseek])
+
+        let analyst = try XCTUnwrap(board.bots.first)
+        var send = WorkspaceCommand(.send)
+        send.topicId = "t1"
+        send.botId = analyst.id
+        store.configure(&send, for: analyst)
+
+        do {
+            _ = try await store.authorizationForTesting(send, board: board)
+            XCTFail("missing Keychain key must fail closed")
+        } catch RACPClientError.server(let code, let message) {
+            XCTAssertEqual(code, .providerSecretMissing)
+            let detail = try XCTUnwrap(message)
+            XCTAssertTrue(detail.contains("「财报分析师」"), detail)
+            XCTAssertTrue(detail.contains("DeepSeek"), detail)
+            XCTAssertTrue(detail.contains("缺少本机密钥"), detail)
+        }
+
+        let composerWarning = await store.missingKeyWarning(for: [store.chatModel(analyst)])
+        let warningText = try XCTUnwrap(composerWarning)
+        XCTAssertTrue(warningText.contains("「财报分析师」"), warningText)
+        XCTAssertTrue(warningText.contains("DeepSeek"), warningText)
+        XCTAssertTrue(warningText.contains("缺少本机密钥"), warningText)
+    }
+
+    func testEncryptedOfflineGoalSummaryPersistsAndFailsClosedAcrossDevices() async throws {
+        let hostID = UUID()
+        let binding = TaskBinding(hostID: hostID, serverID: "server-offline-test", deviceID: "phone-a")
+        let inbox = WorkspaceInbox()
+        defer { inbox.clear(hostID) }
+
+        let board = try fixture(authorized: false)
+        inbox.select(binding)
+        inbox.recordGoals(from: board, binding: binding)
+        await WorkspaceSummaryCache.flush()
+
+        XCTAssertEqual(inbox.goalTitle(projectID: board.projectId, runID: "pending"), "整理试点通知，明确范围与启动日期。")
+
+        let rawStored = try XCTUnwrap(UserDefaults.standard.string(forKey: WorkspaceSummaryCache.goalsKey(hostID)))
+        XCTAssertTrue(rawStored.hasPrefix("enc:v1:"), "offline goal cache must be encrypted at rest")
+        XCTAssertFalse(rawStored.contains("整理试点通知"), "plaintext task goal must never appear in UserDefaults")
+
+        let restored = await WorkspaceSummaryCache.loadGoals(binding)
+        XCTAssertEqual(restored[board.projectId]?["pending"], "整理试点通知，明确范围与启动日期。")
+
+        let otherDevice = TaskBinding(hostID: hostID, serverID: "server-offline-test", deviceID: "phone-b")
+        let blocked = await WorkspaceSummaryCache.loadGoals(otherDevice)
+        XCTAssertTrue(blocked.isEmpty, "goals cached for another device must not be readable")
+
+        inbox.clear(hostID)
+        await WorkspaceSummaryCache.flush()
+        XCTAssertNil(UserDefaults.standard.string(forKey: WorkspaceSummaryCache.goalsKey(hostID)))
+    }
+
+    func testPendingActionPersistenceAndPrivateChatVersionFallback() throws {
+        let hostID = UUID()
+        let projectID = "proj-pending"
+        defer { WorkspaceStore.clearPersistedState(forHostID: hostID) }
+
+        let board = try fixture(authorized: false)
+        var send = WorkspaceCommand(.send)
+        send.topicId = "chief"
+        send.text = "请整理季度复盘要点"
+        let summary = WorkspaceStore.describe(send, board: board)
+        XCTAssertEqual(summary, "发送消息「请整理季度复盘要点」")
+
+        WorkspaceStore.savePending(
+            WorkspacePersistedPendingAction(command: send, expectedRevision: board.revision, summary: summary),
+            hostID: hostID,
+            projectID: projectID
+        )
+        let rawPending = try XCTUnwrap(UserDefaults.standard.string(forKey: WorkspaceStore.pendingActionDefaultsKey(hostID: hostID, projectID: projectID)))
+        XCTAssertTrue(rawPending.hasPrefix("enc:v1:"), "pending action must be encrypted at rest")
+        XCTAssertFalse(rawPending.contains("请整理季度复盘要点"), "pending message text must never appear in plaintext")
+
+        let cache = SessionCacheStore(offlineCacheLimit: 100, inMemory: .init())
+        let connection = ConnectionModel(cacheStoreOverride: cache)
+        let reconnectedStore = WorkspaceStore(connection: connection, hostID: hostID, projectID: projectID)
+        XCTAssertTrue(reconnectedStore.awaitingReceipt)
+        XCTAssertEqual(reconnectedStore.pendingSummary, summary)
+        XCTAssertEqual(reconnectedStore.pendingCommandKey, send.key)
+
+        reconnectedStore.acknowledgeUnknown()
+        XCTAssertFalse(reconnectedStore.awaitingReceipt)
+        XCTAssertNil(WorkspaceStore.loadPending(hostID: hostID, projectID: projectID))
+
+        // Bot version bump (e.g. after prompt/model edit) must reuse existing private chat instead of splitting.
+        let editedChiefJSON: [String: Any] = [
+            "id": "pi-chief", "name": "Pi", "prompt": "更新后的提示词", "skill": "",
+            "modelId": "", "thinking": "", "version": 2,
+        ]
+        let editedChief = try JSONDecoder().decode(WorkspaceBoard.Bot.self, from: JSONSerialization.data(withJSONObject: editedChiefJSON))
+        let matched = WorkspaceHome.matchingPrivateTopic(for: editedChief, in: board.topics)
+        XCTAssertEqual(matched?.id, "chief", "editing a bot's prompt must not split its existing private chat")
     }
 
     private func previewProvider() throws -> RACPV2Provider {
@@ -369,9 +635,6 @@ final class WorkspaceInteractionTests: XCTestCase {
             window.isHidden = true
             window.rootViewController = nil
         }
-        window.layoutIfNeeded()
-        try await Task.sleep(for: .milliseconds(250))
-
         func firstTextField(in view: UIView) -> UITextField? {
             if let field = view as? UITextField { return field }
             for child in view.subviews {
@@ -379,6 +642,11 @@ final class WorkspaceInteractionTests: XCTestCase {
             }
             return nil
         }
+        let mounted = await waitUntil {
+            window.layoutIfNeeded()
+            return firstTextField(in: host.view) != nil
+        }
+        XCTAssertTrue(mounted)
         let field = try XCTUnwrap(firstTextField(in: host.view))
         XCTAssertTrue(field.becomeFirstResponder())
         XCTAssertTrue(field.isFirstResponder)
@@ -387,11 +655,11 @@ final class WorkspaceInteractionTests: XCTestCase {
         XCTAssertFalse(tap.cancelsTouchesInView, "不得拦截按钮、开关或选择器点击")
 
         // 触发收起键盘回调（与用户点击非输入框区域一致）。
-        tap.delegate.map { _ in
+        _ = tap.delegate.map { _ in
             UIApplication.shared.sendAction(#selector(UIResponder.resignFirstResponder), to: nil, from: nil, for: nil)
         }
-        try await Task.sleep(for: .milliseconds(100))
-        XCTAssertFalse(field.isFirstResponder, "点击空白处后输入框必须失去焦点并收起键盘")
+        let resigned = await waitUntil { !field.isFirstResponder }
+        XCTAssertTrue(resigned, "点击空白处后输入框必须失去焦点并收起键盘")
     }
 
     /// Render the real navigation destinations using a disconnected store and a temporary, non-key window.
@@ -410,7 +678,7 @@ final class WorkspaceInteractionTests: XCTestCase {
                     .navigationTitle(budget.editing ? "编辑任务" : "新建任务").navigationBarTitleDisplayMode(.inline)
                 }
             } else if showConfiguration {
-                NavigationStack { WorkspaceReflectionScreen(page: 1).navigationBarTitleDisplayMode(.inline) }.environmentObject(store)
+                NavigationStack { WorkspaceReflectionScreen(page: 1).navigationBarTitleDisplayMode(.inline) }.environment(store)
             } else { WorkspaceHome(preview: store, destination: destination) }
         }
         let host = UIHostingController(rootView: root.environment(\.locale, Locale(identifier: "zh_CN")))
@@ -423,28 +691,53 @@ final class WorkspaceInteractionTests: XCTestCase {
             window.isHidden = true
             window.rootViewController = nil
         }
-        window.layoutIfNeeded()
-        // Allow the navigation stack and chat scroll position to settle before capturing.
-        try await Task.sleep(for: .milliseconds(350))
-        host.view.layoutIfNeeded()
-        let renderer = UIGraphicsImageRenderer(size: host.view.bounds.size)
-        let image = renderer.image { _ in
-            XCTAssertTrue(host.view.drawHierarchy(in: host.view.bounds, afterScreenUpdates: true), name)
+        func renderSnapshot() -> (image: UIImage, contrast: Int)? {
+            window.layoutIfNeeded()
+            host.view.layoutIfNeeded()
+            guard host.view.bounds.width > 0, host.view.bounds.height > 0 else { return nil }
+            let renderer = UIGraphicsImageRenderer(size: host.view.bounds.size)
+            var drew = false
+            let image = renderer.image { _ in
+                drew = host.view.drawHierarchy(in: host.view.bounds, afterScreenUpdates: true)
+            }
+            guard drew, let pixels = image.cgImage,
+                  let sample = CGContext(data: nil, width: 128, height: 256, bitsPerComponent: 8,
+                                         bytesPerRow: 128, space: CGColorSpaceCreateDeviceGray(),
+                                         bitmapInfo: CGImageAlphaInfo.none.rawValue),
+                  let data = sample.data else { return nil }
+            sample.draw(pixels, in: CGRect(x: 0, y: 0, width: 128, height: 256))
+            let bytes = data.assumingMemoryBound(to: UInt8.self)
+            let values = UnsafeBufferPointer(start: bytes, count: 128 * 256)
+            let contrast = Int(values.max() ?? 0) - Int(values.min() ?? 0)
+            return (image, contrast)
         }
-        let attachment = XCTAttachment(image: image)
+        // Allow the navigation stack and chat scroll position to settle before capturing.
+        var rendered: (image: UIImage, contrast: Int)?
+        _ = await waitUntil(timeout: .seconds(2), pollInterval: .milliseconds(25)) {
+            guard let snapshot = renderSnapshot(), snapshot.contrast > 60 else { return false }
+            rendered = snapshot
+            return true
+        }
+        let finalSnapshot = try XCTUnwrap(rendered ?? renderSnapshot(), name)
+        let attachment = XCTAttachment(image: finalSnapshot.image)
         attachment.name = "workspace-" + name
         attachment.lifetime = .keepAlways
         add(attachment)
-        // A plain background or empty host can produce a valid PNG even if no content was rendered.
-        let pixels = try XCTUnwrap(image.cgImage)
-        let sample = try XCTUnwrap(CGContext(data: nil, width: 128, height: 256, bitsPerComponent: 8,
-                                             bytesPerRow: 128, space: CGColorSpaceCreateDeviceGray(),
-                                             bitmapInfo: CGImageAlphaInfo.none.rawValue))
-        sample.draw(pixels, in: CGRect(x: 0, y: 0, width: 128, height: 256))
-        let bytes = try XCTUnwrap(sample.data).assumingMemoryBound(to: UInt8.self)
-        let values = UnsafeBufferPointer(start: bytes, count: 128 * 256)
-        let contrast = Int(values.max() ?? 0) - Int(values.min() ?? 0)
-        XCTAssertGreaterThan(contrast, 60, name)
+        XCTAssertGreaterThan(finalSnapshot.contrast, 60, name)
+    }
+
+    private func waitUntil(
+        timeout: Duration = .seconds(2),
+        pollInterval: Duration = .milliseconds(15),
+        _ condition: () -> Bool
+    ) async -> Bool {
+        let clock = ContinuousClock()
+        let deadline = clock.now.advanced(by: timeout)
+        while clock.now < deadline {
+            if condition() { return true }
+            try? await Task.sleep(for: pollInterval)
+        }
+        return condition()
     }
 
     private func fixture(authorized: Bool, design: String? = nil, dedicated: RACPV2Provider? = nil,

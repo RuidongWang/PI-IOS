@@ -63,6 +63,13 @@ enum WorkspaceRoleKind {
         }
     }
 
+    static func forIndex(_ index: Int, memberCount: Int) -> WorkspaceRoleKind {
+        if memberCount == 2 {
+            return index == 0 ? .coordinator : .reviewer
+        }
+        return forIndex(index)
+    }
+
     var title: String {
         switch self {
         case .coordinator: return "协调与实现"
@@ -89,6 +96,33 @@ struct WorkspaceBotGlyph: Equatable {
     let symbol: String
     let tone: PIPillTone
 
+    private final class CachedGlyph: NSObject, Sendable {
+        let symbol: String
+        let tone: PIPillTone
+        init(symbol: String, tone: PIPillTone) {
+            self.symbol = symbol
+            self.tone = tone
+        }
+    }
+
+    private final class GlyphCache: @unchecked Sendable {
+        private let storage: NSCache<NSString, CachedGlyph> = {
+            let cache = NSCache<NSString, CachedGlyph>()
+            cache.countLimit = 256
+            return cache
+        }()
+
+        func object(forKey key: NSString) -> CachedGlyph? {
+            storage.object(forKey: key)
+        }
+
+        func setObject(_ obj: CachedGlyph, forKey key: NSString) {
+            storage.setObject(obj, forKey: key)
+        }
+    }
+
+    private static let cache = GlyphCache()
+
     static func resolve(name: String, prompt: String = "", id: String = "", overrideTone: PIPillTone? = nil) -> WorkspaceBotGlyph {
         func pick(_ symbol: String, _ defaultTone: PIPillTone) -> WorkspaceBotGlyph {
             WorkspaceBotGlyph(symbol: symbol, tone: overrideTone ?? defaultTone)
@@ -96,24 +130,32 @@ struct WorkspaceBotGlyph: Equatable {
 
         // 先按名称精准匹配，避免长提示词里的泛词盖掉角色主职责。
         if id == "pi-chief" { return pick("sparkles", .accent) }
-        if let matched = match(in: name.lowercased()) ?? match(in: (name + " " + prompt).lowercased()) {
-            return pick(matched.symbol, matched.tone)
+        let cacheKey = "\(id)\u{0}\(name)\u{0}\(prompt)" as NSString
+        if let cached = cache.object(forKey: cacheKey) {
+            return pick(cached.symbol, cached.tone)
         }
 
-        let fallbackPool: [(String, PIPillTone)] = [
-            ("cpu.fill", .accent),
-            ("sparkles", .accent),
-            ("lightbulb.fill", .warning),
-            ("cube.fill", .neutral),
-            ("books.vertical.fill", .neutral),
-            ("puzzlepiece.extension.fill", .success),
-            ("atom", .accent),
-            ("wand.and.stars", .neutral),
-        ]
-        let key = id.isEmpty ? name : id
-        let hash = fnv1a(key)
-        let chosen = fallbackPool[Int(hash % UInt64(fallbackPool.count))]
-        return pick(chosen.0, chosen.1)
+        let resolved: (symbol: String, tone: PIPillTone)
+        if let matched = match(in: name.lowercased()) ?? match(in: (name + " " + prompt).lowercased()) {
+            resolved = matched
+        } else {
+            let fallbackPool: [(String, PIPillTone)] = [
+                ("cpu.fill", .accent),
+                ("sparkles", .accent),
+                ("lightbulb.fill", .warning),
+                ("cube.fill", .neutral),
+                ("books.vertical.fill", .neutral),
+                ("puzzlepiece.extension.fill", .success),
+                ("atom", .accent),
+                ("wand.and.stars", .neutral),
+            ]
+            let key = id.isEmpty ? name : id
+            let hash = fnv1a(key)
+            let chosen = fallbackPool[Int(hash % UInt64(fallbackPool.count))]
+            resolved = (chosen.0, chosen.1)
+        }
+        cache.setObject(CachedGlyph(symbol: resolved.symbol, tone: resolved.tone), forKey: cacheKey)
+        return pick(resolved.symbol, resolved.tone)
     }
 
     private static let rules: [(keywords: [String], symbol: String, tone: PIPillTone)] = [
@@ -347,6 +389,22 @@ extension WorkspaceBoard.Run {
         let used = (elapsed / 1000).formatted() + " 秒"
         return used + " / " + (maxSeconds == 0 ? "不限" : maxSeconds.formatted() + " 秒")
     }
+    var compactDurationUsage: String {
+        let usedSec = max(0, elapsed / 1000)
+        let usedText: String = {
+            if usedSec >= 60 {
+                let mins = usedSec / 60
+                let rem = usedSec % 60
+                return rem == 0 ? "\(mins)m" : "\(mins)m\(rem)s"
+            }
+            return "\(usedSec)s"
+        }()
+        if maxSeconds > 0 && Double(usedSec) / Double(maxSeconds) >= 0.8 {
+            let capText = maxSeconds >= 60 && maxSeconds % 60 == 0 ? "\(maxSeconds / 60)m" : "\(maxSeconds)s"
+            return "\(usedText)/\(capText)"
+        }
+        return usedText
+    }
     var repairUsage: String {
         if unlimitedRepairs == true { return "\(repairs.formatted())/不限" }
         if maxRepairs > 0 { return "\(repairs)/\(maxRepairs)" }
@@ -357,80 +415,48 @@ extension WorkspaceBoard.Run {
 struct WorkspaceBudgetBar: View {
     let run: WorkspaceBoard.Run
 
-    private var fraction: Double {
-        guard run.maxRequests > 0 else { return 0 }
-        return min(1, max(0, Double(run.requests) / Double(run.maxRequests)))
+    private var anyNearLimit: Bool {
+        (run.maxRequests > 0 && Double(run.requests) / Double(run.maxRequests) >= 0.85) ||
+        (run.maxTokens > 0 && Double(run.tokens) / Double(run.maxTokens) >= 0.85) ||
+        (run.maxSeconds > 0 && Double(run.elapsed / 1000) / Double(run.maxSeconds) >= 0.85)
     }
 
-    private var fillColor: Color {
-        if fraction >= 0.9 && run.statusTone != .success { return PIColor.warning }
-        return run.statusTone == .neutral ? PIColor.text2 : run.statusTone.foreground
+    private var summaryLine: String {
+        let parts = [
+            "请求 \(run.requestUsage)",
+            "Token \(WorkspaceTokenBudget.usage(run.tokens, limit: run.maxTokens, compact: true))",
+            run.compactDurationUsage,
+            "返工 \(run.repairUsage)",
+        ]
+        return parts.joined(separator: " · ")
     }
 
     var body: some View {
-        VStack(alignment: .leading, spacing: PISpacing.s8) {
-            if run.maxRequests > 0 {
-                GeometryReader { proxy in
-                    ZStack(alignment: .leading) {
-                        Capsule().fill(PIColor.surface3)
-                        Capsule().fill(fillColor)
-                            .frame(width: max(fraction > 0 ? 6 : 0, proxy.size.width * fraction))
-                    }
-                }
-                .frame(height: 5)
-                .accessibilityHidden(true)
-            }
-            ViewThatFits(in: .horizontal) {
-                Grid(alignment: .leading, horizontalSpacing: PISpacing.s24, verticalSpacing: PISpacing.s8) {
-                    GridRow {
-                        requestMetric
-                        tokenMetric
-                    }
-                    GridRow {
-                        durationMetric
-                        repairMetric
-                    }
-                }
-                .fixedSize(horizontal: true, vertical: false)
-                VStack(alignment: .leading, spacing: PISpacing.s8) {
-                    requestMetric
-                    tokenMetric
-                    durationMetric
-                    repairMetric
-                }
-            }
-        }
-        .accessibilityElement(children: .ignore)
-        .accessibilityLabel(run.budgetSummary)
-    }
-
-    private var requestMetric: some View { metricLabel("请求", value: run.requestUsage) }
-    private var tokenMetric: some View {
-        metricLabel("Token", value: WorkspaceTokenBudget.usage(run.tokens, limit: run.maxTokens, compact: true))
-    }
-    private var durationMetric: some View { metricLabel("已结算时长", value: run.durationUsage) }
-    private var repairMetric: some View { metricLabel("返工", value: run.repairUsage) }
-
-    private func metricLabel(_ title: String, value: String) -> some View {
-        HStack(spacing: 4) {
-            Text(title)
-                .font(PIFont.metaSmall)
-                .foregroundStyle(PIColor.text3)
-            Text(value)
-                .font(PIFont.metaSmall.weight(.semibold))
-                .monospacedDigit()
-                .foregroundStyle(PIColor.text2)
-        }
+        Text(summaryLine)
+            .font(PIFont.metaSmall)
+            .monospacedDigit()
+            .foregroundStyle(anyNearLimit ? PIColor.warning : PIColor.text3)
+            .fixedSize(horizontal: false, vertical: true)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .accessibilityElement(children: .ignore)
+            .accessibilityLabel(run.budgetSummary)
     }
 }
 
-/// 团队任务五阶段流水线：规划 → 实现 → 验证 → 审查 → 交付。
+/// 团队任务流水线：规划 → 实现 → [验证] → 审查 → 交付（2 人团队跳过验证）。
 struct WorkspaceStagePipeline: View {
     let run: WorkspaceBoard.Run
 
+    private var hasVerifier: Bool {
+        if run.dispatch == "direct" { return false }
+        if let assignment = run.assignment { return !assignment.testerId.isEmpty }
+        return run.members.count != 2
+    }
+
     private var labels: [String] {
         if run.dispatch == "direct" { return ["规划", "撰写", "人工验收"] }
-        return [run.dispatch == "chief" ? "分工" : "规划", "实现", "验证", "审查", "交付"]
+        let start = run.dispatch == "chief" ? "分工" : "规划"
+        return hasVerifier ? [start, "实现", "验证", "审查", "交付"] : [start, "实现", "审查", "交付"]
     }
 
     private var currentIndex: Int {
@@ -443,8 +469,8 @@ struct WorkspaceStagePipeline: View {
             switch run.stage {
             case "plan": return 0
             case "write", "merge": return 1
-            case "test": return 2
-            case "review": return 3
+            case "test": return hasVerifier ? 2 : 1
+            case "review": return hasVerifier ? 3 : 2
             default: return run.plan.isEmpty ? 0 : 1
             }
         }
@@ -463,23 +489,28 @@ struct WorkspaceStagePipeline: View {
         let stages = labels
         let current = currentIndex
         ViewThatFits(in: .horizontal) {
-            HStack(spacing: PISpacing.s8) {
+            HStack(spacing: PISpacing.s4) {
                 ForEach(stages.indices, id: \.self) { index in
                     let done = index < current
                     let active = index == current
-                    HStack(spacing: PISpacing.s4) {
+                    HStack(spacing: 3) {
                         if done {
-                            Image(systemName: "checkmark").foregroundStyle(PIColor.success)
+                            Image(systemName: "checkmark")
+                                .font(.system(size: 10, weight: .semibold))
+                                .foregroundStyle(PIColor.text2)
                         } else if active {
                             Circle().fill(activeTint).frame(width: 6, height: 6)
                         }
                         Text(stages[index])
                             .fontWeight(active ? .semibold : .regular)
-                            .foregroundStyle(active ? PIColor.text : PIColor.text2)
+                            .foregroundStyle(active ? PIColor.text : (done ? PIColor.text2 : PIColor.text3))
                     }
                     .fixedSize(horizontal: true, vertical: false)
                     if index < stages.count - 1 {
-                        Rectangle().fill(PIColor.separator).frame(minWidth: 4).frame(height: PIMetrics.hairline)
+                        Rectangle()
+                            .fill(index < current ? PIColor.text3.opacity(0.45) : PIColor.separator)
+                            .frame(minWidth: 6)
+                            .frame(height: PIMetrics.hairline)
                     }
                 }
             }
@@ -580,20 +611,120 @@ struct WorkspaceNumberRow: View {
     }
 }
 
-struct WorkspaceFieldNote: View {
-    let text: String
+/// 局部模型选择状态：用于闲时复盘、消息转发等独立场景，
+/// 避免修改局部模型时污染项目级 `WorkspaceStore.providerID` / `modelID`。
+struct WorkspaceLocalModelSelection: Equatable, Sendable {
+    var providerID = ""
+    var modelID = ""
+    private(set) var initialized = false
 
-    var body: some View {
-        Text(text).piCaption(PIColor.text3)
-            .fixedSize(horizontal: false, vertical: true)
-            .padding(.horizontal, PISpacing.s8)
+    mutating func syncInitial(providerID: String, modelID: String, providers: [RACPV2Provider]) {
+        guard !initialized else {
+            reconcile(with: providers)
+            return
+        }
+        guard !providers.isEmpty else { return }
+        if !providerID.isEmpty,
+           let service = providers.first(where: { $0.id == providerID }),
+           service.models.contains(where: { $0.id == modelID }) {
+            self.providerID = service.id
+            self.modelID = modelID
+        } else if let fallback = providers.first(where: \.isDefault) ?? providers.first {
+            self.providerID = fallback.id
+            self.modelID = fallback.models.first?.id ?? ""
+        }
+        initialized = true
+    }
+
+    mutating func reconcile(with providers: [RACPV2Provider]) {
+        guard initialized else { return }
+        guard let service = providers.first(where: { $0.id == providerID }) else {
+            providerID = ""
+            modelID = ""
+            return
+        }
+        if !service.models.contains(where: { $0.id == modelID }) {
+            modelID = ""
+        }
+    }
+
+    func provider(in providers: [RACPV2Provider]) -> RACPV2Provider? {
+        providers.first { $0.id == providerID }
+    }
+
+    func isValid(in providers: [RACPV2Provider]) -> Bool {
+        provider(in: providers)?.models.contains(where: { $0.id == modelID }) == true
+    }
+
+    func chatModel(for bot: WorkspaceBoard.Bot, in providers: [RACPV2Provider]) -> WorkspaceTaskModel {
+        WorkspaceTaskModel(bot, providerId: providerID, baseUrl: provider(in: providers)?.baseUrl ?? "", modelId: modelID)
+    }
+
+    func configure(_ command: inout WorkspaceCommand, for bot: WorkspaceBoard.Bot? = nil, providers: [RACPV2Provider]) {
+        if let bot {
+            let route = chatModel(for: bot, in: providers).binding
+            command.providerId = route.providerId
+            command.modelId = route.modelId
+            command.baseUrl = route.baseUrl
+        } else {
+            command.providerId = providerID
+            command.modelId = modelID
+            command.baseUrl = provider(in: providers)?.baseUrl
+        }
     }
 }
 
-/// 统一的模型服务选择组（替代原裸 Form Section）。
+/// 统一的模型服务选择组（支持项目默认绑定或局部 Binding，替代原裸 Form Section）。
 struct WorkspaceModelPickerGroup: View {
-    @EnvironmentObject private var store: WorkspaceStore
-    var title: String = "模型服务"
+    @Environment(WorkspaceStore.self) private var store
+    let title: String
+    private let externalProviderID: Binding<String>?
+    private let externalModelID: Binding<String>?
+
+    init(title: String = "模型服务") {
+        self.title = title
+        self.externalProviderID = nil
+        self.externalModelID = nil
+    }
+
+    init(title: String = "模型服务", providerID: Binding<String>, modelID: Binding<String>) {
+        self.title = title
+        self.externalProviderID = providerID
+        self.externalModelID = modelID
+    }
+
+    private var activeProviderID: String {
+        externalProviderID?.wrappedValue ?? store.providerID
+    }
+
+    private var activeModelID: String {
+        externalModelID?.wrappedValue ?? store.modelID
+    }
+
+    private var activeProvider: RACPV2Provider? {
+        store.providers.first { $0.id == activeProviderID }
+    }
+
+    private var providerSelection: Binding<String> {
+        if let externalProviderID, let externalModelID {
+            return Binding(
+                get: { externalProviderID.wrappedValue },
+                set: { nextID in
+                    externalProviderID.wrappedValue = nextID
+                    let nextProvider = store.providers.first { $0.id == nextID }
+                    externalModelID.wrappedValue = nextProvider?.models.first?.id ?? ""
+                }
+            )
+        }
+        return Binding(get: { store.providerID }, set: { store.select($0) })
+    }
+
+    private var modelSelection: Binding<String> {
+        if let externalModelID {
+            return externalModelID
+        }
+        return Binding(get: { store.modelID }, set: { store.selectModel($0) })
+    }
 
     var body: some View {
         PIGroup(title) {
@@ -609,19 +740,19 @@ struct WorkspaceModelPickerGroup: View {
             } else {
                 PIPickerRow(
                     title: "服务",
-                    selection: Binding(get: { store.providerID }, set: store.select),
+                    selection: providerSelection,
                     showsDivider: true
                 ) {
-                    if store.providerID.isEmpty { Text("请重新选择服务").tag("") }
+                    if activeProviderID.isEmpty { Text("请重新选择服务").tag("") }
                     ForEach(store.providers) { Text($0.name).tag($0.id) }
                 }
                 PIPickerRow(
-                    title: "默认模型",
-                    selection: $store.modelID,
+                    title: externalModelID == nil ? "默认模型" : "模型",
+                    selection: modelSelection,
                     showsDivider: false
                 ) {
-                    if store.modelID.isEmpty { Text("请选择模型").tag("") }
-                    ForEach(store.provider?.models ?? [], id: \.id) { Text($0.displayName).tag($0.id) }
+                    if activeModelID.isEmpty { Text("请选择模型").tag("") }
+                    ForEach(activeProvider?.models ?? [], id: \.id) { Text($0.displayName).tag($0.id) }
                 }
             }
         }
@@ -630,25 +761,25 @@ struct WorkspaceModelPickerGroup: View {
 
 /// 统一的危险删除组（替代裸 Button）。
 struct WorkspaceDeleteGroup: View {
-    @EnvironmentObject private var store: WorkspaceStore
+    @Environment(WorkspaceStore.self) private var store
     let name: String
     let id: String
     let target: String
     var detail: String = "删除后无法恢复。"
-    @State private var showing = false
+    @State private var pendingDelete: PIDestructiveRequest?
 
     var body: some View {
         PIGroup {
             PIDangerRow(title: "删除\(name)", isEnabled: !store.blocked) {
-                showing = true
+                pendingDelete = PIDestructiveRequest(
+                    id: "workspace.delete.\(target)",
+                    title: "删除\(name)？",
+                    consequence: detail
+                )
             }
         }
-        .confirmationDialog("删除\(name)？", isPresented: $showing, titleVisibility: .visible) {
-            Button("删除", role: .destructive) {
-                Task { if await store.remove(id, from: target) { store.back() } }
-            }
-        } message: {
-            Text(detail)
+        .piDestructiveConfirmation(request: $pendingDelete) { _ in
+            Task { if await store.remove(id, from: target) { store.back() } }
         }
     }
 }

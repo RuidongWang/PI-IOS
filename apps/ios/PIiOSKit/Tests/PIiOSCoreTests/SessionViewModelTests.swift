@@ -48,33 +48,17 @@ final class SessionViewModelTests: XCTestCase {
 
     private func checkAC14_4_actionIdentityFollowsDraftTextAndRebuiltCardRevision() {
         let model = SessionViewModel()
-        model.beginDraft(idempotencyKey: "draft-fixture", text: "fixture")
-        model.updateDraft(text: "fixture")
-        XCTAssertEqual(model.draft?.idempotencyKey, "draft-fixture")
-        model.updateDraft(text: "edited fixture")
-        let editedKey = model.draft?.idempotencyKey
-        XCTAssertNotEqual(editedKey, "draft-fixture")
-        model.updateDraft(text: "edited fixture")
-        XCTAssertEqual(model.draft?.idempotencyKey, editedKey)
-
-        model.beginDraft(idempotencyKey: "utf8-fixture", text: "e\u{0301}")
-        model.updateDraft(text: "\u{00e9}")
-        XCTAssertNotEqual(model.draft?.idempotencyKey, "utf8-fixture")
-
-        do {
-            let model = SessionViewModel()
-            for revision in [2, 9] {
-                model.applySnapshot(
-                    RACPSnapshot(
-                        cursor: RACPCursor(epoch: "fixture", sequence: revision), revision: 1000,
-                        pendingApprovals: [approval("approval", revision: revision)]
-                    ), replayComplete: false
-                )
-                XCTAssertEqual(model.expectedRevisionForApproval(id: "approval"), revision)
-            }
-            model.applySnapshot(RACPSnapshot(cursor: RACPCursor(epoch: "fixture", sequence: 20), revision: 2000), replayComplete: true)
-            XCTAssertNil(model.expectedRevisionForApproval(id: "approval"))
+        for revision in [2, 9] {
+            model.applySnapshot(
+                RACPSnapshot(
+                    cursor: RACPCursor(epoch: "fixture", sequence: revision), revision: 1000,
+                    pendingApprovals: [approval("approval", revision: revision)]
+                ), replayComplete: false
+            )
+            XCTAssertEqual(model.expectedRevisionForApproval(id: "approval"), revision)
         }
+        model.applySnapshot(RACPSnapshot(cursor: RACPCursor(epoch: "fixture", sequence: 20), revision: 2000), replayComplete: true)
+        XCTAssertNil(model.expectedRevisionForApproval(id: "approval"))
     }
 
     // MARK: - 去重与游标（AC-14.1）
@@ -269,9 +253,6 @@ final class SessionViewModelTests: XCTestCase {
             ),
             replayComplete: true
         )
-        viewModel.beginDraft(idempotencyKey: "idem_1", text: "半截输入")
-        viewModel.updateDraft(text: "半截输入，正在流式")
-
         let outcome = viewModel.applySnapshot(
             RACPSnapshot(
                 cursor: RACPCursor(epoch: "ep_80", sequence: 1),
@@ -283,12 +264,11 @@ final class SessionViewModelTests: XCTestCase {
         )
 
         XCTAssertEqual(viewModel.items.map(\.id), ["itm_9"], "必须整体替换，不做合并")
+        XCTAssertEqual(outcome.itemCount, 1)
         XCTAssertEqual(viewModel.activeItems, [])
         XCTAssertFalse(viewModel.hasMoreHistory)
         XCTAssertEqual(viewModel.revision, 23)
         XCTAssertEqual(viewModel.cursor, RACPCursor(epoch: "ep_80", sequence: 1))
-        XCTAssertNil(viewModel.draft, "快照重建必须丢弃未完成草稿")
-        XCTAssertTrue(outcome.discardedDraft)
         XCTAssertFalse(viewModel.lastReplayComplete)
         // 旧 item 不能残留
         XCTAssertNil(viewModel.item(id: "itm_1"))
@@ -588,8 +568,6 @@ final class SessionViewModelTests: XCTestCase {
             ),
             replayComplete: false
         )
-        viewModel.beginDraft(idempotencyKey: "draft_a", text: "A draft")
-
         viewModel.resetForSession()
 
         XCTAssertNil(viewModel.cursor)
@@ -597,7 +575,6 @@ final class SessionViewModelTests: XCTestCase {
         XCTAssertEqual(viewModel.items, [])
         XCTAssertEqual(viewModel.activeItems, [])
         XCTAssertEqual(viewModel.pendingApprovals, [])
-        XCTAssertNil(viewModel.draft)
         XCTAssertFalse(viewModel.hasMoreHistory)
         XCTAssertFalse(viewModel.lastReplayComplete)
         XCTAssertTrue(viewModel.expiredApprovalIds.isEmpty)
@@ -689,14 +666,12 @@ final class SessionViewModelTests: XCTestCase {
             RACPSnapshot(cursor: RACPCursor(epoch: "ep_80", sequence: 1), revision: 23, items: [item("itm_9", text: "b")]),
             replayComplete: true
         )
-        viewModel.beginDraft(idempotencyKey: "idem_1", text: "还没发出去")
 
         let outcome = viewModel.applyEvents([RACPEvent(sequence: 315, epoch: "ep_7f", item: item("itm_old", text: "replay"))])
 
         XCTAssertEqual(outcome, .applied(appended: 0, updated: 0, ignored: 1), "旧 epoch 的重放帧必须丢弃：\(outcome)")
         XCTAssertFalse(outcome.needsRebuild, "旧 epoch 的重放帧不得要求重建")
         XCTAssertEqual(viewModel.cursor, RACPCursor(epoch: "ep_80", sequence: 1))
-        XCTAssertNotNil(viewModel.draft, "不得因旧 epoch 重放触发重建而清空未发送草稿")
         XCTAssertEqual(viewModel.items.map(\.id), ["itm_9"])
     }
 

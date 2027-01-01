@@ -86,7 +86,7 @@ final class UIRegressionSuiteTests: XCTestCase {
                 && text("模型服务")
                 && text("角色与团队")
                 && text("全局 Skill")
-                && text("任务默认预算")
+                && text("Bots 任务默认预算")
                 && text("会话默认设置")
                 && text("Token 活动")
                 && text("本机偏好")
@@ -518,7 +518,7 @@ final class UIRegressionSuiteTests: XCTestCase {
         XCTAssertTrue(alert.waitForExistence(timeout: 8), "保存成功提示")
         alert.buttons["知道了"].tap()
         XCTAssertTrue(app.buttons["models.provider.setDefault.beta-basic"].exists, "Beta Basic 仍可设为默认")
-        app.buttons["完成"].tap()
+        app.goBack()
     }
 
     func testConfiguredProviderModelUpdate() {
@@ -575,15 +575,15 @@ final class UIRegressionSuiteTests: XCTestCase {
         app.alerts["模型服务已更新"].buttons["知道了"].tap()
         expect("MDL-08", setProDefault.waitForExistence(timeout: 5) && !setMiniDefault.exists, "默认模型切到 Alpha Mini")
 
-        app.buttons["完成"].tap()
-        expect("MDL-08", app.navigationBars["模型服务"].waitForExistence(timeout: 5), "关闭详情后回到模型服务")
+        app.goBack()
+        expect("MDL-08", app.navigationBars["模型服务"].waitForExistence(timeout: 5), "返回模型服务")
         expect("MDL-08", provider.waitForExistence(timeout: 5), "更新后仍可打开服务详情")
         provider.tap()
         expect("MDL-08", app.navigationBars["模型服务详情"].waitForExistence(timeout: 5), "重新打开详情")
         expect("MDL-08", setProDefault.waitForExistence(timeout: 5) && !setMiniDefault.exists, "重开详情后默认模型仍为 Alpha Mini")
         expect("MDL-08", text("当前"), "默认模型在详情页标记为当前")
-        app.buttons["完成"].tap()
-        expect("MDL-08", app.navigationBars["模型服务"].waitForExistence(timeout: 5), "关闭详情")
+        app.goBack()
+        expect("MDL-08", app.navigationBars["模型服务"].waitForExistence(timeout: 5), "返回模型服务")
         checkOnlineServerRecords()
         expect("MDL-08", app.navigationBars["设置"].waitForExistence(timeout: 5), "回到设置")
         expect("MDL-08", !text("默认模型"), "设置页不再重复展示默认模型")
@@ -690,7 +690,13 @@ final class UIRegressionSuiteTests: XCTestCase {
             deleteResult.waitForExistence(timeout: 3) || text("模型服务已清理"),
             "删除结果可见"
         )
-        expect("MDL-05", app.buttons.matching(NSPredicate(format: "label CONTAINS %@", "Alpha Models")).firstMatch.exists, "夹具无传输时 alpha 仍在")
+        if app.alerts["删除未完成"].exists {
+            app.alerts["删除未完成"].buttons["知道了"].tap()
+        }
+        if app.navigationBars["模型服务详情"].exists {
+            app.goBack()
+        }
+        expect("MDL-05", app.buttons.matching(NSPredicate(format: "label CONTAINS %@", "Alpha Models")).firstMatch.waitForExistence(timeout: 5), "夹具无传输时 alpha 仍在")
         snapshot("MDL-05", step: 1)
 
         // 共用离线夹具检查项目、服务器记录、导入提示和 Skill 安装门禁。
@@ -1313,19 +1319,17 @@ final class UIRegressionSuiteTests: XCTestCase {
     }
 
     private func switchToPrivateKey() {
-        let picker = app.segmentedControls["servers.authKind"].firstMatch
-        if picker.waitForExistence(timeout: 3) {
-            scrollUntilHittable(picker)
-            picker.buttons["私钥"].firstMatch.tap()
+        let option = app.buttons["私钥"].firstMatch
+        if option.waitForExistence(timeout: 3) {
+            scrollUntilHittable(option)
+            option.tap()
             return
         }
-        let legacy = app.buttons["认证方式"].firstMatch
-        if legacy.waitForExistence(timeout: 3) {
-            scrollUntilHittable(legacy)
-            legacy.tap()
+        let picker = app.segmentedControls["servers.authKind"].firstMatch
+        if picker.waitForExistence(timeout: 2) {
+            scrollUntilHittable(picker)
+            picker.buttons["私钥"].firstMatch.tap()
         }
-        let option = app.buttons["私钥"].firstMatch
-        if option.waitForExistence(timeout: 3) { option.tap() }
     }
 
     private func replace(_ field: XCUIElement, with value: String) {
@@ -1427,7 +1431,7 @@ final class UIRegressionSuiteTests: XCTestCase {
         if current.label != target {
             expect("PRJ-04", current.label == fixtureHome, "目录浏览必须从隔离实例开始")
             let entry = app.buttons["projectBrowser.entry.\(target)"].firstMatch
-            let browser = app.collectionViews["projectBrowser.sheet"].firstMatch
+            let browser = app.scrollViews["projectBrowser.sheet"].firstMatch
             for _ in 0..<8 {
                 if entry.isHittable, entry.frame.maxY < register.frame.minY - 4 { break }
                 browser.swipeUp()
@@ -1438,7 +1442,7 @@ final class UIRegressionSuiteTests: XCTestCase {
             expect("PRJ-04", XCTWaiter.wait(for: [browsed], timeout: 12) == .completed, "完整工作目录路径")
         }
         let field = app.textFields["projectBrowser.name"].firstMatch
-        for _ in 0..<8 where !field.isHittable { app.collectionViews.firstMatch.swipeDown() }
+        for _ in 0..<8 where !field.isHittable { app.scrollViews["projectBrowser.sheet"].firstMatch.swipeDown() }
         replace(field, with: name)
         if app.keyboards.firstMatch.exists { field.typeText("\n") }
         let ready = XCTNSPredicateExpectation(predicate: NSPredicate(format: "enabled == true"), object: register)

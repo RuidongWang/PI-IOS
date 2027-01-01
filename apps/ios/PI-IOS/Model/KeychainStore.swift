@@ -508,7 +508,7 @@ enum KeychainStore {
         "provider-key:\(hostID.uuidString.lowercased()):\(providerId)"
     }
 
-    struct ProviderKeyRecord: Codable {
+    struct ProviderKeyRecord: Codable, Sendable {
         var value: String
         var baseURL: String?
     }

@@ -15,13 +15,22 @@ jobs:
 
   wire-contract:
     needs: guardrails
-    runs-on: macos-26
-    timeout-minutes: 25
+    # This image ships an existing iPhone 16 Pro simulator.
+    runs-on: macos-15
+    timeout-minutes: 40
+    env:
+      DEVELOPER_DIR: /Applications/Xcode_26.2.app/Contents/Developer
     steps:
       - uses: actions/checkout@v4
         with:
           submodules: true
           persist-credentials: false
+      - name: Select the existing iPhone 16 Pro and OpenSSL
+        run: |
+          device=$(python3 scripts/pi_simulator.py)
+          echo "PI_SIM_UDID=$device" >> "$GITHUB_ENV"
+          echo "$(brew --prefix openssl@3)/bin" >> "$GITHUB_PATH"
+      - run: swift test --package-path apps/ios/PIiOSKit --skip Real
       - run: python3 scripts/pi-one.py HostV2WireTests/testMethodInventoryIncludesEveryV2Family
       - run: python3 scripts/pi-one.py RACPRouteFallbackTests/testHandshakeSendsV2InitializeContract
       - run: python3 scripts/pi-one.py DirectRACPWebSocketTests/testInboundOverflowStopsDeliveryBeforeAnyLaterAcknowledgement
@@ -54,5 +63,6 @@ jobs:
       - run: pnpm --dir apps/pi-adaptor install --frozen-lockfile --ignore-scripts
       - run: python3 scripts/generate-racp.py --check
       - run: pnpm --dir apps/pi-adaptor typecheck
+      - run: pnpm --dir apps/pi-adaptor build
       - run: node apps/pi-adaptor/scripts/generate-validators.mjs --check
       - run: pnpm --dir apps/pi-adaptor test

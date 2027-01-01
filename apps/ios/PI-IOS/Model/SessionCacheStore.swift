@@ -1,6 +1,5 @@
 import Foundation
 import PIiOSCore
-import PIiOSNet
 
 /// UI facade for the shared serial cache owner. Synchronous reads access only
 /// indexed memory; every canonical read/modify/write runs on the worker.
@@ -26,6 +25,9 @@ final class SessionCacheStore: @unchecked Sendable {
         let hostID: UUID
         let sessionID: String
     }
+
+    private static let isoFractional = Date.ISO8601FormatStyle(includingFractionalSeconds: true)
+    private static let isoStandard = Date.ISO8601FormatStyle(includingFractionalSeconds: false)
 
     private let source = UUID()
     let worker: SessionCacheWorker
@@ -89,6 +91,9 @@ final class SessionCacheStore: @unchecked Sendable {
     func abandon(_ permit: Permit) { worker.abandon(permit, source: source) }
     func loadSnapshot() -> Snapshot { worker.mirroredSnapshot() }
     func cachedSession(hostID: UUID?, sessionID: String) -> OfflineCachedSession? { worker.cachedSession(hostID: hostID, sessionID: sessionID) }
+    func cachedEntries(hostID: UUID?, sessionID: String) -> [OfflineSessionCacheEntry] { worker.cachedEntries(hostID: hostID, sessionID: sessionID) }
+    func cachedDraft(hostID: UUID?, sessionID: String) -> OfflineSessionDraft? { worker.cachedDraft(hostID: hostID, sessionID: sessionID) }
+    func cachedApprovals(hostID: UUID?, sessionID: String) -> [OfflineSessionApproval] { worker.cachedApprovals(hostID: hostID, sessionID: sessionID) }
     func sessionIDs(hostID: UUID?) -> [String] { worker.sessionIDs(hostID: hostID) }
     func waitUntilReady() async { await worker.waitUntilReady() }
     func flush() async -> Outcome { await worker.flush() }
@@ -107,7 +112,12 @@ final class SessionCacheStore: @unchecked Sendable {
             return .superseded
         }
         return await withCheckedContinuation { continuation in
-            worker.submit(permit, mutation: { snapshot in Self.apply(input, to: &snapshot) }, completion: { continuation.resume(returning: $0) })
+            worker.submit(
+                permit,
+                scope: .singleSession(hostID: input.hostID, sessionID: Data(input.sessionID.utf8)),
+                mutation: { snapshot in Self.apply(input, to: &snapshot) },
+                completion: { continuation.resume(returning: $0) }
+            )
         }
     }
 
@@ -116,18 +126,22 @@ final class SessionCacheStore: @unchecked Sendable {
             abandon(permit)
             return
         }
-        worker.submit(permit, mutation: { snapshot in
-            let previous = snapshot.drafts.first { $0.hostID == hostID && $0.sessionId.utf8.elementsEqual(sessionID.utf8) }
-            let shouldKeep = !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty && idempotencyKey != nil
-            if shouldKeep, previous?.text.utf8.elementsEqual(text.utf8) == true,
-               previous?.idempotencyKey == idempotencyKey { return }
-            if !shouldKeep && previous == nil { return }
-            snapshot.drafts.removeAll { $0.hostID == hostID && $0.sessionId.utf8.elementsEqual(sessionID.utf8) }
-            if !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty, let idempotencyKey {
-                snapshot.drafts.append(Draft(hostID: hostID, sessionId: sessionID, text: text,
-                                             idempotencyKey: idempotencyKey, updatedAt: Date()))
+        worker.submit(
+            permit,
+            scope: .singleDraft(hostID: hostID, sessionID: Data(sessionID.utf8)),
+            mutation: { snapshot in
+                let previous = snapshot.drafts.first { $0.hostID == hostID && $0.sessionId.utf8.elementsEqual(sessionID.utf8) }
+                let shouldKeep = !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty && idempotencyKey != nil
+                if shouldKeep, previous?.text.utf8.elementsEqual(text.utf8) == true,
+                   previous?.idempotencyKey == idempotencyKey { return }
+                if !shouldKeep && previous == nil { return }
+                snapshot.drafts.removeAll { $0.hostID == hostID && $0.sessionId.utf8.elementsEqual(sessionID.utf8) }
+                if !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty, let idempotencyKey {
+                    snapshot.drafts.append(Draft(hostID: hostID, sessionId: sessionID, text: text,
+                                                 idempotencyKey: idempotencyKey, updatedAt: Date()))
+                }
             }
-        })
+        )
     }
 
     private static func apply(_ input: SessionInput, to snapshot: inout Snapshot) {
@@ -175,13 +189,15 @@ final class SessionCacheStore: @unchecked Sendable {
         }
         let entries = OfflineSessionCachePolicy.merged(older, with: projected)
         let previousMetadata = snapshot.cachedSessionMetadata(hostID: hostID, sessionID: sessionID)
-        let approvals = view.pendingApprovals.map { card in
-            Approval(id: card.id, sessionId: sessionID, hostID: hostID,
-                     payload: CacheFieldPolicy.redactedForCache(card.payload), revision: card.revision,
-                     status: card.status ?? "pending", decision: card.payload.value(at: ["decision"])?.stringValue,
-                     createdAt: cacheCreatedAt(from: card.payload)
-                        ?? existing?.approvals.first(where: { $0.id.utf8.elementsEqual(card.id.utf8) })?.createdAt ?? now)
-        }.sorted {
+        let approvals = OfflineSessionCachePolicy.deduplicatedApprovals(
+            view.pendingApprovals.map { card in
+                Approval(id: card.id, sessionId: sessionID, hostID: hostID,
+                         payload: CacheFieldPolicy.redactedForCache(card.payload), revision: card.revision,
+                         status: card.status ?? "pending", decision: card.payload.value(at: ["decision"])?.stringValue,
+                         createdAt: cacheCreatedAt(from: card.payload)
+                            ?? existing?.approvals.first(where: { $0.id.utf8.elementsEqual(card.id.utf8) })?.createdAt ?? now)
+            }
+        ).sorted {
             if $0.createdAt != $1.createdAt { return $0.createdAt > $1.createdAt }
             return $0.id < $1.id
         }
@@ -254,9 +270,8 @@ final class SessionCacheStore: @unchecked Sendable {
             case .string(let raw):
                 let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
                 if let epoch = Double(trimmed), let date = dateFromEpoch(epoch) { return date }
-                let fractional = ISO8601DateFormatter()
-                fractional.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
-                return fractional.date(from: trimmed) ?? ISO8601DateFormatter().date(from: trimmed)
+                if let date = try? Self.isoFractional.parse(trimmed) { return date }
+                return try? Self.isoStandard.parse(trimmed)
             default: continue
             }
         }

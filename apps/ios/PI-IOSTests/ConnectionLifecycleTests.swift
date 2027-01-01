@@ -14,24 +14,33 @@ final class ConnectionLifecycleTests: XCTestCase {
         let client = makeDisconnectedClient()
         connection.installConnectionPiecesForTesting(oldClient: client, hostID: UUID())
         let generation = connection.currentConnectionGeneration
-        var requests: [WorkspaceRefreshQueue.Scope] = []
+        var requests: [WorkspaceRefreshEvent] = []
         let subscription = connection.workspaceChanges.sink { requests.append($0) }
+        var streamEvents: [WorkspaceStreamEvent] = []
+        let streamSub = connection.workspaceStreamEvents.sink { streamEvents.append($0) }
         defer {
             subscription.cancel()
+            streamSub.cancel()
             connection.cancelHostCatalogRefresh()
         }
-        func change(_ entities: [String], reason: RACPHostChangeReason = .catalogChanged) -> RACPClientUpdate {
-            .hostChanged(.init(reason: reason, kind: "host.changed", sessionId: nil, revision: nil, cursor: nil,
-                               payload: .object(["payload": .object(["entities": .array(entities.map(JSONValue.string))])])))
+        func change(_ entities: [String], projectId: String? = nil, reason: RACPHostChangeReason = .catalogChanged) -> RACPClientUpdate {
+            var body: [String: JSONValue] = ["entities": .array(entities.map(JSONValue.string))]
+            if let projectId { body["projectId"] = .string(projectId) }
+            return .hostChanged(.init(reason: reason, kind: "host.changed", sessionId: nil, revision: nil, cursor: nil,
+                                      payload: .object(["payload": .object(body)])))
         }
-        await connection.apply(change(["workspace"]), client: client, generation: generation)
+        await connection.apply(change(["workspace"], projectId: "proj-a"), client: client, generation: generation)
         XCTAssertEqual(connection.providerCatalogGeneration, 0)
         connection.session.modelAvailabilityCheck = (Date(), "old", 1, 1)
         await connection.apply(change(["providers"]), client: client, generation: generation)
         XCTAssertEqual(connection.providerCatalogGeneration, 1)
         XCTAssertNil(connection.session.modelAvailabilityCheck)
-        await connection.apply(change(["workspace", "providers"]), client: client, generation: generation)
-        XCTAssertEqual(requests, [.board, .boardAndModels, .boardAndModels])
+        await connection.apply(change(["workspace", "providers"], projectId: "proj-a"), client: client, generation: generation)
+        XCTAssertEqual(requests, [
+            WorkspaceRefreshEvent(scope: .board, projectID: "proj-a"),
+            WorkspaceRefreshEvent(scope: .boardAndModels, projectID: nil),
+            WorkspaceRefreshEvent(scope: .boardAndModels, projectID: nil),
+        ])
         XCTAssertFalse(connection.hostCatalogRefreshPending)
         await connection.apply(change(["projects"]), client: client, generation: generation)
         XCTAssertTrue(connection.hostCatalogRefreshPending)
@@ -39,9 +48,16 @@ final class ConnectionLifecycleTests: XCTestCase {
         await connection.apply(change([], reason: .resyncRequired), client: client, generation: generation)
         XCTAssertTrue(connection.hostCatalogRefreshPending)
         XCTAssertEqual(requests.count, 4)
-        XCTAssertEqual(requests.last, .boardAndModels)
+        XCTAssertEqual(requests.last, WorkspaceRefreshEvent(scope: .boardAndModels, projectID: nil))
         await connection.apply(change(["workspace"]), client: client, generation: generation - 1)
         XCTAssertEqual(requests.count, 4)
+
+        let delta = WorkspaceStreamEvent.actorDelta(.init(
+            projectId: "proj-a", runId: "run-1", topicId: "topic-1", stepId: "step-1", botId: "bot-1", delta: "hi"
+        ))
+        await connection.apply(.workspaceEvent(delta), client: client, generation: generation)
+        XCTAssertEqual(streamEvents, [delta])
+        XCTAssertEqual(requests.count, 4, "workspace stream events must not trigger board refresh requests")
     }
 
     func testOnlyCurrentValidationMayCommitOrRestoreRouteTrust() async {

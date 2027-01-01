@@ -45,7 +45,7 @@ final class ProjectsLaunchUITests: XCTestCase {
         XCTAssertTrue(currentPath.waitForExistence(timeout: 15), "The project browser must load the current directory.")
 
         let typedMarker = "E2E-NAME-KEEP"
-        let browser = app.collectionViews["projectBrowser.sheet"]
+        let browser = app.scrollViews["projectBrowser.sheet"]
         let window = app.windows.firstMatch
         XCTAssertTrue(browser.waitForExistence(timeout: 5))
         for _ in 0..<8 where !window.frame.intersects(name.frame) {
@@ -114,7 +114,7 @@ final class ProjectsLaunchUITests: XCTestCase {
         XCTAssertTrue(currentPath.waitForExistence(timeout: 15))
         let registerButton = app.buttons["projectBrowser.register"]
         XCTAssertTrue(registerButton.waitForExistence(timeout: 10))
-        let browser = app.collectionViews.firstMatch
+        let browser = app.scrollViews["projectBrowser.sheet"]
         XCTAssertTrue(browser.exists, "The project browser list must remain visible.")
         let containerPath = (deniedPath as NSString).deletingLastPathComponent
 

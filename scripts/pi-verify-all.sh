@@ -26,7 +26,7 @@ run_stage() {
   if [ "$status" -ne 0 ]; then record_failure "$stage"; fi
 }
 
-is_expected_live_skip() {
+is_expected_offline_skip() {
   case "$1" in
     PIiOSNetTests.RealBootstrapInstallTests/testInstallsPairsStartsUnitAndVerifiesDeviceToken|\
     PIiOSNetTests.RealLongHistoryConnectionTests/testRealLongHistoryAttachesPagesAndStaysOnline|\
@@ -39,6 +39,8 @@ is_expected_live_skip() {
     PIiOSNetTests.RealServerSmokeTests/testHandshakeExecAndTunnelAgainstRealServer|\
     PIiOSNetTests.RealServerStabilityTests/testRealServerConnectionStaysOnline|\
     PI_IOSTests.RealAppConnectionTests/testAppLayerConnectionStaysOnline|\
+    PI_IOSTests.WorkspaceLoopbackTests/testGroupStreamApprovalAndDelivery|\
+    PI_IOSTests.WorkspaceLoopbackTests/testSoloRoutinePostsToPrivateChat|\
     PI_IOSUITests.ConnectionCodefixE2ETests/testAC08StreamingThenRunStateClearedOnCompletion|\
     PI_IOSUITests.ConnectionCodefixE2ETests/testAC09InterruptStopsTurnAndClearsRunningState|\
     PI_IOSUITests.HostDeletionIsolationUITests/testDeletingHostBOnlyRemovesLocalRecord|\
@@ -78,7 +80,7 @@ report_xctest() {
     if [ "$total" -le "$skipped" ] || [ "$failures" -ne 0 ]; then record_failure "$stage"; fi
     while IFS= read -r identifier; do
       identified_skips=$((identified_skips + 1))
-      if ! is_expected_live_skip "$identifier"; then
+      if ! is_expected_offline_skip "$identifier"; then
         say "$stage 出现意外跳过 $identifier"
         record_failure "$stage"
       fi
@@ -137,9 +139,20 @@ run_stage L2b-app env PI_TEST_LOG="$LOG_DIR/app-xcode.log" PI_TEST_RESULT="$LOG_
   bash "$ROOT/scripts/pi-test.sh" --all PI-IOSTests
 report_xctest L2b-app PI-IOSTests "$LOG_DIR/app-xcode.log"
 
+# Both loopback cases require a fresh server and a different scripted model.
+# The driver checks the XCTest result and the server state for each run.
+for mode in team solo; do
+  run_stage "L2c-$mode" env B5="$LOG_DIR" pnpm --dir "$ROOT/apps/pi-adaptor" exec tsx \
+    "$ROOT/scripts/test-bots-loopback.mjs" "--$mode"
+done
+
 run_stage L3-ui env PI_TEST_LOG="$LOG_DIR/ui-xcode.log" PI_TEST_RESULT="$LOG_DIR/ui.xcresult" \
   bash "$ROOT/scripts/pi-test.sh" --all PI-IOSUITests
 report_xctest L3-ui PI-IOSUITests "$LOG_DIR/ui-xcode.log"
+
+run_stage L3-visual env PI_TEST_LOG="$LOG_DIR/visual-xcode.log" PI_TEST_RESULT="$LOG_DIR/visual.xcresult" \
+  bash "$ROOT/scripts/pi-test.sh" PI-IOSUITests/VisualReviewUITests
+report_xctest L3-visual PI-IOSUITests "$LOG_DIR/visual-xcode.log"
 
 if [ "${#FAILED_STAGES[@]}" -gt 0 ]; then
   say "FAILED_STAGES:${FAILED_STAGES[*]}" "DONE"

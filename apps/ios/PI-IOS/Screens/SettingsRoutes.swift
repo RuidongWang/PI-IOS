@@ -43,6 +43,8 @@ enum SettingsRoute: Hashable {
 
     // MARK: 模型服务之下
 
+    /// 已配置模型服务详情（压入设置 NavigationStack，避免三层 sheet 堆叠）。
+    case modelProvider(String)
     /// 模型元数据：models.dev 目录的本机副本。
     case modelsCatalog
     /// 模型服务器记录：PI-adaptor 上的 provider 副本。
@@ -64,7 +66,7 @@ enum SettingsRoute: Hashable {
             return nil
         case .addServer, .editServer, .installAdaptor:
             return .servers
-        case .modelsCatalog, .adaptorProviders:
+        case .modelProvider, .modelsCatalog, .adaptorProviders:
             return .models
         case .appearance, .cacheLimit, .updateReminders:
             return .preferences

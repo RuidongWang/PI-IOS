@@ -49,6 +49,28 @@ final class BootstrapScriptTests: XCTestCase {
         XCTAssertEqual(process.terminationStatus, 0)
         XCTAssertEqual(try JSONDecoder().decode(String.self, from: Data([34]) + body + Data([34])), sample)
     }
+
+    func testSystemdEscapeAndFailClosedTLSKeyPermissionCheck() throws {
+        let script = BootstrapScriptBuilder.build(try configuration())
+        XCTAssertFalse(script.contains(#"|| printf '600'"#), "TLS key permission check must fail closed")
+        XCTAssertTrue(script.contains(#"|| printf '000'"#), "TLS key permission check must default to 000 on stat failure")
+        XCTAssertTrue(script.contains(#"printf 'WorkingDirectory="%s"\n' "$unit_base""#))
+
+        let start = try XCTUnwrap(script.range(of: "systemd_escape() {")?.lowerBound)
+        let end = try XCTUnwrap(script.range(of: #"progress "write-unit""#)?.lowerBound)
+        let sample = #"/home/u%h/a\b"c"#
+        let process = Process()
+        process.executableURL = URL(fileURLWithPath: "/bin/sh")
+        process.arguments = ["-ec", String(script[start..<end]) + #"systemd_escape "$1""#, "sh", sample]
+        let pipe = Pipe()
+        process.standardOutput = pipe
+        try process.run()
+        let output = String(decoding: pipe.fileHandleForReading.readDataToEndOfFile(), as: UTF8.self)
+            .trimmingCharacters(in: .newlines)
+        process.waitUntilExit()
+        XCTAssertEqual(process.terminationStatus, 0)
+        XCTAssertEqual(output, #"/home/u%%h/a\\b\"c"#)
+    }
     #endif
 
     func testGeneratedCommandsProtectCredentialsAndPublishRecoverableState() {

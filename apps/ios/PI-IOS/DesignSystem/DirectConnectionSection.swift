@@ -42,11 +42,13 @@ struct DirectConnectionSection: View {
 
     private var configuration: some View {
         VStack(alignment: .leading, spacing: PISpacing.s12) {
-            Picker("连接模式", selection: Binding(get: { preference }, set: onPreferenceChange)) {
-                Text("仅 SSH").tag(ConnectionPreference.sshOnly)
-                Text("直连优先").tag(ConnectionPreference.directPreferred)
-            }
-            .pickerStyle(.segmented)
+            PISegmentedControl(
+                items: [
+                    PISegmentedItem(value: ConnectionPreference.sshOnly, title: "仅 SSH"),
+                    PISegmentedItem(value: ConnectionPreference.directPreferred, title: "直连优先"),
+                ],
+                selection: Binding(get: { preference }, set: { onPreferenceChange($0) })
+            )
             .accessibilityIdentifier("directConnection.preference")
             PIFormField(
                 label: "直连地址",
@@ -60,10 +62,17 @@ struct DirectConnectionSection: View {
                     .accessibilityIdentifier("directConnection.endpoint")
             }
             if let suggestedEndpoint, suggestedEndpoint != endpoint {
-                Button("使用服务器地址") { endpoint = suggestedEndpoint }
-                    .font(PIFont.captionStrong)
-                    .foregroundStyle(PIColor.accent)
-                    .accessibilityIdentifier("directConnection.autofill")
+                Button {
+                    endpoint = suggestedEndpoint
+                } label: {
+                    Text("使用服务器地址")
+                        .font(PIFont.captionStrong)
+                        .foregroundStyle(PIColor.accent)
+                        .frame(minHeight: PIMetrics.minHitTarget)
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(PIPressableButtonStyle())
+                .accessibilityIdentifier("directConnection.autofill")
             }
             if let statusMessage {
                 PIInlineMessage(kind: .warning, text: statusMessage)

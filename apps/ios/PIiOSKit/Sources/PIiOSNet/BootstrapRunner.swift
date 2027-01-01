@@ -6,7 +6,7 @@ import PIiOSCore
 /// `SSHTransport` is intentionally extended in this file without changing it,
 /// so the App can pass the exact connection used for both `exec` polling and
 /// the pairing callback.
-public protocol BootstrapCommandTransport: AnyObject {
+public protocol BootstrapCommandTransport: AnyObject, Sendable {
     func exec(
         _ command: String,
         stdin: Data?,
@@ -40,7 +40,7 @@ public struct BootstrapPairedDevice: Equatable, Sendable {
 /// A concrete App adapter can capture its `SSHTransport` and use it to open the
 /// `direct-tcpip` channel. Keeping this as an async protocol avoids a second SSH
 /// connection and lets tests use a deterministic transport double.
-public protocol BootstrapPairingCallback {
+public protocol BootstrapPairingCallback: Sendable {
     func pair(
         using transport: any BootstrapCommandTransport,
         material: BootstrapPairingMaterial,
@@ -49,7 +49,7 @@ public protocol BootstrapPairingCallback {
 }
 
 /// Reconnects with the newly paired device token and confirms RACP readiness.
-public protocol BootstrapDeviceVerificationCallback {
+public protocol BootstrapDeviceVerificationCallback: Sendable {
     func verify(
         using transport: any BootstrapCommandTransport,
         port: Int,
@@ -192,11 +192,11 @@ enum BootstrapRuntimeIdentityError: Error, Equatable {
             expectedVersion,
             actualVersion,
             port,
-            unitName
+            _
         ):
             return "运行身份不匹配：期望 \(expected) \(expectedVersion)，实际 \(actual) \(actualVersion)。"
                 + "端口 \(port)。"
-        case let .versionMismatch(expected, actual, serverName, port, unitName):
+        case let .versionMismatch(expected, actual, serverName, port, _):
             return "运行版本不匹配：\(serverName) 期望 \(expected)，实际 \(actual)。"
                 + "端口 \(port)。"
         }
@@ -208,7 +208,7 @@ enum BootstrapRuntimeIdentityError: Error, Equatable {
 /// The caller supplies the same SSH transport for probe, polling, pairing and
 /// verification. Secret material appears only in memory and in owner-only
 /// remote files; it is never included in events or command strings.
-public final class BootstrapRunner {
+public final class BootstrapRunner: Sendable {
     public typealias EventHandler = @Sendable (BootstrapRunnerEvent) async -> Void
     public typealias Sleeper = @Sendable (TimeInterval) async throws -> Void
     public typealias NowProvider = @Sendable () -> Date

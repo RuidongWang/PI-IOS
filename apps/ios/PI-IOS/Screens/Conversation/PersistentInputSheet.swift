@@ -43,8 +43,8 @@ extension ConversationScreen {
 /// This sheet never sends an approval decision or silently picks a recommendation.
 struct PersistentInputSheet: View {
     let request: PersistentInputRequest
-    @ObservedObject var session: SessionController
-    @EnvironmentObject private var connection: ConnectionModel
+    let session: SessionController
+    @Environment(ConnectionModel.self) private var connection
     let sendSeparately: () -> Void
     @Environment(\.dismiss) private var dismiss
     @State private var selected: PersistentQuestion.Choice?

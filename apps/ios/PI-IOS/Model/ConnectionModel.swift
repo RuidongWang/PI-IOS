@@ -1,12 +1,18 @@
 import Foundation
 import UIKit
 import Combine
+import Observation
 import PIiOSCore
 import PIiOSNet
 
 
-@MainActor
-final class ConnectionModel: ObservableObject {
+struct WorkspaceRefreshEvent: Equatable, Sendable {
+    let scope: WorkspaceRefreshQueue.Scope
+    let projectID: String?
+}
+
+@Observable @MainActor
+final class ConnectionModel {
     static let deviceRevokedMessage = "服务器已撤销该设备的访问权限"
     /// 请求已发出但连接在回执前中断：服务器可能已经撤销，不能当成「未撤销」或「离线」。
     static let deviceRevokeUnconfirmedMessage =
@@ -14,16 +20,17 @@ final class ConnectionModel: ObservableObject {
 
     nonisolated static let defaultAdaptorInstallReleaseBaseURL = PIAdaptorRelease.defaultPatchedBaseURL
 
-    @Published var state: RACPTunnelState = .offline(reason: nil) {
+    var state: RACPTunnelState = .offline(reason: nil) {
         didSet {
             if state.isOnline && !oldValue.isOnline { onlineGeneration &+= 1 }
             notifyOnlineWaitersIfNeeded()
+            onStateChange?(state)
         }
     }
     private(set) var onlineGeneration = 0
-    @Published var providerCatalogGeneration = 0
-    var onlineWaiters: [UUID: CheckedContinuation<Bool, Never>] = [:]
-    @Published var connectionStatus = ConnectionStatus() {
+    var providerCatalogGeneration = 0
+    @ObservationIgnored var onlineWaiters: [UUID: CheckedContinuation<Bool, Never>] = [:]
+    var connectionStatus = ConnectionStatus() {
         didSet {
             if connectionStatus.phase == .failed, let hostID = cacheHostID,
                connectionStatus.directFailure?.category == .deviceRevoked || connectionStatus.sshFailure?.category == .deviceRevoked {
@@ -34,9 +41,12 @@ final class ConnectionModel: ObservableObject {
     let catalog = HostCatalog()
     let tasks = TaskInbox()
     let workspaceInbox = WorkspaceInbox()
-    let workspaceChanges = PassthroughSubject<WorkspaceRefreshQueue.Scope, Never>()
-    var taskBindingProvider: ((UUID, String?) -> TaskBinding?)?
-    var onCatalogChange: (() -> Void)?
+    let workspaceChanges = PassthroughSubject<WorkspaceRefreshEvent, Never>()
+    let workspaceStreamEvents = PassthroughSubject<WorkspaceStreamEvent, Never>()
+    @ObservationIgnored var taskBindingProvider: ((UUID, String?) -> TaskBinding?)?
+    @ObservationIgnored var onCatalogChange: (() -> Void)?
+    @ObservationIgnored var onStateChange: ((RACPTunnelState) -> Void)?
+    @ObservationIgnored var onLastErrorChange: ((String?) -> Void)?
     var projects: [RACPProjectSummary] {
         get { catalog.projects }
         set {
@@ -51,39 +61,44 @@ final class ConnectionModel: ObservableObject {
             onCatalogChange?()
         }
     }
-    @Published var info: RACPServerInfo?
-    @Published var lastError: String?
+    var info: RACPServerInfo?
+    var lastError: String? {
+        didSet {
+            if lastError != oldValue {
+                onLastErrorChange?(lastError)
+            }
+        }
+    }
     /// Invoked when the loopback PI-adaptor port is discovered over SSH so the owner
     /// (AppModel) can persist it onto the host record.
-    var onResolvedHostPort: ((UUID, Int) -> Void)?
-    var onDirectVerified: ((UUID, String, String) -> Bool)?
-    var onBootstrapPairingCommit: ((BootstrapPairingCommit) -> BootstrapPairingCommitResult)?
-    var onPrepareHostConnection: ((UUID) -> HostRecord?)?
-    var activeAdaptorInstalls: Set<UUID> = []
-    var directPreferenceRevisions: [UUID: Int] = [:]
-    @Published var hasLoadedCatalog = false
-    @Published var catalogLoadStage: RACPCatalogLoadStage?
-    @Published var catalogError: String?
+    @ObservationIgnored var onResolvedHostPort: ((UUID, Int) -> Void)?
+    @ObservationIgnored var onDirectVerified: ((UUID, String, String) -> Bool)?
+    @ObservationIgnored var onBootstrapPairingCommit: ((BootstrapPairingCommit) -> BootstrapPairingCommitResult)?
+    @ObservationIgnored var onPrepareHostConnection: ((UUID) -> HostRecord?)?
+    @ObservationIgnored var activeAdaptorInstalls: Set<UUID> = []
+    @ObservationIgnored var directPreferenceRevisions: [UUID: Int] = [:]
+    var hasLoadedCatalog = false
+    var catalogLoadStage: RACPCatalogLoadStage?
+    var catalogError: String?
     var isRefreshingCatalog: Bool { catalogLoadStage != nil }
-    var catalogRefreshTask: Task<Bool, Never>?
-    var catalogActivityDuringLoad: [Data: RACPSessionActivity] = [:]
+    @ObservationIgnored var catalogRefreshTask: Task<Bool, Never>?
+    @ObservationIgnored var catalogActivityDuringLoad: [Data: RACPSessionActivity] = [:]
     var legacySessionListActivity: LegacySessionListActivity? {
         get { catalog.legacyActivity }
         set { catalog.legacyActivity = newValue }
     }
-    var catalogSnapshotDuringRestore = false
-    var catalogRefreshedAt: ContinuousClock.Instant?
-    @Published var isTesting = false
-    @Published var hostKeyPrompt: HostKeyPrompt?
+    @ObservationIgnored var catalogSnapshotDuringRestore = false
+    @ObservationIgnored var catalogRefreshedAt: ContinuousClock.Instant?
+    var isTesting = false
+    var hostKeyPrompt: HostKeyPrompt?
 
     var client: RACPClient? { didSet { updateCacheContext() } }
-    @Published var offlineCacheReady = false
-    @Published var offlineCacheLoadError: String?
-    var cacheSessionObservation: AnyCancellable?
-    var cacheStatusRevision: UInt64 = 0
+    var offlineCacheReady = false
+    var offlineCacheLoadError: String?
+    @ObservationIgnored var cacheStatusRevision: UInt64 = 0
     var activeClient: RACPClient? { client }
     /// 会话归档/恢复/删除的全局互斥：视图关闭不会重置或允许重复提交。
-    @Published var sessionActionInFlight = false
+    var sessionActionInFlight = false
 
     func beginSessionAction() -> Bool {
         guard !sessionActionInFlight else { return false }
@@ -94,15 +109,15 @@ final class ConnectionModel: ObservableObject {
     func endSessionAction() {
         sessionActionInFlight = false
     }
-    var updateTask: Task<Void, Never>?
-    var statusTask: Task<Void, Never>?
-    var candidateClient: RACPClient?
-    var candidateTask: Task<Void, Never>?
-    var hostCatalogRefreshTask: Task<Void, Never>?
-    var hostCatalogRefreshToken: UUID?
-    var hostCatalogRefreshPending = false
-    var brokers: [UUID: HostKeyPromptBroker] = [:]
-    var connectionBrokerID: UUID?
+    @ObservationIgnored var updateTask: Task<Void, Never>?
+    @ObservationIgnored var statusTask: Task<Void, Never>?
+    @ObservationIgnored var candidateClient: RACPClient?
+    @ObservationIgnored var candidateTask: Task<Void, Never>?
+    @ObservationIgnored var hostCatalogRefreshTask: Task<Void, Never>?
+    @ObservationIgnored var hostCatalogRefreshToken: UUID?
+    @ObservationIgnored var hostCatalogRefreshPending = false
+    @ObservationIgnored var brokers: [UUID: HostKeyPromptBroker] = [:]
+    @ObservationIgnored var connectionBrokerID: UUID?
     var connectionGeneration = 0 {
         didSet {
             updateCacheContext()
@@ -112,37 +127,55 @@ final class ConnectionModel: ObservableObject {
             legacySessionListActivity = nil
         }
     }
+    /// Incremented on disconnect, host switch, or fresh connect. Same-host
+    /// SSH→Direct route promotion leaves this unchanged so UI state such as
+    /// `WorkspaceStore` routes and drafts survive transparent upgrades.
+    private(set) var hostConnectionGeneration = 0
+    /// Incremented on same-host SSH→Direct route promotion.
+    @ObservationIgnored private(set) var transportPromotionGeneration = 0
     /// 连接代次只读快照。异步回调用它在完成时确认「发起时的连接仍是当前连接」，
     /// 生产代码不得修改代次；测试用访问器见 `#if DEBUG` 的 `connectionGenerationForTesting`。
     var currentConnectionGeneration: Int { connectionGeneration }
-    var connectionIntentGeneration = 0
-    var catalogGeneration = 0
+
+    func advanceHostConnectionGeneration() {
+        connectionGeneration &+= 1
+        hostConnectionGeneration &+= 1
+    }
+
+    func advanceTransportPromotionGeneration() {
+        connectionGeneration &+= 1
+        transportPromotionGeneration &+= 1
+    }
+    @ObservationIgnored var connectionIntentGeneration = 0
+    @ObservationIgnored var catalogGeneration = 0
     /// 仅用于日志连接耗时的起点：connect 开始计时、online/offline 或断开时清空。不参与业务分支。
-    var connectLogStartedAt: Date?
+    @ObservationIgnored var connectLogStartedAt: Date?
     var cacheHostID: UUID? { didSet { updateCacheContext() } }
-    var offlineCacheLimit = PersistedState.defaultOfflineCacheLimit
-    var cacheStore: SessionCacheStore
+    @ObservationIgnored var offlineCacheLimit = PersistedState.defaultOfflineCacheLimit
+    @ObservationIgnored var cacheStore: SessionCacheStore
     /// 每次真实 RACP client 建立时更新；缓存迟到写入据此拒绝旧连接结果。
-    var cacheClientID = UUID() { didSet { updateCacheContext() } }
+    @ObservationIgnored var cacheClientID = UUID() { didSet { updateCacheContext() } }
     struct PendingDraftWrite {
         let lease: OfflineSessionCacheWriteLease
         let sessionID: String
         let text: String
         let idempotencyKey: String?
     }
-    var pendingDraftWrite: PendingDraftWrite?
-    var draftWriteDebounce = CacheWriteDebounce()
-    var draftWriteTask: Task<Void, Never>?
-    var sessionCacheWriteTask: Task<Void, Never>?
-    var sessionCacheWritePending = false
-    var cacheFlushTask: Task<CacheFlushReport?, Never>?
-    var cacheFlushGeneration = 0
+    @ObservationIgnored var pendingDraftWrite: PendingDraftWrite?
+    @ObservationIgnored var draftWriteDebounce = CacheWriteDebounce()
+    @ObservationIgnored var draftWriteTask: Task<Void, Never>?
+    @ObservationIgnored var sessionCacheWriteTask: Task<Void, Never>?
+    @ObservationIgnored var sessionCacheWritePending = false
+    @ObservationIgnored var sessionCacheWriteIsStreamingDebounce = false
+    @ObservationIgnored var sessionCacheImmediateOnNextSave = false
+    @ObservationIgnored var cacheFlushTask: Task<CacheFlushReport?, Never>?
+    @ObservationIgnored var cacheFlushGeneration = 0
 #if DEBUG
     /// Test-only interleave point between the flush barrier and applying its
     /// result, used to publish a real newer revision from the real save path.
-    var afterCacheFlushBarrierHookForTesting: (() async -> Void)?
-    var beforeCacheFlushHookForTesting: (() -> Void)?
-    var bootstrapRevocationHandlerForTesting: ((Int, String, String, String?) async -> BootstrapStagingRevokeResult)?
+    @ObservationIgnored var afterCacheFlushBarrierHookForTesting: (() async -> Void)?
+    @ObservationIgnored var beforeCacheFlushHookForTesting: (() -> Void)?
+    @ObservationIgnored var bootstrapRevocationHandlerForTesting: ((Int, String, String, String?) async -> BootstrapStagingRevokeResult)?
 #endif
     var currentCatalogHostID: UUID? { cacheHostID }
     /// 当前选中的 HostRecord id（由 AppModel 的 setCacheHostID 保持同步）。
@@ -150,15 +183,17 @@ final class ConnectionModel: ObservableObject {
     var currentHostID: UUID? { cacheHostID }
     /// 会话内的读写（发送、审批、排队、配置）全部走它。
     let session: SessionController
+    /// Unified async Keychain resolver shared by `SessionController` and `WorkspaceStore`.
+    let providerCredentials: ProviderCredentialService
 #if DEBUG
-    @Published var uiTestTerminalTurn: RACPTurnRef?
+    var uiTestTerminalTurn: RACPTurnRef?
 #endif
     let requestKeys: SessionRequestKeyStore
-    var fixtureState = ConnectionFixtureState()
+    @ObservationIgnored var fixtureState = ConnectionFixtureState()
     /// 安装时解析最新稳定版；UI 测试夹具不访问网络。
     let releaseCatalog: any AdaptorReleaseResolving
-    var installOutcomes: [UUID: AdaptorInstallRunOutcome] = [:]
-    var pendingBootstrapTransports: [UUID: (
+    @ObservationIgnored var installOutcomes: [UUID: AdaptorInstallRunOutcome] = [:]
+    @ObservationIgnored var pendingBootstrapTransports: [UUID: (
         attemptId: String,
         transport: SSHTransport?,
         trust: BootstrapDirectTrust?
@@ -170,33 +205,35 @@ final class ConnectionModel: ObservableObject {
     }
 
 #if DEBUG
-    var retryBootstrapDirectHandlerForTesting: (
+    @ObservationIgnored var retryBootstrapDirectHandlerForTesting: (
         (HostRecord, BootstrapDirectTrust?, String) async -> (verified: Bool, error: String?)
     )?
-    var installAdaptorCallCountForTesting = 0
-    var clearDirectTrustExecutorForTesting: ((String) async -> Void)?
-    var transportCloseExecutorForTesting: (() async -> Void)?
-    var bootstrapDirectValidationHandlerForTesting: (() async -> (verified: Bool, error: String?))?
+    @ObservationIgnored var installAdaptorCallCountForTesting = 0
+    @ObservationIgnored var clearDirectTrustExecutorForTesting: ((String) async -> Void)?
+    @ObservationIgnored var transportCloseExecutorForTesting: (() async -> Void)?
+    @ObservationIgnored var bootstrapDirectValidationHandlerForTesting: (() async -> (verified: Bool, error: String?))?
 
 #endif
 
 #if DEBUG
-    var disconnectFlushDelayForTesting: TimeInterval = 0
-    var candidatePostPromotionDelayForTesting: TimeInterval = 0
-    var beforeOldStatusCheckForTesting: (() async -> Void)?
-    var skipCandidateRestoreForTesting = false
+    @ObservationIgnored var disconnectFlushDelayForTesting: TimeInterval = 0
+    @ObservationIgnored var candidatePostPromotionDelayForTesting: TimeInterval = 0
+    @ObservationIgnored var beforeOldStatusCheckForTesting: (() async -> Void)?
+    @ObservationIgnored var skipCandidateRestoreForTesting = false
     var connectionGenerationForTesting: Int { connectionGeneration }
     var candidateClientForTesting: RACPClient? { candidateClient }
 
 #endif
 
     init(fixture: UITestFixture? = nil, releaseCatalog: (any AdaptorReleaseResolving)? = nil,
-         cacheStoreOverride: SessionCacheStore? = nil) {
+         cacheStoreOverride: SessionCacheStore? = nil,
+         providerCredentials: ProviderCredentialService? = nil) {
         let appVersion = Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String
             ?? PIAdaptorRelease.clientReleaseVersion
         self.releaseCatalog = releaseCatalog
             ?? Self.fixtureReleaseCatalog(for: fixture)
             ?? AdaptorReleaseCatalog(clientVersion: appVersion, compatibilityDefaults: .standard)
+        self.providerCredentials = providerCredentials ?? ProviderCredentialService()
         requestKeys = SessionRequestKeyStore(fileURL: fixture == nil ? SessionCacheStore.defaultRequestKeyURL() : nil)
         if let fixture {
             cacheStore = cacheStoreOverride ?? Self.makeFixtureCacheStore(fixture: fixture)
@@ -213,7 +250,7 @@ final class ConnectionModel: ObservableObject {
                 self?.applyCacheStatus(status)
             }
         }
-        cacheSessionObservation = session.$attachedSessionId.sink { [weak self] sessionID in
+        session.onAttachedSessionIdChanged = { [weak self] sessionID in
             guard let self else { return }
             self.cacheStore.updateContext(clientID: self.cacheClientID, generation: self.connectionGeneration,
                                           hostID: self.cacheHostID, sessionID: sessionID, active: self.client != nil)
@@ -233,7 +270,7 @@ final class ConnectionModel: ObservableObject {
         }
         session.cachedDraft = { [weak self] sessionID in
             guard let self, self.cacheStore.status.ready else { return nil }
-            guard let draft = self.cacheStore.cachedSession(hostID: self.cacheHostID, sessionID: sessionID)?.draft,
+            guard let draft = self.cacheStore.cachedDraft(hostID: self.cacheHostID, sessionID: sessionID),
                   self.tasks.index?.confirmedKeys.contains(draft.idempotencyKey) != true else { return nil }
             return draft
         }
@@ -248,12 +285,12 @@ final class ConnectionModel: ObservableObject {
             guard let self, self.hasPendingCacheMutations else { return }
             await self.flushPendingCacheWrites()
         }
-        // Key 不落服务器：send 前按当前 host 从本机 Keychain 取一次，仅随
-        // turn/start 透传；闭包不缓存 key、不写日志，读取失败返回 nil，由服务端
-        // 以 PROVIDER_SECRET_MISSING 明确拒绝。
+        // Key 不落服务器：send 前按当前 host 经由统一的 `ProviderCredentialService`
+        // 异步读取本机 Keychain，仅随请求透传；不缓存 key、不写日志，且统一执行
+        // pendingHostCredentialCleanup 与旧记录 baseURL 回退。
         session.providerCredential = { [weak self] providerId in
-            guard let hostID = self?.currentHostID else { return nil }
-            return KeychainStore.loadProviderKeyRecord(hostID: hostID, providerId: providerId)
+            guard let self, let hostID = self.currentHostID else { return nil }
+            return await self.providerCredentials.credential(hostID: hostID, providerId: providerId)
         }
         configureSessionUITestFixture(fixture)
     }
@@ -264,10 +301,17 @@ final class ConnectionModel: ObservableObject {
         cacheStore = cacheStore.withOfflineCacheLimit(limit)
     }
 
-    func setCacheHostID(_ hostID: UUID?) {
+    func setCacheHostID(_ hostID: UUID?, resolveTaskBinding: Bool = true) {
         cacheHostID = hostID
-        selectTaskBinding(hostID.flatMap { taskBindingProvider?($0, nil) })
+        if resolveTaskBinding {
+            selectTaskBinding(hostID.flatMap { taskBindingProvider?($0, nil) })
+        }
         applyFixtureHostSelection(hostID)
+    }
+
+    func selectTaskBindingIfNeeded(for hostID: UUID?) {
+        guard cacheHostID == hostID, tasks.binding?.hostID != hostID else { return }
+        selectTaskBinding(hostID.flatMap { taskBindingProvider?($0, nil) })
     }
 
     /// Provider API keys live only in the local Keychain, scoped by (host, provider).

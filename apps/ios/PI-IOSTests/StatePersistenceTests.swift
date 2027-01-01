@@ -32,7 +32,7 @@ final class StatePersistenceTests: XCTestCase {
     }
 
     @MainActor
-    func testRebindingRetiresOldCredentialsAndResumesInterruptedCleanup() throws {
+    func testRebindingRetiresOldCredentialsAndResumesInterruptedCleanup() async throws {
         let old = HostRecord(id: UUID(), name: "Original", host: "a.local", port: 22,
                              username: String(UUID().uuidString.prefix(25)), authKind: .password, createdAt: Date(), isCurrent: true)
         let oldAccount = KeychainStore.account(username: old.username, host: old.host, port: old.port)
@@ -48,7 +48,14 @@ final class StatePersistenceTests: XCTestCase {
         XCTAssertNil(KeychainStore.loadCredential(account: oldAccount))
         XCTAssertTrue(KeychainStore.saveProviderKey("fixture", hostID: old.id, providerId: "same", baseURL: "https://example.com"))
         app.pendingHostCredentialCleanup = [old.id: oldAccount]
-        XCTAssertNil(app.providerCredentialForTurn(providerId: "same", hostID: old.id))
+        let blockedTurnKey = await app.providerCredentialForTurn(providerId: "same", hostID: old.id)
+        XCTAssertNil(blockedTurnKey)
+        let blockedWorkspaceKey = await app.connection.providerCredentials.verifiedAPIKey(
+            hostID: old.id,
+            providerId: "same",
+            expectedBaseURL: "https://example.com"
+        )
+        XCTAssertNil(blockedWorkspaceKey)
         XCTAssertNil(app.prepareHostConnection(id: old.id))
         XCTAssertTrue(app.persist())
         let reopened = AppModel(stateFileURL: stateURL)
@@ -191,7 +198,12 @@ final class StatePersistenceTests: XCTestCase {
             model.rememberReadingPosition(hostID: host.id, sessionID: session, lastVisibleItemID: "item", isNearBottom: false)
         }
         XCTAssertTrue(model.deleteProjectLocally(hostID: first.id, projectID: "project", name: "project"))
-        try await Task.sleep(for: .milliseconds(350))
+        let settled = await waitUntil {
+            model.deferredReadingPositionTask == nil
+                && ReadingPositionStore.load(from: model.readingPositionsFileURL)?[first.id.uuidString]?["gone"] == nil
+                && ReadingPositionStore.load(from: model.readingPositionsFileURL)?[first.id.uuidString]?["keep"] != nil
+        }
+        XCTAssertTrue(settled)
         let reloaded = AppModel(stateFileURL: stateURL)
         XCTAssertNil(reloaded.readingPositionsByHost[first.id.uuidString]?["gone"])
         XCTAssertNotNil(reloaded.readingPositionsByHost[first.id.uuidString]?["keep"])
@@ -390,6 +402,7 @@ final class StatePersistenceTests: XCTestCase {
         XCTAssertTrue(FileManager.default.fileExists(atPath: stateURL.path))
     }
 
+    @MainActor
     private func checkExplicitAndQueuedSavesRespectCheckpointAndFailureSemantics() async throws {
         await assertAsyncNoThrow(checkAsyncSaveAndBarrierLeaveLastAcceptedStateOnDisk)
         try resetFixture()
@@ -483,7 +496,8 @@ final class StatePersistenceTests: XCTestCase {
         }
 
         let secondFlush = Task { await model.flushPersistentState() }
-        try await Task.sleep(for: .milliseconds(80))
+        let secondQueued = await waitUntil { model.persistenceGeneration >= 2 }
+        XCTAssertTrue(secondQueued)
         gate.releaseFirst()
         let secondEntered = await Task.detached { gate.waitForSecondEntry() }.value
         guard secondEntered else {
@@ -544,7 +558,7 @@ final class StatePersistenceTests: XCTestCase {
         model.rememberReadingPosition(hostID: hostID, sessionID: "hundred",
                                       lastVisibleItemID: "position-0", isNearBottom: false)
         var flushes = [Task { await model.flushPersistentState() }]
-        let reached = await Task.detached { entered.wait(timeout: .now() + 2) == .success }.value
+        let reached = await Task.detached { Self.waitSemaphore(entered, seconds: 2) }.value
         guard reached else { return XCTFail("first state write did not reach its real adapter") }
         for revision in 1..<100 {
             for _ in 0..<1_000 where evidence.accepted < revision { await Task.yield() }
@@ -837,7 +851,7 @@ final class StatePersistenceTests: XCTestCase {
         }
         defer { StateFile.setBeforeWriteHookForTesting(nil); release.signal() }
         let cancelled = Task { await model.flushPersistentState() }
-        let reached = await Task.detached { entered.wait(timeout: .now() + 2) == .success }.value
+        let reached = await Task.detached { Self.waitSemaphore(entered, seconds: 2) }.value
         guard reached else { return XCTFail("old background state write did not enter its adapter") }
         cancelled.cancel()
         release.signal()
@@ -856,6 +870,7 @@ final class StatePersistenceTests: XCTestCase {
     private func checkRepeatedBackgroundLeasesEndOnceAndSuppressOldCompletion() async throws {
         let oldGate = BackgroundTestGate()
         let oldStarted = expectation(description: "old background task started")
+        let oldExited = expectation(description: "old background work exited")
         let newCompleted = expectation(description: "new background task completed")
         var ended: [Int] = []
         var oldCompletion = 0
@@ -869,6 +884,7 @@ final class StatePersistenceTests: XCTestCase {
         old.start(work: {
             oldStarted.fulfill()
             await oldGate.wait()
+            oldExited.fulfill()
         }, completion: { oldCompletion += 1 })
         old.start(work: { duplicateWork += 1 })
         await fulfillment(of: [oldStarted], timeout: 2)
@@ -882,8 +898,8 @@ final class StatePersistenceTests: XCTestCase {
         XCTAssertGreaterThan(newest.version, old.version)
         newest.start(work: {}, completion: { newCompletion += 1; newCompleted.fulfill() })
         await oldGate.open()
-        await fulfillment(of: [newCompleted], timeout: 2)
-        try await Task.sleep(for: .milliseconds(80))
+        await fulfillment(of: [oldExited, newCompleted], timeout: 2)
+        for _ in 0..<5 { await Task.yield() }
         newest.cancelAndFinish()
         XCTAssertEqual(oldCompletion, 0)
         XCTAssertEqual(newCompletion, 1)
@@ -916,6 +932,105 @@ final class StatePersistenceTests: XCTestCase {
             drafts: [.init(hostID: hostID, sessionId: sessionID, text: "pending-draft",
                            idempotencyKey: "pending-key", updatedAt: Date())]
         )
+    }
+
+    @MainActor
+    func testOfflineDraftsAndBootstrapStateArePurgedOnDeletion() async throws {
+        let hostA = HostRecord(
+            id: UUID(),
+            name: "Host A",
+            host: "127.0.0.1",
+            port: 22,
+            username: "tester",
+            authKind: .password,
+            createdAt: Date(),
+            isCurrent: true
+        )
+        var hostB = hostA
+        hostB.id = UUID()
+        hostB.name = "Host B"
+        hostB.isCurrent = false
+
+        let state = PersistedState(
+            hosts: [hostA, hostB],
+            projectBindings: [.init(hostID: hostA.id, projectID: "proj-1", path: nil, name: "P1")],
+            sessionBindings: [
+                .init(hostID: hostA.id, sessionID: "sess-1", projectID: "proj-1"),
+                .init(hostID: hostA.id, sessionID: "sess-2", projectID: "proj-1"),
+                .init(hostID: hostA.id, sessionID: "sess-keep", projectID: nil),
+            ]
+        )
+        let app = AppModel(seed: state, stateFileURL: stateURL)
+        defer {
+            app.removeOfflineDrafts(forHostID: hostA.id)
+            app.removeOfflineDrafts(forHostID: hostB.id)
+        }
+        app.setOfflineDraft("draft-1", hostID: hostA.id, sessionID: "sess-1")
+        app.setOfflineDraft("draft-2", hostID: hostA.id, sessionID: "sess-2")
+        app.setOfflineDraft("draft-keep", hostID: hostA.id, sessionID: "sess-keep")
+        app.setOfflineDraft("draft-b", hostID: hostB.id, sessionID: "sess-1")
+        await app.flushOfflineDrafts()
+
+        // Deleting one session purges only its offline draft.
+        app.deleteSessionLocally(hostID: hostA.id, sessionID: "sess-1")
+        XCTAssertEqual(app.offlineDraft(hostID: hostA.id, sessionID: "sess-1"), "")
+        XCTAssertEqual(app.offlineDraft(hostID: hostA.id, sessionID: "sess-2"), "draft-2")
+
+        // Deleting a project purges offline drafts for sessions in that project.
+        XCTAssertTrue(app.deleteProjectLocally(hostID: hostA.id, projectID: "proj-1", name: "P1"))
+        XCTAssertEqual(app.offlineDraft(hostID: hostA.id, sessionID: "sess-2"), "")
+        XCTAssertEqual(app.offlineDraft(hostID: hostA.id, sessionID: "sess-keep"), "draft-keep")
+
+        // Retained bootstrap outcome & pending transport for hostA are purged on host deletion.
+        let bootstrapState = BootstrapStateFile(
+            attemptId: "attempt-cleanup",
+            step: .done,
+            status: .ok,
+            host: BootstrapHostInfo(platform: "linux", arch: "arm64"),
+            artifact: nil,
+            service: nil,
+            error: nil,
+            updatedAt: "2026-01-01T00:00:00Z"
+        )
+        let outcome = AdaptorInstallRunOutcome(
+            result: .failed(BootstrapRunFailure(state: bootstrapState, code: .unitFailed)),
+            releaseVersion: "0.4.0",
+            attemptId: "attempt-cleanup",
+            releaseSource: nil,
+            adaptorHostId: "host-a",
+            directEndpoint: "wss://example.invalid/v1/racp/ws",
+            directVerified: false,
+            directError: "timeout",
+            requiresSSHOnlyConfirmation: true
+        )
+        app.connection.installBootstrapRetryOutcomeForTesting(hostID: hostA.id, outcome: outcome, trust: nil)
+        XCTAssertNotNil(app.connection.installOutcome(hostID: hostA.id, attemptId: "attempt-cleanup"))
+
+        let deleted = await app.deleteHost(id: hostA.id)
+        XCTAssertTrue(deleted)
+        XCTAssertEqual(app.offlineDraft(hostID: hostA.id, sessionID: "sess-keep"), "")
+        XCTAssertEqual(app.offlineDraft(hostID: hostB.id, sessionID: "sess-1"), "draft-b")
+        XCTAssertNil(app.connection.installOutcome(hostID: hostA.id, attemptId: "attempt-cleanup"))
+        XCTAssertNil(app.connection.pendingBootstrapTransports[hostA.id])
+    }
+
+    private nonisolated static func waitSemaphore(_ semaphore: DispatchSemaphore, seconds: TimeInterval) -> Bool {
+        semaphore.wait(timeout: .now() + seconds) == .success
+    }
+
+    @MainActor
+    private func waitUntil(
+        timeout: Duration = .seconds(2),
+        pollInterval: Duration = .milliseconds(10),
+        _ condition: () -> Bool
+    ) async -> Bool {
+        let clock = ContinuousClock()
+        let deadline = clock.now.advanced(by: timeout)
+        while clock.now < deadline {
+            if condition() { return true }
+            try? await Task.sleep(for: pollInterval)
+        }
+        return condition()
     }
 }
 

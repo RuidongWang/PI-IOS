@@ -47,7 +47,7 @@ struct PIHostBadge: View {
                     .accessibilityHidden(true)
             } else {
                 Image(systemName: icon)
-                    .font(.system(size: 11, weight: .semibold))
+                    .font(.caption2.weight(.semibold))
                     .foregroundStyle(iconTint)
                     .accessibilityHidden(true)
             }
@@ -57,7 +57,7 @@ struct PIHostBadge: View {
                 .frame(maxWidth: 184)
             if showsChevron {
                 Image(systemName: "chevron.up.chevron.down")
-                    .font(.system(size: 9, weight: .semibold))
+                    .font(.caption2.weight(.semibold))
                     .foregroundStyle(PIColor.text3)
                     .accessibilityHidden(true)
             }
@@ -82,7 +82,7 @@ struct PIStatusPill: View {
                     .tint(tone.foreground)
             } else if let icon {
                 Image(systemName: icon)
-                    .font(.system(size: 10, weight: .semibold))
+                    .font(.caption2.weight(.semibold))
                     .foregroundStyle(tone.foreground)
                     .accessibilityHidden(true)
             } else if showsDot {
@@ -167,7 +167,7 @@ struct PISegmentedControl<Value: Hashable>: View {
                             .minimumScaleFactor(0.85)
                         if item.badge > 0 {
                             Text(item.badge > 99 ? "99+" : "\(item.badge)")
-                                .font(.system(size: 10, weight: .bold))
+                                .font(.caption2.weight(.bold))
                                 .monospacedDigit()
                                 .foregroundStyle(PIColor.warning)
                                 .padding(.horizontal, 5)

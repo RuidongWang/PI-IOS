@@ -54,7 +54,7 @@ case ${1-} in
       paths+=(":!$fixtures")
     fi
     # Scan exactly what would be committed, including force-added, ignored files.
-    forbidden=$(git ls-files --cached -- AGENTS.md docs/ apps/ios/design/ .pi/ .claude/ '*.local.md' \
+    forbidden=$(git ls-files --cached -- AGENTS.md docs/ apps/ios/design/ .pi/ .claude/ .tmp/ '*.local.md' \
       ':(glob)**/session-cache.sqlite' ':(glob)**/session-cache.sqlite-*' \
       '.env' '*/.env' '.env.*' '*/.env.*' ':!.env.example' ':!*/.env.example' '*.seed.json')
     if [[ -n $forbidden ]]; then

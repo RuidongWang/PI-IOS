@@ -10,10 +10,26 @@ from unittest.mock import patch
 
 SCRIPTS = Path(__file__).resolve().parent
 ONE = runpy.run_path(str(SCRIPTS / 'pi-one.py'))
+SELECT_SIMULATOR = runpy.run_path(str(SCRIPTS / 'pi_simulator.py'))['select_simulator']
 VIOLATIONS = runpy.run_path(str(SCRIPTS / 'check-ios-architecture.py'))['violations']
 
 
 class Guardrails(unittest.TestCase):
+    def test_simulator_requires_an_available_iphone_16_pro(self):
+        inventory = b'''{"devices":{"com.apple.CoreSimulator.SimRuntime.iOS-26-2":[
+            {"deviceTypeIdentifier":"com.apple.CoreSimulator.SimDeviceType.iPhone-16-Pro-Max",
+             "state":"Booted","isAvailable":true,"udid":"other"},
+            {"deviceTypeIdentifier":"com.apple.CoreSimulator.SimDeviceType.iPhone-16-Pro",
+             "state":"Shutdown","isAvailable":true,"udid":"selected"}]}}'''
+        with patch('subprocess.check_output', return_value=inventory):
+            self.assertEqual(SELECT_SIMULATOR({}), 'selected')
+            self.assertEqual(SELECT_SIMULATOR({'PI_SIM_UDID': 'selected'}), 'selected')
+            with self.assertRaises(SystemExit):
+                SELECT_SIMULATOR({'PI_SIM_UDID': 'other'})
+        with patch('subprocess.check_output', return_value=b'{"devices":{}}'):
+            with self.assertRaises(SystemExit):
+                SELECT_SIMULATOR({})
+
     def test_client_only_release_checks_the_declared_client_and_host_minimum(self):
         gate = runpy.run_path(str(SCRIPTS / 'check-host-release-consistency.py'))
         settings = '''buildSettings = {

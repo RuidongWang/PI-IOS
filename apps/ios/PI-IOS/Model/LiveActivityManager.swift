@@ -12,6 +12,12 @@ final class LiveActivityManager {
     private init() {}
 
 #if canImport(ActivityKit)
+    /// `ActivityKit.Activity` is thread-safe for `update`/`end` but not marked `Sendable`
+    /// in the iOS SDK; box it cleanly so `@MainActor` calls don't trigger region-isolation warnings.
+    private struct SendableActivity: @unchecked Sendable {
+        let activity: Activity<PITaskActivityAttributes>
+    }
+
     private var currentActivity: Activity<PITaskActivityAttributes>?
     private var activeSessionID: String?
     private var activeStartedAt: Date?
@@ -54,8 +60,9 @@ final class LiveActivityManager {
             if activeSessionID == sessionID, let activity = currentActivity, activity.activityState == .active {
                 guard shouldUpdate(from: lastPublishedState, to: contentState) else { return }
                 lastPublishedState = contentState
+                let boxed = SendableActivity(activity: activity)
                 Task {
-                    await activity.update(ActivityContent(state: contentState, staleDate: Date().addingTimeInterval(1800)))
+                    await boxed.activity.update(ActivityContent(state: contentState, staleDate: Date().addingTimeInterval(1800)))
                 }
             } else {
                 startNew(
@@ -84,8 +91,9 @@ final class LiveActivityManager {
                 currentActivity = nil
                 activeSessionID = nil
                 activeStartedAt = nil
+                let boxed = SendableActivity(activity: activity)
                 Task {
-                    await activity.end(
+                    await boxed.activity.end(
                         ActivityContent(state: finalState, staleDate: nil),
                         dismissalPolicy: .after(Date().addingTimeInterval(20))
                     )
@@ -99,20 +107,21 @@ final class LiveActivityManager {
 
     func endAll(immediate: Bool = false) {
 #if canImport(ActivityKit)
-        let existing = currentActivity
+        let boxedExisting = currentActivity.map(SendableActivity.init)
         currentActivity = nil
         activeSessionID = nil
         activeStartedAt = nil
         lastPublishedState = nil
         guard ActivityAuthorizationInfo().areActivitiesEnabled else { return }
-        let keepID: () -> String? = { [weak self] in self?.currentActivity?.id }
+        let keepID: @MainActor () -> String? = { [weak self] in self?.currentActivity?.id }
         Task { @MainActor in
-            if let existing {
-                await existing.end(nil, dismissalPolicy: immediate ? .immediate : .default)
+            if let boxedExisting {
+                await boxedExisting.activity.end(nil, dismissalPolicy: immediate ? .immediate : .default)
             }
-            for activity in Activity<PITaskActivityAttributes>.activities {
-                if let currentID = keepID(), activity.id == currentID { continue }
-                await activity.end(nil, dismissalPolicy: immediate ? .immediate : .default)
+            let activities = Activity<PITaskActivityAttributes>.activities.map(SendableActivity.init)
+            for boxed in activities {
+                if let currentID = keepID(), boxed.activity.id == currentID { continue }
+                await boxed.activity.end(nil, dismissalPolicy: immediate ? .immediate : .default)
             }
         }
 #endif
@@ -133,7 +142,8 @@ final class LiveActivityManager {
         state: PITaskActivityAttributes.ContentState
     ) {
         if let previous = currentActivity {
-            Task { await previous.end(nil, dismissalPolicy: .immediate) }
+            let boxed = SendableActivity(activity: previous)
+            Task { await boxed.activity.end(nil, dismissalPolicy: .immediate) }
         }
         let startedAt = Date()
         let attributes = PITaskActivityAttributes(

@@ -41,6 +41,8 @@ public actor RACPClient {
 
     var nextRequestId = 1
     var pending: [RACPIdentifier: PendingRequest] = [:]
+    let jsonEncoder = JSONEncoder()
+    let jsonDecoder = JSONDecoder()
 
     let viewModel = SessionViewModel()
     var attachedSession: RACPSessionSummary?
@@ -195,6 +197,18 @@ public actor RACPClient {
 
     func setSessionSubscriptionForTesting(_ id: String?) {
         subscriptionId = id
+    }
+
+    func installHostSubscriptionForTesting(_ id: String, starting: RACPCursor? = nil) {
+        hostSubscription.install(subscriptionID: id, starting: starting)
+    }
+
+    func hostCursorForTesting() -> RACPCursor? {
+        hostSubscription.cursor
+    }
+
+    func setServerInfoForTesting(_ info: RACPServerInfo?) {
+        serverInfo = info
     }
 
     func enqueueSessionAckForTesting(subscriptionId: String, sequence: Int) async {

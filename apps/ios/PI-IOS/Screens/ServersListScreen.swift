@@ -1,7 +1,6 @@
 import SwiftUI
 import UIKit
 import PIiOSCore
-import PIiOSNet
 
 /// 设置 › 服务器：主机列表与当前连接控制（刷新 / 断开 / 撤销配对）。
 ///
@@ -12,8 +11,8 @@ struct ServersListScreen: View {
     /// 这样「模型服务在服务器之下」这类父子关系由设置根一处决定。
     let push: (SettingsRoute) -> Void
 
-    @EnvironmentObject private var model: AppModel
-    @EnvironmentObject private var connection: ConnectionModel
+    @Environment(AppModel.self) private var model
+    @Environment(ConnectionModel.self) private var connection
 
     @State private var pendingRevokeRequest: PIDestructiveRequest?
     @State private var connectStatus: (query: HostCredentialQuery, hasSSHCredential: Bool)?

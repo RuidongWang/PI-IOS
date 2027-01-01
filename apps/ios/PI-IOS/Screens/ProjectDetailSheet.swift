@@ -24,8 +24,8 @@ struct ProjectSummaryRow: View {
 }
 
 struct ProjectDetailSheet: View {
-    @EnvironmentObject private var model: AppModel
-    @EnvironmentObject private var connection: ConnectionModel
+    @Environment(AppModel.self) private var model
+    @Environment(ConnectionModel.self) private var connection
     @Environment(\.dismiss) private var dismiss
 
     let project: RACPProjectSummary
@@ -110,7 +110,12 @@ struct ProjectDetailSheet: View {
                     .padding(.leading, PISpacing.s8)
                 }
 
-                if !isArchived { WorkspaceEntry(projectID: project.id) }
+                if !isArchived {
+                    WorkspaceEntry(projectID: project.id) {
+                        dismiss()
+                        model.openWorkspace(projectID: project.id)
+                    }
+                }
                 if !connection.state.isOnline {
                     TaskRecoveryRow()
                 } else if let catalogError = connection.catalogError {
@@ -149,7 +154,7 @@ struct ProjectDetailSheet: View {
             }
             .piDetailNavBar(displayName)
             .toolbar {
-                ToolbarItem(placement: .cancellationAction) {
+                ToolbarItem(placement: .confirmationAction) {
                     Button("完成") { dismiss() }
                         .disabled(isRestoringSession)
                 }

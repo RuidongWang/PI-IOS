@@ -1,6 +1,7 @@
 import SwiftUI
 import QuartzCore
 import Observation
+import PIiOSNet
 
 struct ServerFormStaging: ViewModifier {
     let enabled: Bool
@@ -177,16 +178,202 @@ struct ServerAuthenticationFields<Fields: View>: View {
     var body: some View {
         PIGroup("认证方式") {
             VStack(alignment: .leading, spacing: PISpacing.s12) {
-                Picker("认证方式", selection: $selection) {
-                    ForEach(AuthKind.allCases) { kind in
-                        Text(kind.title).tag(kind)
-                    }
-                }
-                .pickerStyle(.segmented)
+                PISegmentedControl(
+                    items: AuthKind.allCases.map { PISegmentedItem(value: $0, title: $0.title) },
+                    selection: $selection
+                )
                 .accessibilityIdentifier("servers.authKind")
                 fields()
             }
             .piRowInsets()
+        }
+    }
+}
+
+/// 服务器编辑页与首次接入向导共用的 SSH 私钥输入区：支持系统文件导入、粘贴兜底、密钥解析状态与可选口令。
+struct ServerPrivateKeyFields: View {
+    @Binding var draft: HostDraft
+    @Binding var errors: HostDraftErrors
+
+    @State private var isPickingKey = false
+    @State private var keyFileError: String?
+    @State private var isPastingKey = false
+    @State private var pastedKeyText = ""
+    @State private var pasteKeyError: String?
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: PISpacing.s8) {
+            PIFormField(
+                label: "私钥文件",
+                error: errors.secret
+            ) {
+                HStack(spacing: PISpacing.s8) {
+                    Text(draft.keyFileName ?? (draft.secret.isEmpty ? "未选择文件" : "已载入私钥内容"))
+                        .lineLimit(1)
+                        .truncationMode(.middle)
+                        .accessibilityIdentifier("servers.keyFileName")
+                    Spacer(minLength: PISpacing.s4)
+                    Button {
+                        isPickingKey = true
+                    } label: {
+                        Text(draft.secret.isEmpty ? "选择文件" : "重新选择")
+                            .font(PIFont.captionStrong)
+                            .foregroundStyle(PIColor.accent)
+                            .frame(minWidth: PIMetrics.minHitTarget, minHeight: PIMetrics.minHitTarget)
+                            .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityIdentifier("servers.pickKey")
+                    // 兜底通道：真机上系统选择器读不到文件时，直接把私钥文本粘进来。
+                    Button {
+                        pasteKeyError = nil
+                        isPastingKey = true
+                    } label: {
+                        Text("粘贴")
+                            .font(PIFont.captionStrong)
+                            .foregroundStyle(PIColor.accent)
+                            .frame(minWidth: PIMetrics.minHitTarget, minHeight: PIMetrics.minHitTarget)
+                            .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityIdentifier("servers.pasteKey")
+                }
+                .accessibilityElement(children: .contain)
+            }
+            if let message = keyFileError {
+                PIInlineMessage(kind: .danger, text: message)
+            }
+            if !draft.secret.isEmpty, let info = try? SSHPrivateKeyParser.info(openSSHPrivateKey: draft.secret) {
+                Text(
+                    "识别到 \(info.displayName)"
+                        + (info.bits > 0 ? " \(info.bits) 位" : "")
+                        + (info.isEncrypted
+                            ? "，已加密（\(info.cipherName)）：请填写下面的私钥口令"
+                            : "，未加密")
+                )
+                .font(PIFont.caption)
+                .foregroundStyle(PIColor.text2)
+                .fixedSize(horizontal: false, vertical: true)
+            }
+            if !draft.secret.isEmpty {
+                Button {
+                    draft.secret = ""
+                    draft.keyFileName = nil
+                    keyFileError = nil
+                } label: {
+                    Text("移除已选择的私钥")
+                        .font(PIFont.captionStrong)
+                        .foregroundStyle(PIColor.accent)
+                        .frame(minHeight: PIMetrics.minHitTarget, alignment: .leading)
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .accessibilityIdentifier("servers.removeKey")
+            }
+            PIFormField(
+                label: "私钥口令（可选）",
+                error: errors.passphrase
+            ) {
+                SecureField("私钥口令", text: $draft.passphrase)
+                    .textContentType(.oneTimeCode)
+                    .piLiteralInput()
+                    .accessibilityIdentifier("servers.passphrase")
+            }
+        }
+        // 用就地打开的选择器而不是 `.fileImporter`：复制型选择器会把系统判定为 package 的
+        // `.key`（Keynote 类型）置灰，导致私钥文件选不中；选择器本身由透明宿主控制器模态弹出。
+        .sheet(isPresented: $isPickingKey) {
+            PrivateKeyDocumentPicker(
+                onPick: { result in
+                    if case let .success(url) = result { importKeyFile(url) }
+                    isPickingKey = false
+                },
+                onCancel: { isPickingKey = false }
+            )
+            .presentationBackground(.clear)
+        }
+        .sheet(isPresented: $isPastingKey) {
+            pasteKeySheet
+        }
+    }
+
+    private func importKeyFile(_ url: URL) {
+        defer {
+            let directory = url.deletingLastPathComponent()
+            if directory.path.hasPrefix(FileManager.default.temporaryDirectory.path) {
+                try? FileManager.default.removeItem(at: directory)
+            }
+        }
+        do {
+            let file = try SSHPrivateKeyFileLoader.load(contentsOf: url)
+            draft.secret = file.text
+            draft.keyFileName = file.fileName
+            errors.secret = nil
+            keyFileError = file.info.isEncrypted && draft.passphrase.isEmpty
+                ? "这把私钥带口令保护（\(file.info.cipherName)）：请填写下面的私钥口令"
+                : nil
+        } catch let error as SSHPrivateKeyFileError {
+            keyFileError = error.description
+        } catch {
+            keyFileError = "读取私钥文件失败：\(error.localizedDescription)"
+        }
+    }
+
+    private var pasteKeySheet: some View {
+        NavigationStack {
+            PIPage {
+                PIGroup("私钥全文（以 -----BEGIN 开头）") {
+                    TextEditor(text: $pastedKeyText)
+                        .font(PIFont.codeMono)
+                        .scrollContentBackground(.hidden)
+                        .frame(minHeight: 160)
+                        .padding(PISpacing.s12)
+                        .piLiteralInput()
+                        .accessibilityIdentifier("servers.pasteKey.text")
+                }
+                if let message = pasteKeyError {
+                    PIInlineMessage(kind: .danger, text: message)
+                        .accessibilityIdentifier("servers.pasteKey.error")
+                }
+            }
+            .piDetailNavBar("粘贴私钥")
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) {
+                    Button("取消") { isPastingKey = false }
+                }
+                ToolbarItem(placement: .confirmationAction) {
+                    Button("导入") { applyPastedKey() }
+                        .accessibilityIdentifier("servers.pasteKey.import")
+                }
+            }
+        }
+        .presentationDetents([.medium, .large])
+    }
+
+    private func applyPastedKey() {
+        defer { pastedKeyText = "" }
+        let trimmed = pastedKeyText.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else {
+            pasteKeyError = "先粘贴私钥全文。"
+            return
+        }
+        do {
+            let file = try SSHPrivateKeyFileLoader.load(
+                fileName: "pasted-key",
+                data: Data(trimmed.utf8)
+            )
+            draft.secret = file.text
+            draft.keyFileName = file.fileName
+            errors.secret = nil
+            pasteKeyError = nil
+            keyFileError = file.info.isEncrypted && draft.passphrase.isEmpty
+                ? "这把私钥带口令保护（\(file.info.cipherName)）：请填写下面的私钥口令"
+                : nil
+            isPastingKey = false
+        } catch let error as SSHPrivateKeyFileError {
+            pasteKeyError = error.description
+        } catch {
+            pasteKeyError = "导入失败：\(error.localizedDescription)"
         }
     }
 }

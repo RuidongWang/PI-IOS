@@ -1,15 +1,14 @@
 import SwiftUI
 import PIiOSCore
-import PIiOSNet
 
 // MARK: - 会话配置（AC-07）
 
 struct SessionConfigSheet: View {
-    @ObservedObject var session: SessionController
+    let session: SessionController
     let groups: [ProviderModelGroup]
     let diagnostics: [ModelGroupingDiagnostic]
     @Environment(\.dismiss) private var dismiss
-    @EnvironmentObject private var model: AppModel
+    @Environment(AppModel.self) private var model
 
     private var selectedBinding: ModelRecord? {
         flatten(groups).first(where: isSelected)

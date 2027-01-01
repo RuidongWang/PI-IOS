@@ -1,7 +1,6 @@
 import CryptoKit
 import SwiftUI
 import PIiOSCore
-import PIiOSNet
 
 extension ModelsDevCatalogStore {
     /// 首次获取和重新获取必须用相同的模型 ID 匹配元数据。
@@ -15,11 +14,24 @@ extension ModelsDevCatalogStore {
     }
 }
 
-/// 设置 → 服务器 → 模型服务。获取和导入均通过当前主机的 RACP 连接。
+/// 设置 → 模型服务页面入口（含详情导航栏标题）。
 struct ModelsScreen: View {
-    @EnvironmentObject private var model: AppModel
-    @EnvironmentObject private var connection: ConnectionModel
-    @EnvironmentObject private var catalogStore: ModelsDevCatalogStore
+    var onSelectProvider: ((StoredModelProvider) -> Void)? = nil
+
+    var body: some View {
+        ModelsSetupContent(embeddedInOnboarding: false, onSelectProvider: onSelectProvider)
+            .piDetailNavBar("模型服务")
+    }
+}
+
+/// 可复用的模型服务配置内容；支持独立设置页与首次接入向导第 3 步嵌入两种形态。
+struct ModelsSetupContent: View {
+    var embeddedInOnboarding: Bool = false
+    var onSelectProvider: ((StoredModelProvider) -> Void)? = nil
+
+    @Environment(AppModel.self) private var model
+    @Environment(ConnectionModel.self) private var connection
+    @Environment(ModelsDevCatalogStore.self) private var catalogStore
 
     @State private var serviceName = ProviderProtocolPreset.defaultServiceName
     @State private var baseURL = ProviderProtocolPreset.defaultBaseURL
@@ -156,7 +168,7 @@ struct ModelsScreen: View {
         let query = currentHost.map {
             ProviderKeyQuery(hostID: $0.id, ids: providers.map(\.providerId), revision: KeychainStore.changes.providers)
         }
-        SettingsPage(title: "模型服务") {
+        PIPage(spacing: PISpacing.s16, topPadding: PISpacing.s12) {
             if !providers.isEmpty { configuredProviders(providers) }
             if providers.isEmpty || addingService || !modelDrafts.isEmpty || keyWarning != nil || statusMessage != nil || errorMessage != nil {
                 addService
@@ -165,20 +177,22 @@ struct ModelsScreen: View {
                 PISecondaryButton(title: "添加模型服务") { addingService = true }
                     .accessibilityIdentifier("models.addService")
             }
-            PIGroup {
-                // 展开按钮与导航行同级，避免外层标识覆盖子项的无障碍标识。
-                PIListRow(
-                    title: "高级设置",
-                    showsDivider: showsAdvanced,
-                    action: { withAnimation(PIMotion.quick) { showsAdvanced.toggle() } }
-                ) {
-                    PIRowChevron().rotationEffect(.degrees(showsAdvanced ? 90 : 0))
-                }
-                .accessibilityValue(showsAdvanced ? "已展开" : "已收起")
-                .accessibilityIdentifier("models.advanced")
-                if showsAdvanced {
-                    catalogEntry
-                    serverRecords
+            if !embeddedInOnboarding {
+                PIGroup {
+                    // 展开按钮与导航行同级，避免外层标识覆盖子项的无障碍标识。
+                    PIListRow(
+                        title: "高级设置",
+                        showsDivider: showsAdvanced,
+                        action: { withAnimation(PIMotion.quick) { showsAdvanced.toggle() } }
+                    ) {
+                        PIRowChevron().rotationEffect(.degrees(showsAdvanced ? 90 : 0))
+                    }
+                    .accessibilityValue(showsAdvanced ? "已展开" : "已收起")
+                    .accessibilityIdentifier("models.advanced")
+                    if showsAdvanced {
+                        catalogEntry
+                        serverRecords
+                    }
                 }
             }
         }
@@ -229,6 +243,7 @@ struct ModelsScreen: View {
                     snapshot: provider,
                     host: host,
                     hasLocalProviderKey: hasLocalKey(provider),
+                    presentsInSheet: true,
                     onDeleted: { notice in
                         deletionNotice = notice
                         selectedProvider = nil
@@ -262,11 +277,20 @@ struct ModelsScreen: View {
                     subtitle: "\(provider.models.count) 个模型",
                     icon: "cpu", iconTint: PIColor.accent,
                     showsChevron: true, showsDivider: index != providers.count - 1,
-                    action: { selectedProvider = provider }
+                    action: {
+                        if let onSelectProvider {
+                            onSelectProvider(provider)
+                        } else {
+                            selectedProvider = provider
+                        }
+                    }
                 ) {
                     if hasLocalKey(provider) == false {
-                        Label(ProviderSecretDisplay.localText(hasLocalKey: false), systemImage: "key.fill")
-                            .font(PIFont.caption).foregroundStyle(PIColor.warning)
+                        PIStatusPill(
+                            text: ProviderSecretDisplay.localText(hasLocalKey: false),
+                            icon: "key.fill",
+                            tone: .warning
+                        )
                     }
                 }
                 .accessibilityIdentifier("models.providerRow.\(provider.providerId)")
@@ -354,21 +378,30 @@ struct ModelsScreen: View {
                     .piFieldChrome()
                     .accessibilityIdentifier("models.modelFilter")
                 HStack(spacing: PISpacing.s8) {
-                    Button("全选") {
+                    Button {
                         selectedDraftIDs.formUnion(visibleDrafts.map(\.id))
+                    } label: {
+                        Text("全选")
+                            .font(PIFont.captionStrong)
+                            .foregroundStyle(PIColor.accent)
+                            .frame(minWidth: PIMetrics.minHitTarget, minHeight: PIMetrics.minHitTarget)
+                            .contentShape(Rectangle())
                     }
-                    .buttonStyle(.borderless)
-                    .foregroundStyle(PIColor.accent)
+                    .buttonStyle(.plain)
                     .accessibilityIdentifier("models.selectAll")
-                    Button("取消全选") {
+                    Button {
                         selectedDraftIDs.subtract(visibleDrafts.map(\.id))
+                    } label: {
+                        Text("取消全选")
+                            .font(PIFont.captionStrong)
+                            .foregroundStyle(PIColor.text2)
+                            .frame(minWidth: PIMetrics.minHitTarget, minHeight: PIMetrics.minHitTarget)
+                            .contentShape(Rectangle())
                     }
-                    .buttonStyle(.borderless)
-                    .foregroundStyle(PIColor.text2)
+                    .buttonStyle(.plain)
                     .accessibilityIdentifier("models.selectNone")
                     Spacer()
                 }
-                .font(PIFont.caption)
 
                 let visible = visibleDrafts
                 if visible.isEmpty { Text("没有匹配的模型").piCaption() }

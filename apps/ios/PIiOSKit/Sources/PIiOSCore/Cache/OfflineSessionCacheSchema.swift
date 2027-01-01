@@ -264,6 +264,249 @@ public struct OfflineSessionCacheSnapshot: Codable, Equatable, Sendable {
     }
 }
 
+/// Lightweight per-session index of rows stored in `items` (zero message body / payload decryption).
+public struct OfflineSessionEntrySummary: Equatable, Sendable {
+    public var hostID: UUID?
+    public var sessionId: String
+    public var count: Int
+    public var latestCreatedAt: Date
+    public var hasUnprojectedTurns: Bool
+    public var distinctTurnCount: Int
+
+    public init(
+        hostID: UUID?,
+        sessionId: String,
+        count: Int,
+        latestCreatedAt: Date,
+        hasUnprojectedTurns: Bool = false,
+        distinctTurnCount: Int = 0
+    ) {
+        self.hostID = hostID
+        self.sessionId = sessionId
+        self.count = count
+        self.latestCreatedAt = latestCreatedAt
+        self.hasUnprojectedTurns = hasUnprojectedTurns
+        self.distinctTurnCount = distinctTurnCount
+    }
+
+    public static func == (lhs: Self, rhs: Self) -> Bool {
+        lhs.hostID == rhs.hostID
+            && equalUTF8(lhs.sessionId, rhs.sessionId)
+            && lhs.count == rhs.count
+            && lhs.latestCreatedAt == rhs.latestCreatedAt
+            && lhs.hasUnprojectedTurns == rhs.hasUnprojectedTurns
+            && lhs.distinctTurnCount == rhs.distinctTurnCount
+    }
+
+    public static func summarize(
+        hostID: UUID?,
+        sessionID: String,
+        entries: [OfflineSessionCacheEntry]
+    ) -> OfflineSessionEntrySummary? {
+        guard !entries.isEmpty else { return nil }
+        var latest = Date.distantPast
+        var hasNilTurn = false
+        var turns = Set<Data>()
+        for entry in entries {
+            if entry.createdAt > latest { latest = entry.createdAt }
+            if let turnId = entry.turnId {
+                turns.insert(Data(turnId.utf8))
+            } else {
+                hasNilTurn = true
+            }
+        }
+        return OfflineSessionEntrySummary(
+            hostID: hostID,
+            sessionId: sessionID,
+            count: entries.count,
+            latestCreatedAt: latest,
+            hasUnprojectedTurns: hasNilTurn,
+            distinctTurnCount: turns.count
+        )
+    }
+}
+
+/// Lightweight metadata snapshot across all cached sessions without keeping
+/// decrypted `items` payloads for every session resident in memory.
+public struct OfflineSessionCacheMetadataSnapshot: Equatable, Sendable {
+    public var sessions: [OfflineSessionCacheSession]
+    public var cursors: [OfflineSessionCursor]
+    public var approvals: [OfflineSessionApproval]
+    public var drafts: [OfflineSessionDraft]
+    public var entrySummaries: [OfflineSessionEntrySummary]
+
+    public init(
+        sessions: [OfflineSessionCacheSession] = [],
+        cursors: [OfflineSessionCursor] = [],
+        approvals: [OfflineSessionApproval] = [],
+        drafts: [OfflineSessionDraft] = [],
+        entrySummaries: [OfflineSessionEntrySummary] = []
+    ) {
+        self.sessions = sessions
+        self.cursors = cursors
+        self.approvals = approvals
+        self.drafts = drafts
+        self.entrySummaries = entrySummaries
+    }
+
+    public var totalEntryCount: Int {
+        entrySummaries.reduce(0) { $0 + $1.count }
+    }
+
+    public func entrySummary(hostID: UUID?, sessionID: String) -> OfflineSessionEntrySummary? {
+        entrySummaries.first { $0.hostID == hostID && equalUTF8($0.sessionId, sessionID) }
+    }
+
+    public mutating func setEntrySummary(
+        hostID: UUID?,
+        sessionID: String,
+        summary: OfflineSessionEntrySummary?
+    ) {
+        entrySummaries.removeAll { $0.hostID == hostID && equalUTF8($0.sessionId, sessionID) }
+        if let summary, summary.count > 0 {
+            entrySummaries.append(summary)
+            entrySummaries.sort {
+                OfflineSessionCachePolicy.sessionKey(hostID: $0.hostID, sessionID: $0.sessionId)
+                    < OfflineSessionCachePolicy.sessionKey(hostID: $1.hostID, sessionID: $1.sessionId)
+            }
+        }
+    }
+
+    public func cachedSessionMetadata(hostID: UUID?, sessionID: String) -> OfflineSessionCacheSession? {
+        guard let hostID else { return nil }
+        return sessions
+            .filter { $0.hostID == hostID && equalUTF8($0.id, sessionID) }
+            .max { $0.updatedAt < $1.updatedAt }
+    }
+
+    public func cachedCursor(hostID: UUID?, sessionID: String) -> OfflineSessionCursor? {
+        guard let hostID else { return nil }
+        return cursors
+            .filter { $0.hostID == hostID && equalUTF8($0.sessionId, sessionID) }
+            .max { lhs, rhs in
+                if lhs.updatedAt != rhs.updatedAt { return lhs.updatedAt < rhs.updatedAt }
+                return lhs.sequence < rhs.sequence
+            }
+    }
+
+    public func cachedApprovals(hostID: UUID?, sessionID: String) -> [OfflineSessionApproval] {
+        guard let hostID else { return [] }
+        return OfflineSessionCachePolicy.deduplicatedApprovals(
+            approvals.filter { $0.hostID == hostID && equalUTF8($0.sessionId, sessionID) }
+        ).sorted {
+            if $0.createdAt != $1.createdAt { return $0.createdAt > $1.createdAt }
+            if $0.id != $1.id { return $0.id < $1.id }
+            return $0.id.utf8.lexicographicallyPrecedes($1.id.utf8)
+        }
+    }
+
+    public func cachedDraft(hostID: UUID?, sessionID: String) -> OfflineSessionDraft? {
+        guard let hostID else { return nil }
+        return drafts
+            .filter { $0.hostID == hostID && equalUTF8($0.sessionId, sessionID) }
+            .max { $0.updatedAt < $1.updatedAt }
+    }
+
+    public func sessionIDs(hostID: UUID?) -> [String] {
+        guard let hostID else { return [] }
+        var latestBySession: [Data: (id: String, date: Date)] = [:]
+        func record(_ sessionID: String, _ date: Date) {
+            let key = Data(sessionID.utf8)
+            if let existing = latestBySession[key], existing.date >= date { return }
+            latestBySession[key] = (sessionID, date)
+        }
+        for session in sessions where session.hostID == hostID {
+            record(session.id, session.updatedAt)
+        }
+        for summary in entrySummaries where summary.hostID == hostID && summary.count > 0 {
+            record(summary.sessionId, summary.latestCreatedAt)
+        }
+        for cursor in cursors where cursor.hostID == hostID {
+            record(cursor.sessionId, cursor.updatedAt)
+        }
+        for approval in approvals where approval.hostID == hostID {
+            record(approval.sessionId, approval.createdAt)
+        }
+        for draft in drafts where draft.hostID == hostID {
+            record(draft.sessionId, draft.updatedAt)
+        }
+        return latestBySession.sorted {
+            if $0.value.date != $1.value.date { return $0.value.date > $1.value.date }
+            if $0.value.id != $1.value.id { return $0.value.id < $1.value.id }
+            return $0.key.lexicographicallyPrecedes($1.key)
+        }.map(\.value.id)
+    }
+
+    public mutating func removeSession(hostID: UUID?, sessionID: String) {
+        sessions.removeAll { $0.hostID == hostID && equalUTF8($0.id, sessionID) }
+        entrySummaries.removeAll { $0.hostID == hostID && equalUTF8($0.sessionId, sessionID) }
+        cursors.removeAll { $0.hostID == hostID && equalUTF8($0.sessionId, sessionID) }
+        approvals.removeAll { $0.hostID == hostID && equalUTF8($0.sessionId, sessionID) }
+    }
+
+    public mutating func removeSessionAndDraft(hostID: UUID?, sessionID: String) {
+        removeSession(hostID: hostID, sessionID: sessionID)
+        drafts.removeAll { $0.hostID == hostID && equalUTF8($0.sessionId, sessionID) }
+    }
+
+    public mutating func removeHost(_ hostID: UUID) {
+        sessions.removeAll { $0.hostID == hostID }
+        entrySummaries.removeAll { $0.hostID == hostID }
+        cursors.removeAll { $0.hostID == hostID }
+        approvals.removeAll { $0.hostID == hostID }
+        drafts.removeAll { $0.hostID == hostID }
+    }
+
+    /// Applies session-level retention (up to `CacheRetention.maxSessions`) purely on metadata
+    /// without decrypting or loading any session's `items`.
+    public func prunedSessions() -> (pruned: OfflineSessionCacheMetadataSnapshot, evicted: [(hostID: UUID?, sessionID: String)]) {
+        let sessions = OfflineSessionCachePolicy.deduplicatedSessions(self.sessions)
+        let cursors = OfflineSessionCachePolicy.deduplicatedCursors(self.cursors)
+        let approvals = OfflineSessionCachePolicy.deduplicatedApprovals(self.approvals)
+        let drafts = OfflineSessionCachePolicy.deduplicatedDrafts(self.drafts)
+        var summaryByKey: [String: OfflineSessionEntrySummary] = [:]
+        for summary in entrySummaries where summary.count > 0 {
+            let key = OfflineSessionCachePolicy.sessionKey(hostID: summary.hostID, sessionID: summary.sessionId)
+            summaryByKey[key] = summary
+        }
+        let sortedSummaries = summaryByKey.values.sorted {
+            OfflineSessionCachePolicy.sessionKey(hostID: $0.hostID, sessionID: $0.sessionId)
+                < OfflineSessionCachePolicy.sessionKey(hostID: $1.hostID, sessionID: $1.sessionId)
+        }
+
+        var latestBySession: [String: (hostID: UUID?, sessionID: String, date: Date)] = [:]
+        func record(_ hostID: UUID?, _ sessionID: String, _ date: Date) {
+            let key = OfflineSessionCachePolicy.sessionKey(hostID: hostID, sessionID: sessionID)
+            if let existing = latestBySession[key], existing.date >= date { return }
+            latestBySession[key] = (hostID, sessionID, date)
+        }
+        for session in sessions { record(session.hostID, session.id, session.updatedAt) }
+        for summary in sortedSummaries { record(summary.hostID, summary.sessionId, summary.latestCreatedAt) }
+        for cursor in cursors { record(cursor.hostID, cursor.sessionId, cursor.updatedAt) }
+        for approval in approvals { record(approval.hostID, approval.sessionId, approval.createdAt) }
+        for draft in drafts { record(draft.hostID, draft.sessionId, draft.updatedAt) }
+
+        let plan = CacheRetention.pruneSessions(
+            latestBySession.map { CacheSessionRecord(id: $0.key, createdAt: $0.value.date) }
+        )
+        let kept = Set(plan.kept)
+        func isKept(_ hostID: UUID?, _ sessionID: String) -> Bool {
+            kept.contains(OfflineSessionCachePolicy.sessionKey(hostID: hostID, sessionID: sessionID))
+        }
+        let evicted: [(hostID: UUID?, sessionID: String)] = latestBySession.compactMap { key, info in
+            kept.contains(key) ? nil : (info.hostID, info.sessionID)
+        }
+        let next = OfflineSessionCacheMetadataSnapshot(
+            sessions: sessions.filter { isKept($0.hostID, $0.id) },
+            cursors: cursors.filter { isKept($0.hostID, $0.sessionId) },
+            approvals: approvals.filter { isKept($0.hostID, $0.sessionId) },
+            drafts: drafts.filter { isKept($0.hostID, $0.sessionId) },
+            entrySummaries: sortedSummaries.filter { isKept($0.hostID, $0.sessionId) }
+        )
+        return (next, evicted)
+    }
+}
+
 /// 版本化落盘文件。旧版 `{version:1, entries:[...]}` 仍可解码，其余表按空数组补齐。
 public struct OfflineSessionCacheDocument: Codable, Equatable, Sendable {
     public enum SchemaError: Error { case unsupportedVersion }

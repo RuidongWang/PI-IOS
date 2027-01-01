@@ -1,14 +1,13 @@
 import SwiftUI
 import PIiOSCore
-import PIiOSNet
 
 /// S-01 项目（根）。
 ///
 /// 数据只来自服务器：`project/list` 与 `session/list`；注册走 `project/browse` + `project/register`，
 /// 新建会话走 `session/create`。未连接、无数据、加载失败各自一个状态，没有示例数据。
 struct ProjectsScreen: View {
-    @EnvironmentObject private var model: AppModel
-    @EnvironmentObject private var connection: ConnectionModel
+    @Environment(AppModel.self) private var model
+    @Environment(ConnectionModel.self) private var connection
 
     @State private var showingBrowser = false
     @State private var actionError: String?
@@ -23,11 +22,8 @@ struct ProjectsScreen: View {
             .navigationBarTitleDisplayMode(.large)
             .toolbar {
                 ToolbarItem(placement: .topBarLeading) {
-                    if let host = model.currentHost, connection.state.isOnline {
-                        PIHostBadge(name: host.name, statusDot: connection.state.dotTint)
-                            .accessibilityElement(children: .combine)
-                            .accessibilityValue(host.address)
-                            .accessibilityIdentifier("projects.host")
+                    if !model.hosts.isEmpty {
+                        PIHostSwitcherMenu(identifier: "projects.host")
                     }
                 }
                 ToolbarItem(placement: .topBarTrailing) {
@@ -458,8 +454,8 @@ struct ProjectsScreen: View {
 // MARK: - 目录浏览（AC-08.4）
 
 private struct ProjectBrowserSheet: View {
-    @EnvironmentObject private var model: AppModel
-    @EnvironmentObject private var connection: ConnectionModel
+    @Environment(AppModel.self) private var model
+    @Environment(ConnectionModel.self) private var connection
     @Environment(\.dismiss) private var dismiss
 
     let initialPath: String?
@@ -503,18 +499,14 @@ private struct ProjectBrowserSheet: View {
 
     var body: some View {
         NavigationStack {
-            List {
+            PIPage {
                 if !canUseServer {
-                    Section {
-                        PIStatusBanner(
-                            kind: .warning,
-                            text: lockTitle,
-                            actionTitle: gateActionTitle,
-                            action: performGateAction
-                        )
-                        .listRowInsets(EdgeInsets())
-                        .listRowBackground(Color.clear)
-                    }
+                    PIStatusBanner(
+                        kind: .warning,
+                        text: lockTitle,
+                        actionTitle: gateActionTitle,
+                        action: performGateAction
+                    )
                 }
                 if let directoryError {
                     PIStatusBanner(
@@ -523,82 +515,75 @@ private struct ProjectBrowserSheet: View {
                         action: { Task { await load(path, useInitialPath: false) } },
                         actionIdentifier: "projectBrowser.retry"
                     )
-                    .listRowInsets(EdgeInsets())
-                    .listRowBackground(Color.clear)
                 }
-                Section {
-                    PIFormField(label: "项目名称", error: nameIssue?.message) {
-                        TextField("项目名称", text: projectNameBinding)
-                            .disabled(isRegistering)
-                            .accessibilityIdentifier("projectBrowser.name")
+                PIGroup {
+                    PIFormRow(showsDivider: false) {
+                        PIFormField(label: "项目名称", error: nameIssue?.message) {
+                            TextField("项目名称", text: projectNameBinding)
+                                .disabled(isRegistering)
+                                .accessibilityIdentifier("projectBrowser.name")
+                        }
                     }
-                    .listRowBackground(PIColor.surface)
                 }
 
-                Section {
+                PIGroup("当前目录") {
                     if let path {
-                        Text(path).font(PIFont.metaMono).foregroundStyle(PIColor.text2)
-                            .textSelection(.enabled)
-                            .fixedSize(horizontal: false, vertical: true)
-                            .accessibilityIdentifier("projectBrowser.currentPath")
+                        PIFormRow(showsDivider: isLoading || (canUseServer && (parentPath != nil || !entries.isEmpty || directoryError == nil))) {
+                            Text(path)
+                                .font(PIFont.metaMono)
+                                .foregroundStyle(PIColor.text2)
+                                .textSelection(.enabled)
+                                .fixedSize(horizontal: false, vertical: true)
+                                .frame(maxWidth: .infinity, alignment: .leading)
+                                .accessibilityIdentifier("projectBrowser.currentPath")
+                        }
                     }
                     if isLoading {
-                        HStack(spacing: PISpacing.s8) {
-                            ProgressView()
-                            Text("正在读取目录").piCaption()
+                        PIFormRow(showsDivider: canUseServer && (parentPath != nil || !entries.isEmpty)) {
+                            HStack(spacing: PISpacing.s8) {
+                                ProgressView().controlSize(.small)
+                                Text("正在读取目录").piCaption()
+                                Spacer(minLength: 0)
+                            }
                         }
                     }
                     if canUseServer, let parentPath {
-                        Button {
-                            Task { await load(parentPath) }
-                        } label: {
-                            HStack(spacing: PISpacing.s8) {
-                                Image(systemName: "arrow.up")
-                                    .foregroundStyle(PIColor.accent)
-                                Text("上一级")
-                                    .foregroundStyle(PIColor.text)
-                                Spacer()
-                            }
-                        }
-                        .disabled(isLoading || isRegistering)
+                        PIListRow(
+                            title: "上一级",
+                            icon: "arrow.up",
+                            iconTint: PIColor.accent,
+                            isEnabled: !isLoading && !isRegistering,
+                            showsDivider: !entries.isEmpty || (!isLoading && directoryError == nil),
+                            action: { Task { await load(parentPath) } }
+                        )
                         .accessibilityIdentifier("projectBrowser.parent")
                     }
                     if canUseServer {
-                        ForEach(entries) { entry in
-                            Button {
-                                if entry.isDirectory { Task { await load(entry.id) } }
-                            } label: {
-                                HStack(spacing: PISpacing.s8) {
-                                    Image(systemName: entry.isDirectory ? "folder" : "doc")
-                                        .foregroundStyle(entry.isDirectory ? PIColor.accent : PIColor.text3)
-                                    Text(entry.name)
-                                        .foregroundStyle(entry.isDirectory ? PIColor.text : PIColor.text3)
-                                    Spacer()
-                                    if entry.isDirectory {
-                                        PIRowChevron()
-                                    }
-                                }
-                            }
-                            .disabled(!entry.isDirectory || isLoading || isRegistering)
+                        ForEach(Array(entries.enumerated()), id: \.element.id) { index, entry in
+                            PIListRow(
+                                title: entry.name,
+                                icon: entry.isDirectory ? "folder" : "doc",
+                                iconTint: entry.isDirectory ? PIColor.accent : PIColor.text3,
+                                isEnabled: entry.isDirectory && !isLoading && !isRegistering,
+                                isReadOnly: !entry.isDirectory,
+                                showsChevron: entry.isDirectory,
+                                showsDivider: index < entries.count - 1,
+                                action: entry.isDirectory ? { Task { await load(entry.id) } } : nil
+                            )
                             .accessibilityIdentifier("projectBrowser.entry.\(entry.id)")
                         }
                     }
                     if canUseServer, entries.isEmpty, !isLoading, directoryError == nil {
-                        Text("这个目录没有子目录").piCaption(PIColor.text3)
+                        PIListRow(
+                            title: "这个目录没有子目录",
+                            isReadOnly: true,
+                            showsDivider: false
+                        )
                     }
-                } header: {
-                    Text("当前目录").piCaptionStrong().textCase(nil)
                 }
-                .listRowBackground(PIColor.surface)
-
             }
-            // 标识符挂在这个 List 上，不能挂在外层容器上：容器的 accessibilityIdentifier 会渗到
-            // 直接子元素（底部「注册项目」按钮），把 PIPrimaryButton 自己的 projectBrowser.register 覆盖掉。
+            // 标识符挂在滚动容器上，不覆写底部安全区按钮的 projectBrowser.register。
             .accessibilityIdentifier("projectBrowser.sheet")
-            .scrollContentBackground(.hidden)
-            .scrollDismissesKeyboard(.interactively)
-            .piDismissKeyboardOnTap()
-            .piPageBackground()
             .refreshable {
                 await load(path, useInitialPath: false)
             }

@@ -1,4 +1,4 @@
-import Combine
+import Observation
 import Foundation
 import PIHistoryTestSupport
 import XCTest
@@ -116,9 +116,18 @@ final class SessionPerformanceRepairTests: XCTestCase {
             reads += 1
             if reads == 1 { entered.fulfill(); await gate.wait() }
         }
-        var publications = 0
-        let subscription = session.$view.dropFirst().sink { _ in publications += 1 }
-        defer { subscription.cancel() }
+        final class Counter: @unchecked Sendable {
+            private let lock = NSLock()
+            private var value = 0
+            func increment() { lock.lock(); value += 1; lock.unlock() }
+            var count: Int { lock.lock(); defer { lock.unlock() }; return value }
+        }
+        let publications = Counter()
+        withObservationTracking {
+            _ = session.view
+        } onChange: {
+            publications.increment()
+        }
         let first = Task { await session.refreshView() }
         await fulfillment(of: [entered], timeout: 2)
         var completed = 0
@@ -131,7 +140,7 @@ final class SessionPerformanceRepairTests: XCTestCase {
         for task in burst { await task.value }
         XCTAssertEqual(reads, 2)
         XCTAssertEqual(completed, 20)
-        XCTAssertEqual(publications, 0)
+        XCTAssertEqual(publications.count, 0)
     }
 
     private func checkRefreshCannotOverwriteNewSelectionAfterPausedRead() async {
@@ -185,7 +194,7 @@ final class SessionPerformanceRepairTests: XCTestCase {
             let store = SessionCacheStore(offlineCacheLimit: 200, fileURL: directory.appendingPathComponent("cache.sqlite"),
                 beforeHydratePublish: { entered.signal(); release.wait() })
             defer { release.signal(); try? FileManager.default.removeItem(at: directory) }
-            let signalled = await Task.detached { entered.wait(timeout: .now() + 2) == .success }.value
+            let signalled = await Task.detached { Self.waitSemaphore(entered, seconds: 2) }.value
             XCTAssertTrue(signalled)
             let model = ConnectionModel(cacheStoreOverride: store)
             // AppModel applies persisted retention settings during startup.
@@ -330,6 +339,10 @@ final class SessionPerformanceRepairTests: XCTestCase {
             )
             XCTAssertEqual(merged.map(\.id), ["old-user", "local-user-turn1", "active-assistant"])
         }
+    }
+
+    private nonisolated static func waitSemaphore(_ semaphore: DispatchSemaphore, seconds: TimeInterval) -> Bool {
+        semaphore.wait(timeout: .now() + seconds) == .success
     }
 
     private func echo(id: String, session: String, turn: String, text: String,

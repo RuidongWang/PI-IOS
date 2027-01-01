@@ -2,8 +2,8 @@ import SwiftUI
 import PIiOSCore
 
 struct AdaptorProvidersScreen: View {
-    @EnvironmentObject private var connection: ConnectionModel
-    @EnvironmentObject private var model: AppModel
+    @Environment(ConnectionModel.self) private var connection
+    @Environment(AppModel.self) private var model
 
     /// 列表的「五种现实」由一个状态表达：idle / loading / loaded / failed(+旧数据)。
     /// 只有 `.loaded([])` 才允许画空态；断线与失败都保留上一次成功的数据。

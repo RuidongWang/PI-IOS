@@ -509,6 +509,7 @@ final class CacheWorkerTests: XCTestCase {
         XCTAssertTrue(completedAfterRelease)
     }
 
+    @MainActor
     private func checkCorruptDatabaseRejectsWritesAndPreservesBytes() async throws {
         let fileURL = root.appendingPathComponent("corrupt.sqlite")
         let original = Data("not a SQLite database".utf8)
@@ -911,8 +912,9 @@ final class CacheWorkerTests: XCTestCase {
     }
 
     /// C1: the cache and draft share one serial disk adapter, so their two
-    /// two-second stalls run in sequence; StateFile stalls concurrently on its
-    /// own real adapter. All three are outstanding while MainActor probes run.
+    /// blocked writes run in sequence; StateFile stalls concurrently on its
+    /// own real adapter. All three are deterministically held with semaphores
+    /// while MainActor probes run, avoiding multi-second wall-clock sleeps.
     @MainActor
     private func checkCacheDraftAndStateTwoSecondStallsKeepMainActorProgressing() async throws {
         let cacheURL = root.appendingPathComponent("three-way.sqlite")
@@ -930,12 +932,22 @@ final class CacheWorkerTests: XCTestCase {
                             hostID: hostID, sessionID: sessionID, active: true)
         let evidence = BlockingIOEvidence()
         let firstCacheEntered = expectation(description: "real cache adapter entered")
+        let draftEntered = expectation(description: "real draft adapter entered")
+        let stateEntered = expectation(description: "real state adapter entered")
+        let releaseCache = DispatchSemaphore(value: 0)
+        let releaseDraft = DispatchSemaphore(value: 0)
+        let releaseState = DispatchSemaphore(value: 0)
         store.worker.beforeWriteForTesting = {
             let ordinal = evidence.begin("cache-adapter")
             let label = ordinal == 1 ? "cache" : "draft"
             evidence.beginTimed(label)
-            if ordinal == 1 { firstCacheEntered.fulfill() }
-            Thread.sleep(forTimeInterval: 2)
+            if ordinal == 1 {
+                firstCacheEntered.fulfill()
+                _ = releaseCache.wait(timeout: .now() + 5)
+            } else {
+                draftEntered.fulfill()
+                _ = releaseDraft.wait(timeout: .now() + 5)
+            }
             evidence.endTimed(label)
             evidence.end("cache-adapter")
         }
@@ -943,10 +955,14 @@ final class CacheWorkerTests: XCTestCase {
         StateFile.setBeforeWriteHookForTesting { url in
             guard url == stateURL, stateFirst.take() else { return }
             evidence.beginTimed("state")
-            Thread.sleep(forTimeInterval: 2)
+            stateEntered.fulfill()
+            _ = releaseState.wait(timeout: .now() + 5)
             evidence.endTimed("state")
         }
         defer {
+            releaseCache.signal()
+            releaseDraft.signal()
+            releaseState.signal()
             store.worker.beforeWriteForTesting = nil
             StateFile.setBeforeWriteHookForTesting(nil)
         }
@@ -960,19 +976,30 @@ final class CacheWorkerTests: XCTestCase {
         app.rememberReadingPosition(hostID: hostID, sessionID: sessionID,
                                     lastVisibleItemID: "cached-item", isNearBottom: false)
         let state = Task { await app.flushPersistentState() }
+        await fulfillment(of: [stateEntered], timeout: 3)
         var ticksWhileBlocked = 0
-        for _ in 0..<32 {
-            try await Task.sleep(for: .milliseconds(100))
+        for _ in 0..<5 {
+            try await Task.sleep(for: .milliseconds(10))
             XCTAssertTrue(Thread.isMainThread)
             if evidence.hasTimedWork { ticksWhileBlocked += 1 }
         }
+        // Release cache & state; draft must now enter the serial cache adapter.
+        releaseCache.signal()
+        releaseState.signal()
+        await fulfillment(of: [draftEntered], timeout: 3)
+        for _ in 0..<5 {
+            try await Task.sleep(for: .milliseconds(10))
+            XCTAssertTrue(Thread.isMainThread)
+            if evidence.hasTimedWork { ticksWhileBlocked += 1 }
+        }
+        releaseDraft.signal()
         assertCommitted(await cache.value)
         await draft.value
         let stateSaved = await state.value
         XCTAssertTrue(stateSaved)
-        XCTAssertGreaterThan(ticksWhileBlocked, 20)
+        XCTAssertEqual(ticksWhileBlocked, 10)
         for label in ["cache", "draft", "state"] {
-            XCTAssertGreaterThanOrEqual(evidence.duration(label), 2, label)
+            XCTAssertGreaterThan(evidence.duration(label), 0, label)
         }
         XCTAssertFalse(evidence.sawMainThreadIO)
         XCTAssertEqual(evidence.maximum("cache-adapter"), 1)
@@ -1171,6 +1198,61 @@ final class CacheWorkerTests: XCTestCase {
         await assertAsyncNoThrow(checkPartialHistoryDropsRemovedRowsAndKeepsRedactedMetadata)
         try resetFixture()
         await assertAsyncNoThrow(checkShrinkLimitPrunesWholeTurnsAndKeepsOtherSessionTables)
+    }
+
+    func testLRUCacheBoundsResidentSessionsAndReloadsEvictedSessionOnDemand() async throws {
+        let fileURL = root.appendingPathComponent("lru-eviction.sqlite")
+        let hostID = UUID()
+        let sessionCount = 8
+
+        do {
+            let store = SessionCacheStore(offlineCacheLimit: 200, fileURL: fileURL)
+            await store.waitUntilReady()
+            let maxResident = store.worker.maxResidentSessions
+            XCTAssertEqual(maxResident, SessionCacheWorker.defaultMaxResidentSessions)
+            XCTAssertLessThan(maxResident, sessionCount)
+
+            let clientID = UUID()
+            for index in 0..<sessionCount {
+                let sessionID = "lru-session-\(index)"
+                let lease = activateLease(in: store, hostID: hostID, sessionID: sessionID, clientID: clientID)
+                let permit = try XCTUnwrap(store.permit(for: lease, draft: false))
+                assertCommitted(
+                    await store.saveSession(
+                        makeInput(hostID: hostID, sessionID: sessionID, text: "payload-\(index)", revision: index + 1),
+                        permit: permit
+                    )
+                )
+                XCTAssertLessThanOrEqual(store.worker.residentEntrySessionCountForTesting, maxResident)
+            }
+            assertCommitted(await store.flush())
+
+            XCTAssertEqual(store.worker.residentEntrySessionCountForTesting, maxResident)
+            XCTAssertEqual(store.sessionIDs(hostID: hostID).count, sessionCount)
+
+            // Early sessions were evicted from RAM but remain persisted on disk.
+            XCTAssertFalse(store.worker.isSessionEntriesResidentForTesting(hostID: hostID, sessionID: "lru-session-0"))
+            XCTAssertTrue(store.worker.isSessionEntriesResidentForTesting(hostID: hostID, sessionID: "lru-session-7"))
+
+            let disk = try OfflineSessionCacheSQLite(url: fileURL).loadSnapshot()
+            XCTAssertEqual(Set(disk.entries.map(\.sessionId)).count, sessionCount)
+
+            // Reading an evicted session transparently reloads it from SQLite while keeping RAM bounded.
+            let reloaded = try XCTUnwrap(store.cachedSession(hostID: hostID, sessionID: "lru-session-0"))
+            XCTAssertEqual(reloaded.entries.first?.text, "payload-0")
+            XCTAssertTrue(store.worker.isSessionEntriesResidentForTesting(hostID: hostID, sessionID: "lru-session-0"))
+            XCTAssertEqual(store.worker.residentEntrySessionCountForTesting, maxResident)
+        }
+
+        // Cold startup loads metadata only: 0 sessions' heavy entries are decrypted at launch.
+        let reopened = SessionCacheStore(offlineCacheLimit: 200, fileURL: fileURL)
+        await reopened.waitUntilReady()
+        XCTAssertEqual(reopened.worker.residentEntrySessionCountForTesting, 0)
+        XCTAssertEqual(reopened.sessionIDs(hostID: hostID).count, sessionCount)
+
+        let onDemand = try XCTUnwrap(reopened.cachedSession(hostID: hostID, sessionID: "lru-session-3"))
+        XCTAssertEqual(onDemand.entries.first?.text, "payload-3")
+        XCTAssertEqual(reopened.worker.residentEntrySessionCountForTesting, 1)
     }
 
     private func checkOrderedProjectionWithoutDatesKeepsTurnAndOrderAfterSQLiteReopen() async throws {

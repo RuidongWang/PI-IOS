@@ -43,8 +43,9 @@ struct WorkspaceReviewLimits {
 }
 
 struct WorkspaceReflectionScreen: View {
-    @EnvironmentObject private var store: WorkspaceStore
+    @Environment(WorkspaceStore.self) private var store
     @State private var limits = WorkspaceReviewLimits()
+    @State private var localModel = WorkspaceLocalModelSelection()
     @State private var page = 0
     @State private var confirmation: Authorization?
 
@@ -58,10 +59,14 @@ struct WorkspaceReflectionScreen: View {
 
     private let materials = "只将已保存的目标、验收条件、交付文本与返工证据发送给所选模型。不会读取项目文件、对话或记忆。"
     private func coverage(_ board: WorkspaceBoard) -> String {
-        guard let settings = board.reviewSettings else { return "当前主机按整个项目复盘，更新 PI-adaptor 后可按助手和群组设置。" }
+        guard let settings = board.reviewSettings else { return "当前主机按整个项目复盘，更新 PI-adaptor 后可按助手和团队设置。" }
         if !settings.hasEnabledTargets { return "已暂停全部对象的复盘。" }
         let evolving = settings.bots.values.filter(\.canEvolve).count + settings.teams.values.filter(\.canEvolve).count
-        return "已选 \(settings.enabledBotCount) 个助手、\(settings.enabledTeamCount) 个群组，其中 \(evolving) 个开启持续进化。"
+        return "已选 \(settings.enabledBotCount) 个助手、\(settings.enabledTeamCount) 个团队，其中 \(evolving) 个开启持续进化。"
+    }
+
+    private var canAuthorizeWithLocalModel: Bool {
+        !store.blocked && localModel.isValid(in: store.providers)
     }
 
     var body: some View {
@@ -89,6 +94,17 @@ struct WorkspaceReflectionScreen: View {
         }
         .navigationTitle("闲时复盘")
         .refreshable { await store.refresh(models: true) }
+        .onAppear {
+            localModel.syncInitial(providerID: store.providerID, modelID: store.modelID, providers: store.providers)
+        }
+        .onChange(of: store.providers) { _, next in
+            localModel.syncInitial(providerID: store.providerID, modelID: store.modelID, providers: next)
+        }
+        .onChange(of: store.providerID) { _, nextProviderID in
+            if !localModel.initialized {
+                localModel.syncInitial(providerID: nextProviderID, modelID: store.modelID, providers: store.providers)
+            }
+        }
         .confirmationDialog(
             "授权当前主机闲时复盘？",
             isPresented: Binding(get: { confirmation != nil }, set: { if !$0 { confirmation = nil } }),
@@ -123,10 +139,11 @@ struct WorkspaceReflectionScreen: View {
     }
 
     private func prepare(_ board: WorkspaceBoard) {
-        guard store.canSend, var command = limits.command(for: board) else { return }
-        store.configure(&command)
+        guard canAuthorizeWithLocalModel, var command = limits.command(for: board) else { return }
+        localModel.configure(&command, providers: store.providers)
+        let selectedProvider = localModel.provider(in: store.providers)
         let summary = """
-        \(store.modelID) · \(store.provider?.baseUrl ?? "")
+        \(localModel.modelID) · \(selectedProvider?.baseUrl ?? "")
         \(coverage(board))\(limits.summary)
         \(materials)
         手机离线时也可能产生费用。授权仅保存在当前主机进程，可随时撤销，服务重启后失效。不会自动写入项目或记忆。
@@ -140,8 +157,12 @@ struct WorkspaceReflectionScreen: View {
             activeGrant(grant, board: board)
         } else {
             let unlimited = board.supportsUnlimitedReview == true
-            WorkspaceFieldNote(text: coverage(board) + "复盘包括已交付、已人工接收或失败的历史任务，以及授权期间新结束的任务。")
-            WorkspaceModelPickerGroup(title: "复盘模型")
+            PIInlineMessage(kind: .info, text: coverage(board))
+            WorkspaceModelPickerGroup(
+                title: "复盘模型",
+                providerID: $localModel.providerID,
+                modelID: $localModel.modelID
+            )
             PIGroup("触发条件与额度") {
                 PIPickerRow(title: "空闲时长", selection: $limits.idleMinutes) {
                     ForEach([5, 15, 30, 60], id: \.self) { Text("\($0) 分钟").tag($0) }
@@ -166,8 +187,8 @@ struct WorkspaceReflectionScreen: View {
             if limits.hasUnlimited {
                 PIInlineMessage(kind: .warning, text: "已选择不限。手机离线后仍可能持续计费，模型本身的上下文和输出限制仍然有效。")
             }
-            WorkspaceFieldNote(text: materials + "已完成复盘的任务不会重复处理。前台工作优先，授权在服务重启后失效。")
-            PIPrimaryButton(title: "核对并授权闲时复盘", isEnabled: limits.command(for: board) != nil && store.canSend,
+            PIInlineMessage(kind: .info, text: "仅发送目标、验收条件、交付与返工记录，不读项目文件或对话；重启后失效。")
+            PIPrimaryButton(title: "核对并授权闲时复盘", isEnabled: limits.command(for: board) != nil && canAuthorizeWithLocalModel,
                             identifier: "workspace.reflection.authorize") { prepare(board) }
         }
     }
@@ -189,7 +210,7 @@ struct WorkspaceReflectionScreen: View {
                 Text("空闲 \(grant.intervalMinutes) 分钟 · " + tokens).piCaption()
                 Text("\(grant.modelId) · \(grant.baseUrl)").font(PIFont.metaMono).foregroundStyle(PIColor.text2)
                 if grant.remaining == 0 && grant.unlimitedCount != true {
-                    WorkspaceFieldNote(text: "次数已用完。仍可撤销正在进行的复盘。")
+                    PIInlineMessage(kind: .info, text: "次数已用完，仍可撤销正在进行的复盘。")
                 }
                 PIDecisionButton(kind: .danger, title: "撤销闲时复盘授权", isEnabled: !store.blocked) {
                     var command = WorkspaceCommand(.idleReview, id: grant.id)
@@ -198,7 +219,6 @@ struct WorkspaceReflectionScreen: View {
                 }
                 .accessibilityIdentifier("workspace.reflection.revoke")
             }
-            WorkspaceFieldNote(text: coverage(board) + materials + "撤销或服务重启后停止。复盘不会自动保存记忆或写入项目。")
         }
     }
 
@@ -235,12 +255,12 @@ struct WorkspaceReflectionScreen: View {
 
     private func owner(_ run: WorkspaceBoard.Run, board: WorkspaceBoard?) -> String {
         if run.teamId.isEmpty { return run.member(run.botId ?? run.coordinator) }
-        return board?.teams.first { $0.id == run.teamId }?.name ?? "已移除群组"
+        return board?.teams.first { $0.id == run.teamId }?.name ?? "已移除团队"
     }
 }
 
 struct WorkspaceReflectionCard: View {
-    @EnvironmentObject private var store: WorkspaceStore
+    @Environment(WorkspaceStore.self) private var store
     let run: WorkspaceBoard.Run
     @State private var showRevision = true
 
@@ -290,7 +310,7 @@ struct WorkspaceReflectionCard: View {
         if let followUp = store.board?.runs.first(where: { $0.sourceRunId == run.id }) {
             PISecondaryButton(title: "查看改进任务 · \(followUp.stateTitle)") { store.open(.task(followUp.id)) }
         } else if !canEvolve {
-            WorkspaceFieldNote(text: "此任务所属助手或群组的持续进化已暂停。复盘记录仍可查看。")
+            PIInlineMessage(kind: .info, text: "此任务所属对象的持续进化已暂停。")
         } else if !reflection.analysis.isEmpty || !reflection.revision.isEmpty {
             PIPrimaryButton(title: "创建改进草稿", isEnabled: !store.blocked, identifier: "workspace.reflection.improve") {
                 Task {
@@ -300,7 +320,6 @@ struct WorkspaceReflectionCard: View {
                     store.open(.task(followUp.id))
                 }
             }
-            WorkspaceFieldNote(text: "创建独立的文稿任务，不自动执行。若要交付文件，请编辑新任务并重新确认目标。")
         }
     }
 
