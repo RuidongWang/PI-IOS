@@ -138,6 +138,8 @@ struct LogsScreen: View {
                 PISectionHeader(text: "最近日志")
                 Spacer()
                 Text("\(records.count) 条").piCaption().monospacedDigit()
+                    .lineLimit(1)
+                    .fixedSize(horizontal: true, vertical: false)
                     .padding(.trailing, PISpacing.s8)
                     .accessibilityIdentifier("logs.countText")
             }
@@ -175,7 +177,7 @@ struct LogsScreen: View {
                 }
             }
         }
-        .piContentSurface(cornerRadius: PIRadius.control)
+        .piContentSurface(cornerRadius: PIRadius.group)
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier("logs.preview")
     }

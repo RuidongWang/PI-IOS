@@ -117,14 +117,24 @@ struct WorkspaceBotModelEditor: View {
                 if supportsPinning { providerPicker }
                 if !supportsPinning || provider != nil { modelPicker }
                 if !levels.isEmpty || !draft.thinking.isEmpty {
-                    PIPickerRow(title: "思考强度", selection: $draft.thinking, showsDivider: false) {
+                    let thinkingDisplay: String = {
+                        if draft.thinking.isEmpty { return "跟随模型" }
+                        if !levels.contains(draft.thinking) { return "不可用 · " + draft.thinking }
+                        return draft.thinking
+                    }()
+                    PIPickerRow(
+                        title: "思考强度",
+                        selection: $draft.thinking,
+                        displayValue: thinkingDisplay,
+                        showsDivider: false,
+                        identifier: "workspace.bot.thinking"
+                    ) {
                         Text("跟随模型").tag("")
                         if !draft.thinking.isEmpty && !levels.contains(draft.thinking) {
                             Text("当前不可用 · " + draft.thinking).tag(draft.thinking)
                         }
                         ForEach(levels, id: \.self) { Text($0).tag($0) }
                     }
-                    .accessibilityIdentifier("workspace.bot.thinking")
                 }
             }
             if let issue = draft.issue(in: store.providers, supportsPinning: supportsPinning) {
@@ -145,28 +155,57 @@ struct WorkspaceBotModelEditor: View {
     }
 
     private var providerPicker: some View {
-        PIPickerRow(title: "服务商", selection: Binding(
-            get: { draft.legacyModel ? nil : draft.providerID },
-            set: { (id: String?) in
-                guard let id else { return }
-                if id.isEmpty { draft.chooseProvider(nil) }
-                else if let chosen = store.providers.first(where: { $0.id == id }) { draft.chooseProvider(chosen) }
-            }), showsDivider: provider != nil || !levels.isEmpty || !draft.thinking.isEmpty) {
-                Text("跟随默认").tag(Optional(""))
-                if draft.legacyModel { Text("沿用原模型").tag(nil as String?) }
-                if provider == nil && !draft.providerID.isEmpty && !store.providers.contains(where: { $0.id == draft.providerID }) {
-                    Text("服务不可用").tag(Optional(draft.providerID))
-                }
-                ForEach(store.providers) { item in
-                    Text(WorkspaceBotModelDraft.providerTitle(item, in: store.providers)).tag(Optional(item.id))
-                }
+        let providerDisplay: String = {
+            if draft.legacyModel { return "沿用原模型" }
+            if draft.providerID.isEmpty { return "跟随默认" }
+            if let provider { return WorkspaceBotModelDraft.providerTitle(provider, in: store.providers) }
+            if let matched = store.providers.first(where: { $0.id == draft.providerID }) {
+                return WorkspaceBotModelDraft.providerTitle(matched, in: store.providers)
             }
-            .accessibilityIdentifier("workspace.bot.provider")
+            return "服务不可用"
+        }()
+        return PIPickerRow(
+            title: "服务商",
+            selection: Binding(
+                get: { draft.legacyModel ? nil : draft.providerID },
+                set: { (id: String?) in
+                    guard let id else { return }
+                    if id.isEmpty { draft.chooseProvider(nil) }
+                    else if let chosen = store.providers.first(where: { $0.id == id }) { draft.chooseProvider(chosen) }
+                }
+            ),
+            displayValue: providerDisplay,
+            truncationMode: .middle,
+            showsDivider: provider != nil || !levels.isEmpty || !draft.thinking.isEmpty,
+            identifier: "workspace.bot.provider"
+        ) {
+            Text("跟随默认").tag(Optional(""))
+            if draft.legacyModel { Text("沿用原模型").tag(nil as String?) }
+            if provider == nil && !draft.providerID.isEmpty && !store.providers.contains(where: { $0.id == draft.providerID }) {
+                Text("服务不可用").tag(Optional(draft.providerID))
+            }
+            ForEach(store.providers) { item in
+                Text(WorkspaceBotModelDraft.providerTitle(item, in: store.providers)).tag(Optional(item.id))
+            }
+        }
     }
 
     private var modelPicker: some View {
-        PIPickerRow(title: "模型", selection: Binding(get: { draft.modelID }, set: { draft.chooseModel($0) }),
-                           showsDivider: !levels.isEmpty || !draft.thinking.isEmpty) {
+        let modelDisplay: String = {
+            if draft.modelID.isEmpty { return supportsPinning ? "请选择" : "跟随默认" }
+            if let matched = models.first(where: { $0.id == draft.modelID }) {
+                return WorkspaceBotModelDraft.modelTitle(matched, in: models)
+            }
+            return "不可用 · " + draft.modelID
+        }()
+        return PIPickerRow(
+            title: "模型",
+            selection: Binding(get: { draft.modelID }, set: { draft.chooseModel($0) }),
+            displayValue: modelDisplay,
+            truncationMode: .middle,
+            showsDivider: !levels.isEmpty || !draft.thinking.isEmpty,
+            identifier: "workspace.bot.model"
+        ) {
             if !supportsPinning { Text("跟随默认").tag("") }
             else if draft.modelID.isEmpty { Text("请选择").tag("") }
             if !draft.modelID.isEmpty && !models.contains(where: { $0.id == draft.modelID }) {
@@ -176,6 +215,5 @@ struct WorkspaceBotModelEditor: View {
                 Text(WorkspaceBotModelDraft.modelTitle(model, in: models)).tag(model.id)
             }
         }
-        .accessibilityIdentifier("workspace.bot.model")
     }
 }

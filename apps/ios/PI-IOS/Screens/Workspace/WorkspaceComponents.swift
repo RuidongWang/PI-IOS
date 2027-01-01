@@ -13,11 +13,14 @@ struct WorkspaceSectionAction: View {
     let action: () -> Void
 
     var body: some View {
-        HStack {
+        HStack(spacing: PISpacing.s8) {
             PISectionHeader(text: title)
-            Spacer(minLength: 0)
+                .lineLimit(1)
+            Spacer(minLength: PISpacing.s4)
             Button(action: action) {
                 Text(actionTitle).piCaptionStrong(PIColor.accent)
+                    .lineLimit(1)
+                    .fixedSize(horizontal: true, vertical: false)
                     .padding(.horizontal, PISpacing.s8)
                     .frame(minHeight: PIMetrics.minHitTarget)
                     .contentShape(Rectangle())
@@ -421,25 +424,37 @@ struct WorkspaceBudgetBar: View {
         (run.maxSeconds > 0 && Double(run.elapsed / 1000) / Double(run.maxSeconds) >= 0.85)
     }
 
+    private var requestAndTokenLine: String {
+        "请求 \(run.requestUsage) · Token \(WorkspaceTokenBudget.usage(run.tokens, limit: run.maxTokens, compact: true))"
+    }
+
+    private var timeAndRepairLine: String {
+        "\(run.compactDurationUsage) · 返工 \(run.repairUsage)"
+    }
+
     private var summaryLine: String {
-        let parts = [
-            "请求 \(run.requestUsage)",
-            "Token \(WorkspaceTokenBudget.usage(run.tokens, limit: run.maxTokens, compact: true))",
-            run.compactDurationUsage,
-            "返工 \(run.repairUsage)",
-        ]
-        return parts.joined(separator: " · ")
+        requestAndTokenLine + " · " + timeAndRepairLine
     }
 
     var body: some View {
-        Text(summaryLine)
-            .font(PIFont.metaSmall)
-            .monospacedDigit()
-            .foregroundStyle(anyNearLimit ? PIColor.warning : PIColor.text3)
-            .fixedSize(horizontal: false, vertical: true)
-            .frame(maxWidth: .infinity, alignment: .leading)
-            .accessibilityElement(children: .ignore)
-            .accessibilityLabel(run.budgetSummary)
+        let tint = anyNearLimit ? PIColor.warning : PIColor.text3
+        ViewThatFits(in: .horizontal) {
+            Text(summaryLine)
+                .lineLimit(1)
+                .fixedSize(horizontal: true, vertical: false)
+            VStack(alignment: .leading, spacing: 2) {
+                Text(requestAndTokenLine)
+                    .fixedSize(horizontal: false, vertical: true)
+                Text(timeAndRepairLine)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+        }
+        .font(PIFont.metaSmall)
+        .monospacedDigit()
+        .foregroundStyle(tint)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel(run.budgetSummary)
     }
 }
 
@@ -574,8 +589,10 @@ struct WorkspaceToggleRow: View {
             Toggle(isOn: $isOn) {
                 VStack(alignment: .leading, spacing: 2) {
                     Text(title).piRowTitle()
+                        .fixedSize(horizontal: false, vertical: true)
                     if let subtitle, !subtitle.isEmpty {
                         Text(subtitle).piCaption()
+                            .fixedSize(horizontal: false, vertical: true)
                     }
                 }
             }
@@ -605,6 +622,8 @@ struct WorkspaceNumberRow: View {
                     .accessibilityLabel(title)
                 if let unit {
                     Text(unit).piCaption(PIColor.text3)
+                        .lineLimit(1)
+                        .fixedSize(horizontal: true, vertical: false)
                 }
             }
         }
@@ -738,9 +757,12 @@ struct WorkspaceModelPickerGroup: View {
                     showsDivider: false
                 )
             } else {
+                let providerDisplay = activeProvider?.name ?? "请重新选择服务"
+                let modelDisplay = activeProvider?.models.first(where: { $0.id == activeModelID })?.displayName ?? "请选择模型"
                 PIPickerRow(
                     title: "服务",
                     selection: providerSelection,
+                    displayValue: providerDisplay,
                     showsDivider: true
                 ) {
                     if activeProviderID.isEmpty { Text("请重新选择服务").tag("") }
@@ -749,6 +771,8 @@ struct WorkspaceModelPickerGroup: View {
                 PIPickerRow(
                     title: externalModelID == nil ? "默认模型" : "模型",
                     selection: modelSelection,
+                    displayValue: modelDisplay,
+                    truncationMode: .middle,
                     showsDivider: false
                 ) {
                     if activeModelID.isEmpty { Text("请选择模型").tag("") }

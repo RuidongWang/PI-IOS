@@ -171,7 +171,7 @@ struct PersistentExecutionFields: View {
             VStack(alignment: .leading, spacing: PISpacing.s4) {
                 Toggle(title, isOn: isOn)
                     .font(PIFont.listTitle)
-                    .foregroundStyle(PIColor.text)
+                    .foregroundStyle(disabled ? PIColor.text2 : PIColor.text)
                     .tint(PIColor.accent)
                     .disabled(disabled)
                 if let subtitle, !subtitle.isEmpty {

@@ -181,6 +181,9 @@ public struct WorkspaceBoard: Decodable, Sendable {
     }
     public struct Message: Decodable, Equatable, Sendable, Identifiable {
         public let id, text, author: String
+        /// The user's opening message and every reply in that round share this ID.
+        public let discussionId, replyTo, outcome: String?
+        public let tools: [Step.ToolTrace]?
         public let routineRunId, routineName: String?
         public let routineFailed: Bool?
         public let manualRoutine: Bool?
@@ -193,8 +196,27 @@ public struct WorkspaceBoard: Decodable, Sendable {
         public let messages: [Message]
         public let archivedResultCount: Int?
         public let pending, error: String?
+        public struct Discussion: Decodable, Equatable, Sendable {
+            public let botId, mode: String
+            public let toolPolicy: WorkspaceToolPolicy?
+            public let focus: String?
+        }
+        public let discussion: Discussion?
+        public let discussionStopped: Bool?
         public let readOnlyTools: Bool?
         public var isPrivate: Bool { !botId.isEmpty }
+
+        public var discussionMembers: [Bot] {
+            guard !isPrivate, !teamId.isEmpty, (2...6).contains(members.count),
+                  Set(members.map(\.id)).count == members.count,
+                  members.contains(where: { $0.id == coordinator }) else { return [] }
+            return members
+        }
+
+        public var pendingDiscussionID: String? {
+            guard !isPrivate, let pending, messages.last?.discussionId == pending else { return nil }
+            return pending
+        }
     }
     public struct Memory: Decodable, Sendable, Identifiable {
         public let id, text, scope, target, source: String
@@ -571,7 +593,8 @@ public struct WorkspaceTemplate: Decodable, Sendable {
 /// A logical operation keeps its identity across retries. Credentials do not belong in a saved draft.
 public struct WorkspaceCommand: Codable, Equatable, Sendable {
     public enum Action: String, Codable, Sendable {
-        case bot, team, topic, topicSettings, memory, `import`, remove, send, draft, plan, start, resume, pause
+        case bot, team, topic, topicSettings, memory, `import`, remove, send, discuss, stopDiscussion
+        case draft, plan, start, resume, pause
         case edit, cancel, accept, revise, routine, editRoutine, runRoutineNow, routineSettings, delegate, revoke, toggle, idleReview, reviewSetting, improve
         case designBot, createDesignedBot, discardBotDesign, taskBudgetDefaults
     }
@@ -986,11 +1009,15 @@ extension WorkspaceBoard {
             members.map { $0.resolvedModel(providerId: provider, baseUrl: base, modelId: model) }
         }
         switch command.action {
-        case .send, .designBot, .idleReview:
+        case .send, .discuss, .designBot, .idleReview:
             guard let id = command.providerId, let base = command.baseUrl, let model = command.modelId else { return [] }
             let fallback = WorkspaceModelBinding(providerId: id, baseUrl: base, modelId: model)
             if command.action == .idleReview { return command.enabled == true ? [fallback] : [] }
             guard let topic = topics.first(where: { $0.id == command.topicId }) else { return [] }
+            if command.action == .discuss {
+                guard command.botId == nil else { return [] }
+                return resolve(topic.discussionMembers, id, base, model)
+            }
             let actorID = command.action == .designBot ? chiefId : (command.botId ?? topic.coordinator)
             guard let bot = topic.members.first(where: { $0.id == actorID }) else { return [] }
             return resolve([bot], id, base, model)

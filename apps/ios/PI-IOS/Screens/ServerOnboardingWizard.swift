@@ -133,6 +133,7 @@ struct ServerOnboardingWizard: View {
             }
             .piPageBackground()
             .piDetailNavBar("接入服务器")
+            .piKeyboardDoneToolbar()
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
                     Button("关闭") { dismiss() }
@@ -184,6 +185,8 @@ struct ServerOnboardingWizard: View {
                             .accessibilityHidden(true)
                         Text(Step.connect.title)
                             .font(PIFont.captionStrong)
+                            .lineLimit(1)
+                            .fixedSize(horizontal: true, vertical: false)
                     }
                     .foregroundStyle(PIColor.accent)
                     .frame(minHeight: PIMetrics.minHitTarget)
@@ -197,9 +200,12 @@ struct ServerOnboardingWizard: View {
                 Text("·").piCaption(PIColor.text3).accessibilityHidden(true)
             }
             Text(step.title).piRowTitle()
-            Spacer(minLength: 0)
+                .lineLimit(1)
+            Spacer(minLength: PISpacing.s4)
             Text("\(step.rawValue) / \(Step.allCases.count)").piCaption()
                 .monospacedDigit()
+                .lineLimit(1)
+                .fixedSize(horizontal: true, vertical: false)
         }
         .padding(.horizontal, PIMetrics.pageMargin)
         .padding(.vertical, step == .deploy ? 0 : PISpacing.s8)

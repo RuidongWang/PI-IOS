@@ -47,6 +47,7 @@ struct PIConfirmationSheet: View {
     let model: PIConfirmationSheetModel
     let onCancel: () -> Void
     let onConfirm: () -> Void
+    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
 
     var body: some View {
         VStack(spacing: 0) {
@@ -129,20 +130,65 @@ struct PIConfirmationSheet: View {
 
     private func factRow(_ fact: PIConfirmationFact, showsDivider: Bool) -> some View {
         PIFormRow(showsDivider: showsDivider, minHeight: PIMetrics.minHitTarget) {
-            HStack(alignment: .firstTextBaseline, spacing: PISpacing.s12) {
-                Text(fact.label)
-                    .piCaption(PIColor.text2)
-                    .fixedSize(horizontal: true, vertical: false)
-                Spacer(minLength: PISpacing.s8)
-                if let tone = fact.pillTone {
-                    PIStatusPill(text: fact.value, tone: tone)
+            if let tone = fact.pillTone {
+                if dynamicTypeSize.isAccessibilitySize {
+                    VStack(alignment: .leading, spacing: PISpacing.s4) {
+                        Text(fact.label).piCaption(PIColor.text2)
+                        PIStatusPill(text: fact.value, tone: tone)
+                    }
+                    .frame(maxWidth: .infinity, alignment: .leading)
                 } else {
+                    ViewThatFits(in: .horizontal) {
+                        HStack(alignment: .center, spacing: PISpacing.s12) {
+                            Text(fact.label)
+                                .piCaption(PIColor.text2)
+                                .lineLimit(1)
+                                .fixedSize(horizontal: true, vertical: false)
+                            Spacer(minLength: PISpacing.s8)
+                            PIStatusPill(text: fact.value, tone: tone)
+                        }
+                        VStack(alignment: .leading, spacing: PISpacing.s4) {
+                            Text(fact.label).piCaption(PIColor.text2)
+                            PIStatusPill(text: fact.value, tone: tone)
+                        }
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                    }
+                }
+            } else {
+                let valueFont = fact.isMonospaced ? PIFont.metaMono : PIFont.body.weight(.medium)
+                let stacked = VStack(alignment: .leading, spacing: PISpacing.s4) {
+                    Text(fact.label)
+                        .piCaption(PIColor.text2)
+                        .fixedSize(horizontal: false, vertical: true)
                     Text(fact.value)
-                        .font(fact.isMonospaced ? PIFont.metaMono : PIFont.body.weight(.medium))
+                        .font(valueFont)
                         .monospacedDigit()
                         .foregroundStyle(PIColor.text)
-                        .multilineTextAlignment(.trailing)
+                        .multilineTextAlignment(.leading)
                         .fixedSize(horizontal: false, vertical: true)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                }
+                .frame(maxWidth: .infinity, alignment: .leading)
+
+                if dynamicTypeSize.isAccessibilitySize || fact.value.contains("\n") {
+                    stacked
+                } else {
+                    ViewThatFits(in: .horizontal) {
+                        HStack(alignment: .firstTextBaseline, spacing: PISpacing.s12) {
+                            Text(fact.label)
+                                .piCaption(PIColor.text2)
+                                .lineLimit(1)
+                                .fixedSize(horizontal: true, vertical: false)
+                            Spacer(minLength: PISpacing.s12)
+                            Text(fact.value)
+                                .font(valueFont)
+                                .monospacedDigit()
+                                .foregroundStyle(PIColor.text)
+                                .lineLimit(1)
+                                .fixedSize(horizontal: true, vertical: false)
+                        }
+                        stacked
+                    }
                 }
             }
         }

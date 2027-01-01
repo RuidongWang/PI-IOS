@@ -24,11 +24,22 @@ struct PIPage<Content: View>: View {
 }
 
 extension View {
-    /// 列表和详情使用同一背景。使用装饰性细线，保留子控件的触摸区域。
+    /// 列表和详情使用同一背景。使用物理像素级发丝线，保留子控件的触摸区域。
     func piContentSurface(cornerRadius: CGFloat = PIRadius.card) -> some View {
+        modifier(PIContentSurfaceModifier(cornerRadius: cornerRadius))
+    }
+}
+
+private struct PIContentSurfaceModifier: ViewModifier {
+    let cornerRadius: CGFloat
+    @Environment(\.displayScale) private var displayScale
+
+    func body(content: Content) -> some View {
         let shape = RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
-        return background(PIColor.surface, in: shape)
-            .overlay(shape.strokeBorder(PIColor.separator, lineWidth: PIMetrics.hairline).allowsHitTesting(false))
+        let lineWidth = 1 / max(displayScale, 1)
+        return content
+            .background(PIColor.surface, in: shape)
+            .overlay(shape.strokeBorder(PIColor.separator, lineWidth: lineWidth).allowsHitTesting(false))
     }
 }
 
@@ -70,6 +81,7 @@ struct PISectionHeader: View {
 struct PIRowDivider: View {
     let leadingInset: CGFloat
     let trailingInset: CGFloat
+    @Environment(\.displayScale) private var displayScale
 
     init(leadingInset: CGFloat = PISpacing.s16, trailingInset: CGFloat? = nil) {
         self.leadingInset = leadingInset
@@ -78,8 +90,8 @@ struct PIRowDivider: View {
 
     var body: some View {
         Rectangle()
-            .fill(PIColor.separator.opacity(0.7))
-            .frame(height: PIMetrics.hairline)
+            .fill(PIColor.separator.opacity(0.85))
+            .frame(height: 1 / max(displayScale, 1))
             .padding(.leading, leadingInset)
             .padding(.trailing, trailingInset)
     }

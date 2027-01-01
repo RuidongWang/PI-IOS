@@ -488,33 +488,79 @@ struct ToolRowHeader: View {
 
     var body: some View {
         if dynamicTypeSize.isAccessibilitySize {
-            VStack(alignment: .leading, spacing: PISpacing.s4) {
+            stackedBody
+        } else if let summary, !summary.isEmpty {
+            ViewThatFits(in: .horizontal) {
                 HStack(spacing: PISpacing.s8) {
                     leadingContent
+                    Text(summary)
+                        .font(PIFont.metaMono)
+                        .foregroundStyle(PIColor.text2)
+                        .lineLimit(1)
+                        .fixedSize(horizontal: true, vertical: false)
                     Spacer(minLength: PISpacing.s4)
+                    if let statusText, !statusText.isEmpty {
+                        statusView(statusText)
+                    }
                     chevron
                 }
-                summaryContent
-                    .padding(.leading, 26)
+                .frame(minHeight: PIMetrics.minHitTarget)
+
+                VStack(alignment: .leading, spacing: 2) {
+                    HStack(spacing: PISpacing.s8) {
+                        leadingContent
+                        Spacer(minLength: PISpacing.s4)
+                        if let statusText, !statusText.isEmpty {
+                            statusView(statusText)
+                        }
+                        chevron
+                    }
+                    Text(summary)
+                        .font(PIFont.metaMono)
+                        .foregroundStyle(PIColor.text2)
+                        .lineLimit(1)
+                        .truncationMode(.tail)
+                        .padding(.leading, 26)
+                }
+                .padding(.vertical, 8)
+                .frame(minHeight: PIMetrics.minHitTarget, alignment: .leading)
             }
-            .padding(.vertical, PISpacing.s4)
-            .frame(minHeight: PIMetrics.minHitTarget, alignment: .leading)
         } else {
             HStack(spacing: PISpacing.s8) {
                 leadingContent
-                summaryContent
+                Spacer(minLength: PISpacing.s4)
                 if let statusText, !statusText.isEmpty {
-                    Text(statusText)
-                        .font(PIFont.metaSmall.weight(.medium))
-                        .foregroundStyle(statusTint)
-                        .lineLimit(1)
-                        .layoutPriority(1)
-                        .piOptionalIdentifier(statusIdentifier)
+                    statusView(statusText)
                 }
                 chevron
             }
             .frame(minHeight: PIMetrics.minHitTarget)
         }
+    }
+
+    private var stackedBody: some View {
+        VStack(alignment: .leading, spacing: PISpacing.s4) {
+            HStack(spacing: PISpacing.s8) {
+                leadingContent
+                Spacer(minLength: PISpacing.s4)
+                chevron
+            }
+            summaryContent
+                .padding(.leading, 26)
+        }
+        .padding(.vertical, PISpacing.s4)
+        .frame(minHeight: PIMetrics.minHitTarget, alignment: .leading)
+    }
+
+    private func statusView(_ text: String) -> some View {
+        Text(text)
+            .font(PIFont.metaSmall.weight(.medium))
+            .monospacedDigit()
+            .foregroundStyle(statusTint)
+            .lineLimit(1)
+            .fixedSize(horizontal: true, vertical: false)
+            .layoutPriority(1)
+            .piOptionalIdentifier(statusIdentifier)
     }
 
     private var leadingContent: some View {

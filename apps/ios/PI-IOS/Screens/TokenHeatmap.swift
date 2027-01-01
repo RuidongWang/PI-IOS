@@ -24,7 +24,10 @@ struct TokenHeatmap: View {
         HStack(alignment: .top, spacing: PISpacing.s8) {
             VStack(spacing: 0) {
                 ForEach(["一", "二", "三", "四", "五", "六", "日"], id: \.self) { weekday in
-                    Text(weekday).frame(height: pitch)
+                    Text(weekday)
+                        .lineLimit(1)
+                        .minimumScaleFactor(0.75)
+                        .frame(height: pitch)
                 }
             }
             .accessibilityHidden(true)

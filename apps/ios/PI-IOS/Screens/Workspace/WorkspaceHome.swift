@@ -65,7 +65,8 @@ struct WorkspaceRootScreen: View {
                             }
                         },
                         isTabVisible: model.navigation.root == .workspace,
-                        popToRootToken: model.navigation.workspacePopToRootToken
+                        popToRootToken: model.navigation.workspacePopToRootToken,
+                        onToast: { model.showToast($0) }
                     )
                     .id("\(hostID.uuidString):\(connection.hostConnectionGeneration):\(active.id)")
                 } else {
@@ -271,6 +272,8 @@ private struct WorkspaceOfflineContent: View {
                                 .font(PIFont.metaSmall)
                                 .monospacedDigit()
                                 .foregroundStyle(PIColor.text2)
+                                .lineLimit(1)
+                                .fixedSize(horizontal: true, vertical: false)
                         }
                     }
                     .piRowInsets()
@@ -334,9 +337,44 @@ struct WorkspaceSheet: View {
 }
 
 struct WorkspaceHome: View {
+    enum TopicDeleteGuard: Equatable {
+        case allowed(discardsBotDesign: Bool)
+        case blockedBySoloRoutine(routineID: String, routineName: String)
+        case activeFreeDiscussion(roundID: String)
+        case activeReply
+    }
+
+    private enum BlockedTopicDelete: Identifiable {
+        case soloRoutine(topicName: String, routineID: String, routineName: String)
+        case activeFreeDiscussion(topicID: String, topicName: String, roundID: String)
+        case activeReply(topicName: String)
+
+        var id: String {
+            switch self {
+            case .soloRoutine(_, let routineID, _): "routine:\(routineID)"
+            case .activeFreeDiscussion(let topicID, _, let roundID): "discussion:\(topicID):\(roundID)"
+            case .activeReply(let topicName): "reply:\(topicName)"
+            }
+        }
+    }
+
+    static func topicDeleteGuard(for topic: WorkspaceBoard.Topic, in board: WorkspaceBoard) -> TopicDeleteGuard {
+        if let routine = board.routines.first(where: { $0.plan.isSolo && $0.plan.topicId == topic.id }) {
+            return .blockedBySoloRoutine(routineID: routine.id, routineName: routine.name)
+        }
+        if topic.pending != nil {
+            if let roundID = topic.pendingDiscussionID {
+                return .activeFreeDiscussion(roundID: roundID)
+            }
+            return .activeReply
+        }
+        return .allowed(discardsBotDesign: board.botDesign?.topicId == topic.id)
+    }
+
     let connection: ConnectionModel
     @State private var store: WorkspaceStore
     @Environment(\.scenePhase) private var scenePhase
+    @Environment(\.displayScale) private var displayScale
     let name: String
     let destination: WorkspaceRoute?
     let close: (() -> Void)?
@@ -350,9 +388,12 @@ struct WorkspaceHome: View {
     let onConsumeRunIntent: ((UUID) -> Void)?
     let isTabVisible: Bool
     let popToRootToken: Int
+    let onToast: ((String) -> Void)?
     @State private var presented = false
     @State private var showingBudgetDefaults = false
     @State private var page = 1
+    @State private var pendingTopicDelete: PIDestructiveRequest?
+    @State private var blockedTopicDelete: BlockedTopicDelete?
 
     init(
         connection: ConnectionModel,
@@ -370,7 +411,8 @@ struct WorkspaceHome: View {
         pendingRunIntent: (id: UUID, runID: String)? = nil,
         onConsumeRunIntent: ((UUID) -> Void)? = nil,
         isTabVisible: Bool = true,
-        popToRootToken: Int = 0
+        popToRootToken: Int = 0,
+        onToast: ((String) -> Void)? = nil
     ) {
         self.connection = connection
         self.name = name
@@ -386,14 +428,15 @@ struct WorkspaceHome: View {
         self.onConsumeRunIntent = onConsumeRunIntent
         self.isTabVisible = isTabVisible
         self.popToRootToken = popToRootToken
+        self.onToast = onToast
         _store = State(initialValue: WorkspaceStore(connection: connection, hostID: hostID, projectID: projectID,
                                                     loadsModels: destination != .taskBudgetDefaults))
     }
 
 #if DEBUG
-    init(preview: WorkspaceStore, destination: WorkspaceRoute? = nil) {
+    init(preview: WorkspaceStore, destination: WorkspaceRoute? = nil, isTabVisible: Bool = false) {
         self.init(connection: preview.previewConnection, hostID: preview.hostID, projectID: preview.projectID,
-                  name: preview.projectID, destination: destination, close: nil, isTabVisible: false)
+                  name: preview.projectID, destination: destination, close: nil, isTabVisible: isTabVisible)
         _store = State(initialValue: preview)
     }
 #endif
@@ -474,6 +517,48 @@ struct WorkspaceHome: View {
         } message: {
             Text(store.error ?? "")
         }
+        .piDestructiveConfirmation(request: $pendingTopicDelete) { request in
+            guard let topic = request.payload as? WorkspaceBoard.Topic,
+                  !store.blocked,
+                  store.board?.topics.contains(where: { $0.id == topic.id }) == true else { return }
+            Task {
+                if await store.remove(topic.id, from: "topic") {
+                    PIHaptics.success()
+                    onToast?("已删除「\(topic.name)」")
+                }
+            }
+        }
+        .alert(
+            blockedTopicDeleteTitle,
+            isPresented: Binding(get: { blockedTopicDelete != nil }, set: { if !$0 { blockedTopicDelete = nil } }),
+            presenting: blockedTopicDelete
+        ) { blocked in
+            switch blocked {
+            case .soloRoutine(_, let routineID, _):
+                Button("查看例行任务") {
+                    blockedTopicDelete = nil
+                    store.open(.delegation(routineID))
+                }
+                Button("知道了", role: .cancel) { blockedTopicDelete = nil }
+            case .activeFreeDiscussion(let topicID, _, let roundID):
+                Button("停止讨论", role: .destructive) {
+                    blockedTopicDelete = nil
+                    stopDiscussion(topicID: topicID, roundID: roundID)
+                }
+                Button("取消", role: .cancel) { blockedTopicDelete = nil }
+            case .activeReply:
+                Button("知道了", role: .cancel) { blockedTopicDelete = nil }
+            }
+        } message: { blocked in
+            switch blocked {
+            case .soloRoutine(_, _, let routineName):
+                Text("此私聊正在接收例行任务「\(routineName)」的结果。请先删除关联的例行任务，再删除此私聊。")
+            case .activeFreeDiscussion:
+                Text("请先停止本轮自由讨论，再删除此对话。")
+            case .activeReply:
+                Text("请等待当前回复结束后再删除此对话。")
+            }
+        }
         .onChange(of: popToRootToken) { _, _ in
             if pendingRunIntent == nil && !store.routes.isEmpty {
                 store.routes.removeAll()
@@ -541,7 +626,7 @@ struct WorkspaceHome: View {
                 }
             } label: {
                 Image(systemName: "plus")
-                    .font(.system(size: 16, weight: .semibold))
+                    .font(.body.weight(.semibold))
                     .frame(width: PIMetrics.minHitTarget, height: PIMetrics.minHitTarget)
                     .contentShape(Rectangle())
             }
@@ -573,8 +658,8 @@ struct WorkspaceHome: View {
             .background(.ultraThinMaterial)
             .overlay(alignment: .bottom) {
                 Rectangle()
-                    .fill(PIColor.separator.opacity(0.45))
-                    .frame(height: PIMetrics.hairline)
+                    .fill(PIColor.separator.opacity(0.65))
+                    .frame(height: 1 / max(displayScale, 1))
             }
         } else if let warning = store.readError {
             PIStatusBanner(
@@ -821,19 +906,30 @@ struct WorkspaceHome: View {
                     if !runApprovals.isEmpty {
                         PIStatusPill(text: "需审批", icon: "hand.raised.fill", tone: .warning)
                     }
-                    if !run.routineId.isEmpty {
-                        Label(run.manualRoutine == true ? "手动执行" : "例行", systemImage: run.manualRoutine == true ? "play.circle" : "clock.arrow.circlepath")
-                            .font(PIFont.metaSmall)
-                            .foregroundStyle(PIColor.text2)
-                    }
-                    Spacer(minLength: 0)
-                    Text("第 \(run.taskRevision + 1) 版").piMetadata().monospacedDigit()
+                    Spacer(minLength: PISpacing.s4)
+                    Text("第 \(run.taskRevision + 1) 版")
+                        .piMetadata(PIColor.text3)
+                        .monospacedDigit()
+                        .lineLimit(1)
+                        .fixedSize(horizontal: true, vertical: false)
                 }
                 Text(run.goal).piRowTitle().lineLimit(2)
                 if let liveHint {
                     HStack(spacing: 6) {
                         ProgressView().controlSize(.mini).tint(PIColor.accent)
                         Text(liveHint).piCaption(PIColor.text2).lineLimit(1)
+                    }
+                } else if !run.routineId.isEmpty {
+                    HStack(spacing: 6) {
+                        Label(run.manualRoutine == true ? "手动执行" : "例行任务",
+                              systemImage: run.manualRoutine == true ? "play.circle" : "clock.arrow.circlepath")
+                            .font(PIFont.metaSmall)
+                            .foregroundStyle(PIColor.text2)
+                            .fixedSize(horizontal: true, vertical: false)
+                        if let detail = run.statusDetail {
+                            Text("·").foregroundStyle(PIColor.text3)
+                            Text(detail).piCaption().lineLimit(1)
+                        }
                     }
                 } else if let detail = run.statusDetail {
                     Text(detail).piCaption().lineLimit(1)
@@ -852,17 +948,12 @@ struct WorkspaceHome: View {
                     Text(run.goal).piRowTitle()
                         .lineLimit(1)
                         .multilineTextAlignment(.leading)
-                    HStack(spacing: 6) {
-                        Text(run.stateTitle)
-                            .foregroundStyle(PIColor.text2)
-                        Text("·")
-                            .foregroundStyle(PIColor.text3)
-                        Text("\(run.requests) 次调用 · \(PIFormat.compactTokens(run.tokens)) Token")
-                            .monospacedDigit()
-                            .foregroundStyle(PIColor.text2)
-                    }
-                    .font(PIFont.metaSmall)
-                    .lineLimit(1)
+                    Text("\(run.stateTitle) · \(run.requests) 次调用 · \(PIFormat.compactTokens(run.tokens)) Token")
+                        .font(PIFont.metaSmall)
+                        .monospacedDigit()
+                        .foregroundStyle(PIColor.text2)
+                        .lineLimit(1)
+                        .truncationMode(.tail)
                 }
                 Spacer(minLength: PISpacing.s8)
             }
@@ -944,7 +1035,7 @@ struct WorkspaceHome: View {
                                 WorkspaceBotIcon(name: bot.name, prompt: bot.prompt, id: bot.id, size: 42)
                                 Text(bot.name).piCaptionStrong(PIColor.text).lineLimit(1)
                             }
-                            .frame(width: 72)
+                            .frame(width: 76)
                         }
                         .buttonStyle(PIPressableButtonStyle())
                         .disabled(store.blocked)
@@ -956,9 +1047,9 @@ struct WorkspaceHome: View {
                     Button { store.open(.bot(nil)) } label: {
                         VStack(spacing: 6) {
                             WorkspaceAvatar(style: .icon("plus", tone: .accent), size: 42)
-                            Text("创建助手").piCaptionStrong(PIColor.accent)
+                            Text("创建助手").piCaptionStrong(PIColor.accent).lineLimit(1)
                         }
-                        .frame(width: 72)
+                        .frame(width: 76)
                     }
                     .buttonStyle(PIPressableButtonStyle())
                 }
@@ -990,11 +1081,50 @@ struct WorkspaceHome: View {
                                        identifier: "workspace.newGroupChat", action: newGroupChat)
                 PIGroup {
                     ForEach(Array(sortedTopics.enumerated()), id: \.element.id) { index, topic in
-                        topicRow(topic, run: activity[topic.id], showsDivider: index < sortedTopics.count - 1)
+                        topicRow(topic, board: board, run: activity[topic.id], showsDivider: index < sortedTopics.count - 1)
                     }
                 }
             }
         }
+    }
+
+    private var blockedTopicDeleteTitle: String {
+        switch blockedTopicDelete {
+        case .soloRoutine(let topicName, _, _): "无法删除「\(topicName)」"
+        case .activeFreeDiscussion(_, let topicName, _): "「\(topicName)」正在自由讨论"
+        case .activeReply(let topicName): "「\(topicName)」正在回复中"
+        case nil: ""
+        }
+    }
+
+    private func requestDeleteTopic(_ topic: WorkspaceBoard.Topic, in board: WorkspaceBoard) {
+        let latestBoard = store.board ?? board
+        guard let latestTopic = latestBoard.topics.first(where: { $0.id == topic.id }) else { return }
+        switch Self.topicDeleteGuard(for: latestTopic, in: latestBoard) {
+        case .blockedBySoloRoutine(let routineID, let routineName):
+            blockedTopicDelete = .soloRoutine(topicName: latestTopic.name, routineID: routineID, routineName: routineName)
+        case .activeFreeDiscussion(let roundID):
+            blockedTopicDelete = .activeFreeDiscussion(topicID: latestTopic.id, topicName: latestTopic.name, roundID: roundID)
+        case .activeReply:
+            blockedTopicDelete = .activeReply(topicName: latestTopic.name)
+        case .allowed(let discardsBotDesign):
+            pendingTopicDelete = PIDestructiveRequest(
+                id: "workspace.home.topic.delete",
+                title: "删除「\(latestTopic.name)」？",
+                consequence: discardsBotDesign
+                    ? "将同时删除此讨论、对应记忆及未创建的助手方案，无法恢复。"
+                    : "将同时删除此讨论与对应记忆，关联任务记录不受影响，无法恢复。",
+                payload: latestTopic
+            )
+        }
+    }
+
+    private func stopDiscussion(topicID: String, roundID: String) {
+        guard let snapshot = store.board else { return }
+        PIHaptics.light()
+        var command = WorkspaceCommand(.stopDiscussion, id: roundID)
+        command.topicId = topicID
+        Task { await store.apply(command, snapshot: snapshot) }
     }
 
     private func newGroupChat() {
@@ -1006,7 +1136,7 @@ struct WorkspaceHome: View {
         max(topic.messages.last?.at ?? 0, run?.steps.last?.at ?? run?.createdAt ?? 0)
     }
 
-    private func topicRow(_ topic: WorkspaceBoard.Topic, run: WorkspaceBoard.Run?, showsDivider: Bool) -> some View {
+    private func topicRow(_ topic: WorkspaceBoard.Topic, board: WorkspaceBoard, run: WorkspaceBoard.Run?, showsDivider: Bool) -> some View {
         let date = topicDate(topic, run: run)
         let lastTime = date > 0 ? Date(timeIntervalSince1970: Double(date) / 1000) : nil
         let summary = date > (topic.messages.last?.at ?? 0) ? run.map { $0.stateTitle + " · " + $0.goal } : nil
@@ -1015,51 +1145,98 @@ struct WorkspaceHome: View {
         let liveChat = store.liveChatActors(forTopic: topic.id)
         let liveRunActors = run.map { store.liveActors(forRun: $0.id) } ?? []
         return VStack(spacing: 0) {
-            WorkspaceLink(route: .topic(topic.id), minHeight: 58) {
-                if topic.isPrivate, let primaryBot {
-                    WorkspaceBotIcon(name: primaryBot.name, prompt: primaryBot.prompt, id: primaryBot.id, size: 36)
-                } else {
-                    WorkspaceAvatar(style: topic.isPrivate ? .privateChat : .groupChat, size: 36)
-                }
-                VStack(alignment: .leading, spacing: 3) {
-                    HStack(spacing: PISpacing.s8) {
-                        Text(topic.name).piRowTitle()
-                            .lineLimit(1)
-                        if !topicApprovals.isEmpty {
-                            PIStatusPill(text: "需审批", tone: .warning)
-                        }
-                        Spacer(minLength: PISpacing.s4)
-                        if let lastTime {
-                            Text(lastTime.formatted(.relative(presentation: .named)))
-                                .font(PIFont.metaSmall)
-                                .foregroundStyle(PIColor.text3)
-                        }
-                    }
-                    HStack(spacing: 6) {
-                        if let pending = topicApprovals.first {
-                            Text("\(pending.botName) 正在等待审批").piCaption(PIColor.text2).lineLimit(1)
-                        } else if let chatActor = liveChat.first {
-                            ProgressView().controlSize(.mini).tint(PIColor.accent)
-                            Text("\(store.botName(chatActor.botId)) 正在回复…").piCaption(PIColor.text2).lineLimit(1)
-                        } else if let runActor = liveRunActors.first, let run {
-                            ProgressView().controlSize(.mini).tint(PIColor.accent)
-                            let verb = WorkspacePolicyLabel.stageRole(runActor.kind, run: run).verb
-                            Text("\(run.member(runActor.botId)) 正在\(verb)…").piCaption(PIColor.text2).lineLimit(1)
-                        } else if topic.pending != nil {
-                            ProgressView().controlSize(.mini)
-                            Text("正在回复…").piCaption(PIColor.text2)
-                        } else if let error = topic.error {
-                            Image(systemName: "exclamationmark.triangle.fill")
-                                .font(.system(size: 11))
-                                .foregroundStyle(PIColor.warning)
-                            Text(error).piCaption()
-                                .lineLimit(1)
+            HStack(spacing: PISpacing.s4) {
+                NavigationLink(value: WorkspaceRoute.topic(topic.id)) {
+                    HStack(spacing: PISpacing.s12) {
+                        if topic.isPrivate, let primaryBot {
+                            WorkspaceBotIcon(name: primaryBot.name, prompt: primaryBot.prompt, id: primaryBot.id, size: 36)
                         } else {
-                            Text(summary ?? topic.messages.last?.text ?? "还没有消息").piCaption()
-                                .lineLimit(1)
+                            WorkspaceAvatar(style: topic.isPrivate ? .privateChat : .groupChat, size: 36)
+                        }
+                        VStack(alignment: .leading, spacing: 3) {
+                            HStack(spacing: PISpacing.s8) {
+                                Text(topic.name).piRowTitle()
+                                    .lineLimit(1)
+                                    .truncationMode(.tail)
+                                if !topicApprovals.isEmpty {
+                                    PIStatusPill(text: "需审批", tone: .warning)
+                                }
+                                Spacer(minLength: PISpacing.s4)
+                                if let lastTime {
+                                    Text(lastTime.formatted(.relative(presentation: .named)))
+                                        .font(PIFont.metaSmall)
+                                        .foregroundStyle(PIColor.text3)
+                                        .lineLimit(1)
+                                        .fixedSize(horizontal: true, vertical: false)
+                                }
+                            }
+                            HStack(spacing: 6) {
+                                if let pending = topicApprovals.first {
+                                    Text("\(pending.botName) 正在等待审批").piCaption(PIColor.text2).lineLimit(1)
+                                } else if let chatActor = liveChat.first {
+                                    ProgressView().controlSize(.mini).tint(PIColor.accent)
+                                    Text("\(store.botName(chatActor.botId)) 正在回复…").piCaption(PIColor.text2).lineLimit(1)
+                                } else if let runActor = liveRunActors.first, let run {
+                                    ProgressView().controlSize(.mini).tint(PIColor.accent)
+                                    let verb = WorkspacePolicyLabel.stageRole(runActor.kind, run: run).verb
+                                    Text("\(run.member(runActor.botId)) 正在\(verb)…").piCaption(PIColor.text2).lineLimit(1)
+                                } else if topic.pending != nil {
+                                    ProgressView().controlSize(.mini)
+                                    Text(topic.pendingDiscussionID == nil ? "正在回复…" : topic.discussionActivity).piCaption(PIColor.text2).lineLimit(1)
+                                } else if let error = topic.error {
+                                    Image(systemName: "exclamationmark.triangle.fill")
+                                        .font(.caption2)
+                                        .foregroundStyle(PIColor.warning)
+                                    Text(error).piCaption()
+                                        .lineLimit(1)
+                                } else {
+                                    Text(summary ?? topic.messages.last?.text ?? "还没有消息").piCaption()
+                                        .lineLimit(1)
+                                }
+                            }
                         }
                     }
+                    .padding(.leading, PISpacing.s16)
+                    .padding(.vertical, PISpacing.s12)
+                    .frame(maxWidth: .infinity, minHeight: 58, alignment: .leading)
+                    .contentShape(Rectangle())
                 }
+                .buttonStyle(PIPressableButtonStyle())
+                .accessibilityIdentifier("workspace.topic.\(topic.id)")
+
+                Menu {
+                    if let roundID = topic.pendingDiscussionID {
+                        Button("停止讨论", systemImage: "stop.circle") {
+                            stopDiscussion(topicID: topic.id, roundID: roundID)
+                        }
+                    }
+                    Button("删除讨论", systemImage: "trash", role: .destructive) {
+                        PIHaptics.light()
+                        requestDeleteTopic(topic, in: board)
+                    }
+                    .accessibilityIdentifier("workspace.topic.\(topic.id).delete")
+                } label: {
+                    Image(systemName: "ellipsis")
+                        .font(.body.weight(.semibold))
+                        .foregroundStyle(PIColor.text3)
+                        .frame(width: PIMetrics.minHitTarget, height: PIMetrics.minHitTarget)
+                        .contentShape(Rectangle())
+                }
+                .disabled(store.blocked)
+                .padding(.trailing, PISpacing.s4)
+                .accessibilityLabel("「\(topic.name)」操作")
+                .accessibilityIdentifier("workspace.topic.\(topic.id).more")
+            }
+            .contextMenu {
+                if let roundID = topic.pendingDiscussionID {
+                    Button("停止讨论", systemImage: "stop.circle") {
+                        stopDiscussion(topicID: topic.id, roundID: roundID)
+                    }
+                }
+                Button("删除讨论", systemImage: "trash", role: .destructive) {
+                    requestDeleteTopic(topic, in: board)
+                }
+                .disabled(store.blocked)
             }
             if showsDivider {
                 PIRowDivider(leadingInset: 64)

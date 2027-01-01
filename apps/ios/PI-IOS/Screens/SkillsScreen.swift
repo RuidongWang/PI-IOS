@@ -136,7 +136,18 @@ struct SkillsScreen: View {
             .piRowInsets()
             PIRowDivider()
             if sourceType == "git" {
-                PIPickerRow(title: "Git 引用类型", selection: $refType, identifier: "skills.refType") {
+                let refTypeDisplay: String = switch refType {
+                case nil: "默认 / 自动"
+                case .branch: "分支"
+                case .tag: "标签"
+                case .commit: "提交"
+                }
+                PIPickerRow(
+                    title: "Git 引用类型",
+                    selection: $refType,
+                    displayValue: refTypeDisplay,
+                    identifier: "skills.refType"
+                ) {
                     Text("默认 / 自动").tag(nil as SkillInstallRequest.ReferenceType?)
                     Text("分支").tag(Optional(SkillInstallRequest.ReferenceType.branch))
                     Text("标签").tag(Optional(SkillInstallRequest.ReferenceType.tag))
@@ -152,7 +163,7 @@ struct SkillsScreen: View {
             }
             PIFormRow(showsDivider: false) {
                 Toggle("同名覆盖", isOn: $replace)
-                    .font(PIFont.body)
+                    .font(PIFont.listTitle)
                     .tint(PIColor.accent)
                     .accessibilityIdentifier("skills.replace")
             }

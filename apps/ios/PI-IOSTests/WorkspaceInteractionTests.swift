@@ -8,6 +8,60 @@ import PIiOSNet
 
 @MainActor
 final class WorkspaceInteractionTests: XCTestCase {
+    func testFreeDiscussionIsOptInPerTopicAndSkipsUnavailablePeersWithoutRerouting() async throws {
+        let hostID = UUID()
+        defer { WorkspaceStore.clearPersistedState(forHostID: hostID) }
+        let local = try previewProvider()
+        var dedicated = local
+        dedicated.id = "dedicated"
+        dedicated.name = "写作服务"
+        dedicated.isDefault = false
+        dedicated.baseUrl = "https://dedicated.invalid"
+        dedicated.models[0].id = "writer-pro"
+        dedicated.models[0].thinkingLevels = ["high"]
+        dedicated.authKind = "api_key"
+        let board = try fixture(authorized: false, dedicated: dedicated)
+        let group = try XCTUnwrap(board.topics.first(where: { $0.id == "group" }))
+        let dm = try XCTUnwrap(board.topics.first(where: { $0.id == "writer-chat" }))
+        let connection = ConnectionModel(cacheStoreOverride: SessionCacheStore(offlineCacheLimit: 50, inMemory: .init()))
+        let store = WorkspaceStore(connection: connection, hostID: hostID, projectID: board.projectId)
+        store.installProviders([local, dedicated])
+        store.setFreeDiscussion(true, for: group)
+        XCTAssertFalse(store.usesFreeDiscussion(group))
+        XCTAssertNil(store.discussionCommand(group, text: "讨论"))
+        connection.info = RACPServerInfo(protocolVersion: RACPInitializeParams.protocolVersion,
+            serverName: "pi-adaptor", serverVersion: "0.5.0", hostId: "test", connectionId: "test", roles: ["owner"],
+            capabilities: .object(["workspace": .bool(true), "workspaceFreeDiscussion": .bool(true)]))
+        XCTAssertFalse(store.usesFreeDiscussion(group))
+        store.setFreeDiscussion(true, for: group)
+        XCTAssertTrue(store.usesFreeDiscussion(group))
+        XCTAssertNil(store.discussionCommand(group, text: "  "))
+        XCTAssertNil(store.discussionCommand(group, text: String(repeating: "a", count: 8193)))
+        XCTAssertNil(store.discussionCommand(dm, text: "私聊"))
+        XCTAssertFalse(store.usesFreeDiscussion(dm))
+        let command = try XCTUnwrap(store.discussionCommand(group, text: "  还有别的想法吗？  "))
+        XCTAssertEqual(command.text, "还有别的想法吗？")
+        XCTAssertEqual(command.action, .discuss)
+        XCTAssertNil(command.botId)
+        XCTAssertEqual(command.toolPolicy, WorkspaceToolPolicy.none)
+        XCTAssertNil(store.discussionCommand(group, text: "更改", tools: .fullAccess))
+        XCTAssertEqual(board.requestedModels(for: command).map(\.providerId), [local.id, dedicated.id, local.id, local.id])
+        let keys = try await store.authorizationForTesting(command, board: board)
+        XCTAssertTrue(keys.isEmpty)
+        let restored = WorkspaceStore(connection: connection, hostID: hostID, projectID: board.projectId)
+        XCTAssertTrue(restored.usesFreeDiscussion(group))
+        let other = WorkspaceStore(connection: connection, hostID: hostID, projectID: "other")
+        XCTAssertFalse(other.usesFreeDiscussion(group))
+        store.installProviders([local])
+        let remaining = try XCTUnwrap(store.discussionCommand(group, text: "个别成员模型已移除"))
+        let reducedKeys = try await store.authorizationForTesting(remaining, board: board)
+        XCTAssertTrue(reducedKeys.isEmpty)
+        store.installProviders([dedicated])
+        XCTAssertNil(store.discussionCommand(group, text: "首席模型已移除"))
+        restored.setFreeDiscussion(false, for: group)
+        XCTAssertFalse(WorkspaceStore(connection: connection, hostID: hostID, projectID: board.projectId).usesFreeDiscussion(group))
+    }
+
     func testProviderRefreshDoesNotSilentlyRerouteDraftOrBreakPinnedBots() throws {
         let local = try previewProvider()
         var dedicated = local
@@ -868,6 +922,101 @@ final class WorkspaceInteractionTests: XCTestCase {
             board["topics"] = [Object]()
         }
         return try JSONDecoder().decode(WorkspaceBoard.self, from: JSONSerialization.data(withJSONObject: board))
+    }
+
+    func testHomeTopicDeleteGuardsAndDeletedTopicTaskEditing() throws {
+        let now = Int(Date.now.timeIntervalSince1970 * 1000)
+        let provider = try previewProvider()
+        let payload: [String: Any] = [
+            "projectId": "p1",
+            "revision": 2,
+            "chiefId": "pi-chief",
+            "bots": [
+                ["id": "pi-chief", "name": "Pi", "prompt": "chief", "skill": "", "modelId": "", "thinking": "", "version": 1],
+                ["id": "dev", "name": "开发助手", "prompt": "dev", "skill": "", "modelId": "", "thinking": "", "version": 1],
+            ],
+            "teams": [
+                ["id": "team1", "name": "开发组", "members": ["pi-chief", "dev"], "coordinator": "pi-chief", "version": 1]
+            ],
+            "topics": [
+                ["id": "t-normal", "name": "普通群聊", "botId": "", "teamId": "team1", "coordinator": "pi-chief",
+                 "members": [["id": "pi-chief", "name": "Pi", "prompt": "chief", "skill": "", "modelId": "", "thinking": "", "version": 1]],
+                 "messages": []],
+                ["id": "t-design", "name": "首席私聊", "botId": "pi-chief", "teamId": "", "coordinator": "pi-chief",
+                 "members": [["id": "pi-chief", "name": "Pi", "prompt": "chief", "skill": "", "modelId": "", "thinking": "", "version": 1]],
+                 "messages": []],
+                ["id": "t-routine", "name": "开发助手", "botId": "dev", "teamId": "", "coordinator": "dev",
+                 "members": [["id": "dev", "name": "开发助手", "prompt": "dev", "skill": "", "modelId": "", "thinking": "", "version": 1]],
+                 "messages": []],
+                ["id": "t-reply", "name": "回复中对话", "botId": "dev", "teamId": "", "coordinator": "dev",
+                 "members": [["id": "dev", "name": "开发助手", "prompt": "dev", "skill": "", "modelId": "", "thinking": "", "version": 1]],
+                 "messages": [], "pending": "req-1"],
+                ["id": "t-discuss", "name": "自由讨论中", "botId": "", "teamId": "team1", "coordinator": "pi-chief",
+                 "members": [["id": "pi-chief", "name": "Pi", "prompt": "chief", "skill": "", "modelId": "", "thinking": "", "version": 1]],
+                 "messages": [["id": "round-7", "author": "user", "text": "讨论问题", "at": now, "tokens": 0, "discussionId": "round-7"]],
+                 "pending": "round-7"],
+            ],
+            "botDesign": [
+                "id": "design-1", "topicId": "t-design", "messageId": "m1", "status": "ready",
+                "name": "新助手", "prompt": "职责", "skill": "", "tokens": 100, "note": ""
+            ],
+            "routines": [
+                [
+                    "id": "r-solo", "name": "每日巡检", "enabled": true, "intervalMinutes": 1440,
+                    "timeZone": "Asia/Shanghai", "nextAt": now + 3_600_000, "schedule": "daily",
+                    "plan": [
+                        "goal": "巡检", "criteria": [], "path": "", "teamId": "", "topicId": "t-routine",
+                        "coordinator": "dev", "providerId": "local", "baseUrl": "https://local.invalid",
+                        "modelId": "local-text", "dispatch": "direct", "botId": "dev",
+                        "members": [["id": "dev", "name": "开发助手", "prompt": "dev", "skill": "", "modelId": "", "thinking": "", "version": 1]],
+                        "parallel": false, "maxRequests": 15, "maxTokens": 64000, "maxSeconds": 900, "maxRepairs": 2
+                    ]
+                ]
+            ],
+            "runs": [
+                [
+                    "id": "run-orphaned", "goal": "原目标", "originalGoal": "原目标", "criteria": [], "originalCriteria": [],
+                    "dispatch": "chief", "providerId": "local", "modelId": "local-text", "baseUrl": "https://local.invalid",
+                    "members": [
+                        ["id": "pi-chief", "name": "Pi", "prompt": "chief", "skill": "", "modelId": "", "thinking": "", "version": 1],
+                        ["id": "dev", "name": "开发助手", "prompt": "dev", "skill": "", "modelId": "", "thinking": "", "version": 1]
+                    ],
+                    "teamId": "team1", "topicId": "deleted-topic-id", "coordinator": "pi-chief",
+                    "status": "draft", "stage": "plan", "note": "", "path": "", "artifact": "",
+                    "digest": "", "baseline": "", "plan": "", "feedback": "", "routineId": "",
+                    "parallel": false, "automatic": false, "planOnly": false,
+                    "maxRequests": 15, "maxTokens": 64000, "maxSeconds": 900, "maxRepairs": 2,
+                    "taskRevision": 0, "attempt": 0, "repairs": 0, "requests": 0, "tokens": 0, "elapsed": 0,
+                    "createdAt": now, "startedAt": 0, "steps": []
+                ]
+            ],
+            "memories": [],
+            "delegations": []
+        ]
+        let board = try JSONDecoder().decode(WorkspaceBoard.self, from: JSONSerialization.data(withJSONObject: payload))
+        let topicByID = Dictionary(uniqueKeysWithValues: board.topics.map { ($0.id, $0) })
+
+        XCTAssertEqual(WorkspaceHome.topicDeleteGuard(for: try XCTUnwrap(topicByID["t-normal"]), in: board), .allowed(discardsBotDesign: false))
+        XCTAssertEqual(WorkspaceHome.topicDeleteGuard(for: try XCTUnwrap(topicByID["t-design"]), in: board), .allowed(discardsBotDesign: true))
+        XCTAssertEqual(
+            WorkspaceHome.topicDeleteGuard(for: try XCTUnwrap(topicByID["t-routine"]), in: board),
+            .blockedBySoloRoutine(routineID: "r-solo", routineName: "每日巡检")
+        )
+        XCTAssertEqual(WorkspaceHome.topicDeleteGuard(for: try XCTUnwrap(topicByID["t-reply"]), in: board), .activeReply)
+        XCTAssertEqual(
+            WorkspaceHome.topicDeleteGuard(for: try XCTUnwrap(topicByID["t-discuss"]), in: board),
+            .activeFreeDiscussion(roundID: "round-7")
+        )
+
+        // 删除源话题后，仍可编辑原先关联到该话题的任务配置且不携带失效的 topicId。
+        var draft = WorkspaceTaskDraft(seed: .init(runID: "run-orphaned"), board: board, provider: provider, model: "local-text")
+        draft.goal = "调整后的目标"
+        draft.refreshMembers = true
+        XCTAssertNil(draft.sourceTopic)
+        XCTAssertNil(draft.linkedTopic)
+        XCTAssertNil(draft.issue(board: board, provider: provider, providers: [provider], legacy: false))
+        let editCommand = draft.command(provider: provider, board: board, legacy: false)
+        XCTAssertNil(editCommand.topicId)
     }
 }
 #endif

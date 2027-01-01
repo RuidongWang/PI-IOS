@@ -136,6 +136,7 @@ struct InstallAdaptorScreen: View {
                 missingHostSection
             }
         }
+        .piKeyboardDoneToolbar()
         .onAppear(perform: seedPort)
         .onChange(of: directListenerPortError) { _, error in
             if error != nil { showsDirectAdvanced = true }
@@ -167,23 +168,34 @@ struct InstallAdaptorScreen: View {
                             Text("证书 SHA-256").piCaptionStrong()
                             Text(wrappedFingerprint(trust.certificateSHA256))
                                 .font(PIFont.codeMono)
+                                .foregroundStyle(PIColor.text)
                                 .textSelection(.enabled)
                                 .accessibilityLabel(trust.certificateSHA256)
                                 .accessibilityIdentifier("installHost.directTrustPin")
                             Text("hostId").piCaptionStrong()
                             Text(trust.hostId)
                                 .font(PIFont.codeMono)
+                                .foregroundStyle(PIColor.text)
                                 .textSelection(.enabled)
                                 .accessibilityIdentifier("installHost.directTrustHostId")
                         }
-                        PIPrimaryButton(title: "授权直连") {
-                            coordinator.authorizePendingDirectTrust()
+                    }
+                    .toolbar {
+                        ToolbarItem(placement: .cancellationAction) {
+                            Button("取消") { coordinator.rejectPendingDirectTrust() }
                         }
-                        .accessibilityIdentifier("installHost.directAuthorize")
-                        PISecondaryButton(title: "仅使用 SSH") {
-                            coordinator.rejectPendingDirectTrust()
+                    }
+                    .safeAreaInset(edge: .bottom, spacing: 0) {
+                        PIBottomActionBar {
+                            PIPrimaryButton(title: "授权直连") {
+                                coordinator.authorizePendingDirectTrust()
+                            }
+                            .accessibilityIdentifier("installHost.directAuthorize")
+                            PISecondaryButton(title: "仅使用 SSH") {
+                                coordinator.rejectPendingDirectTrust()
+                            }
+                            .accessibilityIdentifier("installHost.directSSHOnly")
                         }
-                        .accessibilityIdentifier("installHost.directSSHOnly")
                     }
                 }
             }
@@ -371,7 +383,7 @@ struct InstallAdaptorScreen: View {
             .disabled(coordinator.isRunning)
             PIFormRow(showsDivider: coordinator.resolvedRelease != nil) {
                 Toggle("强制重装", isOn: $forceReinstall)
-                    .font(PIFont.body)
+                    .font(PIFont.listTitle)
                     .tint(PIColor.accent)
                     .disabled(!canStart)
                     .accessibilityIdentifier("installHost.forceReinstall")
@@ -447,9 +459,14 @@ struct InstallAdaptorScreen: View {
     private var failureSection: some View {
         if coordinator.phase == .failed {
             PICard {
-                Label("安装未完成", systemImage: "exclamationmark.octagon")
-                    .font(PIFont.captionStrong)
-                    .foregroundStyle(PIColor.danger)
+                HStack(spacing: PISpacing.s8) {
+                    Image(systemName: "exclamationmark.octagon")
+                        .font(PIFont.captionStrong)
+                        .foregroundStyle(PIColor.danger)
+                        .accessibilityHidden(true)
+                    Text("安装未完成")
+                        .piCaptionStrong(PIColor.text)
+                }
                 if let code = coordinator.failureCode {
                     Text(code.displayMessage).piBody()
                         .fixedSize(horizontal: false, vertical: true)
@@ -618,6 +635,7 @@ private struct InstallAdaptorLogSheet: View {
             ScrollView {
                 if coordinator.isLoadingLog {
                     ProgressView("正在读取日志…")
+                        .frame(maxWidth: .infinity)
                         .padding(PISpacing.s24)
                 } else if coordinator.logError == nil {
                     Text(coordinator.logText ?? "暂无日志")
@@ -635,7 +653,7 @@ private struct InstallAdaptorLogSheet: View {
             ))
             .piDetailNavBar("安装日志")
             .toolbar {
-                ToolbarItem(placement: .cancellationAction) {
+                ToolbarItem(placement: .topBarLeading) {
                     Button("刷新") { Task { await reload() } }
                         .disabled(coordinator.isLoadingLog)
                         .accessibilityIdentifier("installHost.logSheet.refresh")

@@ -128,8 +128,12 @@ struct ServerAddressFields: View {
     @Binding var draft: HostDraft
     let errors: HostDraftErrors
     var includesAdaptorPort = true
+    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
 
     var body: some View {
+        let portRowLayout = dynamicTypeSize.isAccessibilitySize
+            ? AnyLayout(VStackLayout(alignment: .leading, spacing: PISpacing.s12))
+            : AnyLayout(HStackLayout(alignment: .top, spacing: PISpacing.s12))
         VStack(alignment: .leading, spacing: PISpacing.s12) {
             PIFormField(label: "名称", error: errors.name) {
                 TextField("可选，默认用地址", text: $draft.name)
@@ -143,7 +147,7 @@ struct ServerAddressFields: View {
                     .accessibilityIdentifier("servers.host")
             }
             if includesAdaptorPort { username }
-            HStack(alignment: .top, spacing: PISpacing.s12) {
+            portRowLayout {
                 if !includesAdaptorPort { username }
                 PIFormField(label: "SSH 端口", error: errors.port) {
                     TextField("22", text: $draft.port)
@@ -219,6 +223,9 @@ struct ServerPrivateKeyFields: View {
                         Text(draft.secret.isEmpty ? "选择文件" : "重新选择")
                             .font(PIFont.captionStrong)
                             .foregroundStyle(PIColor.accent)
+                            .lineLimit(1)
+                            .fixedSize(horizontal: true, vertical: false)
+                            .padding(.horizontal, PISpacing.s4)
                             .frame(minWidth: PIMetrics.minHitTarget, minHeight: PIMetrics.minHitTarget)
                             .contentShape(Rectangle())
                     }
@@ -232,6 +239,9 @@ struct ServerPrivateKeyFields: View {
                         Text("粘贴")
                             .font(PIFont.captionStrong)
                             .foregroundStyle(PIColor.accent)
+                            .lineLimit(1)
+                            .fixedSize(horizontal: true, vertical: false)
+                            .padding(.horizontal, PISpacing.s4)
                             .frame(minWidth: PIMetrics.minHitTarget, minHeight: PIMetrics.minHitTarget)
                             .contentShape(Rectangle())
                     }

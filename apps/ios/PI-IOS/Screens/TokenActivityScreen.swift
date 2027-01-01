@@ -132,9 +132,14 @@ private struct TokenActivityContent: View {
     private func sourceRow(_ title: String, count: String, amount: String) -> some View {
         HStack(spacing: PISpacing.s8) {
             Text(title).piCaptionStrong(PIColor.text)
+                .lineLimit(1)
+                .fixedSize(horizontal: true, vertical: false)
             Text(count).piCaption()
+                .lineLimit(1)
             Spacer(minLength: PISpacing.s4)
             Text(amount).piCaptionStrong(PIColor.text)
+                .lineLimit(1)
+                .fixedSize(horizontal: true, vertical: false)
         }
         .monospacedDigit()
         .accessibilityElement(children: .ignore)
@@ -145,10 +150,14 @@ private struct TokenActivityContent: View {
     private func summary(_ activity: TokenActivity, year: Int) -> some View {
         PICard {
             let total = activity.total
-            HStack {
-                Text("累计 Token").piCaptionStrong().accessibilityHidden(true)
-                Spacer()
+            HStack(spacing: PISpacing.s8) {
+                Text("累计 Token").piCaptionStrong()
+                    .lineLimit(1)
+                    .accessibilityHidden(true)
+                Spacer(minLength: PISpacing.s4)
                 Text("活跃 \(activity.activeDays) 天").piCaption().monospacedDigit()
+                    .lineLimit(1)
+                    .fixedSize(horizontal: true, vertical: false)
             }
             Text(total.total.formatted())
                 .font(.largeTitle.bold().monospacedDigit())
@@ -313,8 +322,10 @@ private struct TokenActivityChart: View {
         return VStack(alignment: .leading, spacing: PISpacing.s8) {
             HStack(spacing: 0) {
                 Text(periodLabel(period)).piRowTitle()
+                    .lineLimit(1)
+                    .minimumScaleFactor(0.85)
                     .accessibilityIdentifier("tokens.period")
-                Spacer(minLength: 0)
+                Spacer(minLength: PISpacing.s4)
                 stepButton(-1, offset: offset, count: count)
                 stepButton(1, offset: offset, count: count)
             }
@@ -323,11 +334,17 @@ private struct TokenActivityChart: View {
                 PIGroup {
                     PIFormRow(showsDivider: true, minHeight: PIMetrics.minHitTarget) {
                         HStack(alignment: .firstTextBaseline, spacing: PISpacing.s12) {
-                            Text("总计").font(PIFont.button).foregroundStyle(PIColor.text)
+                            Text("总计")
+                                .font(PIFont.button)
+                                .foregroundStyle(PIColor.text)
+                                .lineLimit(1)
+                                .fixedSize(horizontal: true, vertical: false)
                             Spacer(minLength: PISpacing.s8)
                             Text("\(usage.total.formatted()) Token")
                                 .font(PIFont.button.monospacedDigit())
                                 .foregroundStyle(PIColor.text)
+                                .lineLimit(1)
+                                .minimumScaleFactor(0.85)
                         }
                         .accessibilityElement(children: .ignore)
                         .accessibilityLabel("总计")
@@ -350,7 +367,9 @@ private struct TokenActivityChart: View {
                     }
                 }
             } else {
-                Text(usage.missing > 0 ? "用量未上报" : "这段时间暂无用量记录").foregroundStyle(PIColor.text2)
+                Text(usage.missing > 0 ? "用量未上报" : "这段时间暂无用量记录")
+                    .piCaption()
+                    .padding(.horizontal, PISpacing.s8)
             }
             if usage.hasUsage, usage.partial + usage.missing > 0 {
                 Text("部分统计 · \(usage.partial + usage.missing) 条用量缺失或不完整").piCaption()

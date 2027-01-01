@@ -217,7 +217,10 @@ struct WorkstationScreen: View {
                 )
             }
             if groups.isEmpty && connection.isRefreshingCatalog {
-                ProgressView("正在加载会话…").font(PIFont.caption)
+                ProgressView("正在加载会话…")
+                    .font(PIFont.caption)
+                    .frame(maxWidth: .infinity)
+                    .padding(.top, PISpacing.s16)
             } else if groups.isEmpty && connection.catalogError == nil {
                 PIEmptyState(
                     title: searchQuery.isEmpty ? "暂无会话" : "没有匹配的会话",
@@ -240,6 +243,7 @@ struct WorkstationScreen: View {
                 ProgressView()
                 Text("读取本机会话…").piBody(PIColor.text2)
             }
+            .frame(maxWidth: .infinity)
             .padding(.top, PISpacing.s16)
             .accessibilityIdentifier("workstation.cache.loading")
         } else if let error = connection.offlineCacheLoadError {
@@ -508,7 +512,7 @@ struct WorkstationScreen: View {
                         sessionActionSheet = SessionDeletionTarget(hostID: hostID, session: session)
                     } label: {
                         Image(systemName: "ellipsis")
-                            .font(.system(size: 13, weight: .semibold))
+                            .font(.footnote.weight(.semibold))
                             .foregroundStyle(PIColor.text3)
                             .frame(width: PIMetrics.minHitTarget, height: PIMetrics.minHitTarget)
                             .contentShape(Rectangle())
@@ -625,7 +629,7 @@ struct WorkstationScreen: View {
                 }
             }
             .piDetailNavBar("会话操作")
-            .presentationDetents(dynamicTypeSize.isAccessibilitySize ? [.large] : [.height(pinned && pinnedSiblings.count > 1 ? 390 : 330)])
+            .presentationDetents([.medium, .large])
             .presentationDragIndicator(.visible)
         }
     }

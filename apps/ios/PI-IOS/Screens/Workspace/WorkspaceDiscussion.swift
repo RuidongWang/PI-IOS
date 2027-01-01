@@ -5,6 +5,7 @@ struct WorkspaceNewTopic: View {
     @Environment(WorkspaceStore.self) private var store
     @State private var title = ""
     @State private var selection: String
+    @State private var freeDiscussion = false
     let group: Bool
 
     init(bot: String?, team: String?) {
@@ -21,7 +22,11 @@ struct WorkspaceNewTopic: View {
         var c = WorkspaceCommand(.topic)
         c.name = title.workspaceTrimmed.isEmpty ? name : title.workspaceTrimmed
         if group { c.teamId = selection } else { c.botId = selection }
-        Task { if let topic = await store.apply(c)?.topics.first { store.back(replacing: .topic(topic.id)) } }
+        Task {
+            guard let topic = await store.apply(c)?.topics.first else { return }
+            if group && freeDiscussion { store.setFreeDiscussion(true, for: topic) }
+            store.back(replacing: .topic(topic.id))
+        }
     }
 
     var body: some View {
@@ -69,6 +74,17 @@ struct WorkspaceNewTopic: View {
             }
 
             PIGroup {
+                if group && store.supportsFreeDiscussion && !teams.isEmpty {
+                    PIPickerRow(
+                        title: "回复方式",
+                        selection: $freeDiscussion,
+                        displayValue: freeDiscussion ? "自由讨论" : "群首席回复",
+                        identifier: "workspace.newTopic.replyMode"
+                    ) {
+                        Text("群首席回复").tag(false)
+                        Text("自由讨论").tag(true)
+                    }
+                }
                 PIListRow(
                     title: "管理角色与团队",
                     icon: "person.3",
@@ -116,7 +132,7 @@ struct WorkspaceNewTopic: View {
                     Spacer(minLength: PISpacing.s8)
                     if isSelected {
                         Image(systemName: "checkmark")
-                            .font(.system(size: 14, weight: .semibold))
+                            .font(.footnote.weight(.semibold))
                             .foregroundStyle(PIColor.accent)
                             .accessibilityHidden(true)
                     }
@@ -135,6 +151,32 @@ struct WorkspaceNewTopic: View {
 }
 
 extension WorkspaceBoard.Topic {
+    /// Carry only the user's question and the explicitly selected idea into an editable draft.
+    func discussionTaskSeed(idea: WorkspaceBoard.Message) -> WorkspaceSeed? {
+        guard !isPrivate, idea.author != "user", let round = idea.discussionId,
+              messages.contains(idea),
+              let question = messages.last(where: { $0.id == round && $0.author == "user" && $0.discussionId == round }) else { return nil }
+        return taskSeed(goal: question.text + "\n\n选中的观点（供参考）\n" + idea.text, dispatch: "chief")
+    }
+
+    var chairName: String { members.first { $0.id == coordinator }?.name ?? "群首席" }
+
+    var discussionActivity: String {
+        guard let activity = discussion, activity.mode != "chair",
+              let selected = members.first(where: { $0.id == activity.botId }) else {
+            return "群首席 \(chairName) 正在判断…"
+        }
+        if activity.mode == "opinion" { return "群首席正在征询意见…" }
+        let action = activity.mode == "operate" ? "处理" : "查证"
+        return selected.id == coordinator ? "群首席 \(chairName) 正在\(action)…" : "群首席请\(selected.name)\(action)"
+    }
+
+    func replyTarget(for message: WorkspaceBoard.Message) -> String? {
+        guard let id = message.replyTo, let reply = messages.last(where: { $0.id == id }),
+              reply.author != "user", reply.discussionId == message.discussionId else { return nil }
+        return members.first(where: { $0.id == reply.author })?.name
+    }
+
     /// 旧版私聊转团队仅复制选中的文字。新模式保留原话题，用于展示进度。
     func taskSeed(goal: String, dispatch: String? = nil, botID: String? = nil) -> WorkspaceSeed {
         WorkspaceSeed(
@@ -278,6 +320,7 @@ private struct DiscussionScrollTracking: ViewModifier {
 
 struct WorkspaceDiscussion: View {
     @Environment(WorkspaceStore.self) private var store
+    @Environment(\.displayScale) private var displayScale
     let id: String
     @State private var mention = ""
     @State private var hasUnsentText = false
@@ -353,7 +396,7 @@ struct WorkspaceDiscussion: View {
             }
             .onChange(of: topic.messages.count) { _, _ in
                 if let optimistic = optimisticMessage,
-                   topic.messages.suffix(3).contains(where: { $0.author == "user" && $0.text == optimistic.text }) {
+                   topic.messages.last(where: { $0.author == "user" })?.text == optimistic.text {
                     optimisticMessage = nil
                 }
             }
@@ -441,7 +484,7 @@ struct WorkspaceDiscussion: View {
         .overlay(alignment: .top) {
             Rectangle()
                 .fill(PIColor.separator)
-                .frame(height: PIMetrics.hairline)
+                .frame(height: 1 / max(displayScale, 1))
         }
     }
 
@@ -464,10 +507,8 @@ struct WorkspaceDiscussion: View {
         let activeOptimistic: OptimisticUserMessage? = {
             guard let optimistic = optimisticMessage else { return nil }
             let threshold = Int(optimistic.sentAt.timeIntervalSince1970 * 1000) - 5_000
-            let mirrored = topic.messages.suffix(3).contains {
-                $0.author == "user" && $0.text == optimistic.text && $0.at >= threshold
-            }
-            return mirrored ? nil : optimistic
+            let mirrored = topic.messages.last(where: { $0.author == "user" })
+            return mirrored?.text == optimistic.text && (mirrored?.at ?? 0) >= threshold ? nil : optimistic
         }()
 
         return ScrollViewReader { proxy in
@@ -587,7 +628,7 @@ struct WorkspaceDiscussion: View {
                         }
                         .accessibilityIdentifier("workspace.discussion.optimisticMessage")
                     }
-                    if topic.pending != nil && liveChatActors.isEmpty {
+                    if topic.pending != nil && topic.pendingDiscussionID == nil && liveChatActors.isEmpty {
                         HStack(spacing: PISpacing.s8) {
                             ProgressView().controlSize(.small)
                             Text("正在回复…").piCaptionStrong()
@@ -597,6 +638,13 @@ struct WorkspaceDiscussion: View {
                     }
                     if let error = topic.error {
                         PIInlineMessage(kind: .warning, text: error)
+                    } else if topic.pending == nil, let last = topic.messages.last, last.discussionId != nil {
+                        if topic.discussionStopped == true {
+                            Text("讨论已停止").piCaption().frame(maxWidth: .infinity)
+                        } else if last.author == "user" {
+                            Text("暂时没有新观点").piCaption().frame(maxWidth: .infinity)
+                                .accessibilityIdentifier("workspace.discussion.quiet")
+                        }
                     }
                     if topic.isBotDesignChat(in: board) {
                         WorkspaceBotDesignPanel(board: board, topic: topic, hasUnsentText: hasUnsentText) { automatic in
@@ -650,7 +698,7 @@ struct WorkspaceDiscussion: View {
         }
         ToolbarItem(placement: .topBarTrailing) {
             Menu {
-                if board.supportsBotModels == true, let bot = respondingBot(topic), board.bots.contains(where: { $0.id == bot.id }) {
+                if !store.usesFreeDiscussion(topic), board.supportsBotModels == true, let bot = respondingBot(topic), board.bots.contains(where: { $0.id == bot.id }) {
                     Button("配置「\(bot.name)」的模型", systemImage: "cpu") { store.open(.bot(bot.id)) }
                 }
                 Button(store.board?.reviewSettings == nil ? "模型与成员" : "讨论设置", systemImage: "slider.horizontal.3") {
@@ -709,6 +757,11 @@ struct WorkspaceDiscussion: View {
                 ? "发送消息与首席讨论，点「首席分工」核对任务后再由首席安排助手。"
                 : "发送消息与助手讨论，点「单独指派」核对目标和验收条件后再执行。"
         }
+        if store.supportsFreeDiscussion && !topic.discussionMembers.isEmpty {
+            return store.usesFreeDiscussion(topic)
+                ? "群首席根据你的要求邀请合适的成员，有新想法才发言。"
+                : "点「@群首席」切换自由讨论或指定成员。需要执行时点「派任务」。"
+        }
         return topic.members.count >= 2
             ? "@ 可指定回复成员。点「派任务」让群首席分工、验证和审查，也可单独指派。"
             : "@ 可指定回复成员。点「派任务」可单独指派，首席分工需要至少两位成员。"
@@ -728,6 +781,8 @@ struct WorkspaceDiscussion: View {
                 Text(pending > 0 ? "\(pending) 待验收" : "\(runs.count)")
                     .font(PIFont.captionStrong)
                     .monospacedDigit()
+                    .lineLimit(1)
+                    .fixedSize(horizontal: true, vertical: false)
             }
             .foregroundStyle(pending > 0 ? PIColor.warning : PIColor.accent)
             .frame(minHeight: PIMetrics.minHitTarget)
@@ -739,11 +794,18 @@ struct WorkspaceDiscussion: View {
         NavigationStack {
             WorkspacePage {
                 membersGroup(topic)
+                if store.supportsFreeDiscussion && !topic.discussionMembers.isEmpty {
+                    Text("群首席按职责邀请可用成员，核对结果后决定继续、结束或追问。首席和受邀成员的模型会收到本群近期消息，未发言也可能产生用量。")
+                        .piCaption(PIColor.text2)
+                }
                 WorkspaceModelPickerGroup(title: "默认对话模型")
 
                 if let board = store.board, store.supportsTools {
                     let hostDefault = board.taskBudgetDefaults?.effectiveChatReadOnlyTools ?? true
                     let currentTag = topic.readOnlyTools == nil ? 0 : (topic.readOnlyTools == true ? 1 : 2)
+                    let toolDisplay = currentTag == 0
+                        ? "跟随默认（\(hostDefault ? "开" : "关")）"
+                        : (currentTag == 1 ? "本话题开启" : "本话题关闭")
                     PIGroup("讨论工具权限") {
                         PIPickerRow(
                             title: "只读代码工具",
@@ -761,6 +823,7 @@ struct WorkspaceDiscussion: View {
                                     Task { await store.apply(command, snapshot: latestBoard) }
                                 }
                             ),
+                            displayValue: toolDisplay,
                             showsDivider: false,
                             identifier: "workspace.discussion.readOnlyTools"
                         ) {
@@ -768,7 +831,7 @@ struct WorkspaceDiscussion: View {
                             Text("本话题开启").tag(1)
                             Text("本话题关闭").tag(2)
                         }
-                        .disabled(store.blocked)
+                        .disabled(store.blocked || topic.pendingDiscussionID != nil)
                     }
                 }
 
@@ -787,8 +850,17 @@ struct WorkspaceDiscussion: View {
                 if hasRoutine {
                     PIInlineMessage(kind: .info, text: "此私聊用于接收例行任务结果。删除私聊前，请先删除关联的例行任务。")
                 }
+                let deleteDisabledReason: String? = {
+                    if hasRoutine { return "请先删除关联的单人例行任务" }
+                    if topic.pending != nil { return "正在回复或讨论中，请等待或停止后再删除" }
+                    return nil
+                }()
                 PIGroup {
-                    PIDangerRow(title: "删除讨论", isEnabled: !hasRoutine && topic.pending == nil && !store.blocked) {
+                    PIDangerRow(
+                        title: "删除讨论",
+                        isEnabled: !hasRoutine && topic.pending == nil && !store.blocked,
+                        disabledReason: deleteDisabledReason
+                    ) {
                         pendingDelete = PIDestructiveRequest(
                             id: "workspace.topic.delete",
                             title: "删除「\(topic.name)」？",
@@ -840,13 +912,17 @@ struct WorkspaceDiscussion: View {
                         VStack(alignment: .leading, spacing: PISpacing.s4) {
                             HStack(spacing: PISpacing.s8) {
                                 Text(bot.name).piRowTitle()
+                                    .lineLimit(1)
                                 if isCoordinator { PIStatusPill(text: leader, tone: .accent) }
                             }
                             if supportsModels {
                                 let model = store.chatModel(bot)
                                 Text(model.issue(in: store.providers) ?? model.label(store.providers)).piCaption()
+                                    .lineLimit(2)
+                                    .fixedSize(horizontal: false, vertical: true)
                             } else if !bot.modelId.isEmpty {
                                 Text(bot.modelId).piCaption()
+                                    .lineLimit(1)
                             }
                         }
                     }
@@ -945,47 +1021,82 @@ private struct DiscussionMessageBubble: View, Equatable {
     var body: some View {
         let mine = message.author == "user"
         let timestamp = Date(timeIntervalSince1970: Double(message.at) / 1000)
+        let replyTarget = topic.replyTarget(for: message)
 
         return HStack(spacing: 0) {
             if mine { Spacer(minLength: 48) }
             VStack(alignment: mine ? .trailing : .leading, spacing: PISpacing.s4) {
-                HStack(spacing: 6) {
-                    if !mine {
-                        WorkspaceBotIcon(
-                            name: botName,
-                            prompt: botPrompt,
-                            id: botID,
-                            overrideTone: isCoordinator ? .accent : nil,
-                            size: 24
-                        )
-                    }
-                    Text(botName).piCaptionStrong()
-                    if isCoordinator { Text(leader).piCaption() }
-                    Text(timestamp, style: .time)
-                        .font(PIFont.metaSmall)
-                        .monospacedDigit()
-                        .foregroundStyle(PIColor.text3)
-                    if message.tokens > 0 {
-                        Text("\(PIFormat.compactTokens(message.tokens)) Token")
+                VStack(alignment: mine ? .trailing : .leading, spacing: 2) {
+                    HStack(spacing: 6) {
+                        if !mine {
+                            WorkspaceBotIcon(
+                                name: botName,
+                                prompt: botPrompt,
+                                id: botID,
+                                overrideTone: isCoordinator ? .accent : nil,
+                                size: 24
+                            )
+                        }
+                        Text(botName).piCaptionStrong()
+                            .lineLimit(1)
+                        if mine, message.discussionId != nil {
+                            Text("自由讨论").piCaption()
+                                .lineLimit(1)
+                                .fixedSize(horizontal: true, vertical: false)
+                        }
+                        if isCoordinator {
+                            Text(leader).piCaptionStrong(PIColor.accent)
+                                .lineLimit(1)
+                                .fixedSize(horizontal: true, vertical: false)
+                        }
+                        if !mine { Spacer(minLength: PISpacing.s4) }
+                        if message.tokens > 0 {
+                            Text("\(PIFormat.compactTokens(message.tokens)) Token")
+                                .font(PIFont.metaSmall)
+                                .monospacedDigit()
+                                .foregroundStyle(PIColor.text3)
+                                .lineLimit(1)
+                                .fixedSize(horizontal: true, vertical: false)
+                        }
+                        Text(timestamp, style: .time)
                             .font(PIFont.metaSmall)
                             .monospacedDigit()
                             .foregroundStyle(PIColor.text3)
-                    }
-                    if !mine {
-                        Spacer(minLength: 0)
-                        Menu {
-                            actionsMenu
-                        } label: {
-                            Image(systemName: "ellipsis")
-                                .font(.system(size: 12, weight: .semibold))
-                                .foregroundStyle(PIColor.text3)
-                                .frame(minWidth: PIMetrics.minHitTarget, minHeight: PIMetrics.minHitTarget)
-                                .contentShape(Rectangle())
+                            .lineLimit(1)
+                            .fixedSize(horizontal: true, vertical: false)
+                        if !mine {
+                            Menu {
+                                actionsMenu
+                            } label: {
+                                Image(systemName: "ellipsis")
+                                    .font(.caption.weight(.semibold))
+                                    .foregroundStyle(PIColor.text3)
+                                    .frame(width: PIMetrics.minHitTarget, height: PIMetrics.minHitTarget)
+                                    .contentShape(Rectangle())
+                            }
+                            .padding(.vertical, -10)
+                            .padding(.trailing, -10)
+                            .accessibilityLabel("消息操作")
+                            .accessibilityIdentifier("workspace.discussion.actions." + message.id)
                         }
-                        .accessibilityLabel("消息操作")
+                    }
+                    if let replyTarget {
+                        Text("回复 " + replyTarget)
+                            .font(PIFont.metaSmall)
+                            .foregroundStyle(PIColor.text3)
+                            .lineLimit(1)
+                            .padding(.leading, mine ? 0 : 30)
                     }
                 }
 
+                if isCoordinator, let outcome = message.outcome {
+                    Text(outcome == "met" ? "符合要求" : outcome == "needsInput" ? "需要你确认" : "仍有缺口")
+                        .piCaptionStrong(outcome == "met" ? PIColor.text2 : PIColor.warning)
+                        .accessibilityIdentifier("workspace.discussion.assessment")
+                }
+                if let tools = message.tools, !tools.isEmpty {
+                    WorkspaceStepToolsCard(tools: tools)
+                }
                 if let name = message.routineName, let runID = message.routineRunId {
                     Button {
                         Task {
@@ -1039,6 +1150,11 @@ private struct DiscussionMessageBubble: View, Equatable {
 
     @ViewBuilder
     private var actionsMenu: some View {
+        if let seed = topic.discussionTaskSeed(idea: message) {
+            Button("转为任务", systemImage: "checklist") { onCompose(seed) }
+                .accessibilityHint("带入问题和选中的观点，核对后再执行")
+                .accessibilityIdentifier("workspace.discussion.toTask")
+        }
         WorkspaceDiscussionTaskActions(
             topic: topic,
             supportsDispatch: supportsDispatch,
@@ -1046,6 +1162,10 @@ private struct DiscussionMessageBubble: View, Equatable {
             goalProvider: { message.text },
             onCompose: onCompose
         )
+        Button("复制文本", systemImage: "doc.on.doc") {
+            UIPasteboard.general.string = message.text
+            PIHaptics.light()
+        }
         Button("带到群聊", systemImage: "arrowshape.turn.up.right", action: onShare)
         Button("保存为记忆", systemImage: "bookmark", action: onSaveMemory)
     }
@@ -1068,6 +1188,13 @@ private struct WorkspaceDiscussionComposer: View {
     @State private var text = ""
     @FocusState private var focused: Bool
 
+    @State private var requestedTools: WorkspaceToolPolicy?
+    private var tools: WorkspaceToolPolicy {
+        if let activeTools = topic.discussion?.toolPolicy, activeRound != nil { return activeTools }
+        return store.discussionToolsAvailable(topic) ? (requestedTools ?? .readOnly) : .none
+    }
+    private var discussing: Bool { store.usesFreeDiscussion(topic) }
+    private var activeRound: String? { store.supportsFreeDiscussion ? topic.pendingDiscussionID : nil }
     private var respondingBot: WorkspaceBoard.Bot? {
         topic.members.first { $0.id == (mention.isEmpty ? topic.coordinator : mention) }
     }
@@ -1075,118 +1202,86 @@ private struct WorkspaceDiscussionComposer: View {
     var body: some View {
         let designing = store.board?.botDesign?.topicId == topic.id && store.board?.botDesign?.status == "pending"
         let actor = respondingBot
-        let canSendNow = store.canSend(to: actor) && !designing && topic.pending == nil && !text.workspaceTrimmed.isEmpty && text.utf16.count <= 8192
-        let mentionTarget = topic.members.first { $0.id == mention }
+        let issue = actor.flatMap { store.chatModel($0).issue(in: store.providers) }
+        let needsDefault = discussing && topic.members.contains { ($0.providerId ?? "").isEmpty } && !store.canSend
+        let canSendNow = !store.blocked && actor != nil && !needsDefault && issue == nil && !designing && topic.pending == nil &&
+            !text.workspaceTrimmed.isEmpty && text.utf16.count <= 8192
         let (modelTitle, fullModelTitle) = actor.map(store.chatModelLabels) ?? ("选择模型", "选择模型")
 
         VStack(alignment: .leading, spacing: PISpacing.s8) {
-            if text.utf16.count > 8192 {
+            if activeRound != nil {
+                HStack(spacing: PISpacing.s8) {
+                    ProgressView().controlSize(.mini)
+                    Text(topic.discussionActivity)
+                        .piCaptionStrong()
+                        .lineLimit(1)
+                        .layoutPriority(1)
+                    if let focus = topic.discussion?.focus, topic.discussion?.mode != "opinion" {
+                        Text(focus).piCaption().lineLimit(1)
+                    }
+                }
+                .accessibilityElement(children: .combine)
+                .accessibilityIdentifier("workspace.discussion.progress")
+            } else if text.utf16.count > 8192 {
                 PIInlineMessage(kind: .warning, text: "消息不能超过 8192 个字符")
-            } else if let actor, let issue = store.chatModel(actor).issue(in: store.providers) {
+            } else if let issue {
                 PIInlineMessage(kind: .warning, text: issue)
+            } else if needsDefault && !store.blocked {
+                PIInlineMessage(kind: .warning, text: "请先在成员设置中选择默认模型。")
+            } else if discussing {
+                Text(tools == .coding ? "群首席 \(topic.chairName) 主持，命令和修改逐次确认" : "群首席 \(topic.chairName) 主持，有新观点才发言")
+                    .piCaption(PIColor.text2)
+                    .accessibilityIdentifier("workspace.discussion.hint")
             }
 
             PIComposerContainer(showsShadow: true, horizontalPadding: 5, verticalPadding: 4) {
                 HStack(alignment: .bottom, spacing: PISpacing.s8) {
-                    TextField(
-                        topic.isPrivate ? "发送消息…" : "向 \(mentionTarget?.name ?? leader) 提问…",
-                        text: $text,
-                        axis: .vertical
-                    )
-                    .lineLimit(1...6)
-                    .textFieldStyle(.plain)
-                    .font(PIFont.body)
-                    .foregroundStyle(PIColor.text)
-                    .padding(.leading, PISpacing.s12)
-                    .padding(.vertical, 10)
-                    .frame(minHeight: PIMetrics.minHitTarget)
-                    .focused($focused)
-                    .accessibilityIdentifier("workspace.discussion.message")
+                    TextField(placeholder, text: $text, axis: .vertical)
+                        .lineLimit(1...6)
+                        .textFieldStyle(.plain)
+                        .font(PIFont.body)
+                        .foregroundStyle(PIColor.text)
+                        .padding(.leading, PISpacing.s12)
+                        .padding(.vertical, 10)
+                        .frame(minHeight: PIMetrics.minHitTarget)
+                        .focused($focused)
+                        .accessibilityIdentifier("workspace.discussion.message")
 
-                    Button {
-                        PIHaptics.light()
-                        let sent = text
-                        let trimmed = sent.workspaceTrimmed
-                        guard let snapshot = store.board, let actor, !trimmed.isEmpty else { return }
-                        var c = WorkspaceCommand(.send)
-                        c.topicId = id
-                        c.botId = mention.isEmpty ? topic.coordinator : mention
-                        c.text = trimmed
-                        store.configure(&c, for: actor)
-                        text = ""
-                        optimisticMessage = OptimisticUserMessage(id: c.key, text: trimmed, sentAt: Date(), phase: .sending)
-                        Task {
-                            let result = await store.apply(c, snapshot: snapshot)
-                            if let result {
-                                let mirrored = result.topics
-                                    .first(where: { $0.id == id })?
-                                    .messages
-                                    .suffix(3)
-                                    .contains(where: { $0.author == "user" && $0.text == trimmed }) == true
-                                if mirrored {
-                                    if optimisticMessage?.id == c.key { optimisticMessage = nil }
-                                } else if optimisticMessage?.id == c.key {
-                                    optimisticMessage?.phase = .waiting
-                                }
-                            } else if store.awaitingReceipt {
-                                if optimisticMessage?.id == c.key { optimisticMessage?.phase = .waiting }
-                            } else {
-                                if optimisticMessage?.id == c.key { optimisticMessage = nil }
-                                if text.workspaceTrimmed.isEmpty { text = sent }
-                            }
+                    if let activeRound {
+                        Button { stopDiscussion(activeRound) } label: {
+                            actionIcon("stop.fill", enabled: !store.blocked)
                         }
-                    } label: {
-                        Image(systemName: "arrow.up")
-                            .font(.subheadline.weight(.bold))
-                            .foregroundStyle(canSendNow ? PIColor.onAccent : PIColor.text3)
-                            .frame(width: 36, height: 36)
-                            .background(canSendNow ? PIColor.accent : PIColor.surface3, in: Circle())
-                            .frame(width: PIMetrics.minHitTarget, height: PIMetrics.minHitTarget)
-                            .contentShape(Rectangle())
+                        .buttonStyle(PIPressableButtonStyle())
+                        .disabled(store.blocked)
+                        .accessibilityLabel("停止本轮讨论")
+                        .accessibilityHint("保留已有消息，已执行的操作不会撤销")
+                        .accessibilityIdentifier("workspace.discussion.stop")
+                    } else {
+                        Button(action: send) {
+                            actionIcon("arrow.up", enabled: canSendNow)
+                        }
+                        .buttonStyle(PIPressableButtonStyle())
+                        .disabled(!canSendNow)
+                        .accessibilityLabel(discussing ? "发起自由讨论" : "发送")
+                        .accessibilityIdentifier("workspace.discussion.send")
                     }
-                    .buttonStyle(PIPressableButtonStyle())
-                    .disabled(!canSendNow)
-                    .accessibilityLabel("发送")
                 }
             }
 
             HStack(spacing: PISpacing.s8) {
                 if supportsDispatch { taskButton }
-                if !topic.isPrivate {
-                    Menu {
-                        Picker("指定回复者", selection: $mention) {
-                            Text(leader).tag("")
-                            ForEach(topic.members) { Text($0.name).tag($0.id) }
-                        }
-                    } label: {
-                        HStack(spacing: 4) {
-                            Text("@\(mentionTarget?.name ?? leader)")
-                                .font(PIFont.metaSmall.weight(.semibold))
-                                .lineLimit(1)
-                                .foregroundStyle(mentionTarget != nil ? PIColor.accent : PIColor.text2)
-                            Image(systemName: "chevron.up.chevron.down")
-                                .font(.caption2.weight(.semibold))
-                                .foregroundStyle(PIColor.text3)
-                                .accessibilityHidden(true)
-                        }
-                        .padding(.horizontal, 10)
-                        .padding(.vertical, 6)
-                        .piGlassCapsule(isInteractive: true, accented: mentionTarget != nil)
-                        .frame(minHeight: PIMetrics.minHitTarget)
-                    }
-                    .accessibilityLabel("指定回复成员")
-                }
-
+                if !topic.isPrivate { replyMenu }
                 Spacer(minLength: 0)
-
-                PIComposerModelChip(
-                    title: modelTitle,
-                    leadingIcon: "slider.horizontal.3",
-                    usesGlassCapsule: true,
-                    accessibilityLabelText: "回复模型，" + fullModelTitle,
-                    identifier: "workspace.discussion.model"
-                ) {
-                    showingModels = true
+                if discussing || activeRound != nil {
+                    discussionToolsMenu
+                } else {
+                    PIComposerModelChip(
+                        title: modelTitle,
+                        leadingIcon: "slider.horizontal.3",
+                        usesGlassCapsule: true,
+                        accessibilityLabelText: "回复模型，" + fullModelTitle,
+                        identifier: "workspace.discussion.model"
+                    ) { showingModels = true }
                 }
             }
         }
@@ -1202,16 +1297,156 @@ private struct WorkspaceDiscussionComposer: View {
         }
     }
 
+    private var discussionToolsMenu: some View {
+        let label = tools == .coding ? "逐次确认" : tools == .readOnly ? "仅读取" : "仅讨论"
+        return Menu {
+            Picker("本次讨论权限", selection: Binding(get: { tools }, set: { requestedTools = $0 })) {
+                Text("仅讨论").tag(WorkspaceToolPolicy.none)
+                if store.discussionToolsAvailable(topic) {
+                    Text("只读查证").tag(WorkspaceToolPolicy.readOnly)
+                    Text("命令与修改 · 逐次确认").tag(WorkspaceToolPolicy.coding)
+                }
+            }
+            .disabled(activeRound != nil)
+            Button("成员模型与设置", systemImage: "slider.horizontal.3") { showingModels = true }
+        } label: {
+            HStack(spacing: 4) {
+                Image(systemName: "slider.horizontal.3").font(.caption2)
+                Text(label).font(PIFont.captionStrong).lineLimit(1)
+                Image(systemName: "chevron.up.chevron.down").font(.caption2)
+            }
+            .foregroundStyle(tools == .coding ? PIColor.warning : PIColor.text2)
+            .padding(.horizontal, 10)
+            .padding(.vertical, 6)
+            .piGlassCapsule(isInteractive: true)
+            .fixedSize(horizontal: true, vertical: false)
+            .frame(minHeight: PIMetrics.minHitTarget)
+        }
+        .accessibilityLabel("本次讨论权限")
+        .accessibilityValue(label)
+        .accessibilityIdentifier("workspace.discussion.tools")
+    }
+
+    private var placeholder: String {
+        if topic.isPrivate { return "发送消息…" }
+        if activeRound != nil { return "可先写下追问…" }
+        if discussing { return "想和大家讨论什么？" }
+        return "向 \(mention.isEmpty ? leader : respondingBot?.name ?? leader) 提问…"
+    }
+
+    private func actionIcon(_ icon: String, enabled: Bool) -> some View {
+        Image(systemName: icon)
+            .font(.subheadline.weight(.bold))
+            .foregroundStyle(enabled ? PIColor.onAccent : PIColor.text3)
+            .frame(width: 36, height: 36)
+            .background(enabled ? PIColor.accent : PIColor.surface3, in: Circle())
+            .frame(width: PIMetrics.minHitTarget, height: PIMetrics.minHitTarget)
+            .contentShape(Rectangle())
+    }
+
+    private enum ReplyChoice: Hashable { case leader, discussion, member(String) }
+
+    private var replyChoice: Binding<ReplyChoice> {
+        Binding(get: {
+            discussing ? .discussion : (mention.isEmpty ? .leader : .member(mention))
+        }, set: { choice in
+            PIHaptics.selection()
+            if case .member(let id) = choice { mention = id } else { mention = "" }
+            requestedTools = nil
+            store.setFreeDiscussion(choice == .discussion, for: topic)
+        })
+    }
+
+    private var replyMenu: some View {
+        let label = discussing || activeRound != nil ? "自由讨论" : "@" + (mention.isEmpty ? leader : respondingBot?.name ?? leader)
+        let highlighted = discussing || !mention.isEmpty
+        return Menu {
+            Picker("回复方式", selection: replyChoice) {
+                Text("\(leader)回复").tag(ReplyChoice.leader)
+                if !topic.discussionMembers.isEmpty && store.supportsFreeDiscussion {
+                    Text("自由讨论").tag(ReplyChoice.discussion)
+                }
+                ForEach(topic.members) { Text("@" + $0.name).tag(ReplyChoice.member($0.id)) }
+            }
+            if !topic.discussionMembers.isEmpty && !store.supportsFreeDiscussion {
+                Text("更新主机后可用自由讨论")
+            }
+        } label: {
+            HStack(spacing: 4) {
+                Text(label)
+                    .font(PIFont.captionStrong)
+                    .lineLimit(1)
+                    .foregroundStyle(highlighted ? PIColor.accent : PIColor.text2)
+                Image(systemName: "chevron.up.chevron.down")
+                    .font(.caption2.weight(.semibold))
+                    .foregroundStyle(PIColor.text3)
+                    .accessibilityHidden(true)
+            }
+            .padding(.horizontal, 10)
+            .padding(.vertical, 6)
+            .piGlassCapsule(isInteractive: true, accented: highlighted)
+            .frame(minHeight: PIMetrics.minHitTarget)
+        }
+        .disabled(activeRound != nil)
+        .accessibilityLabel("指定回复成员")
+        .accessibilityValue(label)
+        .accessibilityIdentifier("workspace.discussion.mode")
+    }
+
+    private func stopDiscussion(_ round: String) {
+        guard let snapshot = store.board else { return }
+        PIHaptics.light()
+        var command = WorkspaceCommand(.stopDiscussion, id: round)
+        command.topicId = id
+        Task { await store.apply(command, snapshot: snapshot) }
+    }
+
+    private func send() {
+        let sent = text
+        let trimmed = sent.workspaceTrimmed
+        guard let snapshot = store.board, !trimmed.isEmpty else { return }
+        let command: WorkspaceCommand
+        if discussing {
+            guard let round = store.discussionCommand(topic, text: trimmed, tools: tools) else { return }
+            command = round
+            if tools == .coding { requestedTools = nil }
+        } else {
+            guard let actor = respondingBot else { return }
+            var reply = WorkspaceCommand(.send)
+            reply.topicId = id
+            reply.botId = actor.id
+            reply.text = trimmed
+            store.configure(&reply, for: actor)
+            command = reply
+        }
+        PIHaptics.light()
+        text = ""
+        optimisticMessage = OptimisticUserMessage(id: command.key, text: trimmed, sentAt: Date(), phase: .sending)
+        Task {
+            let result = await store.apply(command, snapshot: snapshot)
+            guard optimisticMessage?.id == command.key else { return }
+            if let result {
+                let mirrored = result.topics.first(where: { $0.id == id })?.messages.last(where: { $0.author == "user" })
+                if mirrored?.text == trimmed { optimisticMessage = nil } else { optimisticMessage?.phase = .waiting }
+            } else if store.awaitingReceipt {
+                optimisticMessage?.phase = .waiting
+            } else {
+                optimisticMessage = nil
+                if text.workspaceTrimmed.isEmpty { text = sent }
+            }
+        }
+    }
+
     private var taskButton: some View {
         let chief = topic.botId == store.board?.chiefId
         let title = topic.isPrivate ? (chief ? "首席分工" : "单独指派") : "派任务"
         let label = Label(title, systemImage: "checklist")
             .labelStyle(.titleAndIcon)
             .font(PIFont.captionStrong)
-            .foregroundStyle(PIColor.accent)
+            .foregroundStyle(discussing ? PIColor.text2 : PIColor.accent)
             .padding(.horizontal, 10)
             .padding(.vertical, 6)
-            .piGlassCapsule(isInteractive: true, accented: true)
+            .piGlassCapsule(isInteractive: true, accented: !discussing)
             .fixedSize(horizontal: true, vertical: false)
             .frame(minHeight: PIMetrics.minHitTarget)
         return Group {
@@ -1260,7 +1495,12 @@ struct WorkspaceForward: View {
 
         WorkspacePage {
             PIGroup("目标群聊") {
-                PIPickerRow(title: "发送到", selection: $target, showsDivider: true) {
+                PIPickerRow(
+                    title: "发送到",
+                    selection: $target,
+                    displayValue: destination?.name ?? "请选择群聊",
+                    showsDivider: true
+                ) {
                     Text("请选择群聊").tag("")
                     ForEach(groups) { Text($0.name).tag($0.id) }
                 }

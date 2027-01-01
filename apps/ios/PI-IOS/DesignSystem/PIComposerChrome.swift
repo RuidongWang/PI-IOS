@@ -53,7 +53,7 @@ struct PIComposerModelChip: View {
             }
             Text(title)
                 .font(PIFont.captionStrong)
-                .foregroundStyle(PIColor.text2)
+                .foregroundStyle(isEnabled ? PIColor.text2 : PIColor.text3)
                 .lineLimit(1)
                 .truncationMode(.middle)
             Image(systemName: "chevron.up.chevron.down")
@@ -65,7 +65,7 @@ struct PIComposerModelChip: View {
             inner
                 .padding(.horizontal, 10)
                 .padding(.vertical, 6)
-                .piGlassCapsule(isInteractive: true)
+                .piGlassCapsule(isInteractive: isEnabled)
                 .frame(minHeight: PIMetrics.minHitTarget)
                 .contentShape(Rectangle())
         } else {

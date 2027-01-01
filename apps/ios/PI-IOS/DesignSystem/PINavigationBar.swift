@@ -54,7 +54,10 @@ struct PIFilledButtonStyle: ButtonStyle {
 
     func makeBody(configuration: Configuration) -> some View {
         configuration.label
+            .multilineTextAlignment(.center)
             .foregroundStyle(isEnabled ? PIColor.onAccent : PIColor.text2)
+            .padding(.horizontal, PISpacing.s12)
+            .padding(.vertical, PISpacing.s8)
             .frame(maxWidth: .infinity)
             .frame(minHeight: minHeight)
             .background(
@@ -72,18 +75,30 @@ struct PISecondaryButtonStyle: ButtonStyle {
     var minHeight: CGFloat = 48
 
     @Environment(\.isEnabled) private var isEnabled
+    @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
+
+    private var usesNativeInteractiveGlass: Bool {
+        if #available(iOS 26.0, *) {
+            return !reduceTransparency
+        }
+        return false
+    }
 
     func makeBody(configuration: Configuration) -> some View {
+        let shouldAnimateFallback = isEnabled && configuration.isPressed && !usesNativeInteractiveGlass
         configuration.label
+            .multilineTextAlignment(.center)
             .foregroundStyle(isEnabled ? PIColor.text : PIColor.text2)
+            .padding(.horizontal, PISpacing.s12)
+            .padding(.vertical, PISpacing.s8)
             .frame(maxWidth: .infinity)
             .frame(minHeight: minHeight)
             // 次级按钮是**可交互玻璃**：iOS 26+ 按下时玻璃自己液态形变，
-            // 不再靠自绘缩放。旧系统退回 `surface2` 实底 + 发丝线。
+            // 不再叠加自绘缩放与压暗。旧系统或减少透明度时退回实底反馈。
             .piGlassInputSurface(isInteractive: isEnabled, inset: true)
-            .opacity(isEnabled && configuration.isPressed ? 0.82 : 1)
-            .scaleEffect(isEnabled && configuration.isPressed ? 0.985 : 1)
-            .animation(PIMotion.quick, value: configuration.isPressed)
+            .opacity(shouldAnimateFallback ? 0.82 : 1)
+            .scaleEffect(shouldAnimateFallback ? 0.985 : 1)
+            .animation(PIMotion.quick, value: shouldAnimateFallback)
     }
 }
 
@@ -93,11 +108,14 @@ struct PIPrimaryButton: View {
     var isEnabled: Bool = true
     var identifier: String? = nil
     let action: () -> Void
+    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
 
     var body: some View {
         Button(action: action) {
             Text(title)
                 .font(PIFont.button)
+                .lineLimit(dynamicTypeSize.isAccessibilitySize ? 2 : 1)
+                .minimumScaleFactor(0.84)
         }
         .buttonStyle(PIFilledButtonStyle())
         .modifier(OptionalAccessibilityIdentifier(identifier: identifier))
@@ -129,11 +147,14 @@ struct PISecondaryButton: View {
     let title: String
     var isEnabled: Bool = true
     let action: () -> Void
+    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
 
     var body: some View {
         Button(action: action) {
             Text(title)
                 .font(PIFont.button)
+                .lineLimit(dynamicTypeSize.isAccessibilitySize ? 2 : 1)
+                .minimumScaleFactor(0.84)
         }
         .buttonStyle(PISecondaryButtonStyle())
         .disabled(!isEnabled)
@@ -147,6 +168,8 @@ struct PIDecisionButton: View {
     let title: String
     var isEnabled = true
     let action: () -> Void
+    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
+    @Environment(\.displayScale) private var displayScale
 
     private var foreground: Color {
         guard isEnabled else { return PIColor.text2 }
@@ -161,7 +184,12 @@ struct PIDecisionButton: View {
         Button(action: action) {
             let label = Text(title)
                 .font(PIFont.captionStrong)
+                .lineLimit(dynamicTypeSize.isAccessibilitySize ? 2 : 1)
+                .minimumScaleFactor(0.82)
+                .multilineTextAlignment(.center)
                 .foregroundStyle(foreground)
+                .padding(.horizontal, PISpacing.s8)
+                .padding(.vertical, PISpacing.s8)
                 .frame(maxWidth: .infinity)
                 .frame(minHeight: PIMetrics.minHitTarget)
             let shape = RoundedRectangle(cornerRadius: PIRadius.control, style: .continuous)
@@ -173,7 +201,7 @@ struct PIDecisionButton: View {
             case .danger:
                 label.background(isEnabled ? PIColor.dangerSoft : PIColor.surface2, in: shape)
                     .overlay(shape.strokeBorder(isEnabled ? PIColor.danger.opacity(0.28) : PIColor.separator,
-                                                lineWidth: PIMetrics.hairline))
+                                                lineWidth: 1 / max(displayScale, 1)))
             }
         }
         .buttonStyle(PIPressableButtonStyle())
@@ -208,7 +236,7 @@ struct PIOptionRow: View {
                     Spacer(minLength: PISpacing.s8)
                     if isSelected {
                         Image(systemName: "checkmark")
-                            .font(.system(size: 14, weight: .semibold))
+                            .font(.footnote.weight(.semibold))
                             .foregroundStyle(isEnabled ? PIColor.accent : PIColor.text2)
                             .accessibilityHidden(true)
                     }

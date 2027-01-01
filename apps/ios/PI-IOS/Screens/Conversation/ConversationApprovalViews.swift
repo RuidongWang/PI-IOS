@@ -9,9 +9,13 @@ struct ApprovalDecisions: View {
     var identifier: String? = nil
     let deny: () -> Void
     let allow: () -> Void
+    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
 
     var body: some View {
-        HStack(spacing: PISpacing.s8) {
+        let layout = dynamicTypeSize.isAccessibilitySize
+            ? AnyLayout(VStackLayout(spacing: PISpacing.s8))
+            : AnyLayout(HStackLayout(spacing: PISpacing.s8))
+        layout {
             PIDecisionButton(kind: .danger, title: isContract ? "驳回" : "拒绝", isEnabled: canDeny) {
                 PIHaptics.medium()
                 deny()
@@ -50,9 +54,68 @@ extension ConversationScreen {
             let currentIdx = cards.firstIndex(of: card) ?? 0
             PICard(contentPadding: PISpacing.s16) {
                 VStack(alignment: .leading, spacing: PISpacing.s12) {
+                    if cards.count > 1 {
+                        HStack(spacing: PISpacing.s8) {
+                            Text("待处理审批 · 共 \(cards.count) 项")
+                                .font(PIFont.metaSmall.weight(.semibold))
+                                .foregroundStyle(PIColor.text2)
+                                .lineLimit(1)
+                            Spacer(minLength: PISpacing.s4)
+                            HStack(spacing: 0) {
+                                Button {
+                                    PIHaptics.selection()
+                                    let prev = (currentIdx - 1 + cards.count) % cards.count
+                                    connection.tasks.focusApprovalID = cards[prev].id
+                                } label: {
+                                    Image(systemName: "chevron.left")
+                                        .font(.caption2.weight(.bold))
+                                        .foregroundStyle(PIColor.text2)
+                                        .frame(minWidth: 36, minHeight: 36)
+                                        .contentShape(Rectangle())
+                                }
+                                .buttonStyle(.plain)
+                                .accessibilityLabel("上一项审批")
+
+                                Menu {
+                                    ForEach(Array(cards.enumerated()), id: \.element.id) { position, option in
+                                        Button("\(position + 1) · \(option.toolName ?? "请求")") {
+                                            PIHaptics.selection()
+                                            connection.tasks.focusApprovalID = option.id
+                                        }
+                                    }
+                                } label: {
+                                    Text("\(currentIdx + 1)/\(cards.count)")
+                                        .font(PIFont.metaSmall.weight(.semibold))
+                                        .monospacedDigit()
+                                        .foregroundStyle(PIColor.text)
+                                        .lineLimit(1)
+                                        .fixedSize(horizontal: true, vertical: false)
+                                        .frame(minWidth: 36, minHeight: 36)
+                                        .contentShape(Rectangle())
+                                }
+                                .accessibilityHint("切换审批请求")
+
+                                Button {
+                                    PIHaptics.selection()
+                                    let next = (currentIdx + 1) % cards.count
+                                    connection.tasks.focusApprovalID = cards[next].id
+                                } label: {
+                                    Image(systemName: "chevron.right")
+                                        .font(.caption2.weight(.bold))
+                                        .foregroundStyle(PIColor.text2)
+                                        .frame(minWidth: 36, minHeight: 36)
+                                        .contentShape(Rectangle())
+                                }
+                                .buttonStyle(.plain)
+                                .accessibilityLabel("下一项审批")
+                            }
+                            .background(PIColor.surface2, in: Capsule())
+                        }
+                        PIRowDivider(leadingInset: 0, trailingInset: 0)
+                    }
                     HStack(spacing: PISpacing.s8) {
                         Image(systemName: isContract ? "doc.text.magnifyingglass" : assessment.level.icon)
-                            .font(.system(size: 16, weight: .medium))
+                            .font(.callout.weight(.medium))
                             .foregroundStyle(assessment.level.tint)
                             .frame(width: 22)
                             .accessibilityHidden(true)
@@ -72,63 +135,16 @@ extension ConversationScreen {
                                 .lineLimit(1)
                         }
                         Spacer(minLength: PISpacing.s4)
-                        if cards.count > 1 {
-                            HStack(spacing: 0) {
-                                Button {
-                                    PIHaptics.selection()
-                                    let prev = (currentIdx - 1 + cards.count) % cards.count
-                                    connection.tasks.focusApprovalID = cards[prev].id
-                                } label: {
-                                    Image(systemName: "chevron.left")
-                                        .font(.caption2.weight(.bold))
-                                        .foregroundStyle(PIColor.text2)
-                                        .frame(minWidth: PIMetrics.minHitTarget, minHeight: PIMetrics.minHitTarget)
-                                        .contentShape(Rectangle())
-                                }
-                                .buttonStyle(.plain)
-                                .accessibilityLabel("上一项审批")
-
-                                Menu {
-                                    ForEach(Array(cards.enumerated()), id: \.element.id) { position, option in
-                                        Button("\(position + 1) · \(option.toolName ?? "请求")") {
-                                            PIHaptics.selection()
-                                            connection.tasks.focusApprovalID = option.id
-                                        }
-                                    }
-                                } label: {
-                                    Text("\(currentIdx + 1)/\(cards.count)")
-                                        .font(PIFont.metaSmall.weight(.semibold))
-                                        .monospacedDigit()
-                                        .foregroundStyle(PIColor.text)
-                                        .frame(minWidth: PIMetrics.minHitTarget, minHeight: PIMetrics.minHitTarget)
-                                        .contentShape(Rectangle())
-                                }
-                                .accessibilityHint("切换审批请求")
-
-                                Button {
-                                    PIHaptics.selection()
-                                    let next = (currentIdx + 1) % cards.count
-                                    connection.tasks.focusApprovalID = cards[next].id
-                                } label: {
-                                    Image(systemName: "chevron.right")
-                                        .font(.caption2.weight(.bold))
-                                        .foregroundStyle(PIColor.text2)
-                                        .frame(minWidth: PIMetrics.minHitTarget, minHeight: PIMetrics.minHitTarget)
-                                        .contentShape(Rectangle())
-                                }
-                                .buttonStyle(.plain)
-                                .accessibilityLabel("下一项审批")
-                            }
-                            .background(PIColor.surface2, in: Capsule())
-                        }
                         if let status = availability.statusText {
                             // 状态由图标表达，文案走中性色（quiet-v2：状态色不染正文）。
                             HStack(spacing: PISpacing.s4) {
                                 Image(systemName: "exclamationmark.triangle.fill")
-                                    .font(.system(size: 10, weight: .semibold))
+                                    .font(.caption2.weight(.semibold))
                                     .foregroundStyle(PIColor.warning)
                                     .accessibilityHidden(true)
                                 Text(status).piMetadata()
+                                    .lineLimit(1)
+                                    .fixedSize(horizontal: true, vertical: false)
                             }
                         }
                         if (full != nil && !showDetails) || (availability.isActionable && !isContract) {
@@ -146,7 +162,7 @@ extension ConversationScreen {
                                 }
                             } label: {
                                 Image(systemName: "ellipsis")
-                                    .font(.system(size: 14, weight: .semibold))
+                                    .font(.footnote.weight(.semibold))
                                     .foregroundStyle(PIColor.text2)
                                     .frame(width: PIMetrics.minHitTarget, height: PIMetrics.minHitTarget)
                                     .contentShape(Rectangle())
@@ -166,7 +182,7 @@ extension ConversationScreen {
                     }
                     .id("\(card.id):\(card.revision ?? -1)")
                     .frame(height: min(approvalPreviewMaxHeight, max(24, approvalPreviewHeight)))
-                    .onChange(of: card.id) { _, _ in
+                    .onChange(of: "\(card.id):\(card.revision ?? -1)") { _, _ in
                         approvalPreviewHeight = 24
                     }
                     .scrollBounceBehavior(.basedOnSize)
@@ -255,31 +271,34 @@ extension ConversationScreen {
                                 .accessibilityIdentifier("conversation.queuedTurnText.\(turn.id)")
                             Spacer(minLength: PISpacing.s8)
                             if let task = turn.persistentTurn, task.sessionId == session.attachedSessionId {
+                                let editDisabled = session.isBusy || isSubmitting || !session.isOnline
                                 Button(supports(.persistentEditing) && session.view.summary?.readOnlyReason == nil ? "编辑" : "查看") {
                                     persistentTarget = PersistentEditTarget(task)
                                 }
                                 .font(PIFont.captionStrong)
+                                .foregroundStyle(editDisabled ? PIColor.text3 : PIColor.accent)
+                                .lineLimit(1)
+                                .fixedSize(horizontal: true, vertical: false)
                                 .frame(minWidth: PIMetrics.minHitTarget, minHeight: PIMetrics.minHitTarget)
-                                .disabled(session.isBusy || isSubmitting || !session.isOnline)
+                                .disabled(editDisabled)
                                 .accessibilityIdentifier("persistent.queued.\(task.id)")
                             }
                             // 取消是危险动作：danger 文字，不加装饰底色；热区补足 44pt。
+                            let cancelDisabled = session.cancellingTurnIDs.contains(turn.id) || session.isAttaching || !connection.state.isOnline
                             Button(role: .destructive) {
                                 Task { await session.cancelQueued(turnId: turn.id) }
                             } label: {
                                 Text("取消")
                                     .font(PIFont.captionStrong)
+                                    .lineLimit(1)
+                                    .fixedSize(horizontal: true, vertical: false)
                                     // 禁用态用中性 token（quiet-v2），不让 danger 继续吆喝。
-                                    .foregroundStyle(
-                                        session.cancellingTurnIDs.contains(turn.id) || !connection.state.isOnline
-                                            ? PIColor.text3
-                                            : PIColor.danger
-                                    )
+                                    .foregroundStyle(cancelDisabled ? PIColor.text3 : PIColor.danger)
                                     .frame(minWidth: PIMetrics.minHitTarget, minHeight: PIMetrics.minHitTarget)
                                     .contentShape(Rectangle())
                             }
                             .buttonStyle(PIPressableButtonStyle())
-                            .disabled(session.cancellingTurnIDs.contains(turn.id) || session.isAttaching || !connection.state.isOnline)
+                            .disabled(cancelDisabled)
                             .accessibilityIdentifier("conversation.cancelQueued.\(turn.id)")
                         }
                         .piRowInsets(vertical: PISpacing.s4)
@@ -412,8 +431,13 @@ struct ApprovalInputSheet: View {
     let item: ApprovalFullInput
     let load: (RACPApprovalRequest) async throws -> (text: String, digest: String)
     let finish: (String?) -> Void
-    @State private var loaded: (pages: [Substring], digest: String)?
+    @State private var loaded: (pages: [Substring], fullText: String, digest: String)?
     @State private var failure: String?
+    @State private var copied = false
+
+    private var copyableText: String? {
+        item.text ?? loaded?.fullText
+    }
 
     var body: some View {
         NavigationStack {
@@ -421,6 +445,7 @@ struct ApprovalInputSheet: View {
                 if let text = item.text {
                     Text(text)
                         .font(PIFont.codeMono)
+                        .foregroundStyle(PIColor.text)
                         .textSelection(.enabled)
                         .frame(maxWidth: .infinity, alignment: .leading)
                         .padding(PISpacing.s16)
@@ -430,6 +455,7 @@ struct ApprovalInputSheet: View {
                         ForEach(loaded.pages.indices, id: \.self) { index in
                             Text(loaded.pages[index])
                                 .font(PIFont.codeMono)
+                                .foregroundStyle(PIColor.text)
                                 .textSelection(.enabled)
                         }
                     }
@@ -445,6 +471,21 @@ struct ApprovalInputSheet: View {
             .piPageBackground()
             .piDetailNavBar(item.title)
             .toolbar {
+                if let text = copyableText, !text.isEmpty {
+                    ToolbarItem(placement: .topBarTrailing) {
+                        Button {
+                            UIPasteboard.general.string = text
+                            PIHaptics.selection()
+                            copied = true
+                            Task {
+                                try? await Task.sleep(for: .seconds(1.5))
+                                copied = false
+                            }
+                        } label: {
+                            Label(copied ? "已复制" : "复制", systemImage: copied ? "checkmark" : "doc.on.doc")
+                        }
+                    }
+                }
                 if let loaded {
                     ToolbarItem(placement: .confirmationAction) {
                         Button("已审阅") { finish(loaded.digest) }
@@ -462,11 +503,18 @@ struct ApprovalInputSheet: View {
                 var pages: [Substring] = []
                 var start = result.text.startIndex
                 while start < result.text.endIndex {
-                    let end = result.text.index(start, offsetBy: 4_096, limitedBy: result.text.endIndex) ?? result.text.endIndex
+                    let targetEnd = result.text.index(start, offsetBy: 4_096, limitedBy: result.text.endIndex) ?? result.text.endIndex
+                    let end: String.Index
+                    if targetEnd < result.text.endIndex,
+                       let newline = result.text[start..<targetEnd].lastIndex(of: "\n") {
+                        end = result.text.index(after: newline)
+                    } else {
+                        end = targetEnd
+                    }
                     pages.append(result.text[start..<end])
                     start = end
                 }
-                loaded = (pages, result.digest)
+                loaded = (pages, result.text, result.digest)
             }
             catch { failure = ConnectionErrorText.describe(error) }
         }

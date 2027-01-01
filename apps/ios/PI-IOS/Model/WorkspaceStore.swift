@@ -152,6 +152,7 @@ final class WorkspaceStore {
         await self?.loadSnapshot(models: scope == .boardAndModels)
     }
     private var pending: PendingOperation?
+    private var freeDiscussionIDs = Set<String>()
 
     init(
         connection: ConnectionModel,
@@ -166,6 +167,9 @@ final class WorkspaceStore {
         self.loadsModels = loadsModels
         self.persistsLocalState = persistsLocalState
         generation = connection.hostConnectionGeneration
+        if persistsLocalState, !isLibrary {
+            freeDiscussionIDs = Set(UserDefaults.standard.stringArray(forKey: discussionDefaultsKey) ?? [])
+        }
         if persistsLocalState, let saved = Self.loadPending(hostID: hostID, projectID: projectID) {
             pending = PendingOperation(
                 command: saved.command,
@@ -246,7 +250,8 @@ final class WorkspaceStore {
         let defaults = UserDefaults.standard
         let modelPrefix = "piios.workspace.defaultModel.\(hostID.uuidString)."
         let pendingPrefix = "piios.workspace.pending.\(hostID.uuidString)."
-        for key in defaults.dictionaryRepresentation().keys where key.hasPrefix(modelPrefix) || key.hasPrefix(pendingPrefix) {
+        let discussionPrefix = "piios.workspace.discussions.\(hostID.uuidString)."
+        for key in defaults.dictionaryRepresentation().keys where key.hasPrefix(modelPrefix) || key.hasPrefix(pendingPrefix) || key.hasPrefix(discussionPrefix) {
             defaults.removeObject(forKey: key)
         }
     }
@@ -286,6 +291,7 @@ final class WorkspaceStore {
         connection.currentHostID == hostID && connection.state.isOnline && connection.info?.supports(.workspace) == true &&
             connection.hostConnectionGeneration == generation && connection.activeClient != nil
     }
+    var supportsFreeDiscussion: Bool { connection.info?.supports(.workspaceFreeDiscussion) == true }
     var supportsStreaming: Bool { connection.info?.supports(.workspaceStreaming) == true }
     var supportsSoloRoutines: Bool { connection.info?.supports(.workspaceSoloRoutines) == true }
     var supportsRoutineEdit: Bool { connection.info?.supports(.workspaceRoutineEdit) == true }
@@ -383,6 +389,42 @@ final class WorkspaceStore {
         guard let bot else { return false }
         return !blocked && chatModel(bot).issue(in: providers) == nil
     }
+    // A different owner's choice must never opt this device into sending to multiple models.
+    private var discussionDefaultsKey: String { "piios.workspace.discussions.\(hostID.uuidString).\(projectID)" }
+
+    func usesFreeDiscussion(_ topic: WorkspaceBoard.Topic) -> Bool {
+        supportsFreeDiscussion && !topic.discussionMembers.isEmpty && freeDiscussionIDs.contains(topic.id)
+    }
+
+    func setFreeDiscussion(_ enabled: Bool, for topic: WorkspaceBoard.Topic) {
+        guard supportsFreeDiscussion, !topic.discussionMembers.isEmpty else { return }
+        if enabled { freeDiscussionIDs.insert(topic.id) } else { freeDiscussionIDs.remove(topic.id) }
+        if persistsLocalState {
+            UserDefaults.standard.set(freeDiscussionIDs.sorted(), forKey: discussionDefaultsKey)
+        }
+    }
+
+    func discussionToolsAvailable(_ topic: WorkspaceBoard.Topic) -> Bool {
+        supportsTools && (topic.readOnlyTools ?? board?.taskBudgetDefaults?.effectiveChatReadOnlyTools ?? true)
+    }
+
+    func discussionCommand(_ topic: WorkspaceBoard.Topic, text: String, tools: WorkspaceToolPolicy = .none) -> WorkspaceCommand? {
+        let members = topic.discussionMembers
+        let question = text.workspaceTrimmed
+        guard supportsFreeDiscussion, !blocked, topic.pending == nil, !question.isEmpty, question.utf16.count <= 8192,
+              tools != .fullAccess, tools == .none || discussionToolsAvailable(topic),
+              let chair = members.first(where: { $0.id == topic.coordinator }), canSend(to: chair) else { return nil }
+        var command = WorkspaceCommand(.discuss)
+        command.topicId = topic.id
+        command.text = question
+        command.toolPolicy = tools
+        // Prefer the group's default. All-pinned groups also work without a default selection.
+        let needsDefault = members.contains { ($0.providerId ?? "").isEmpty }
+        if needsDefault && !canSend { return nil }
+        configure(&command, for: canSend ? nil : chair)
+        return command
+    }
+
     func botName(_ id: String) -> String { board?.bots.first { $0.id == id }?.name ?? "已移除成员" }
     func open(_ route: WorkspaceRoute) { routes.append(route) }
     func back(replacing route: WorkspaceRoute? = nil) {
@@ -428,6 +470,13 @@ final class WorkspaceStore {
     private func install(_ result: WorkspaceBoard, preserving liveIDs: Set<String> = []) {
         guard current, result.projectId == projectID, result.shouldReplace(board) else { return }
         board = result
+        if !freeDiscussionIDs.isEmpty {
+            let retained = freeDiscussionIDs.intersection(result.topics.map(\.id))
+            if retained != freeDiscussionIDs {
+                freeDiscussionIDs = retained
+                if persistsLocalState { UserDefaults.standard.set(retained.sorted(), forKey: discussionDefaultsKey) }
+            }
+        }
         if let saved = archivedResult, !result.hasPrivateTopic(saved.run.topicId, for: saved.run.botId) {
             if focusedResultMessageID == saved.message.id { focusedResultMessageID = nil }
             archivedResult = nil
@@ -515,7 +564,8 @@ final class WorkspaceStore {
             let fromStream = pendingApprovals.filter { liveIDs.contains($0.approvalId) }
             pendingApprovals = (fromSnapshot + fromStream).filter {
                 $0.projectId == projectID && !nonActiveRunIDs.contains($0.runId) &&
-                    (existingRunIDs.contains($0.runId) || liveIDs.contains($0.approvalId))
+                    (existingRunIDs.contains($0.runId) || liveIDs.contains($0.approvalId) ||
+                        ($0.runId.isEmpty && pendingTopicIDs.contains($0.topicId)))
             }.sorted { $0.revision < $1.revision }
             approvingIDs.formIntersection(Set(pendingApprovals.map(\.approvalId)))
         }
@@ -768,7 +818,7 @@ final class WorkspaceStore {
 
     func respondToApproval(_ approval: WorkspaceBoard.PendingApproval, decision: WorkspaceApprovalDecision) async {
         guard let client = activeClient, current else { return }
-        guard !approvingIDs.contains(approval.approvalId) else { return }
+        guard !approvingIDs.contains(approval.approvalId), !approval.runId.isEmpty || decision != .allowTask else { return }
         approvingIDs.insert(approval.approvalId)
         defer { approvingIDs.remove(approval.approvalId) }
         do {
@@ -901,11 +951,14 @@ final class WorkspaceStore {
             members.map { ($0.name, $0.resolvedModel(providerId: provider, baseUrl: base, modelId: model)) }
         }
         switch command.action {
-        case .send, .designBot, .idleReview:
+        case .send, .discuss, .designBot, .idleReview:
             guard let id = command.providerId, let base = command.baseUrl, let model = command.modelId else { return [] }
             let fallback = WorkspaceModelBinding(providerId: id, baseUrl: base, modelId: model)
             if command.action == .idleReview { return command.enabled == true ? [(nil, fallback)] : [] }
             guard let topic = board.topics.first(where: { $0.id == command.topicId }) else { return [] }
+            if command.action == .discuss {
+                return resolve(topic.discussionMembers, id, base, model)
+            }
             let actorID = command.action == .designBot ? board.chiefId : (command.botId ?? topic.coordinator)
             guard let bot = topic.members.first(where: { $0.id == actorID }) else { return [] }
             return resolve([bot], id, base, model)
@@ -966,10 +1019,13 @@ final class WorkspaceStore {
         var checked: [String: (apiKey: String?, urlMismatch: Bool)] = [:]
         var missingIssues: [MissingKeyIssue] = []
 
-        for actor in actors {
+        let discussion = command.action == .discuss ? board.topics.first(where: { $0.id == command.topicId }) : nil
+        for (index, actor) in actors.enumerated() {
+            let optional = discussion.map { $0.members[index].id != $0.coordinator } ?? false
             let binding = actor.binding
             guard let provider = providers.first(where: { $0.id == binding.providerId && $0.baseUrl == binding.baseUrl }),
                   provider.models.contains(where: { $0.id == binding.modelId }) else {
+                if optional { continue }
                 throw RACPClientError.server(code: .providerNotConfigured, message: nil)
             }
             if provider.authKind == "none" { continue }
@@ -995,7 +1051,7 @@ final class WorkspaceStore {
                 if !result.contains(where: { $0.providerId == provider.id }) {
                     result.append(.init(providerId: provider.id, baseUrl: provider.baseUrl, apiKey: apiKey))
                 }
-            } else {
+            } else if !optional {
                 missingIssues.append(MissingKeyIssue(botName: actor.botName, providerName: provider.name, urlMismatch: check.urlMismatch))
             }
         }
@@ -1018,6 +1074,10 @@ final class WorkspaceStore {
         }
         let run = command.id.flatMap { id in board.runs.first(where: { $0.id == id }) }
         switch command.action {
+        case .discuss:
+            return snippet(command.text).map { "自由讨论「\($0)」" } ?? "自由讨论"
+        case .stopDiscussion:
+            return "停止本轮讨论"
         case .send:
             return snippet(command.text).map { "发送消息「\($0)」" } ?? "发送消息"
         case .revise:
@@ -1146,6 +1206,12 @@ final class WorkspaceStore {
             guard current else { return nil }
             clearPending()
             error = switch code {
+            case .conflict where command.action == .stopDiscussion:
+                "这轮讨论已经结束。"
+            case .conflict where command.action == .discuss:
+                "讨论或模型设置已更新，请核对后重新发送。"
+            case .capabilityUnavailable where command.action == .discuss || command.action == .stopDiscussion:
+                "请更新 PI-adaptor 后再使用自由讨论。"
             case .conflict where command.action == .taskBudgetDefaults:
                 "主机上的设置已变化。已保留你的修改，请核对最新预算后再保存。"
             case .sessionBusy where command.action == .runRoutineNow:
@@ -1167,6 +1233,8 @@ final class WorkspaceStore {
                 "对话或助手信息已更新，请核对名称和最新消息后再生成。"
             case .conflict where command.action == .remove && command.target == "bot":
                 "请先从团队中移除这位助手，并删除各项目中关联的单人例行任务，再核对最新状态。"
+            case .conflict where command.action == .remove && command.target == "topic":
+                "此讨论正在回复中，或仍关联着单人例行任务，请核对最新状态后再删除。"
             case .conflict: "数据或文件已变化，或该成员仍属于团队。请核对最新状态再操作。"
             case .providerSecretMissing: "本机缺少与服务地址匹配的密钥。请前往「设置 → 模型服务」核对密钥。"
             case .providerNotConfigured: "当前模型或服务地址已变化，请刷新并重新选择。"

@@ -108,6 +108,7 @@ public enum RACPServerCapability: String, CaseIterable, Sendable {
     case turnProgress
     case turnSteering
     case workspace
+    case workspaceFreeDiscussion
     case workspaceFullAccess
     case workspaceHostShared
     case workspaceLibrary

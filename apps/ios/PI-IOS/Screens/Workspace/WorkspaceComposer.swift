@@ -145,6 +145,7 @@ struct WorkspaceTaskDraft {
     let seed: WorkspaceSeed
     private let chiefID: String?
     private let originBotID: String?
+    private let sourceTopicExists: Bool
 
     init(routine: WorkspaceBoard.Routine, board: WorkspaceBoard) {
         let plan = routine.plan
@@ -174,6 +175,7 @@ struct WorkspaceTaskDraft {
         dispatch = mode
         chiefID = board.chiefId
         let source = board.topics.first { $0.id == (run?.topicId ?? seed.topicID) }
+        sourceTopicExists = source != nil
         let target = run?.botId ?? seed.botID
         originBotID = source?.botId ?? target ?? run?.coordinator
         botID = target ?? (mode == .direct ? run?.coordinator : nil) ?? ""
@@ -214,7 +216,8 @@ struct WorkspaceTaskDraft {
 
     var sourceTopic: String? {
         guard !seed.routine || (soloRoutine && previous?.teamId.isEmpty != false),
-              let id = previous?.topicId ?? seed.topicID, !id.isEmpty else { return nil }
+              let id = previous?.topicId ?? seed.topicID, !id.isEmpty,
+              (!editing || sourceTopicExists) else { return nil }
         return id
     }
     var sourceTeam: String? {
@@ -375,7 +378,7 @@ struct WorkspaceTaskDraft {
             if dispatch == .direct {
                 members = members.filter { $0.id == botID }
                 guard members.count == 1, !parallel else { return "请选择一位执行助手。" }
-                if !teamID.isEmpty && linkedTopic == nil && previous?.sourceRunId == nil { return "请重新选择群聊或改为项目内单独指派。" }
+                if !teamID.isEmpty && linkedTopic == nil && !editing && previous?.sourceRunId == nil { return "请重新选择群聊或改为项目内单独指派。" }
             } else if legacy && members.count < 3 {
                 return "当前主机要求至少三位助手。升级 PI-adaptor 后可使用双人团队。"
             } else if members.count < (parallel ? 4 : 2) {
@@ -439,7 +442,9 @@ struct WorkspaceTaskDraft {
             c.dispatch = dispatch == .fixed ? nil : dispatch.rawValue
             c.botId = dispatch == .direct ? botID : nil
             c.teamId = teamID.isEmpty ? nil : teamID
-            c.topicId = linkedTopic
+            c.topicId = board.map { current in
+                linkedTopic.flatMap { id in current.topics.contains(where: { $0.id == id }) ? id : nil }
+            } ?? linkedTopic
         }
         return c
     }
@@ -557,6 +562,7 @@ struct WorkspaceComposer: View {
             }
         }
         .navigationTitle(title)
+        .piKeyboardDoneToolbar()
         .onChange(of: store.board?.routines.first(where: { $0.id == originalRoutine?.id })?.nextAt) { _, next in
             timing.followNextFire(next)
         }
@@ -637,9 +643,12 @@ struct WorkspaceComposer: View {
                             Button("包含 JSON 字段（jsonKey:）") { insertSyntax("jsonKey:") }
                         } label: {
                             Text("+ 规则")
-                                .font(PIFont.metaSmall.weight(.semibold))
+                                .font(PIFont.captionStrong)
                                 .foregroundStyle(PIColor.accent)
-                                .frame(minHeight: 28)
+                                .lineLimit(1)
+                                .fixedSize(horizontal: true, vertical: false)
+                                .padding(.horizontal, PISpacing.s8)
+                                .frame(minHeight: 36)
                                 .contentShape(Rectangle())
                         }
                         .accessibilityLabel("插入验收规则前缀")
@@ -783,6 +792,7 @@ struct WorkspaceComposer: View {
                     PIPickerRow(
                         title: "工具权限",
                         selection: $draft.toolPolicy,
+                        displayValue: WorkspacePolicyLabel.toolPolicy(draft.toolPolicy).title,
                         showsDivider: true,
                         identifier: "workspace.composer.toolPolicy"
                     ) {
@@ -794,6 +804,7 @@ struct WorkspaceComposer: View {
                         PIPickerRow(
                             title: "操作审批",
                             selection: $draft.approvalMode,
+                            displayValue: WorkspacePolicyLabel.approvalMode(draft.approvalMode).title,
                             showsDivider: true,
                             identifier: "workspace.composer.approvalMode"
                         ) {
@@ -803,9 +814,13 @@ struct WorkspaceComposer: View {
                         }
                     }
                     if showsDelivery {
+                        let deliveryDisplay = draft.soloRoutine
+                            ? (draft.deliveryMode == .direct ? "允许直接修改" : "仅读取项目")
+                            : WorkspacePolicyLabel.deliveryMode(draft.deliveryMode).shortTitle
                         PIPickerRow(
                             title: draft.soloRoutine ? "项目操作" : "交付方式",
                             selection: $draft.deliveryMode,
+                            displayValue: deliveryDisplay,
                             showsDivider: true,
                             identifier: "workspace.composer.deliveryMode"
                         ) {
@@ -834,12 +849,15 @@ struct WorkspaceComposer: View {
                     HStack(spacing: PISpacing.s8) {
                         Text(draft.seed.routine ? "单次预算" : "预算")
                             .piRowTitle()
+                            .lineLimit(1)
+                            .fixedSize(horizontal: true, vertical: false)
                         Spacer(minLength: PISpacing.s8)
                         Text(compactBudgetValue)
                             .font(PIFont.caption)
                             .monospacedDigit()
                             .foregroundStyle(PIColor.text2)
                             .lineLimit(1)
+                            .truncationMode(.tail)
                     }
                     .frame(minHeight: PIMetrics.minHitTarget)
                 }
@@ -851,6 +869,7 @@ struct WorkspaceComposer: View {
                     PIFormRow(showsDivider: false, verticalPadding: PISpacing.s8, minHeight: PIMetrics.listRowMinHeight) {
                         HStack(spacing: PISpacing.s8) {
                             Text("交付文件").piRowTitle()
+                                .lineLimit(1)
                                 .fixedSize(horizontal: true, vertical: false)
                             TextField(store.usesLegacyWorkspace ? "根目录文件名" : "可选，如 src/app.ts", text: $draft.path)
                                 .font(PIFont.metaMono)
@@ -867,10 +886,11 @@ struct WorkspaceComposer: View {
                                     Image(systemName: "folder")
                                         .font(.body)
                                         .foregroundStyle(PIColor.accent)
-                                        .frame(minWidth: 32, minHeight: PIMetrics.minHitTarget)
+                                        .frame(width: PIMetrics.minHitTarget, height: PIMetrics.minHitTarget)
                                         .contentShape(Rectangle())
                                 }
                                 .buttonStyle(PIPressableButtonStyle())
+                                .padding(.trailing, -8)
                                 .accessibilityLabel("浏览文件")
                                 .accessibilityIdentifier("workspace.composer.browseFiles")
                             }
@@ -912,17 +932,41 @@ struct WorkspaceComposer: View {
                         .accessibilityIdentifier("workspace.routine.nextAt")
                 }
                 if hasCalendar {
-                    PIPickerRow(title: "重复", selection: $timing.schedule, showsDivider: true, identifier: "workspace.routine.schedule") {
+                    PIPickerRow(
+                        title: "重复",
+                        selection: $timing.schedule,
+                        displayValue: timing.schedule.shortTitle,
+                        showsDivider: true,
+                        identifier: "workspace.routine.schedule"
+                    ) {
                         ForEach([WorkspaceSchedule.daily, .weekdays, .weekly, .interval], id: \.self) {
                             Text($0.shortTitle).tag($0)
                         }
                     }
                 }
                 if !hasCalendar || timing.schedule == .interval {
-                    PIPickerRow(title: "间隔", selection: Binding(get: { customInterval ? 0 : timing.interval }, set: { selected in
-                        customInterval = selected == 0
-                        timing.interval = selected
-                    }), showsDivider: true, identifier: "workspace.routine.interval") {
+                    let intervalDisplay: String = {
+                        if customInterval { return "自定义" }
+                        switch timing.interval {
+                        case 15: return "15 分钟"
+                        case 30: return "30 分钟"
+                        case 60: return "1 小时"
+                        case 360: return "6 小时"
+                        case 1440: return "24 小时"
+                        case 10080: return "7 天"
+                        default: return "自定义"
+                        }
+                    }()
+                    PIPickerRow(
+                        title: "间隔",
+                        selection: Binding(get: { customInterval ? 0 : timing.interval }, set: { selected in
+                            customInterval = selected == 0
+                            timing.interval = selected
+                        }),
+                        displayValue: intervalDisplay,
+                        showsDivider: true,
+                        identifier: "workspace.routine.interval"
+                    ) {
                         Text("15 分钟").tag(15)
                         Text("30 分钟").tag(30)
                         Text("1 小时").tag(60)
@@ -933,18 +977,22 @@ struct WorkspaceComposer: View {
                     }
                     if customInterval {
                         PIControlRow(title: "间隔（至少 15 分钟）", showsDivider: true) {
-                            TextField("输入数值", text: Binding(get: { timing.interval == 0 ? "" : String(timing.interval) }, set: { text in
-                                timing.interval = Int(text.filter(\.isNumber).prefix(8)) ?? 0
-                            }))
-                            .keyboardType(.numberPad)
-                            .multilineTextAlignment(.trailing)
-                            .font(PIFont.body.monospacedDigit())
-                            .frame(maxWidth: 100, minHeight: PIMetrics.minHitTarget)
-                            .padding(.horizontal, PISpacing.s8)
-                            .piGlassInputSurface(inset: true)
-                            .accessibilityLabel("自定义间隔分钟数")
-                            .accessibilityIdentifier("workspace.routine.customMinutes")
-                            Text("分钟").piCaption()
+                            HStack(spacing: 6) {
+                                TextField("输入数值", text: Binding(get: { timing.interval == 0 ? "" : String(timing.interval) }, set: { text in
+                                    timing.interval = Int(text.filter(\.isNumber).prefix(8)) ?? 0
+                                }))
+                                .keyboardType(.numberPad)
+                                .multilineTextAlignment(.trailing)
+                                .font(PIFont.body.monospacedDigit())
+                                .frame(width: 88, height: PIMetrics.minHitTarget)
+                                .padding(.horizontal, PISpacing.s8)
+                                .piGlassInputSurface(inset: true)
+                                .accessibilityLabel("自定义间隔分钟数")
+                                .accessibilityIdentifier("workspace.routine.customMinutes")
+                                Text("分钟").piCaption()
+                                    .lineLimit(1)
+                                    .fixedSize(horizontal: true, vertical: false)
+                            }
                         }
                     }
                 }
@@ -997,7 +1045,12 @@ struct WorkspaceComposer: View {
         let members = draft.selectedMembers(in: board)
         if draft.dispatch == .direct {
             let choices = draft.candidates(in: board)
-            PIPickerRow(title: draft.sourceTeam == nil ? "执行助手" : "群内助手", selection: $draft.botID, showsDivider: !members.isEmpty) {
+            PIPickerRow(
+                title: draft.sourceTeam == nil ? "执行助手" : "群内助手",
+                selection: $draft.botID,
+                displayValue: members.first?.name ?? "请选择",
+                showsDivider: !members.isEmpty
+            ) {
                 if !choices.contains(where: { $0.id == draft.botID }) {
                     Text(members.first?.name ?? "请选择").tag(draft.botID)
                 }
@@ -1010,8 +1063,13 @@ struct WorkspaceComposer: View {
                 WorkspaceKeyValueRow(title: selected.modelId.isEmpty ? "使用模型" : "专用模型", value: model.label(store.providers), showsDivider: false)
             }
         } else {
-            PIPickerRow(title: draft.dispatch == .chief ? "分工范围" : "团队", selection: $draft.teamID,
-                        showsDivider: !members.isEmpty) {
+            let teamDisplay = team?.name ?? (draft.dispatch == .chief && draft.teamID.isEmpty ? "当前项目的全部助手" : "请选择")
+            PIPickerRow(
+                title: draft.dispatch == .chief ? "分工范围" : "团队",
+                selection: $draft.teamID,
+                displayValue: teamDisplay,
+                showsDivider: !members.isEmpty
+            ) {
                 if draft.dispatch == .chief { Text("当前项目的全部助手").tag("") }
                 if team == nil && (!draft.teamID.isEmpty || draft.dispatch == .fixed) { Text("请选择").tag(draft.teamID) }
                 ForEach(board.teams) { Text($0.name).tag($0.id) }
@@ -1043,6 +1101,8 @@ struct WorkspaceComposer: View {
                 } label: {
                     HStack(spacing: PISpacing.s8) {
                         Text("成员").piRowTitle()
+                            .lineLimit(1)
+                            .fixedSize(horizontal: true, vertical: false)
                         Spacer(minLength: PISpacing.s8)
                         Text(members.map(\.name).joined(separator: "、"))
                             .font(PIFont.caption)
@@ -1105,7 +1165,14 @@ struct WorkspaceComposer: View {
                                        isOn: $draft.refreshMembers, showsDivider: usesService)
                 }
                 if usesService {
-                    PIPickerRow(title: "默认服务", selection: $draft.providerID, showsDivider: usesModel) {
+                    let providerDisplay = provider?.name ?? "未配置"
+                    let modelDisplay = provider?.models.first(where: { $0.id == draft.modelID })?.displayName ?? "未配置"
+                    PIPickerRow(
+                        title: "默认服务",
+                        selection: $draft.providerID,
+                        displayValue: providerDisplay,
+                        showsDivider: usesModel
+                    ) {
                         if provider == nil { Text("未配置").tag(draft.providerID) }
                         ForEach(store.providers) { Text($0.name).tag($0.id) }
                     }
@@ -1113,7 +1180,13 @@ struct WorkspaceComposer: View {
                         draft.modelID = provider?.models.first?.id ?? ""
                     }
                     if usesModel {
-                        PIPickerRow(title: "默认模型", selection: $draft.modelID, showsDivider: false) {
+                        PIPickerRow(
+                            title: "默认模型",
+                            selection: $draft.modelID,
+                            displayValue: modelDisplay,
+                            truncationMode: .middle,
+                            showsDivider: false
+                        ) {
                             if provider?.models.contains(where: { $0.id == draft.modelID }) != true {
                                 Text("未配置").tag(draft.modelID)
                             }
@@ -1336,7 +1409,9 @@ struct WorkspaceTaskBudgetFields: View {
                         }
                         .font(PIFont.captionStrong)
                         .foregroundStyle(PIColor.accent)
-                        .frame(minHeight: 34)
+                        .lineLimit(1)
+                        .fixedSize(horizontal: true, vertical: false)
+                        .frame(minHeight: 38)
                         .accessibilityIdentifier("workspace.task.useDefaults")
                     }
                     Spacer(minLength: 0)
@@ -1348,11 +1423,13 @@ struct WorkspaceTaskBudgetFields: View {
                             Label(draft.allUnlimited ? "恢复上限" : draft.supportsUnlimitedRepairs ? "全部不限" : "三项不限",
                                   systemImage: draft.allUnlimited ? "arrow.uturn.backward" : "infinity")
                                 .font(PIFont.metaSmall.weight(.semibold))
+                                .lineLimit(1)
+                                .fixedSize(horizontal: true, vertical: false)
                                 .foregroundStyle(PIColor.accent)
                                 .padding(.horizontal, 10)
                                 .padding(.vertical, 6)
                                 .background(PIColor.accentSoft, in: Capsule())
-                                .frame(minHeight: 34)
+                                .frame(minHeight: 38)
                                 .contentShape(Rectangle())
                         }
                         .buttonStyle(PIPressableButtonStyle())
@@ -1412,6 +1489,8 @@ struct WorkspaceTaskBudgetFields: View {
                 .font(PIFont.captionStrong)
                 .monospacedDigit()
                 .foregroundStyle(PIColor.accent)
+                .lineLimit(1)
+                .fixedSize(horizontal: true, vertical: false)
                 .accessibilityHidden(true)
             Stepper("返工次数上限", value: $draft.repairs, in: 0...5)
                 .labelsHidden()
@@ -1422,6 +1501,7 @@ struct WorkspaceTaskBudgetFields: View {
     }
 
     @Environment(\.dynamicTypeSize) private var typeSize
+    @Environment(\.displayScale) private var displayScale
 
     private func limitRow(_ title: String, unit: String?, value: Binding<Int>, unlimited: Binding<Bool>, key: String) -> some View {
         budgetRow(title, unlimited: unlimited, key: key) {
@@ -1437,17 +1517,19 @@ struct WorkspaceTaskBudgetFields: View {
     private func budgetRow<Control: View>(_ title: String, unlimited: Binding<Bool>, key: String,
                                           supportsUnlimited: Bool = true, showsDivider: Bool = true,
                                           @ViewBuilder control: @escaping () -> Control) -> some View {
-        let stacked = typeSize >= .xxLarge
+        let stacked = typeSize >= .xLarge
         let layout = stacked
             ? AnyLayout(VStackLayout(alignment: .leading, spacing: PISpacing.s8))
             : AnyLayout(HStackLayout(spacing: PISpacing.s8))
         let rowContent = layout {
             Text(title).piRowTitle()
-                .fixedSize(horizontal: false, vertical: true)
+                .lineLimit(stacked ? 2 : 1)
+                .fixedSize(horizontal: !stacked, vertical: true)
                 .layoutPriority(1)
             HStack(spacing: PISpacing.s8) {
-                Spacer(minLength: 0)
+                if !stacked { Spacer(minLength: 0) }
                 if !unlimited.wrappedValue { control() }
+                if stacked { Spacer(minLength: 0) }
                 if supportsUnlimited {
                     Button {
                         PIHaptics.selection()
@@ -1455,14 +1537,19 @@ struct WorkspaceTaskBudgetFields: View {
                     } label: {
                         Text("不限")
                             .font(PIFont.metaSmall.weight(.semibold))
+                            .lineLimit(1)
+                            .fixedSize(horizontal: true, vertical: false)
                             .foregroundStyle(unlimited.wrappedValue ? PIColor.accent : PIColor.text2)
                             .padding(.horizontal, 10)
                             .padding(.vertical, 6)
                             .background(unlimited.wrappedValue ? PIColor.accentSoft : PIColor.surface2, in: Capsule())
                             .overlay(
-                                Capsule().strokeBorder(unlimited.wrappedValue ? PIColor.accent : PIColor.separator, lineWidth: PIMetrics.hairline)
+                                Capsule().strokeBorder(
+                                    unlimited.wrappedValue ? PIColor.accent : PIColor.separator,
+                                    lineWidth: 1 / max(displayScale, 1)
+                                )
                             )
-                            .frame(minHeight: 34)
+                            .frame(minHeight: 38)
                             .contentShape(Rectangle())
                     }
                     .buttonStyle(PIPressableButtonStyle())
@@ -1510,7 +1597,7 @@ private struct WorkspaceBudgetNumberField: View {
                 .multilineTextAlignment(.trailing)
                 .font(PIFont.body.monospacedDigit())
                 .foregroundStyle(PIColor.text)
-                .frame(minWidth: 68, maxWidth: typeSize >= .xxLarge ? .infinity : 86, minHeight: 34)
+                .frame(minWidth: 72, maxWidth: typeSize >= .xLarge ? .infinity : 104, minHeight: 36)
                 .padding(.horizontal, PISpacing.s8)
                 .piGlassInputSurface(inset: true)
                 .focused($isFocused)

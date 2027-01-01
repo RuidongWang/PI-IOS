@@ -93,6 +93,7 @@ struct WorkspaceReflectionScreen: View {
             }
         }
         .navigationTitle("闲时复盘")
+        .piKeyboardDoneToolbar()
         .refreshable { await store.refresh(models: true) }
         .onAppear {
             localModel.syncInitial(providerID: store.providerID, modelID: store.modelID, providers: store.providers)
@@ -126,6 +127,8 @@ struct WorkspaceReflectionScreen: View {
                 Spacer()
                 Button { page = 1 } label: {
                     Text(granted ? "查看或撤销授权" : "配置并授权").piCaptionStrong(PIColor.accent)
+                        .lineLimit(1)
+                        .fixedSize(horizontal: true, vertical: false)
                         .frame(minHeight: PIMetrics.minHitTarget)
                         .contentShape(Rectangle())
                 }
@@ -164,14 +167,26 @@ struct WorkspaceReflectionScreen: View {
                 modelID: $localModel.modelID
             )
             PIGroup("触发条件与额度") {
-                PIPickerRow(title: "空闲时长", selection: $limits.idleMinutes) {
+                PIPickerRow(
+                    title: "空闲时长",
+                    selection: $limits.idleMinutes,
+                    displayValue: "\(limits.idleMinutes) 分钟"
+                ) {
                     ForEach([5, 15, 30, 60], id: \.self) { Text("\($0) 分钟").tag($0) }
                 }
-                PIPickerRow(title: "授权时长", selection: $limits.hours) {
+                PIPickerRow(
+                    title: "授权时长",
+                    selection: $limits.hours,
+                    displayValue: limits.hours == 0 ? "不限" : "\(limits.hours) 小时"
+                ) {
                     ForEach([1, 6, 12, 24], id: \.self) { Text("\($0) 小时").tag($0) }
                     if unlimited { Text("不限").tag(0) }
                 }
-                PIPickerRow(title: "复盘次数", selection: $limits.count) {
+                PIPickerRow(
+                    title: "复盘次数",
+                    selection: $limits.count,
+                    displayValue: limits.count == 0 ? "不限" : "\(limits.count) 次"
+                ) {
                     ForEach(1...10, id: \.self) { Text("\($0) 次").tag($0) }
                     if unlimited { Text("不限").tag(0) }
                 }
@@ -269,11 +284,17 @@ struct WorkspaceReflectionCard: View {
             VStack(alignment: .leading, spacing: PISpacing.s8) {
                 PISectionHeader(text: "闲时复盘")
                 PICard {
+                    let dateText = Date(timeIntervalSince1970: Double(reflection.at) / 1000).formatted(date: .abbreviated, time: .shortened)
+                    let metaText = reflection.tokens > 0
+                        ? "\(dateText) · \(PIFormat.compactTokens(reflection.tokens)) Token"
+                        : dateText
                     HStack(spacing: PISpacing.s8) {
                         reflection.badge
-                        Spacer(minLength: 0)
-                        Text(Date(timeIntervalSince1970: Double(reflection.at) / 1000).formatted(date: .abbreviated, time: .shortened))
-                        if reflection.tokens > 0 { Text("\(PIFormat.compactTokens(reflection.tokens)) Token") }
+                        Spacer(minLength: PISpacing.s4)
+                        Text(metaText)
+                            .monospacedDigit()
+                            .lineLimit(1)
+                            .truncationMode(.tail)
                     }
                     .font(PIFont.metaSmall)
                     .foregroundStyle(PIColor.text2)

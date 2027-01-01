@@ -1,8 +1,6 @@
 import SwiftUI
 import PIiOSCore
 
-private let reviewColumnWidth: CGFloat = 68
-
 /// A bot and a team may share an ID. Always keep the target kind with the ID.
 enum WorkspaceReviewTarget: Identifiable {
     case bot(WorkspaceBoard.Bot)
@@ -51,6 +49,7 @@ enum WorkspaceReviewTarget: Identifiable {
 struct WorkspaceReviewScopeList: View {
     let board: WorkspaceBoard
     @Environment(\.dynamicTypeSize) private var typeSize
+    @ScaledMetric(relativeTo: .footnote) private var reviewColumnWidth: CGFloat = 68
 
     var body: some View {
         if board.reviewSettings != nil {
@@ -69,11 +68,12 @@ struct WorkspaceReviewScopeList: View {
                 HStack(spacing: PISpacing.s8) {
                     Text("\(title) · \(enabled)/\(targets.count)")
                         .monospacedDigit()
+                        .lineLimit(1)
                         .frame(maxWidth: .infinity, alignment: .leading)
                         .accessibilityLabel("\(title)，已选择 \(enabled) 个复盘对象，共 \(targets.count) 个")
-                    if typeSize < .xxLarge {
-                        Text("闲时复盘").frame(width: reviewColumnWidth).accessibilityHidden(true)
-                        Text("持续进化").frame(width: reviewColumnWidth).accessibilityHidden(true)
+                    if typeSize < .xLarge {
+                        Text("闲时复盘").lineLimit(1).frame(width: reviewColumnWidth).accessibilityHidden(true)
+                        Text("持续进化").lineLimit(1).frame(width: reviewColumnWidth).accessibilityHidden(true)
                     }
                 }
                 .font(PIFont.captionStrong)
@@ -94,6 +94,7 @@ struct WorkspaceReviewScopeList: View {
 struct WorkspaceReviewSwitches: View {
     @Environment(WorkspaceStore.self) private var store
     @Environment(\.dynamicTypeSize) private var typeSize
+    @ScaledMetric(relativeTo: .footnote) private var reviewColumnWidth: CGFloat = 68
     let target: WorkspaceReviewTarget
     var inList = false
 
@@ -108,7 +109,7 @@ struct WorkspaceReviewSwitches: View {
         if let board = store.board, let preference = target.preference(in: board) {
             Group {
                 if inList {
-                    if typeSize >= .xxLarge {
+                    if typeSize >= .xLarge {
                         VStack(spacing: 0) {
                             identity.padding(.horizontal, PISpacing.s16).padding(.top, PISpacing.s12)
                             controls(board, preference, compact: false)

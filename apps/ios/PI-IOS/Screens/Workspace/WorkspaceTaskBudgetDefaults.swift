@@ -80,6 +80,7 @@ struct WorkspaceTaskBudgetDefaults: View {
         }
         .navigationTitle("任务默认预算")
         .navigationBarBackButtonHidden(close != nil)
+        .piKeyboardDoneToolbar()
         .toolbar {
             if let close {
                 ToolbarItem(placement: .cancellationAction) {
@@ -125,6 +126,7 @@ struct WorkspaceTaskBudgetDefaults: View {
             PIPickerRow(
                 title: "默认工具权限",
                 selection: $draft.toolPolicy,
+                displayValue: WorkspacePolicyLabel.toolPolicy(draft.toolPolicy).title,
                 showsDivider: true,
                 identifier: "workspace.taskBudgetDefaults.toolPolicy"
             ) {
@@ -136,6 +138,7 @@ struct WorkspaceTaskBudgetDefaults: View {
                 PIPickerRow(
                     title: "写文件与命令审批",
                     selection: $draft.approvalMode,
+                    displayValue: WorkspacePolicyLabel.approvalMode(draft.approvalMode).title,
                     showsDivider: true,
                     identifier: "workspace.taskBudgetDefaults.approvalMode"
                 ) {
@@ -147,6 +150,7 @@ struct WorkspaceTaskBudgetDefaults: View {
             PIPickerRow(
                 title: "默认交付方式",
                 selection: $draft.deliveryMode,
+                displayValue: WorkspacePolicyLabel.deliveryMode(draft.deliveryMode).shortTitle,
                 showsDivider: true,
                 identifier: "workspace.taskBudgetDefaults.deliveryMode"
             ) {

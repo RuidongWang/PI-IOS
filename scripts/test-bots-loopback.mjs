@@ -31,9 +31,56 @@ const expected = "export const count = 1;\n";
 const config = parseHostConfig(["--port", "0"], {}, work);
 const first = "初始值应设为 1。";
 const second = "只需要修改计数器声明。";
+const opinions = [
+  "建议刷新后保留。误触刷新很常见，清零可以留给专门的按钮。",
+  "如果是在共用设备上呢？下一位使用者可能看到上个人的记录。",
+  "那可以只在当前标签页保留，关闭就清空。再补一个切换账号时清零的场景。"
+];
+const conclusion = "刷新后保留、切换账号时清空，都有了可行方案。关闭标签页后还需要恢复吗？";
+const checkCommand = "grep -q 'count = 1' src/counter.ts && printf verified > discussion-check.txt";
+const decisions = [];
+async function* discussionDecision() {
+  const body = provider.bodies.at(-1);
+  const content = body.messages.find(m => m.role === "user").content;
+  const { input } = JSON.parse(typeof content === "string" ? content : content.find(part => part.type === "text").text);
+  const { current, speaker, history, reports } = input;
+  const question = current[0].text;
+  decisions.push({ speaker: speaker.id, current, history, body, reports });
+  if (reports) {
+    let decision = { action: "quiet" };
+    if (question === "计数器刷新后应该保留吗？") {
+      decision = [
+        { action: "invite", botId: "qa", focus: "考虑刷新场景", mode: "opinion" },
+        { action: "invite", botId: "review", focus: "核对隐私风险", mode: "opinion" },
+        { action: "invite", botId: "qa", focus: "回应账号隔离问题", mode: "opinion" },
+        { action: "finish", text: conclusion, outcome: "needsInput" }
+      ][reports.length];
+    } else if (question === "那跨设备呢？") {
+      await delay(2000, undefined, { ref: false });
+      decision = { action: "finish", outcome: "partial", text: "不应发布的迟到回复" };
+    } else if (question === "请运行命令检查计数器初值是否为 1，写入核对结果。") {
+      decision = !reports.length
+        ? { action: "invite", botId: "qa", focus: "运行初值检查并记录结果", mode: "operate" }
+        : { action: "finish", outcome: "met", text: "初值为 1，核对结果已写入项目，符合你的要求。" };
+    }
+    yield JSON.stringify(decision);
+    return;
+  }
+  let text;
+  if (speaker.id === "qa" && current.length === 1) text = opinions[0];
+  if (speaker.id === "review" && current.at(-1).text === opinions[0]) {
+    await delay(2000, undefined, { ref: false });
+    text = opinions[1];
+  }
+  if (speaker.id === "qa" && current.at(-1).text === opinions[1]) text = opinions[2];
+  if (input.mode === "operate") text = "命令执行通过，核对结果已写入 discussion-check.txt。";
+  const reply = text ? { kind: input.mode === "operate" ? "evidence" : text === opinions[1] ? "objection" : "idea", text, replyTo: current.at(-1).id } : { kind: "pass" };
+  yield JSON.stringify(reply);
+}
 const writersReady = Promise.withResolvers();
 let writers = 0;
 async function* chunks(text) {
+  if (text === "discussion-decision") { yield* discussionDecision(); return; }
   yield text;
   if (text === first || text === second) {
     if (++writers === 2) writersReady.resolve();
@@ -61,7 +108,9 @@ const provider = await scriptedProvider(null, { usage: true, chunks, replies: so
   "已写入说明和回执。",
   "整理变更摘要并交由团队核对。", "已将计数器初始值改为 1，并补充交付说明。",
   JSON.stringify({ pass: true, summary: "摘要包含初值变更与交付说明" }),
-  JSON.stringify({ pass: true, summary: "小结已核对，等待验收" })
+  JSON.stringify({ pass: true, summary: "小结已核对，等待验收" }), // The first exchange uses seven private decisions. Next come silence, cancellation and a check.
+  ...Array(10).fill("discussion-decision"),
+  { name: "bash", arguments: JSON.stringify({ command: checkCommand }) }, "discussion-decision", "discussion-decision"
 ] });
 const host = new HostService({ ...config, projectRoot: repo }, new DeterministicAgentDriver());
 let listener;
@@ -84,11 +133,12 @@ try {
   if (!solo) await host.handle("workspace/apply", { projectId, key: crypto.randomUUID(), expectedRevision: (await read()).revision,
     action: "topic", teamId: "dev", name: "计数器修复" }, auth);
   const subscription = await host.handle("events/subscribe", { scope: "host" }, auth);
-  let beforeApproval;
+  let beforeApproval, beforeDiscussionApproval;
   let approvalCount = 0;
   host.setSubscriptionSink(subscription.subscriptionId, event => {
     if (event.kind === "workspace.approval.requested") {
       approvalCount++;
+      if (approvalCount === 3) beforeDiscussionApproval = readFile(join(repo, "discussion-check.txt"), "utf8").then(() => false, error => error.code === "ENOENT");
       beforeApproval ??= readFile(file, "utf8");
     }
   });
@@ -136,7 +186,8 @@ try {
   } else {
     assert.equal(await beforeApproval, initial);
     assert.equal(await readFile(file, "utf8"), expected);
-    assert.equal(approvalCount, 2);
+    assert.equal(approvalCount, 3);
+    assert.equal(await beforeDiscussionApproval, true);
     assert.equal(await readFile(join(repo, "summary.md"), "utf8"), "Verified count = 1");
     assert.equal(await readFile(join(work, "receipt.txt"), "utf8"), "Approved");
     const board = await read();
@@ -148,7 +199,29 @@ try {
     assert.equal(board.runs[0]?.routineId, board.routines[0]?.id);
     assert.equal(board.delegations[0]?.remaining, 2);
     assert.equal(board.taskBudgetDefaults.toolPolicy, "full_access");
-    console.log("Verified streaming, approvals, live full access, manual team acceptance, unchanged delegation and second-device delivery");
+    const discussion = board.topics.find(t => t.name === "计数器方案讨论");
+    assert.equal(discussion.pending, undefined);
+    assert.deepEqual(discussion.messages.map(m => m.author), ["user", "qa", "review", "qa", "dev", "user", "user", "user", "qa", "dev"]);
+    assert.deepEqual(discussion.messages.slice(1, 4).map(m => m.text), opinions);
+    assert.equal(discussion.messages[4].outcome, "needsInput");
+    assert.equal(discussion.messages.at(-1).outcome, "met");
+    assert.equal(discussion.messages.at(-2).tools[0].name, "bash");
+    assert.equal(discussion.messages.at(-2).tools[0].status, "completed");
+    assert.equal(await readFile(join(repo, "discussion-check.txt"), "utf8"), "verified");
+    assert.equal(board.runs.length, 3);
+    assert(!JSON.stringify(discussion).includes("discussion-decision"));
+    assert(!JSON.stringify(discussion).includes("迟到回复"));
+    assert(decisions.filter(d => d.reports).every(d => d.speaker === "dev" && !d.body.tools?.length));
+    assert(decisions.filter(d => !d.reports).every(d => JSON.stringify(d.body.messages).includes("Silence is the default")));
+    const followup = decisions.find(d => d.speaker === "qa" && d.current.at(-1).text === opinions[1]);
+    assert.deepEqual(followup.current.slice(1).map(m => m.text), opinions.slice(0, 2));
+    const quiet = decisions.filter(d => d.current[0].text === "没别的意见就到这里。");
+    assert.equal(quiet.length, 1);
+    assert.equal(quiet[0].history.at(-1).text, conclusion);
+    assert.equal(decisions.filter(d => d.current[0].text === "那跨设备呢？").length, 1);
+    assert.equal(decisions.at(-1).reports[0].tools[0].status, "completed");
+    assert.equal(decisions.at(-1).reports[0].botId, "qa");
+    console.log("Verified chief routing and assessment, selective replies, silence, stop, approved command, task handoff, unchanged delegation and second-device delivery");
   }
 } finally {
   await listener?.close();

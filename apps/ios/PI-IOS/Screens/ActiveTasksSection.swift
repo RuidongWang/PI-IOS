@@ -117,8 +117,14 @@ struct TaskCenterButton: View {
                     .overlay(alignment: .topTrailing) {
                         if count > 0 {
                             Text(count > 99 ? "99+" : "\(count)")
-                                .font(PIFont.metaSmall.weight(.bold)).foregroundStyle(PIColor.onAccent)
-                                .padding(.horizontal, 5).frame(minHeight: 18).background(PIColor.accent, in: Capsule())
+                                .font(PIFont.metaSmall.weight(.bold))
+                                .monospacedDigit()
+                                .lineLimit(1)
+                                .fixedSize(horizontal: true, vertical: false)
+                                .foregroundStyle(PIColor.onAccent)
+                                .padding(.horizontal, 5)
+                                .frame(minHeight: 18)
+                                .background(PIColor.accent, in: Capsule())
                         }
                     }
             }

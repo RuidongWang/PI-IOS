@@ -90,6 +90,7 @@ private struct PreferenceChoices<Option: Hashable>: View {
 
 private struct ColorThemeChoices: View {
     @Environment(\.colorScheme) private var colorScheme
+    @Environment(\.displayScale) private var displayScale
 
     var body: some View {
         PIGroup("配色方案") {
@@ -103,12 +104,13 @@ private struct ColorThemeChoices: View {
                         VStack(alignment: .leading, spacing: 2) {
                             Text(theme.title).piRowTitle()
                             Text(theme.subtitle).piCaption()
+                                .fixedSize(horizontal: false, vertical: true)
                         }
                         .multilineTextAlignment(.leading)
-                        Spacer(minLength: 0)
+                        Spacer(minLength: PISpacing.s8)
                         if selected {
                             Image(systemName: "checkmark")
-                                .font(PIFont.button)
+                                .font(.footnote.weight(.semibold))
                                 .foregroundStyle(PIColor.accent)
                                 .accessibilityHidden(true)
                         }
@@ -137,7 +139,7 @@ private struct ColorThemeChoices: View {
         }
         .frame(width: 56, height: 36)
         .background(color(\.page), in: shape)
-        .overlay(shape.strokeBorder(color(\.separator), lineWidth: PIMetrics.hairline))
+        .overlay(shape.strokeBorder(color(\.separator), lineWidth: 1 / max(displayScale, 1)))
         .accessibilityHidden(true)
     }
 }
@@ -155,18 +157,23 @@ struct UpdateRemindersScreen: View {
         SettingsPage(title: "任务提醒") {
             let inbox = connection.tasks
             PIGroup(model.currentHost?.name) {
+                let lockDisabled = !connection.state.isOnline || !connection.supportsTaskReminders || inbox.reminders?.available != true || inbox.changingReminders
                 PIFormRow(showsDivider: true) {
                     Toggle(isOn: Binding(
                         get: { inbox.reminders?.enabled == true },
                         set: { enabled in Task { await connection.updateTaskReminders(enabled: enabled) } }
                     )) {
                         VStack(alignment: .leading, spacing: PISpacing.s4) {
-                            Text("锁屏通知").font(PIFont.listTitle)
-                            Text(connection.state.isOnline ? (inbox.reminders?.available == true ? "通过 Bark 提醒审批、任务结束和 Bot 例行结果" : "需先配置通知通道") : "连接服务器后可设置").piCaption()
+                            Text("锁屏通知")
+                                .font(PIFont.listTitle)
+                                .foregroundStyle(lockDisabled ? PIColor.text2 : PIColor.text)
+                            Text(connection.state.isOnline ? (inbox.reminders?.available == true ? "通过 Bark 提醒审批、任务结束和 Bot 例行结果" : "需先配置通知通道") : "连接服务器后可设置")
+                                .piCaption()
+                                .fixedSize(horizontal: false, vertical: true)
                         }
                     }
                     .tint(PIColor.accent)
-                    .disabled(!connection.state.isOnline || !connection.supportsTaskReminders || inbox.reminders?.available != true || inbox.changingReminders)
+                    .disabled(lockDisabled)
                     .accessibilityIdentifier("preferences.taskReminders.toggle")
                 }
                 PIFormRow(showsDivider: showsSystemSettings) {
@@ -181,7 +188,9 @@ struct UpdateRemindersScreen: View {
                         VStack(alignment: .leading, spacing: PISpacing.s4) {
                             Text("返回 App 时提醒")
                                 .font(PIFont.listTitle)
-                            Text(inbox.reminders?.enabled == true ? "锁屏通知开启时不重复提醒" : "汇总会话更新，连接时也提醒 Bot 例行结果").piCaption()
+                            Text(inbox.reminders?.enabled == true ? "锁屏通知开启时不重复提醒" : "汇总会话更新，连接时也提醒 Bot 例行结果")
+                                .piCaption()
+                                .fixedSize(horizontal: false, vertical: true)
                         }
                     }
                     .tint(PIColor.accent)

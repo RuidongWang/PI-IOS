@@ -87,9 +87,7 @@ struct PIMarkdownView: View {
             tableView(header: header, rows: rows)
 
         case .thematicBreak:
-            Rectangle()
-                .fill(PIColor.separator)
-                .frame(height: 1)
+            PIRowDivider(leadingInset: 0, trailingInset: 0)
                 .padding(.vertical, PISpacing.s4)
         }
     }
@@ -193,6 +191,7 @@ private struct PIMarkdownTableView: View, Equatable {
     let dynamicTypeSize: DynamicTypeSize
 
     @State private var availableWidth: CGFloat = 0
+    @Environment(\.displayScale) private var displayScale
 
     private static let cellHorizontalPadding: CGFloat = PISpacing.s12
     private static let cellVerticalPadding: CGFloat = PISpacing.s12
@@ -239,7 +238,7 @@ private struct PIMarkdownTableView: View, Equatable {
             .clipShape(RoundedRectangle(cornerRadius: PIRadius.control, style: .continuous))
             .overlay(
                 RoundedRectangle(cornerRadius: PIRadius.control, style: .continuous)
-                    .strokeBorder(PIColor.separator.opacity(0.8), lineWidth: PIMetrics.hairline)
+                    .strokeBorder(PIColor.separator.opacity(0.85), lineWidth: 1 / max(displayScale, 1))
                     .allowsHitTesting(false)
             )
             .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { width in
@@ -257,7 +256,7 @@ private struct PIMarkdownTableView: View, Equatable {
         .background(isHeader ? PIColor.surface2 : Color.clear)
         .overlay(alignment: .bottom) {
             if showsDivider {
-                Rectangle().fill(PIColor.separator).frame(height: PIMetrics.hairline)
+                Rectangle().fill(PIColor.separator).frame(height: 1 / max(displayScale, 1))
             }
         }
     }
@@ -609,14 +608,18 @@ private struct PIMarkdownCodeBlock: View {
     let dynamicTypeSize: DynamicTypeSize
 
     @State private var copied = false
+    @Environment(\.displayScale) private var displayScale
 
     var body: some View {
+        let hairline = 1 / max(displayScale, 1)
         VStack(alignment: .leading, spacing: 0) {
             HStack(spacing: PISpacing.s8) {
                 if let language, !language.isEmpty {
                     Text(language)
                         .font(PIMarkdownTypography.font(role: .language, dynamicTypeSize: dynamicTypeSize, monospaced: true))
                         .foregroundStyle(PIColor.text2)
+                        .lineLimit(1)
+                        .truncationMode(.tail)
                 }
                 Spacer(minLength: PISpacing.s8)
                 Button {
@@ -633,6 +636,8 @@ private struct PIMarkdownCodeBlock: View {
                             .accessibilityHidden(true)
                         Text(copied ? "已复制" : "复制")
                             .font(PIFont.metaSmall.weight(.medium))
+                            .lineLimit(1)
+                            .fixedSize(horizontal: true, vertical: false)
                     }
                     .foregroundStyle(copied ? PIColor.success : PIColor.text2)
                     .padding(.horizontal, PISpacing.s8)
@@ -647,8 +652,8 @@ private struct PIMarkdownCodeBlock: View {
             .background(PIColor.surface)
 
             Rectangle()
-                .fill(PIColor.separator.opacity(0.65))
-                .frame(height: PIMetrics.hairline)
+                .fill(PIColor.separator.opacity(0.75))
+                .frame(height: hairline)
 
             ScrollView(.horizontal, showsIndicators: false) {
                 Text(code)
@@ -666,7 +671,7 @@ private struct PIMarkdownCodeBlock: View {
         .clipShape(RoundedRectangle(cornerRadius: PIRadius.control, style: .continuous))
         .overlay(
             RoundedRectangle(cornerRadius: PIRadius.control, style: .continuous)
-                .strokeBorder(PIColor.separator.opacity(0.75), lineWidth: PIMetrics.hairline)
+                .strokeBorder(PIColor.separator.opacity(0.85), lineWidth: hairline)
         )
     }
 }

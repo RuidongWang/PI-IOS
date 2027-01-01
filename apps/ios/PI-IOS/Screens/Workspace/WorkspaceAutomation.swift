@@ -106,6 +106,7 @@ struct WorkspaceMemoryEditor: View {
                 PIPickerRow(
                     title: "范围",
                     selection: $scope,
+                    displayValue: audience[scope] ?? "",
                     showsDivider: scope == "bot" || scope == "topic"
                 ) {
                     ForEach(["personal", "bot", "topic", "project"], id: \.self) {
@@ -115,7 +116,19 @@ struct WorkspaceMemoryEditor: View {
                 .onChange(of: scope) { _, _ in target = "" }
 
                 if scope == "bot" || scope == "topic" {
-                    PIPickerRow(title: "对象", selection: $target, showsDivider: false) {
+                    let targetDisplay: String = {
+                        guard !target.isEmpty else { return "请选择" }
+                        if scope == "bot" {
+                            return store.board?.bots.first(where: { $0.id == target })?.name ?? "请选择"
+                        }
+                        return store.board?.topics.first(where: { $0.id == target })?.name ?? "请选择"
+                    }()
+                    PIPickerRow(
+                        title: "对象",
+                        selection: $target,
+                        displayValue: targetDisplay,
+                        showsDivider: false
+                    ) {
                         Text("请选择").tag("")
                         if scope == "bot" {
                             ForEach(store.board?.bots ?? []) { Text($0.name).tag($0.id) }
@@ -224,65 +237,6 @@ extension WorkspaceBoard.Routine {
     }
 }
 
-/// 分组内紧凑提醒状态行（取代原先裸浮在两张分组卡外的多段说明文案）。
-struct WorkspaceRoutineNotificationRow: View {
-    @Environment(WorkspaceStore.self) private var store
-    @AppStorage(NotificationPromptPolicy.userEnabledDefaultsKey) private var updatesEnabled: Bool?
-    @AppStorage(NotificationPromptPolicy.explainedDefaultsKey) private var explained = false
-    @State private var status: LocalNotificationAuthorizationStatus = .notDetermined
-    var showsDivider: Bool = false
-
-    var body: some View {
-        Group {
-            if store.remoteRemindersEnabled {
-                PIListRow(
-                    title: "离线推送",
-                    value: "Bark 已开启",
-                    icon: "bell.badge.fill",
-                    iconTint: PIColor.success,
-                    isReadOnly: true,
-                    showsDivider: showsDivider
-                )
-            } else if status == .denied {
-                PIListRow(
-                    title: "系统通知已关闭",
-                    subtitle: "请在 iOS 设置中允许通知，或在设置中配置 Bark",
-                    icon: "bell.slash",
-                    iconTint: PIColor.warning,
-                    isReadOnly: true,
-                    showsDivider: showsDivider
-                )
-            } else if updatesEnabled != true || status == .notDetermined {
-                PIListRow(
-                    title: "开启本机提醒",
-                    subtitle: "离线推送可在「设置 → 任务提醒」配置 Bark",
-                    icon: "bell.badge",
-                    iconTint: PIColor.accent,
-                    showsChevron: true,
-                    showsDivider: showsDivider
-                ) {
-                    explained = true
-                    updatesEnabled = true
-                    Task {
-                        await LocalNotificationCoordinator.shared.requestAuthorization()
-                        status = await LocalNotificationCoordinator.shared.authorizationStatus()
-                    }
-                }
-            } else {
-                PIListRow(
-                    title: "本机提醒已开启",
-                    subtitle: "离线推送可在「设置 → 任务提醒」配置 Bark",
-                    icon: "bell",
-                    iconTint: PIColor.text2,
-                    isReadOnly: true,
-                    showsDivider: showsDivider
-                )
-            }
-        }
-        .task { status = await LocalNotificationCoordinator.shared.authorizationStatus() }
-    }
-}
-
 struct WorkspaceRoutines: View {
     @Environment(WorkspaceStore.self) private var store
 
@@ -375,6 +329,7 @@ extension WorkspaceBoard.Plan {
 
 struct WorkspaceDelegation: View {
     @Environment(WorkspaceStore.self) private var store
+    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
     let id: String
     @State private var minutes = 60
     @State private var count = 1
@@ -468,12 +423,15 @@ struct WorkspaceDelegation: View {
                         .accessibilityHidden(true)
                     Text(item.enabled ? "定时已启用 · \(item.cadenceLabel)" : "已停用 · \(item.cadenceLabel)")
                         .piCaption(PIColor.text2)
+                        .lineLimit(1)
+                        .layoutPriority(1)
                     Spacer(minLength: PISpacing.s4)
                     if showsZone {
                         Text(item.timeZone)
                             .font(PIFont.metaSmall)
                             .foregroundStyle(PIColor.text3)
                             .lineLimit(1)
+                            .truncationMode(.middle)
                     }
                 }
 
@@ -494,9 +452,12 @@ struct WorkspaceDelegation: View {
                     PIInlineMessage(kind: .warning, text: modelIssue)
                 }
 
-                HStack(spacing: PISpacing.s8) {
+                let actionLayout = dynamicTypeSize >= .xLarge
+                    ? AnyLayout(VStackLayout(spacing: PISpacing.s8))
+                    : AnyLayout(HStackLayout(spacing: PISpacing.s8))
+                actionLayout {
                     if let active {
-                        PIPrimaryButton(title: "查看正在执行的任务", isEnabled: !store.blocked, identifier: "workspace.routine.running") {
+                        PIPrimaryButton(title: "查看执行中任务", isEnabled: !store.blocked, identifier: "workspace.routine.running") {
                             store.open(.task(active.id))
                         }
                     } else if store.supportsRoutineRunNow {
@@ -509,22 +470,23 @@ struct WorkspaceDelegation: View {
                         }
                     }
 
-                    toggleButton(item, grant: grant, modelIssue: modelIssue)
+                    toggleButton(item, grant: grant, modelIssue: modelIssue, stacked: dynamicTypeSize >= .xLarge)
                 }
             }
         }
     }
 
     @ViewBuilder
-    private func toggleButton(_ item: WorkspaceBoard.Routine, grant: WorkspaceBoard.Delegation?, modelIssue: String?) -> some View {
+    private func toggleButton(_ item: WorkspaceBoard.Routine, grant: WorkspaceBoard.Delegation?, modelIssue: String?, stacked: Bool = false) -> some View {
         let hasPrimary = store.supportsRoutineRunNow || (store.board?.runs.contains { $0.routineId == item.id && store.effectiveRun($0).active } == true)
+        let fullWidth = !hasPrimary || stacked
         if item.plan.isSolo {
             if item.enabled {
                 compactToggleButton(
-                    title: hasPrimary ? "暂停" : "暂停自动执行",
+                    title: hasPrimary && !stacked ? "暂停" : "暂停自动执行",
                     accessibilityLabel: "暂停自动执行",
                     isEnabled: !store.blocked,
-                    fullWidth: !hasPrimary
+                    fullWidth: fullWidth
                 ) {
                     var command = WorkspaceCommand(.routineSettings, id: id)
                     command.enabled = false
@@ -533,29 +495,29 @@ struct WorkspaceDelegation: View {
             } else {
                 let reauth = item.needsAuthorization == true
                 compactToggleButton(
-                    title: hasPrimary ? (reauth ? "重新授权" : "启用") : (reauth ? "重新授权并启用" : "启用自动执行"),
+                    title: hasPrimary && !stacked ? (reauth ? "重新授权" : "启用") : (reauth ? "重新授权并启用" : "启用自动执行"),
                     accessibilityLabel: reauth ? "重新授权并启用" : "启用自动执行",
                     isEnabled: !store.blocked && modelIssue == nil,
-                    fullWidth: !hasPrimary
+                    fullWidth: fullWidth
                 ) {
                     if let board = store.board { pendingSheet = .enableSolo(board) }
                 }
             }
         } else if item.enabled {
             compactToggleButton(
-                title: hasPrimary ? "暂停" : (grant == nil ? "停用定时待办" : "停用并撤销委托"),
+                title: hasPrimary && !stacked ? "暂停" : (grant == nil ? "停用定时待办" : "停用并撤销委托"),
                 accessibilityLabel: grant == nil ? "停用定时待办" : "停用并撤销委托",
                 isEnabled: !store.blocked,
-                fullWidth: !hasPrimary
+                fullWidth: fullWidth
             ) {
                 Task { await store.apply(.init(.toggle, id: id)) }
             }
         } else {
             compactToggleButton(
-                title: hasPrimary ? "启用" : "启用定时待办",
+                title: hasPrimary && !stacked ? "启用" : "启用定时待办",
                 accessibilityLabel: "启用定时待办",
                 isEnabled: !store.blocked,
-                fullWidth: !hasPrimary
+                fullWidth: fullWidth
             ) {
                 Task { await store.apply(.init(.toggle, id: id)) }
             }
@@ -575,6 +537,9 @@ struct WorkspaceDelegation: View {
         } label: {
             Text(title)
                 .font(PIFont.button)
+                .lineLimit(1)
+                .minimumScaleFactor(0.84)
+                .fixedSize(horizontal: !fullWidth, vertical: false)
                 .foregroundStyle(isEnabled ? PIColor.text : PIColor.text2)
                 .padding(.horizontal, PISpacing.s16)
                 .frame(minWidth: fullWidth ? nil : 88, maxWidth: fullWidth ? .infinity : nil, minHeight: 48)
@@ -692,6 +657,8 @@ struct WorkspaceDelegation: View {
             } label: {
                 HStack(spacing: PISpacing.s8) {
                     Text("执行配置").piRowTitle()
+                        .lineLimit(1)
+                        .fixedSize(horizontal: true, vertical: false)
                     Spacer(minLength: PISpacing.s8)
                     Text(configSummary)
                         .font(PIFont.caption)
@@ -832,7 +799,14 @@ struct WorkspaceDelegation: View {
             let issue = item.plan.taskModels.compactMap { $0.issue(in: store.providers) }.first
             VStack(alignment: .leading, spacing: PISpacing.s8) {
                 PIGroup("限时委托主机") {
-                    PIPickerRow(title: "有效期", selection: $minutes, showsDivider: true) {
+                    let durationDisplay: String = switch minutes {
+                    case 30: "30 分钟"
+                    case 60: "1 小时"
+                    case 360: "6 小时"
+                    case 1440: "24 小时"
+                    default: "\(minutes) 分钟"
+                    }
+                    PIPickerRow(title: "有效期", selection: $minutes, displayValue: durationDisplay, showsDivider: true) {
                         Text("30 分钟").tag(30)
                         Text("1 小时").tag(60)
                         Text("6 小时").tag(360)

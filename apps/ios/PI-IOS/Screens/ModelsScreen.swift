@@ -317,7 +317,12 @@ struct ModelsSetupContent: View {
 
     private var addService: some View {
         PIGroup("添加模型服务") {
-            PIPickerRow(title: "协议", selection: $servicePreset, identifier: "models.servicePreset") {
+            PIPickerRow(
+                title: "协议",
+                selection: $servicePreset,
+                displayValue: servicePreset.rawValue,
+                identifier: "models.servicePreset"
+            ) {
                 ForEach(ProviderProtocolPreset.allCases) { preset in
                     Text(preset.rawValue).tag(preset)
                 }
@@ -384,6 +389,9 @@ struct ModelsSetupContent: View {
                         Text("全选")
                             .font(PIFont.captionStrong)
                             .foregroundStyle(PIColor.accent)
+                            .lineLimit(1)
+                            .fixedSize(horizontal: true, vertical: false)
+                            .padding(.horizontal, PISpacing.s4)
                             .frame(minWidth: PIMetrics.minHitTarget, minHeight: PIMetrics.minHitTarget)
                             .contentShape(Rectangle())
                     }
@@ -395,6 +403,9 @@ struct ModelsSetupContent: View {
                         Text("取消全选")
                             .font(PIFont.captionStrong)
                             .foregroundStyle(PIColor.text2)
+                            .lineLimit(1)
+                            .fixedSize(horizontal: true, vertical: false)
+                            .padding(.horizontal, PISpacing.s4)
                             .frame(minWidth: PIMetrics.minHitTarget, minHeight: PIMetrics.minHitTarget)
                             .contentShape(Rectangle())
                     }

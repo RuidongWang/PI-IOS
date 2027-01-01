@@ -90,6 +90,7 @@ struct WorkspaceTaskDetail: View {
     @State private var confirmingBoard: WorkspaceBoard?
     @State private var pendingCancel: PIDestructiveRequest?
     @State private var showsRawArtifact = false
+    @State private var copiedArtifact = false
     @State private var copiedDigest = false
     @State private var revisionTarget: RevisionTarget?
     @State private var revisionNote = ""
@@ -277,12 +278,15 @@ struct WorkspaceTaskDetail: View {
                     }
                     Text(subtitleTag.map { "\(task.stateTitle) · \($0)" } ?? task.stateTitle)
                         .piCaptionStrong(PIColor.text2)
+                        .lineLimit(2)
                     Spacer(minLength: PISpacing.s4)
                     if task.taskRevision > 0 {
                         Text("v\(task.taskRevision + 1)")
                             .font(PIFont.metaSmall)
                             .monospacedDigit()
                             .foregroundStyle(PIColor.text3)
+                            .lineLimit(1)
+                            .fixedSize(horizontal: true, vertical: false)
                     }
                 }
 
@@ -346,20 +350,25 @@ struct WorkspaceTaskDetail: View {
         return PICard(contentPadding: PISpacing.s12) {
             HStack(spacing: PISpacing.s8) {
                 Image(systemName: "doc.text.magnifyingglass")
-                    .font(.system(size: 14, weight: .semibold))
+                    .font(.footnote.weight(.semibold))
                     .foregroundStyle(PIColor.accent)
                     .accessibilityHidden(true)
                 Text(files.isEmpty ? "已生成改动 Diff" : "改动 \(files.count) 个文件")
                     .piCaptionStrong(PIColor.text)
+                    .lineLimit(1)
                 if stats.additions > 0 {
                     Text("+\(stats.additions)")
                         .font(PIFont.metaMono.weight(.semibold))
                         .foregroundStyle(PIColor.success)
+                        .lineLimit(1)
+                        .fixedSize(horizontal: true, vertical: false)
                 }
                 if stats.deletions > 0 {
                     Text("-\(stats.deletions)")
                         .font(PIFont.metaMono.weight(.semibold))
                         .foregroundStyle(PIColor.danger)
+                        .lineLimit(1)
+                        .fixedSize(horizontal: true, vertical: false)
                 }
                 Spacer(minLength: PISpacing.s8)
                 Button {
@@ -367,8 +376,11 @@ struct WorkspaceTaskDetail: View {
                     showingDiff = true
                 } label: {
                     HStack(spacing: 3) {
-                        Text("查看 Diff").font(PIFont.captionStrong)
-                        Image(systemName: "chevron.right").font(.system(size: 10, weight: .semibold))
+                        Text("查看 Diff")
+                            .font(PIFont.captionStrong)
+                            .lineLimit(1)
+                            .fixedSize(horizontal: true, vertical: false)
+                        Image(systemName: "chevron.right").font(.caption2.weight(.semibold))
                     }
                     .foregroundStyle(PIColor.accent)
                     .frame(minHeight: PIMetrics.minHitTarget)
@@ -412,16 +424,19 @@ struct WorkspaceTaskDetail: View {
             VStack(alignment: .leading, spacing: PISpacing.s8) {
                 HStack(spacing: PISpacing.s8) {
                     Text(task.member(botID)).piRowTitle()
+                        .lineLimit(1)
                     Spacer(minLength: 0)
                     PIStatusPill(text: title, tone: tone)
                 }
                 if !note.isEmpty {
                     Text(note).piBody(PIColor.text2)
+                        .fixedSize(horizontal: false, vertical: true)
                         .textSelection(.enabled)
                 }
                 if let bot {
                     let model = WorkspaceTaskModel(bot, providerId: task.providerId, baseUrl: task.baseUrl, modelId: task.modelId)
                     Text(model.label(store.providers)).piCaption()
+                        .fixedSize(horizontal: false, vertical: true)
                 }
             }
         }
@@ -478,14 +493,34 @@ struct WorkspaceTaskDetail: View {
     }
 
     private func artifactActions(_ task: WorkspaceBoard.Run) -> some View {
-        HStack(spacing: PISpacing.s16) {
+        HStack(spacing: PISpacing.s12) {
+            Button {
+                UIPasteboard.general.string = task.artifact
+                PIHaptics.selection()
+                copiedArtifact = true
+                Task {
+                    try? await Task.sleep(for: .seconds(1.5))
+                    copiedArtifact = false
+                }
+            } label: {
+                Text(copiedArtifact ? "已复制" : "复制文稿")
+                    .foregroundStyle(copiedArtifact ? PIColor.success : PIColor.accent)
+                    .lineLimit(1)
+                    .fixedSize(horizontal: true, vertical: false)
+                    .frame(minWidth: PIMetrics.minHitTarget, minHeight: PIMetrics.minHitTarget)
+                    .contentShape(Rectangle())
+            }
             ShareLink(item: task.artifact) {
-                Text("分享文本")
+                Text("分享")
+                    .lineLimit(1)
+                    .fixedSize(horizontal: true, vertical: false)
                     .frame(minWidth: PIMetrics.minHitTarget, minHeight: PIMetrics.minHitTarget)
                     .contentShape(Rectangle())
             }
             Button { store.open(.memory(nil, task.artifact, id)) } label: {
-                Text("记到项目记忆")
+                Text("存为记忆")
+                    .lineLimit(1)
+                    .fixedSize(horizontal: true, vertical: false)
                     .frame(minWidth: PIMetrics.minHitTarget, minHeight: PIMetrics.minHitTarget)
                     .contentShape(Rectangle())
             }

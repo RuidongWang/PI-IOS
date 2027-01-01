@@ -15,11 +15,14 @@ private struct PIGlassSurface<Outline: InsettableShape>: ViewModifier {
     var hairline: Color?
 
     @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
+    @Environment(\.displayScale) private var displayScale
 
     func body(content: Content) -> some View {
+        let lineWidth = 1 / max(displayScale, 1)
         if reduceTransparency {
-            content.background(tint ?? PIColor.surface, in: shape)
-                .overlay(shape.strokeBorder(PIColor.separator, lineWidth: PIMetrics.hairline).allowsHitTesting(false))
+            content
+                .background(tint.map { AnyShapeStyle($0) } ?? fallback ?? AnyShapeStyle(PIColor.surface), in: shape)
+                .overlay(shape.strokeBorder(hairline ?? PIColor.separator, lineWidth: lineWidth).allowsHitTesting(false))
         } else if #available(iOS 26.0, *) {
             content.glassEffect(nativeGlass, in: shape)
         } else {
@@ -27,7 +30,7 @@ private struct PIGlassSurface<Outline: InsettableShape>: ViewModifier {
                 .background(fallback ?? AnyShapeStyle(.ultraThinMaterial), in: shape)
                 .overlay {
                     if let hairline {
-                        shape.strokeBorder(hairline, lineWidth: PIMetrics.hairline)
+                        shape.strokeBorder(hairline, lineWidth: lineWidth).allowsHitTesting(false)
                     }
                 }
         }
@@ -53,12 +56,13 @@ extension View {
         fallback: @autoclosure () -> AnyShapeStyle? = AnyShapeStyle(PIColor.surface),
         hairline: @autoclosure () -> Color = PIColor.separator
     ) -> some View {
-        var surface = PIGlassSurface(shape: shape, isInteractive: isInteractive, tint: tint)
-        if #unavailable(iOS 26.0) {
-            surface.fallback = fallback()
-            surface.hairline = hairline()
-        }
-        return modifier(surface)
+        modifier(PIGlassSurface(
+            shape: shape,
+            isInteractive: isInteractive,
+            tint: tint,
+            fallback: fallback(),
+            hairline: hairline()
+        ))
     }
 
     func piGlassSurface(

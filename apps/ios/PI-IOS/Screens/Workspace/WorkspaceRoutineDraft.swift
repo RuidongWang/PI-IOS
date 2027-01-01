@@ -135,7 +135,10 @@ struct WorkspaceTimeZonePicker: View {
                         if id == selection { Image(systemName: "checkmark").foregroundStyle(PIColor.accent) }
                     }
                 }
+                .listRowBackground(PIColor.surface)
             }
+            .scrollContentBackground(.hidden)
+            .piPageBackground()
             .searchable(text: $search, prompt: "搜索时区，如 Asia/Shanghai")
             .navigationTitle("执行时区")
             .navigationBarTitleDisplayMode(.inline)

@@ -105,6 +105,7 @@ struct UITestFixture {
         case "token-activity-bots": return tokenActivity([.session, .bots])
         case "token-activity-bots-only": return tokenActivity([.bots])
         case "bots-edit-routine": return pausedBotRoutine()
+        case "bots-free-discussion": return freeDiscussion()
         case "task-center-approval":
             var fixture = onlineLongHistoryPendingApproval()
             guard let catalog = fixture.catalog, let serverID = catalog.info.hostId else { return nil }
@@ -940,14 +941,54 @@ struct UITestFixture {
         return fixture
     }
 
-    private static func pausedBotRoutine() -> Self {
+    private static func botWorkspace() -> Self {
         var fixture = tokenActivity([.bots])
-        guard let catalog = fixture.catalog, let project = catalog.projects.first else { return fixture }
+        guard let catalog = fixture.catalog else { return fixture }
         var info = catalog.info
         info.capabilities = .object(["workspace": .bool(true), "workspaceTools": .bool(true), "workspaceHostShared": .bool(true),
                                      "workspaceSoloRoutines": .bool(true), "workspaceRoutineEdit": .bool(true),
+                                     "workspaceFreeDiscussion": .bool(true),
                                      "workspaceRoutineRunNow": .bool(true), "workspaceFullAccess": .bool(true)])
         fixture.catalog = Catalog(projects: catalog.projects, sessions: [], info: info)
+        fixture.updatableProviders = [try! JSONDecoder().decode(RACPV2Provider.self, from: Data(#"""
+        {"id":"local","name":"本地模型","vendorKey":"local","type":"openai_compatible","protocol":"openai_completions",
+         "baseUrl":"https://local.invalid","authKind":"none","hasApiKey":false,"isDefault":true,"createdAt":"","updatedAt":"",
+         "models":[{"id":"example","displayName":"示例模型","contextWindow":32000,"maxTokens":4096,"thinkingLevels":[],"supportsImages":false}]}
+        """#.utf8))]
+        return fixture
+    }
+
+    private static func freeDiscussion() -> Self {
+        var fixture = botWorkspace()
+        guard let project = fixture.catalog?.projects.first else { return fixture }
+        let members: [JSONValue] = [("dev", "开发助手"), ("qa", "测试工程师"), ("review", "审查员")].map { id, name in
+            .object(["id": .string(id), "name": .string(name), "version": .number(1), "prompt": .string(""),
+                     "skill": .string(""), "modelId": .string(""), "thinking": .string("")])
+        }
+        let now = Date.now.timeIntervalSince1970 * 1000
+        let messages: [JSONValue] = [
+            ("q", "user", "草稿要自动保存吗？"),
+            ("a", "qa", "建议本机自动保存，先验证断网和意外退出后能否恢复。"),
+            ("b", "review", "还要按账号隔离，避免切换账号后看到别人的草稿。")
+        ].enumerated().map { i, item in
+            .object(["id": .string(item.0), "author": .string(item.1), "text": .string(item.2), "discussionId": .string("q"),
+                     "replyTo": i > 0 ? .string(i == 1 ? "q" : "a") : .null,
+                     "at": .number((now - Double(4 - i) * 1000).rounded()), "tokens": .number(i == 0 ? 0 : 42)])
+        }
+        fixture.workspace = try! WorkspaceBoard.decoded(from: .object([
+            "projectId": .string(project.id), "revision": .number(1), "chiefId": .string("dev"), "bots": .array(members),
+            "teams": .array([.object(["id": .string("dev"), "name": .string("开发组"), "coordinator": .string("dev"),
+                                      "version": .number(1), "members": .array([.string("dev"), .string("qa"), .string("review")])])]),
+            "topics": .array([.object(["id": .string(UUID().uuidString), "name": .string("草稿保存方案"), "botId": .string(""),
+                                       "teamId": .string("dev"), "coordinator": .string("dev"), "members": .array(members), "messages": .array(messages)])]),
+            "supportsBotModels": .bool(true), "runs": .array([]), "memories": .array([]), "routines": .array([]), "delegations": .array([])
+        ]))
+        return fixture
+    }
+
+    private static func pausedBotRoutine() -> Self {
+        var fixture = botWorkspace()
+        guard let project = fixture.catalog?.projects.first else { return fixture }
         let next = Int(Date.now.addingTimeInterval(86400).timeIntervalSince1970 * 1000)
         let payload = #"""
         {"projectId":"\#(project.id)","revision":1,"chiefId":"dev","teams":[],"runs":[],"memories":[],
@@ -964,11 +1005,6 @@ struct UITestFixture {
              "toolPolicy":"read_only","approvalMode":"ask","deliveryMode":"direct"}}]}
         """#
         fixture.workspace = try! JSONDecoder().decode(WorkspaceBoard.self, from: Data(payload.utf8))
-        fixture.updatableProviders = [try! JSONDecoder().decode(RACPV2Provider.self, from: Data(#"""
-        {"id":"local","name":"本地模型","vendorKey":"local","type":"openai_compatible","protocol":"openai_completions",
-         "baseUrl":"https://local.invalid","authKind":"none","hasApiKey":false,"isDefault":true,"createdAt":"","updatedAt":"",
-         "models":[{"id":"example","displayName":"示例模型","contextWindow":32000,"maxTokens":4096,"thinkingLevels":[],"supportsImages":false}]}
-        """#.utf8))]
         return fixture
     }
 

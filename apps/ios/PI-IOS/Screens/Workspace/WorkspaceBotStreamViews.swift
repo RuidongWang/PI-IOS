@@ -269,144 +269,7 @@ struct WorkspaceStickyRelayBar: View {
     var isBlocked: Bool = false
     let onPause: () -> Void
     let onOpenDetail: () -> Void
-
-    private enum NodeState {
-        case done, active, pending
-    }
-
-    private struct RelaySlot: Identifiable {
-        let id: String
-        let entries: [(name: String, state: NodeState)]
-    }
-
-    private var slots: [RelaySlot] {
-        let activeBotIDs = Set(liveActors.map(\.botId))
-        let activeKinds = Set(liveActors.map(\.kind))
-        let completedSteps = run.steps.filter { $0.taskRevision == run.taskRevision && $0.attempt == run.attempt }
-        let completedByKind = Dictionary(grouping: completedSteps, by: \.kind)
-        let isApprovalOrDone = ["approval", "completed", "accepted"].contains(run.status)
-
-        func stageOrder(_ stage: String) -> Int {
-            switch stage {
-            case "plan": 0
-            case "write", "merge": 1
-            case "test": 2
-            case "review": 3
-            default: 0
-            }
-        }
-        let currentOrder = isApprovalOrDone ? 4 : stageOrder(run.stage)
-
-        if run.dispatch == "direct" {
-            let lead = run.member(run.coordinator)
-            let isLive = activeBotIDs.contains(run.coordinator) || (run.active && ["plan", "write"].contains(run.stage))
-            let done = isApprovalOrDone || (!isLive && completedByKind["write"]?.isEmpty == false)
-            return [
-                RelaySlot(id: "direct-lead", entries: [(lead, isLive ? .active : (done ? .done : .pending))]),
-                RelaySlot(id: "direct-accept", entries: [("人工验收", run.status == "approval" ? .active : (["completed", "accepted"].contains(run.status) ? .done : .pending))]),
-            ]
-        }
-
-        var result: [RelaySlot] = []
-
-        // 阶段 0：规划 / 分工
-        let planName = run.dispatch == "chief" ? run.member(run.coordinator) : "规划"
-        let planLive = activeKinds.contains("plan") || (run.active && run.stage == "plan")
-        let planDone = !planLive && (currentOrder > 0 || completedByKind["plan"]?.isEmpty == false || !run.plan.isEmpty)
-        result.append(RelaySlot(id: "plan", entries: [(planName, planLive ? .active : (planDone ? .done : .pending))]))
-
-        // 阶段 1：撰稿（支持并行多 Bot 独立亮绿勾/旋转）
-        let writerIDs: [String]
-        if let assignment = run.assignment, !assignment.writers.isEmpty {
-            writerIDs = assignment.writers.map(\.botId)
-        } else if run.dispatch != "chief", !run.members.isEmpty {
-            let fixed = run.parallel ? ([run.members[0]] + Array(run.members.dropFirst(3))) : [run.members[0]]
-            writerIDs = fixed.map(\.id)
-        } else {
-            writerIDs = []
-        }
-
-        if writerIDs.isEmpty {
-            let writeLive = activeKinds.contains("write") || activeKinds.contains("merge") || (run.active && ["write", "merge"].contains(run.stage))
-            let writeDone = !writeLive && currentOrder > 1
-            result.append(RelaySlot(id: "write", entries: [("撰稿", writeLive ? .active : (writeDone ? .done : .pending))]))
-        } else {
-            let completedWriters = Set((completedByKind["write"] ?? []).map(\.author))
-            let entries: [(String, NodeState)] = writerIDs.map { botID in
-                let name = run.member(botID)
-                let botLive = liveActors.contains { $0.botId == botID && ($0.kind == "write" || ($0.kind == "merge" && writerIDs.count <= 1)) }
-                if botLive { return (name, .active) }
-                if currentOrder > 1 || completedWriters.contains(botID) { return (name, .done) }
-                if run.active && (run.stage == "write" || run.stage == "merge") && liveActors.isEmpty {
-                    return (name, .active)
-                }
-                return (name, .pending)
-            }
-            result.append(RelaySlot(id: "writers", entries: entries))
-        }
-
-        if writerIDs.count > 1 {
-            let merging = activeKinds.contains("merge") || (run.active && run.stage == "merge")
-            let done = !merging && (currentOrder > 1 || completedByKind["merge"]?.contains(where: \.passed) == true)
-            result.append(RelaySlot(id: "merge", entries: [("合并", merging ? .active : (done ? .done : .pending))]))
-        }
-
-        // 阶段 2：独立验证（2 人团队跳过）
-        let testerID: String? = {
-            if let assignment = run.assignment {
-                return assignment.testerId.isEmpty ? nil : assignment.testerId
-            }
-            if run.members.count == 2 { return nil }
-            if run.dispatch != "chief", run.members.count >= 3 { return run.members[1].id }
-            return ""
-        }()
-        if let testerID {
-            let name = testerID.isEmpty ? "测试" : run.member(testerID)
-            let testLive = activeKinds.contains("test") || (run.active && run.stage == "test")
-            let testDone = !testLive && (currentOrder > 2 || completedByKind["test"]?.contains(where: \.passed) == true)
-            result.append(RelaySlot(id: "test", entries: [(name, testLive ? .active : (testDone ? .done : .pending))]))
-        }
-
-        // 阶段 3：只读审查
-        let reviewerID: String? = {
-            if let assignment = run.assignment {
-                return assignment.reviewerId.isEmpty ? nil : assignment.reviewerId
-            }
-            if run.dispatch != "chief" {
-                if run.members.count == 2 { return run.members[1].id }
-                if run.members.count >= 3 { return run.members[2].id }
-            }
-            return ""
-        }()
-        if let reviewerID {
-            let name = reviewerID.isEmpty ? "审查" : run.member(reviewerID)
-            let reviewLive = activeKinds.contains("review") || (run.active && run.stage == "review")
-            let reviewDone = !reviewLive && (isApprovalOrDone || completedByKind["review"]?.contains(where: \.passed) == true)
-            result.append(RelaySlot(id: "review", entries: [(name, reviewLive ? .active : (reviewDone ? .done : .pending))]))
-        }
-
-        return result
-    }
-
-    private func relay(_ visible: [RelaySlot]) -> some View {
-        HStack(spacing: 4) {
-            ForEach(Array(visible.enumerated()), id: \.element.id) { index, slot in
-                if index > 0 {
-                    Image(systemName: "arrow.right")
-                        .font(.system(size: 10, weight: .semibold))
-                        .foregroundStyle(PIColor.text3)
-                        .accessibilityHidden(true)
-                }
-                ForEach(Array(slot.entries.enumerated()), id: \.offset) { entryIndex, entry in
-                    if entryIndex > 0 {
-                        Text("/").font(PIFont.metaSmall).foregroundStyle(PIColor.text3)
-                    }
-                    relayChip(name: entry.name, state: entry.state)
-                }
-            }
-        }
-        .fixedSize(horizontal: true, vertical: false)
-    }
+    @Environment(\.displayScale) private var displayScale
 
     private var compactStatusText: String {
         if run.status == "approval" {
@@ -448,6 +311,8 @@ struct WorkspaceStickyRelayBar: View {
                     } label: {
                         Text("暂停")
                             .font(PIFont.captionStrong)
+                            .lineLimit(1)
+                            .fixedSize(horizontal: true, vertical: false)
                             .foregroundStyle(isBlocked ? PIColor.text3 : PIColor.text2)
                             .padding(.horizontal, 10)
                             .frame(minWidth: PIMetrics.minHitTarget, minHeight: PIMetrics.minHitTarget)
@@ -463,6 +328,8 @@ struct WorkspaceStickyRelayBar: View {
                     } label: {
                         Text("详情")
                             .font(PIFont.captionStrong)
+                            .lineLimit(1)
+                            .fixedSize(horizontal: true, vertical: false)
                             .foregroundStyle(PIColor.accent)
                             .padding(.horizontal, 8)
                             .frame(minWidth: PIMetrics.minHitTarget, minHeight: PIMetrics.minHitTarget)
@@ -478,8 +345,10 @@ struct WorkspaceStickyRelayBar: View {
                         HStack(spacing: 3) {
                             Text("去验收")
                                 .font(PIFont.captionStrong)
+                                .lineLimit(1)
+                                .fixedSize(horizontal: true, vertical: false)
                             Image(systemName: "chevron.right")
-                                .font(.system(size: 10, weight: .semibold))
+                                .font(.caption2.weight(.semibold))
                         }
                         .foregroundStyle(PIColor.accent)
                         .padding(.horizontal, 8)
@@ -495,6 +364,8 @@ struct WorkspaceStickyRelayBar: View {
                     } label: {
                         Text("详情")
                             .font(PIFont.captionStrong)
+                            .lineLimit(1)
+                            .fixedSize(horizontal: true, vertical: false)
                             .foregroundStyle(PIColor.accent)
                             .padding(.horizontal, 8)
                             .frame(minWidth: PIMetrics.minHitTarget, minHeight: PIMetrics.minHitTarget)
@@ -512,38 +383,10 @@ struct WorkspaceStickyRelayBar: View {
         .overlay(alignment: .bottom) {
             Rectangle()
                 .fill(PIColor.separator)
-                .frame(height: PIMetrics.hairline)
+                .frame(height: 1 / max(displayScale, 1))
         }
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier("workspace.discussion.stickyRelay.\(run.id)")
-    }
-
-    private func relayChip(name: String, state: NodeState) -> some View {
-        HStack(spacing: 4) {
-            Text(name)
-                .font(state == .active ? PIFont.metaSmall.weight(.semibold) : PIFont.metaSmall)
-                .foregroundStyle(state == .pending ? PIColor.text3 : PIColor.text)
-                .lineLimit(1)
-            switch state {
-            case .done:
-                Image(systemName: "checkmark")
-                    .font(.system(size: 10, weight: .bold))
-                    .foregroundStyle(PIColor.success)
-                    .accessibilityHidden(true)
-            case .active:
-                ProgressView()
-                    .controlSize(.mini)
-                    .tint(PIColor.accent)
-            case .pending:
-                EmptyView()
-            }
-        }
-        .padding(.horizontal, 7)
-        .padding(.vertical, 3)
-        .background(
-            state == .active ? PIColor.accentSoft : PIColor.surface2,
-            in: Capsule()
-        )
     }
 }
 
@@ -671,9 +514,12 @@ struct WorkspaceRunBubbleStream: View {
                         onOpenDetail()
                     } label: {
                         HStack(spacing: 3) {
-                            Text("详情").font(PIFont.captionStrong)
+                            Text("详情")
+                                .font(PIFont.captionStrong)
+                                .lineLimit(1)
+                                .fixedSize(horizontal: true, vertical: false)
                             Image(systemName: "chevron.right")
-                                .font(.system(size: 10, weight: .semibold))
+                                .font(.caption2.weight(.semibold))
                         }
                         .foregroundStyle(PIColor.accent)
                         .frame(minWidth: PIMetrics.minHitTarget, minHeight: PIMetrics.minHitTarget)
@@ -693,15 +539,20 @@ struct WorkspaceRunBubbleStream: View {
             HStack(spacing: PISpacing.s8) {
                 Text(files.isEmpty ? "已生成改动" : "改动 \(files.count) 个文件")
                     .piCaptionStrong(PIColor.text)
+                    .lineLimit(1)
                 if stats.additions > 0 {
                     Text("+\(stats.additions)")
                         .font(PIFont.metaMono.weight(.semibold))
                         .foregroundStyle(PIColor.success)
+                        .lineLimit(1)
+                        .fixedSize(horizontal: true, vertical: false)
                 }
                 if stats.deletions > 0 {
                     Text("-\(stats.deletions)")
                         .font(PIFont.metaMono.weight(.semibold))
                         .foregroundStyle(PIColor.danger)
+                        .lineLimit(1)
+                        .fixedSize(horizontal: true, vertical: false)
                 }
                 Spacer(minLength: PISpacing.s8)
                 Button {
@@ -709,8 +560,11 @@ struct WorkspaceRunBubbleStream: View {
                     onShowDiff()
                 } label: {
                     HStack(spacing: 3) {
-                        Text("查看 Diff").font(PIFont.captionStrong)
-                        Image(systemName: "chevron.right").font(.system(size: 10, weight: .semibold))
+                        Text("查看 Diff")
+                            .font(PIFont.captionStrong)
+                            .lineLimit(1)
+                            .fixedSize(horizontal: true, vertical: false)
+                        Image(systemName: "chevron.right").font(.caption2.weight(.semibold))
                     }
                     .foregroundStyle(PIColor.accent)
                     .frame(minHeight: PIMetrics.minHitTarget)
@@ -791,16 +645,18 @@ struct WorkspaceRunBubbleStream: View {
 private struct WorkspaceStageDivider: View {
     let text: String
     let isRework: Bool
+    @Environment(\.displayScale) private var displayScale
 
     var body: some View {
+        let hairline = 1 / max(displayScale, 1)
         HStack(spacing: PISpacing.s8) {
             Rectangle()
                 .fill(isRework ? PIColor.warning : PIColor.separator)
-                .frame(height: PIMetrics.hairline)
+                .frame(height: hairline)
             HStack(spacing: 4) {
                 if isRework {
                     Image(systemName: "arrow.uturn.backward")
-                        .font(.system(size: 10, weight: .semibold))
+                        .font(.caption2.weight(.semibold))
                         .foregroundStyle(PIColor.warning)
                         .accessibilityHidden(true)
                 }
@@ -814,7 +670,7 @@ private struct WorkspaceStageDivider: View {
             .layoutPriority(1)
             Rectangle()
                 .fill(isRework ? PIColor.warning : PIColor.separator)
-                .frame(height: PIMetrics.hairline)
+                .frame(height: hairline)
         }
         .padding(.vertical, PISpacing.s4)
         .accessibilityElement(children: .combine)
@@ -890,6 +746,7 @@ private struct WorkspaceCommittedStepBubble: View {
                     Text(botName)
                         .piCaptionStrong(PIColor.text)
                         .lineLimit(1)
+                        .layoutPriority(1)
                     Text("· \(role.title)" + (isExpired ? " · 历史" : ""))
                         .font(PIFont.metaSmall)
                         .foregroundStyle(PIColor.text3)
@@ -964,6 +821,7 @@ private struct WorkspaceLiveActorBubble: View {
                 Text(botName)
                     .piCaptionStrong(PIColor.text)
                     .lineLimit(1)
+                    .layoutPriority(1)
                 Text("· \(role.title)")
                     .font(PIFont.metaSmall)
                     .foregroundStyle(PIColor.text3)
@@ -973,6 +831,8 @@ private struct WorkspaceLiveActorBubble: View {
                     Text("待审批")
                         .font(PIFont.metaSmall.weight(.semibold))
                         .foregroundStyle(PIColor.warning)
+                        .lineLimit(1)
+                        .fixedSize(horizontal: true, vertical: false)
                 } else {
                     ProgressView()
                         .controlSize(.mini)
@@ -1030,16 +890,20 @@ struct WorkspaceChatStreamingBubble: View {
                     id: bot?.id ?? actor.botId,
                     size: 24
                 )
-                Text(botName).piCaptionStrong()
+                Text(botName)
+                    .piCaptionStrong()
+                    .lineLimit(1)
+                    .layoutPriority(1)
                 ProgressView()
                     .controlSize(.mini)
                     .tint(PIColor.accent)
-                Spacer(minLength: 0)
+                Spacer(minLength: PISpacing.s4)
                 if let modelCaption {
                     Text(modelCaption)
                         .font(PIFont.metaSmall)
                         .foregroundStyle(PIColor.text3)
                         .lineLimit(1)
+                        .truncationMode(.middle)
                 }
             }
 
@@ -1065,6 +929,7 @@ struct WorkspaceChatStreamingBubble: View {
 struct WorkspaceStepToolsCard: View {
     let tools: [WorkspaceBoard.Step.ToolTrace]
     @State private var expanded = false
+    @Environment(\.displayScale) private var displayScale
 
     private var summaryLine: String {
         WorkspaceToolSummaryFormatter.summarize(
@@ -1125,7 +990,7 @@ struct WorkspaceStepToolsCard: View {
         )
         .overlay(
             RoundedRectangle(cornerRadius: PIRadius.control, style: .continuous)
-                .strokeBorder(expanded ? PIColor.separator : Color.clear, lineWidth: PIMetrics.hairline)
+                .strokeBorder(expanded ? PIColor.separator : Color.clear, lineWidth: 1 / max(displayScale, 1))
         )
     }
 }
@@ -1162,6 +1027,7 @@ private struct WorkspaceToolTraceRow: View {
                         .font(PIFont.metaMono.weight(.semibold))
                         .foregroundStyle(PIColor.text)
                         .lineLimit(1)
+                        .layoutPriority(1)
                     if let summary = tool.inputSummary, !summary.isEmpty {
                         Text(summary)
                             .font(PIFont.metaMono)
@@ -1175,6 +1041,8 @@ private struct WorkspaceToolTraceRow: View {
                             .font(PIFont.metaSmall)
                             .monospacedDigit()
                             .foregroundStyle(PIColor.text3)
+                            .lineLimit(1)
+                            .fixedSize(horizontal: true, vertical: false)
                     }
                     if hasPreview {
                         Image(systemName: "chevron.right")
@@ -1439,7 +1307,7 @@ struct WorkspaceToolApprovalCard: View {
         self.bot = bot
         self.isSubmitting = isSubmitting
         self.onDecide = onDecide
-        _previewExpanded = State(initialValue: !approval.inputPreview.isEmpty && approval.inputPreview.count <= 260)
+        _previewExpanded = State(initialValue: !approval.inputPreview.isEmpty && (approval.runId.isEmpty || approval.inputPreview.count <= 260))
     }
 
     var body: some View {
@@ -1469,7 +1337,11 @@ struct WorkspaceToolApprovalCard: View {
                     Spacer(minLength: 0)
                 }
 
-                if let editPreview {
+                if approval.runId.isEmpty && approval.toolName == "bash" {
+                    Text("命令以主机服务账户运行，可能影响项目外的文件或网络。")
+                        .piCaption(PIColor.warning)
+                }
+                if let editPreview, !approval.runId.isEmpty {
                     ScrollView {
                         DiffColoredOutputView(text: editPreview).equatable()
                     }
@@ -1530,7 +1402,9 @@ struct WorkspaceToolApprovalCard: View {
                     }
                 }
 
-                let buttonLayout = dynamicTypeSize.isAccessibilitySize
+                let hasThreeButtons = !approval.runId.isEmpty
+                let shouldStack = dynamicTypeSize.isAccessibilitySize || (hasThreeButtons && dynamicTypeSize >= .xLarge)
+                let buttonLayout = shouldStack
                     ? AnyLayout(VStackLayout(spacing: PISpacing.s8))
                     : AnyLayout(HStackLayout(spacing: PISpacing.s8))
                 buttonLayout {
@@ -1546,11 +1420,13 @@ struct WorkspaceToolApprovalCard: View {
                     }
                     .accessibilityIdentifier("workspace.approval.\(approval.approvalId).allowOnce")
 
-                    PIDecisionButton(kind: .secondary, title: "本任务允许", isEnabled: !isSubmitting) {
-                        PIHaptics.medium()
-                        confirmingGrant = true
+                    if !approval.runId.isEmpty {
+                        PIDecisionButton(kind: .secondary, title: "本任务允许", isEnabled: !isSubmitting) {
+                            PIHaptics.medium()
+                            confirmingGrant = true
+                        }
+                        .accessibilityIdentifier("workspace.approval.\(approval.approvalId).allowTask")
                     }
-                    .accessibilityIdentifier("workspace.approval.\(approval.approvalId).allowTask")
                 }
             }
         }
@@ -1754,9 +1630,9 @@ struct WorkspaceDiffSheet: View {
     let changedFiles: [String]
     let diff: String
     @Environment(\.dismiss) private var dismiss
+    @Environment(\.displayScale) private var displayScale
     @State private var copied = false
     @State private var selectedFileID: String? = nil
-    @State private var cardWidth: CGFloat = 360
 
     private var files: [WorkspaceDiffFile] {
         WorkspaceUnifiedDiffParser.parse(diff: diff, changedFiles: changedFiles)
@@ -1811,7 +1687,7 @@ struct WorkspaceDiffSheet: View {
                         )
                     } else {
                         ForEach(visibleFiles) { file in
-                            fileDiffCard(file)
+                            WorkspaceDiffFileCard(file: file)
                         }
                     }
                 }
@@ -1862,30 +1738,46 @@ struct WorkspaceDiffSheet: View {
                     Text("+\(additions)")
                         .font(PIFont.metaSmall.weight(.semibold))
                         .foregroundStyle(PIColor.success)
+                        .lineLimit(1)
+                        .fixedSize(horizontal: true, vertical: false)
                 }
                 if deletions > 0 {
                     Text("-\(deletions)")
                         .font(PIFont.metaSmall.weight(.semibold))
                         .foregroundStyle(PIColor.danger)
+                        .lineLimit(1)
+                        .fixedSize(horizontal: true, vertical: false)
                 }
             }
-            .padding(.horizontal, 10)
+            .padding(.horizontal, 12)
             .padding(.vertical, 6)
             .background(isSelected ? PIColor.accentSoft : PIColor.surface, in: Capsule())
-            .overlay(Capsule().strokeBorder(isSelected ? PIColor.accent : PIColor.separator, lineWidth: PIMetrics.hairline))
-            .frame(minHeight: 36)
+            .overlay(Capsule().strokeBorder(isSelected ? PIColor.accent : PIColor.separator, lineWidth: 1 / max(displayScale, 1)))
+            .frame(minHeight: 40)
             .contentShape(Rectangle())
         }
         .buttonStyle(PIPressableButtonStyle())
         .accessibilityAddTraits(isSelected ? .isSelected : [])
         .accessibilityIdentifier(identifier)
     }
+}
 
-    private func fileDiffCard(_ file: WorkspaceDiffFile) -> some View {
+private struct WorkspaceDiffFileCard: View {
+    let file: WorkspaceDiffFile
+    @State private var cardWidth: CGFloat = 320
+    @Environment(\.displayScale) private var displayScale
+
+    private var gutterWidth: CGFloat {
+        let maxLine = file.hunks.flatMap(\.lines).compactMap(\.lineNumber).max() ?? 99
+        let digits = max(3, String(maxLine).count)
+        return CGFloat(digits) * 8 + 6
+    }
+
+    var body: some View {
         VStack(alignment: .leading, spacing: 0) {
             HStack(spacing: PISpacing.s8) {
                 Image(systemName: "doc.text")
-                    .font(.system(size: 12, weight: .semibold))
+                    .font(.caption.weight(.semibold))
                     .foregroundStyle(PIColor.accent)
                     .accessibilityHidden(true)
                 Text(file.path)
@@ -1898,11 +1790,15 @@ struct WorkspaceDiffSheet: View {
                     Text("+\(file.additions)")
                         .font(PIFont.metaMono.weight(.semibold))
                         .foregroundStyle(PIColor.success)
+                        .lineLimit(1)
+                        .fixedSize(horizontal: true, vertical: false)
                 }
                 if file.deletions > 0 {
                     Text("-\(file.deletions)")
                         .font(PIFont.metaMono.weight(.semibold))
                         .foregroundStyle(PIColor.danger)
+                        .lineLimit(1)
+                        .fixedSize(horizontal: true, vertical: false)
                 }
             }
             .padding(.horizontal, PISpacing.s12)
@@ -1914,6 +1810,7 @@ struct WorkspaceDiffSheet: View {
                     .piCaption(PIColor.text3)
                     .padding(PISpacing.s12)
             } else {
+                let gutter = gutterWidth
                 ScrollView(.horizontal, showsIndicators: true) {
                     VStack(alignment: .leading, spacing: 0) {
                         ForEach(file.hunks) { hunk in
@@ -1926,7 +1823,7 @@ struct WorkspaceDiffSheet: View {
                                 .background(PIColor.page)
 
                             ForEach(hunk.lines) { line in
-                                diffCodeRow(line)
+                                diffCodeRow(line, gutterWidth: gutter)
                             }
                         }
                     }
@@ -1942,12 +1839,12 @@ struct WorkspaceDiffSheet: View {
         .clipShape(RoundedRectangle(cornerRadius: PIRadius.card, style: .continuous))
         .overlay(
             RoundedRectangle(cornerRadius: PIRadius.card, style: .continuous)
-                .strokeBorder(PIColor.separator, lineWidth: PIMetrics.hairline)
+                .strokeBorder(PIColor.separator, lineWidth: 1 / max(displayScale, 1))
                 .allowsHitTesting(false)
         )
     }
 
-    private func diffCodeRow(_ line: WorkspaceDiffLine) -> some View {
+    private func diffCodeRow(_ line: WorkspaceDiffLine, gutterWidth: CGFloat) -> some View {
         let fg: Color = switch line.kind {
         case .addition: PIColor.success
         case .deletion: PIColor.danger
@@ -1963,7 +1860,7 @@ struct WorkspaceDiffSheet: View {
                 .font(PIFont.metaMono)
                 .monospacedDigit()
                 .foregroundStyle(PIColor.text3)
-                .frame(width: 28, alignment: .trailing)
+                .frame(width: gutterWidth, alignment: .trailing)
                 .accessibilityHidden(true)
             Text(line.text)
                 .font(PIFont.codeMono)
@@ -2028,7 +1925,7 @@ struct WorkspaceProjectFilePickerSheet: View {
                                 ) {
                                     if path == selectedPath {
                                         Image(systemName: "checkmark")
-                                            .font(.system(size: 13, weight: .semibold))
+                                            .font(.footnote.weight(.semibold))
                                             .foregroundStyle(PIColor.accent)
                                             .accessibilityHidden(true)
                                     }

@@ -51,13 +51,15 @@ struct WorkspaceLibrary: View {
                                     Text(team.name).piRowTitle()
                                         .lineLimit(1)
                                     Text("\(team.members.count) 人").piCaption()
+                                        .lineLimit(1)
+                                        .fixedSize(horizontal: true, vertical: false)
                                 }
                                 Text(names.joined(separator: " · ")).piCaption()
                                     .lineLimit(1)
                             }
                             Spacer(minLength: PISpacing.s8)
                         }
-                        PIRowDivider()
+                        PIRowDivider(leadingInset: 64)
                     }
                 }
                 PIListRow(
@@ -354,9 +356,9 @@ struct WorkspaceTeamEditor: View {
                                             }
                                         } label: {
                                             Image(systemName: "arrow.up")
-                                                .font(.system(size: 13, weight: .semibold))
+                                                .font(.footnote.weight(.semibold))
                                                 .foregroundStyle(PIColor.text2)
-                                                .frame(minWidth: PIMetrics.minHitTarget, minHeight: PIMetrics.minHitTarget)
+                                                .frame(minWidth: 38, minHeight: PIMetrics.minHitTarget)
                                                 .contentShape(Rectangle())
                                         }
                                         .buttonStyle(.plain)
@@ -370,9 +372,9 @@ struct WorkspaceTeamEditor: View {
                                             }
                                         } label: {
                                             Image(systemName: "arrow.down")
-                                                .font(.system(size: 13, weight: .semibold))
+                                                .font(.footnote.weight(.semibold))
                                                 .foregroundStyle(PIColor.text2)
-                                                .frame(minWidth: PIMetrics.minHitTarget, minHeight: PIMetrics.minHitTarget)
+                                                .frame(minWidth: 38, minHeight: PIMetrics.minHitTarget)
                                                 .contentShape(Rectangle())
                                         }
                                         .buttonStyle(.plain)
@@ -385,9 +387,9 @@ struct WorkspaceTeamEditor: View {
                                         }
                                     } label: {
                                         Image(systemName: "minus.circle.fill")
-                                            .font(.system(size: 18))
+                                            .font(.body)
                                             .foregroundStyle(PIColor.danger)
-                                            .frame(minWidth: PIMetrics.minHitTarget, minHeight: PIMetrics.minHitTarget)
+                                            .frame(minWidth: 38, minHeight: PIMetrics.minHitTarget)
                                             .contentShape(Rectangle())
                                     }
                                     .buttonStyle(.plain)
@@ -421,6 +423,7 @@ struct WorkspaceTeamEditor: View {
                                         Text(bot.name)
                                             .font(PIFont.listTitle)
                                             .foregroundStyle(members.count >= 6 ? PIColor.text2 : PIColor.text)
+                                            .lineLimit(1)
                                         Text(bot.prompt).piCaption()
                                             .lineLimit(1)
                                     }
@@ -720,7 +723,12 @@ struct WorkspaceTemplateImport: View {
         Group {
             VStack(alignment: .leading, spacing: PISpacing.s8) {
                 PIGroup("选择模板") {
-                    PIPickerRow(title: "首选语言", selection: $language, showsDivider: true) {
+                    PIPickerRow(
+                        title: "首选语言",
+                        selection: $language,
+                        displayValue: language == "zh" ? "中文" : "English",
+                        showsDivider: true
+                    ) {
                         Text("中文").tag("zh")
                         Text("English").tag("en")
                     }

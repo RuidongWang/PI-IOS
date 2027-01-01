@@ -240,6 +240,7 @@ struct ProjectDetailSheet: View {
                         PIRowIcon(systemName: "bubble.left.and.bubble.right")
                         VStack(alignment: .leading, spacing: PISpacing.s4) {
                             Text(title).piRowTitle()
+                                .lineLimit(2)
                             Text(archived ? "已归档" : connection.sessionListStatus(session).text)
                                 .font(PIFont.caption)
                                 .foregroundStyle(archived ? PIColor.text3 : PIColor.text2)
@@ -256,12 +257,16 @@ struct ProjectDetailSheet: View {
                 .disabled(!connection.state.isOnline || isRestoringSession)
                 .accessibilityIdentifier("projectDetail.session.\(session.id)")
                 if archived {
+                    let restoreDisabled = !connection.state.isOnline || isRestoringSession
                     Button("恢复") { restoreSession(session) }
                         .font(PIFont.captionStrong)
-                        .foregroundStyle(PIColor.accent)
+                        .foregroundStyle(restoreDisabled ? PIColor.text3 : PIColor.accent)
+                        .lineLimit(1)
+                        .fixedSize(horizontal: true, vertical: false)
+                        .padding(.horizontal, PISpacing.s4)
                         .frame(minWidth: PIMetrics.minHitTarget, minHeight: PIMetrics.minHitTarget)
                         .contentShape(Rectangle())
-                        .disabled(!connection.state.isOnline || isRestoringSession)
+                        .disabled(restoreDisabled)
                         .accessibilityIdentifier("projectDetail.restoreSession.\(session.id)")
                 }
             }

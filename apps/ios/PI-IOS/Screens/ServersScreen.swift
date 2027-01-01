@@ -79,6 +79,7 @@ struct ServersScreen: View {
             }
         }
         .piDetailNavBar("服务器")
+        .piKeyboardDoneToolbar()
         .modifier(ServerFormStaging(enabled: hostID != nil))
         .task(id: query) { await hostCredentials.load(query) }
         .onChange(of: host?.directEndpoint) { _, endpoint in

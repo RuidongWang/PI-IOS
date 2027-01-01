@@ -535,14 +535,17 @@ struct ConversationScreen: View {
             } label: {
                 HStack(spacing: PISpacing.s4) {
                     Image(systemName: "arrow.down")
-                        .font(.system(size: 11, weight: .bold))
+                        .font(.caption2.weight(.bold))
                         .accessibilityHidden(true)
                     Text(hasNewBelow ? "新消息 · 回到最新" : "回到最新")
                         .font(PIFont.captionStrong)
+                        .lineLimit(1)
+                        .fixedSize(horizontal: true, vertical: false)
                 }
                 .foregroundStyle(hasNewBelow ? PIColor.accent : PIColor.text)
                 .padding(.horizontal, PISpacing.s12)
                 .padding(.vertical, PISpacing.s8)
+                .frame(minHeight: PIMetrics.minHitTarget)
                 .piGlassCapsule(isInteractive: true, accented: hasNewBelow)
                 .shadow(color: PIColor.floatingShadow, radius: 12, y: 4)
             }
@@ -622,7 +625,7 @@ struct ConversationScreen: View {
         } else if currentStatus != nil || model.hosts.count > 1 {
             HStack(spacing: PISpacing.s8) {
                 if model.hosts.count > 1, let currentHost {
-                    PIStatusPill(text: currentHost.name, icon: "server.rack", tone: .neutral)
+                    PIStatusPill(text: currentHost.name, icon: "server.rack", tone: .neutral, maxWidth: 148)
                         .accessibilityIdentifier("conversation.host")
                 }
                 if let line = currentStatus {
@@ -672,21 +675,23 @@ struct ConversationScreen: View {
                 Text("阅读位置尚未恢复")
                     .font(PIFont.meta.weight(.semibold))
                     .foregroundStyle(PIColor.text)
+                    .lineLimit(1)
                 Spacer(minLength: PISpacing.s4)
                 Button("重试定位") {
                     readingRestoreRetryAvailable = false
                     readingRestoreRetryNonce &+= 1
                 }
                 .font(PIFont.meta.weight(.semibold))
+                .lineLimit(1)
+                .fixedSize(horizontal: true, vertical: false)
+                .frame(minHeight: PIMetrics.minHitTarget)
                 .accessibilityIdentifier("conversation.retryReadingPosition")
             }
             .padding(.horizontal, PIMetrics.pageMargin)
-            .padding(.vertical, PISpacing.s8)
+            .padding(.vertical, PISpacing.s4)
             .background(PIColor.surface)
             .overlay(alignment: .bottom) {
-                Rectangle()
-                    .fill(PIColor.separator)
-                    .frame(height: PIMetrics.hairline)
+                PIRowDivider(leadingInset: 0, trailingInset: 0)
             }
             .accessibilityElement(children: .contain)
             .accessibilityIdentifier("conversation.readingRestoreNotice")

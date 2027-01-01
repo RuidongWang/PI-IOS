@@ -252,8 +252,13 @@ struct PersistentSettingsSheet: View {
         }
         .piDetailNavBar("核对变更")
         .navigationBarBackButtonHidden(saving)
-        .safeAreaInset(edge: .top) {
-            if let error { PIInlineMessage(kind: .warning, text: error).padding(.horizontal) }
+        .safeAreaInset(edge: .top, spacing: 0) {
+            if let error {
+                PIInlineMessage(kind: .warning, text: error)
+                    .padding(.horizontal, PIMetrics.pageMargin)
+                    .padding(.vertical, PISpacing.s8)
+                    .background(PIColor.page)
+            }
         }
         .toolbar {
             ToolbarItem(placement: .confirmationAction) {

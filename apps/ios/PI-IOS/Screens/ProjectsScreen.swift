@@ -220,13 +220,17 @@ struct ProjectsScreen: View {
                     ForEach(Array(archivedProjects.enumerated()), id: \.element.id) { index, project in
                         PIListRow(
                             title: projectDisplayName(project),
-                            value: "恢复",
                             icon: "archivebox",
                             iconTint: PIColor.text3,
                             showsChevron: false,
                             showsDivider: index < archivedProjects.count - 1,
                             action: { restore(project) }
-                        )
+                        ) {
+                            Text("恢复")
+                                .piCaptionStrong(PIColor.accent)
+                                .lineLimit(1)
+                                .fixedSize(horizontal: true, vertical: false)
+                        }
                         .accessibilityIdentifier("projects.archived.\(project.id)")
                     }
                 }

@@ -55,7 +55,7 @@ extension ConversationScreen {
                     .accessibilityIdentifier("composer.photoReadProgress")
             }
             if let notice = photoReadFailureNotice {
-                HStack(alignment: .top, spacing: PISpacing.s8) {
+                HStack(alignment: .center, spacing: PISpacing.s8) {
                     Image(systemName: "exclamationmark.triangle.fill")
                         .font(PIFont.meta)
                         .foregroundStyle(PIColor.warning)
@@ -72,6 +72,9 @@ extension ConversationScreen {
                             Text("仍要发送已读取的图片")
                                 .font(PIFont.metaSmall.weight(.semibold))
                                 .foregroundStyle(PIColor.accent)
+                                .lineLimit(1)
+                                .fixedSize(horizontal: true, vertical: false)
+                                .padding(.horizontal, PISpacing.s8)
                                 .frame(minWidth: PIMetrics.minHitTarget, minHeight: PIMetrics.minHitTarget)
                                 .contentShape(Rectangle())
                         }
@@ -85,6 +88,9 @@ extension ConversationScreen {
                             Text("知道了")
                                 .font(PIFont.metaSmall.weight(.semibold))
                                 .foregroundStyle(PIColor.text2)
+                                .lineLimit(1)
+                                .fixedSize(horizontal: true, vertical: false)
+                                .padding(.horizontal, PISpacing.s8)
                                 .frame(minWidth: PIMetrics.minHitTarget, minHeight: PIMetrics.minHitTarget)
                                 .contentShape(Rectangle())
                         }
@@ -99,8 +105,11 @@ extension ConversationScreen {
                         ForEach(session.pendingAttachments, id: \.id) { attachment in
                             HStack(spacing: PISpacing.s4) {
                                 Image(systemName: "photo")
+                                    .accessibilityHidden(true)
                                 Text(attachment.fileName)
                                     .lineLimit(1)
+                                    .truncationMode(.middle)
+                                    .frame(maxWidth: 160, alignment: .leading)
                                 Button {
                                     session.removeAttachment(id: attachment.id)
                                 } label: {
@@ -113,6 +122,7 @@ extension ConversationScreen {
                                 .accessibilityIdentifier("composer.removeAttachment.\(attachment.id)")
                             }
                             .font(PIFont.meta)
+                            .foregroundStyle(PIColor.text)
                             .padding(.leading, PISpacing.s12)
                             .padding(.trailing, PISpacing.s4)
                             .piGlassCapsule()
@@ -191,6 +201,7 @@ extension ConversationScreen {
                     .textFieldStyle(.plain)
                     .font(PIFont.body)
                     .foregroundStyle(PIColor.text)
+                    .padding(.vertical, 8)
                     .frame(minHeight: PIMetrics.minHitTarget)
                     .disabled(!session.sendAdmission.isAllowed || session.attachedSessionId == nil)
                     .accessibilityLabel("输入任务")
@@ -225,15 +236,18 @@ extension ConversationScreen {
                         if isSubmitting && !showsAbortButton {
                             ProgressView().tint(PIColor.onAccent)
                         } else if showsQueueButton {
-                            Text("排队").font(PIFont.captionStrong).lineLimit(1)
+                            Text("排队")
+                                .font(PIFont.captionStrong)
+                                .lineLimit(1)
+                                .fixedSize(horizontal: true, vertical: false)
                         } else {
                             Image(systemName: showsAbortButton ? "stop.fill" : "arrow.up")
-                                .font(.system(size: 15, weight: .bold))
+                                .font(.subheadline.weight(.bold))
                         }
                     }
                         .foregroundStyle(sendButtonEnabled ? PIColor.onAccent : PIColor.text3)
                         .frame(minWidth: 36, minHeight: 36)
-                        .padding(.horizontal, showsQueueButton ? PISpacing.s8 : 0)
+                        .padding(.horizontal, showsQueueButton ? PISpacing.s12 : 0)
                         .background(
                             (sendButtonEnabled || isSubmitting)
                                 ? (showsAbortButton ? PIColor.danger : PIColor.accent)
@@ -243,6 +257,7 @@ extension ConversationScreen {
                         .frame(minWidth: PIMetrics.minHitTarget, minHeight: PIMetrics.minHitTarget)
                         .contentShape(Rectangle())
                 }
+                .layoutPriority(1)
                 .disabled(!sendButtonEnabled)
                 .keyboardShortcut(.return, modifiers: .command)
                 .accessibilityIdentifier(showsAbortButton ? "conversation.interrupt" : "conversation.send")
@@ -419,6 +434,7 @@ extension ConversationScreen {
                     declared: declaredLevels,
                     defaultLevel: record.defaultThinkingLevel.flatMap(RACPThinkingLevel.init(rawValue:))
                 )
+                let thinkingDisabled = session.isTurnRunning || session.isBusy || !session.isOnline
                 Menu {
                     ForEach(levels, id: \.self) { raw in
                         Button {
@@ -443,18 +459,24 @@ extension ConversationScreen {
                 } label: {
                     HStack(spacing: 4) {
                         Image(systemName: "brain")
-                            .font(.system(size: 10, weight: .semibold))
-                            .foregroundStyle(PIColor.accent)
+                            .font(.caption2.weight(.semibold))
+                            .foregroundStyle(thinkingDisabled ? PIColor.text3 : PIColor.accent)
                             .accessibilityHidden(true)
                         Text(thinkingText)
-                            .font(PIFont.metaSmall.weight(.semibold))
-                            .foregroundStyle(PIColor.text2)
+                            .font(PIFont.captionStrong)
+                            .foregroundStyle(thinkingDisabled ? PIColor.text3 : PIColor.text2)
+                            .lineLimit(1)
+                            .fixedSize(horizontal: true, vertical: false)
+                        Image(systemName: "chevron.up.chevron.down")
+                            .font(.caption2.weight(.semibold))
+                            .foregroundStyle(PIColor.text3)
+                            .accessibilityHidden(true)
                     }
                     .padding(.horizontal, PISpacing.s8)
                     .frame(minHeight: PIMetrics.minHitTarget)
                     .contentShape(Rectangle())
                 }
-                .disabled(session.isTurnRunning || session.isBusy || !session.isOnline)
+                .disabled(thinkingDisabled)
                 .accessibilityIdentifier("composer.thinkingQuickMenu")
                 .accessibilityLabel("思考档位 · \(thinkingText)")
             }
@@ -548,6 +570,8 @@ extension ConversationScreen {
                     systemImage: "arrow.turn.down.right"
                 )
                 .font(PIFont.captionStrong)
+                .lineLimit(1)
+                .fixedSize(horizontal: true, vertical: false)
                 .foregroundStyle(PIColor.accent)
                 .padding(.horizontal, PISpacing.s12)
                 .padding(.vertical, 7)
@@ -569,22 +593,24 @@ extension ConversationScreen {
         let key = "\(hostID.uuidString):\(sessionID)"
         return VStack(alignment: .leading, spacing: PISpacing.s4) {
             PIComposerContainer(horizontalPadding: 10, verticalPadding: 4) {
-                HStack(spacing: PISpacing.s8) {
+                HStack(alignment: .bottom, spacing: PISpacing.s8) {
                     Image(systemName: "square.and.pencil")
                         .font(.footnote.weight(.semibold))
                         .foregroundStyle(PIColor.text3)
-                        .frame(width: 30, height: 30)
+                        .frame(width: 30, height: PIMetrics.minHitTarget)
                         .accessibilityHidden(true)
                     TextField("离线暂存草稿，联网后自动带入…", text: $offlineDraftText, axis: .vertical)
                         .lineLimit(1...4)
                         .textFieldStyle(.plain)
                         .font(PIFont.body)
                         .foregroundStyle(PIColor.text)
+                        .padding(.vertical, 8)
                         .frame(minHeight: PIMetrics.minHitTarget)
                         .accessibilityLabel("离线暂存草稿")
                         .accessibilityIdentifier("conversation.offlineDraftComposer")
                     if !offlineDraftText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
                         PIStatusPill(text: "已暂存", tone: .accent)
+                            .padding(.bottom, 10)
                     }
                 }
             }
@@ -838,10 +864,12 @@ private struct AttachmentImageDetail: View {
 
     var body: some View {
         NavigationStack {
-            VStack {
+            VStack(spacing: PISpacing.s16) {
                 if let content {
                     let image = Image(uiImage: UIImage(cgImage: content.bitmap.image))
-                    image.resizable().scaledToFit().padding()
+                    image.resizable().scaledToFit()
+                        .padding(PIMetrics.pageMargin)
+                        .frame(maxWidth: .infinity, maxHeight: .infinity)
                         .accessibilityIdentifier("conversation.attachment.detailImage")
                         .accessibilityLabel("原图")
 #if DEBUG
@@ -850,15 +878,20 @@ private struct AttachmentImageDetail: View {
                         .accessibilityIdentifier("conversation.attachment.debugDetailContent")
 #endif
                     shareLink(for: content, previewImage: image)
-                        .buttonStyle(.borderedProminent)
-                        .padding()
+                        .buttonStyle(PIFilledButtonStyle())
+                        .padding(.horizontal, PIMetrics.pageMargin)
+                        .padding(.bottom, PISpacing.s16)
                         .accessibilityIdentifier("conversation.attachment.shareOriginal")
                 } else if failed {
-                    Label("图片加载失败", systemImage: "exclamationmark.triangle")
+                    PIEmptyState(title: "图片加载失败", icon: "exclamationmark.triangle")
+                        .frame(maxWidth: .infinity, maxHeight: .infinity)
                 } else {
                     ProgressView("正在读取原图…")
+                        .frame(maxWidth: .infinity, maxHeight: .infinity)
                 }
             }
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
+            .piPageBackground()
             .navigationTitle(attachment.fileName)
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
@@ -927,6 +960,7 @@ private struct AttachmentImageDetail: View {
 
     private var shareLabel: some View {
         Label("保存或分享图片", systemImage: "square.and.arrow.up")
+            .font(PIFont.button)
     }
 }
 

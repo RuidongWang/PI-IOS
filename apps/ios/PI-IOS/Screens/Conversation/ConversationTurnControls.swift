@@ -29,6 +29,7 @@ struct ComposerSettingLabel: View {
         .font(PIFont.captionStrong)
         .foregroundStyle(PIColor.accent)
         .padding(.horizontal, PISpacing.s12)
+        .padding(.vertical, PISpacing.s4)
         .frame(minHeight: PIMetrics.minHitTarget)
         .contentShape(Rectangle())
     }
@@ -90,6 +91,9 @@ extension ConversationScreen {
                         Text("创建分支")
                             .font(PIFont.metaSmall.weight(.semibold))
                             .foregroundStyle(PIColor.accent)
+                            .lineLimit(1)
+                            .fixedSize(horizontal: true, vertical: false)
+                            .padding(.horizontal, PISpacing.s8)
                             .frame(minWidth: PIMetrics.minHitTarget, minHeight: PIMetrics.minHitTarget)
                             .contentShape(Rectangle())
                     }
@@ -171,13 +175,21 @@ struct TurnUsageSheet: View {
                 if let turn = session.isTurnRunning ? session.view.activeTurn : session.view.lastTurn, let progress = turn.progress {
                     VStack(alignment: .leading, spacing: PISpacing.s4) {
                         Text(session.isTurnRunning ? "本轮用量" : "最近一轮用量").piCaptionStrong()
-                        Text(progress.reportedTokens)
-                            .font(PIFont.hero.monospacedDigit())
-                            .foregroundStyle(PIColor.text)
-                            .accessibilityElement(children: .ignore)
-                            .accessibilityLabel("本轮总计")
-                            .accessibilityValue(progress.reportedTokens)
-                            .accessibilityIdentifier("usage.turnTotal")
+                        let primaryTotal = progress.tokens.total > 0 ? "\(progress.tokens.total.formatted()) Token" : "未上报"
+                        HStack(alignment: .firstTextBaseline, spacing: PISpacing.s8) {
+                            Text(primaryTotal)
+                                .font(PIFont.hero.monospacedDigit())
+                                .foregroundStyle(PIColor.text)
+                                .lineLimit(1)
+                                .minimumScaleFactor(0.75)
+                            if progress.tokens.total > 0 && progress.missingUsage == true {
+                                PIStatusPill(text: "部分统计", tone: .neutral)
+                            }
+                        }
+                        .accessibilityElement(children: .ignore)
+                        .accessibilityLabel("本轮总计")
+                        .accessibilityValue(progress.reportedTokens)
+                        .accessibilityIdentifier("usage.turnTotal")
                         Text("模型请求 \(progress.requests.formatted()) 次").piCaption().monospacedDigit()
                     }
                     .padding(.horizontal, PISpacing.s8)
@@ -204,13 +216,26 @@ struct TurnUsageSheet: View {
                                 }
                                 if let context = progress.context {
                                     if let tokens = context.tokens, let fraction = context.fraction {
+                                        let ratioText = "\(tokens.formatted()) / \(context.contextWindow.formatted())"
                                         VStack(alignment: .leading, spacing: PISpacing.s8) {
-                                            HStack {
-                                                Text("上下文估算").piBody(PIColor.text2)
-                                                Spacer()
-                                                Text("\(tokens.formatted()) / \(context.contextWindow.formatted())")
-                                                    .font(PIFont.body.monospacedDigit())
-                                                    .foregroundStyle(PIColor.text)
+                                            ViewThatFits(in: .horizontal) {
+                                                HStack {
+                                                    Text("上下文估算").piBody(PIColor.text2)
+                                                        .lineLimit(1)
+                                                        .fixedSize(horizontal: true, vertical: false)
+                                                    Spacer(minLength: PISpacing.s8)
+                                                    Text(ratioText)
+                                                        .font(PIFont.body.monospacedDigit())
+                                                        .foregroundStyle(PIColor.text)
+                                                        .lineLimit(1)
+                                                        .fixedSize(horizontal: true, vertical: false)
+                                                }
+                                                VStack(alignment: .leading, spacing: 2) {
+                                                    Text("上下文估算").piCaption(PIColor.text2)
+                                                    Text(ratioText)
+                                                        .font(PIFont.body.monospacedDigit())
+                                                        .foregroundStyle(PIColor.text)
+                                                }
                                             }
                                             ProgressView(value: min(1, max(0, fraction)))
                                                 .tint(fraction >= 0.85 ? PIColor.warning : PIColor.accent)
@@ -273,6 +298,7 @@ struct TurnBudgetSheet: View {
                 }
             }
             .piDetailNavBar("下次发送预算")
+            .piKeyboardDoneToolbar()
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) { Button("取消") { dismiss() } }
                 ToolbarItem(placement: .confirmationAction) {

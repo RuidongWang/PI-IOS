@@ -17,6 +17,75 @@ final class WorkspaceStreamNetTests: XCTestCase {
         return try JSONDecoder().decode(WorkspaceBoard.self, from: Data(raw.utf8))
     }
 
+    func testFreeDiscussionNegotiatesGroupRepliesAndNeverAuthorizesAStopOrPrivateChat() async throws {
+        let raw = #"""
+        {"projectId":"p1","revision":9,"supportsBotModels":true,"bots":[],"teams":[],"runs":[],"memories":[],"delegations":[],"routines":[],"topics":[
+          {"id":"group","name":"Group","botId":"","teamId":"t","coordinator":"lead","pending":"question",
+          "members":[{"id":"lead","name":"Lead","version":1,"prompt":"","skill":"","thinking":"","modelId":""},
+            {"id":"qa","name":"QA","version":1,"prompt":"","skill":"","thinking":"","modelId":"other","providerId":"pinned","baseUrl":"https://pinned.invalid"}],
+          "messages":[{"id":"question","author":"user","at":1,"text":"hi","tokens":0,"discussionId":"question"},
+            {"id":"one","author":"qa","at":2,"text":"first","tokens":10,"discussionId":"question","replyTo":"question"}]},
+          {"id":"dm","name":"DM","botId":"qa","teamId":"","coordinator":"qa","members":[],"messages":[]}]}
+        """#
+        let board = try JSONDecoder().decode(WorkspaceBoard.self, from: Data(raw.utf8))
+        XCTAssertEqual(board.topics.first?.pendingDiscussionID, "question")
+        XCTAssertEqual(board.topics.first?.messages.last?.replyTo, "question")
+        let socket = WorkspaceWireSocket()
+        let client = RACPClient(testingSocket: socket, subscriptionId: nil, subscribedSessionId: nil)
+        let pump = socket.forwardInbound(to: client)
+        defer { pump.cancel() }
+        var command = WorkspaceCommand(.discuss)
+        command.topicId = "group"
+        command.text = "hi"
+        command.toolPolicy = .coding
+        command.providerId = "main"
+        command.baseUrl = "https://main.invalid"
+        command.modelId = "primary"
+        var stop = WorkspaceCommand(.stopDiscussion, id: "question")
+        stop.topicId = "group"
+        let bindings = board.requestedModels(for: command)
+        XCTAssertEqual(bindings.map(\.providerId), ["main", "pinned"])
+        XCTAssertEqual(bindings.map(\.modelId), ["primary", "other"])
+        XCTAssertTrue(board.requestedModels(for: stop).isEmpty)
+        let keys = bindings.map { WorkspaceProviderKey(providerId: $0.providerId, baseUrl: $0.baseUrl, apiKey: "temporary-fixture-only") }
+        for enabled in [false, true] {
+            await client.setServerInfoForTesting(.init(protocolVersion: RACPInitializeParams.protocolVersion,
+                serverName: "pi-adaptor", serverVersion: "0.5.0", hostId: "h", connectionId: "c", roles: ["owner"],
+                capabilities: .object(["workspace": .bool(true), "workspaceTools": .bool(true), "workspaceFreeDiscussion": .bool(enabled)])))
+            for operation in [command, stop] {
+                XCTAssertEqual(try JSONDecoder().decode(WorkspaceCommand.self, from: JSONEncoder().encode(operation)), operation)
+                do {
+                    _ = try await client.applyWorkspace(operation, to: board, providerKeys: operation.action == .discuss ? keys : [])
+                    XCTAssertTrue(enabled)
+                    let params = try XCTUnwrap(socket.requests().last?.params)
+                    XCTAssertEqual(params["action"], .string(operation.action.rawValue))
+                    XCTAssertEqual(params["topicId"], .string("group"))
+                    XCTAssertNil(params["botId"])
+                    if operation.action == .discuss {
+                        XCTAssertEqual(params["toolPolicy"], .string("coding"))
+                        XCTAssertEqual(params["providerKeys"]?.arrayValue?.count, 2)
+                    } else {
+                        XCTAssertEqual(params["id"], .string("question"))
+                        XCTAssertNil(params["providerKeys"])
+                    }
+                } catch RACPClientError.server(let code, _) {
+                    XCTAssertFalse(enabled)
+                    XCTAssertEqual(code, .capabilityUnavailable)
+                    XCTAssertTrue(socket.requests().isEmpty)
+                }
+            }
+        }
+        command.topicId = "dm"
+        XCTAssertTrue(board.requestedModels(for: command).isEmpty)
+        do {
+            _ = try await client.applyWorkspace(command, to: board, providerKeys: keys)
+            XCTFail("A private chat may not start a group round")
+        } catch RACPClientError.server(let code, _) { XCTAssertEqual(code, .invalidArgument) }
+        XCTAssertEqual(socket.requests().count, 2)
+        await client.stop()
+        await socket.close()
+    }
+
     func testManualRoutineRequiresCapabilityAndOnlySendsSavedBindingForOneOccurrence() async throws {
         let socket = WorkspaceWireSocket()
         let client = RACPClient(testingSocket: socket, subscriptionId: nil, subscribedSessionId: nil)

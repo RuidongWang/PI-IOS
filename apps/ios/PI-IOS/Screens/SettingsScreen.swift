@@ -378,52 +378,51 @@ struct SettingsScreen: View {
     }
 
     private func connectionStatus(_ host: HostRecord) -> some View {
-        VStack(alignment: .leading, spacing: PISpacing.s4) {
+        VStack(spacing: 0) {
             Button {
                 PIHaptics.light()
                 path.append(.servers)
             } label: {
-                HStack(spacing: PISpacing.s12) {
-                    PIRowIcon(systemName: "server.rack")
-                    Text(host.name).piRowTitle()
-                        .multilineTextAlignment(.leading)
-                        .fixedSize(horizontal: false, vertical: true)
-                    Spacer(minLength: 0)
-                    Text("\(model.hosts.count) 台").piCaption().monospacedDigit()
-                        .fixedSize()
-                    PIRowChevron()
+                VStack(alignment: .leading, spacing: PISpacing.s8) {
+                    HStack(spacing: PISpacing.s12) {
+                        PIRowIcon(systemName: "server.rack")
+                        Text(host.name).piRowTitle()
+                            .lineLimit(2)
+                            .multilineTextAlignment(.leading)
+                            .fixedSize(horizontal: false, vertical: true)
+                        Spacer(minLength: PISpacing.s4)
+                        Text("\(model.hosts.count) 台").piCaption().monospacedDigit()
+                            .lineLimit(1)
+                            .fixedSize(horizontal: true, vertical: false)
+                        PIRowChevron()
+                    }
+                    HStack(spacing: PISpacing.s8) {
+                        PIStatusPill(text: connection.state.displayText, tone: connection.state.bannerKind.pillTone, showsDot: true)
+                        if let info = connection.info {
+                            Text("v\(info.serverVersion)")
+                                .font(PIFont.metaMono)
+                                .foregroundStyle(PIColor.text2)
+                                .lineLimit(1)
+                                .fixedSize(horizontal: true, vertical: false)
+                                .accessibilityIdentifier("settings.hostVersion")
+                        }
+                    }
+                    .padding(.leading, 36)
+                    if let detail = connection.state.detail {
+                        Text(detail).piCaption()
+                            .multilineTextAlignment(.leading)
+                            .fixedSize(horizontal: false, vertical: true)
+                            .padding(.leading, 36)
+                    }
                 }
-                .frame(maxWidth: .infinity, minHeight: PIMetrics.minHitTarget, alignment: .leading)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .piRowInsets()
                 .contentShape(Rectangle())
             }
             .buttonStyle(PIPressableButtonStyle())
-            .accessibilityLabel("\(host.name)，服务器管理，共 \(model.hosts.count) 台")
+            .accessibilityLabel("\(host.name)，服务器管理，共 \(model.hosts.count) 台，\(connection.state.displayText)")
             .accessibilityIdentifier("settings.servers")
-
-            HStack(spacing: PISpacing.s8) {
-                PIStatusPill(text: connection.state.displayText, tone: connection.state.bannerKind.pillTone, showsDot: true)
-                if let info = connection.info {
-                    Text("v\(info.serverVersion)")
-                        .font(PIFont.metaMono)
-                        .foregroundStyle(PIColor.text2)
-                        .accessibilityIdentifier("settings.hostVersion")
-                }
-            }
-            .padding(.leading, 36)
-            .frame(maxWidth: .infinity, alignment: .leading)
-            .contentShape(Rectangle())
-            .onTapGesture {
-                PIHaptics.light()
-                path.append(.servers)
-            }
-            if let detail = connection.state.detail {
-                Text(detail).piCaption().fixedSize(horizontal: false, vertical: true)
-                    .padding(.leading, 36)
-            }
         }
-        .padding(.horizontal, PISpacing.s16)
-        .padding(.top, PISpacing.s4)
-        .padding(.bottom, PISpacing.s12)
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier("settings.connectionState")
     }
@@ -504,7 +503,10 @@ struct SettingsScreen: View {
                         showsDivider: false,
                         action: { path.append(.installAdaptor(host.id)) }
                     ) {
-                        Text("重新安装").piCaptionStrong(PIColor.accent)
+                        Text("重新安装")
+                            .piCaptionStrong(PIColor.accent)
+                            .lineLimit(1)
+                            .fixedSize(horizontal: true, vertical: false)
                     }
                     .accessibilityIdentifier("settings.runtimeVersionMismatch")
                 }

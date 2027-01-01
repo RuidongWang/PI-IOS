@@ -62,6 +62,8 @@ struct ProjectFileSuggestions: View {
             Spacer(minLength: 0)
             Button("全部文件") { preview(nil) }
                 .font(PIFont.captionStrong)
+                .lineLimit(1)
+                .fixedSize(horizontal: true, vertical: false)
                 .frame(minHeight: PIMetrics.minHitTarget)
         }
         .foregroundStyle(PIColor.accent)
@@ -153,7 +155,16 @@ struct ProjectFilePicker: View {
         NavigationStack(path: $paths) {
             PIPage(spacing: PISpacing.s8) {
                 ProjectMatches(session: session, target: target, query: query, inline: false) { path, showsDivider in
-                    PIListRow(title: path, icon: "doc.text", showsChevron: true, showsDivider: showsDivider) {
+                    let nsPath = path as NSString
+                    let fileName = nsPath.lastPathComponent
+                    let dirPath = nsPath.deletingLastPathComponent
+                    PIListRow(
+                        title: fileName.isEmpty ? path : fileName,
+                        subtitle: dirPath.isEmpty ? nil : dirPath,
+                        icon: "doc.text",
+                        showsChevron: true,
+                        showsDivider: showsDivider
+                    ) {
                         paths.append(path)
                     }
                 }
@@ -182,15 +193,28 @@ private struct FilePreview: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: PISpacing.s8) {
-            Text(verbatim: path).font(PIFont.captionStrong).padding(.horizontal)
+            Text(verbatim: path)
+                .font(PIFont.metaMono)
+                .foregroundStyle(PIColor.text2)
+                .lineLimit(2)
+                .truncationMode(.middle)
+                .padding(.horizontal, PIMetrics.pageMargin)
+                .padding(.top, PISpacing.s8)
             if let preview {
                 if preview.truncated {
-                    Text("仅预览前 64 KiB").piCaption().padding(.horizontal)
+                    Text("仅预览前 64 KiB").piCaption().padding(.horizontal, PIMetrics.pageMargin)
                 }
                 ScrollView([.horizontal, .vertical]) {
                     Text(verbatim: preview.text.isEmpty ? "（空文件）" : preview.text)
-                        .font(PIFont.metaMono).textSelection(.enabled).padding()
+                        .font(PIFont.codeMono)
+                        .foregroundStyle(PIColor.text)
+                        .textSelection(.enabled)
+                        .padding(PISpacing.s12)
+                        .frame(maxWidth: .infinity, alignment: .leading)
                 }
+                .background(PIColor.surface2, in: RoundedRectangle(cornerRadius: PIRadius.control, style: .continuous))
+                .padding(.horizontal, PIMetrics.pageMargin)
+                .padding(.bottom, PISpacing.s12)
             } else if failed {
                 PIEmptyState(title: "无法预览", detail: "只支持项目内可读取的 UTF-8 文本文件。", icon: "doc.questionmark")
             } else {

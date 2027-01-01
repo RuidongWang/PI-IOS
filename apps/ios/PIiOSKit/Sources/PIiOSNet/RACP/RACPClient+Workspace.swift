@@ -115,6 +115,21 @@ extension RACPClient {
                                apiKey: String? = nil, binding: RACPProviderKeyBinding? = nil,
                                providerKeys: [WorkspaceProviderKey] = []) async throws -> WorkspaceBoard {
         try requireWorkspace(projectID: board.projectId)
+        if command.action == .discuss || command.action == .stopDiscussion {
+            guard serverInfo?.supports(.workspaceFreeDiscussion) == true else {
+                throw RACPClientError.server(code: .capabilityUnavailable, message: "请更新 PI-adaptor 后再使用自由讨论。")
+            }
+            guard !board.projectId.isEmpty, let topic = board.topics.first(where: { $0.id == command.topicId }),
+                  !topic.discussionMembers.isEmpty, command.botId == nil else {
+                throw RACPClientError.server(code: .invalidArgument, message: "自由讨论仅适用于群聊。")
+            }
+            if let tools = command.toolPolicy, tools != .none {
+                guard command.action == .discuss, tools != .fullAccess, serverInfo?.supports(.workspaceTools) == true,
+                      topic.readOnlyTools ?? board.taskBudgetDefaults?.effectiveChatReadOnlyTools ?? true else {
+                    throw RACPClientError.server(code: .capabilityUnavailable, message: "此讨论不支持所选工具权限。")
+                }
+            }
+        }
         if command.action == .runRoutineNow {
             guard serverInfo?.supports(.workspaceRoutineRunNow) == true else {
                 throw RACPClientError.server(code: .capabilityUnavailable, message: "请更新 PI-adaptor 后再立即执行例行任务。")
@@ -171,7 +186,7 @@ extension RACPClient {
               }) else {
             throw RACPClientError.server(code: .conflict, message: "模型服务或地址不匹配，未发送本机密钥")
         }
-        let multiple = board.supportsBotModels == true && command.action != .idleReview
+        let multiple = command.action == .discuss || (board.supportsBotModels == true && command.action != .idleReview)
         guard multiple || keys.count <= 1 else { throw RACPClientError.server(code: .capabilityUnavailable, message: nil) }
         let legacy = multiple ? nil : keys.first
         let result: WorkspaceBoard = try await request(.workspaceApply, params: WorkspaceWrite(

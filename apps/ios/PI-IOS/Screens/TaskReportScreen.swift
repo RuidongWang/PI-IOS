@@ -99,16 +99,38 @@ struct TaskReportScreen: View {
                 if !online { TaskRecoveryRow() }
                 VStack(alignment: .leading, spacing: PISpacing.s8) {
                     Text(title).font(PIFont.display).foregroundStyle(PIColor.text).lineLimit(2)
-                    HStack(spacing: PISpacing.s8) {
-                        if accepted || turn.persistent?.phaseLabel != turn.taskStatusText {
-                            let tone: PIPillTone = turn.status == "failed" ? .danger : (accepted || turn.status == "completed" ? .success : .neutral)
-                            PIStatusPill(
-                                text: accepted ? "已确认完成" : turn.taskStatusText,
-                                icon: accepted ? "checkmark.seal" : turn.taskIcon,
-                                tone: tone
-                            )
+                    let showsPill = accepted || turn.persistent?.phaseLabel != turn.taskStatusText
+                    let tone: PIPillTone = turn.status == "failed" ? .danger : (accepted || turn.status == "completed" ? .success : .neutral)
+                    ViewThatFits(in: .horizontal) {
+                        HStack(spacing: PISpacing.s8) {
+                            if showsPill {
+                                PIStatusPill(
+                                    text: accepted ? "已确认完成" : turn.taskStatusText,
+                                    icon: accepted ? "checkmark.seal" : turn.taskIcon,
+                                    tone: tone
+                                )
+                            }
+                            if !turn.taskSubtitle.isEmpty {
+                                Text(turn.taskSubtitle)
+                                    .piCaption()
+                                    .lineLimit(1)
+                                    .fixedSize(horizontal: true, vertical: false)
+                            }
                         }
-                        if !turn.taskSubtitle.isEmpty { Text(turn.taskSubtitle).piCaption() }
+                        VStack(alignment: .leading, spacing: PISpacing.s4) {
+                            if showsPill {
+                                PIStatusPill(
+                                    text: accepted ? "已确认完成" : turn.taskStatusText,
+                                    icon: accepted ? "checkmark.seal" : turn.taskIcon,
+                                    tone: tone
+                                )
+                            }
+                            if !turn.taskSubtitle.isEmpty {
+                                Text(turn.taskSubtitle)
+                                    .piCaption()
+                                    .fixedSize(horizontal: false, vertical: true)
+                            }
+                        }
                     }
                 }
                 .padding(.horizontal, PISpacing.s8)
@@ -144,8 +166,10 @@ struct TaskReportScreen: View {
                     Text(!online ? "本机尚未缓存这份报告。" : !connection.supportsTaskReports ? "当前服务器不支持任务报告。" :
                          report?.state == .unavailable ? "本轮没有可用报告。" : "报告尚未就绪。")
                         .font(PIFont.caption).foregroundStyle(PIColor.text2)
+                        .padding(.horizontal, PISpacing.s8)
                 } else {
                     Text("执行结束后可查看结果。").piCaption()
+                        .padding(.horizontal, PISpacing.s8)
                 }
                 details(turn, evidence: evidence)
                 if online, let summary, turn.isFinished, turn.status != "uncertain" {
@@ -207,6 +231,7 @@ struct TaskReportScreen: View {
                     Text(file.path)
                         .font(PIFont.metaMono)
                         .foregroundStyle(PIColor.text)
+                        .fixedSize(horizontal: false, vertical: true)
                         .textSelection(.enabled)
                         .frame(maxWidth: .infinity, alignment: .leading)
                 }

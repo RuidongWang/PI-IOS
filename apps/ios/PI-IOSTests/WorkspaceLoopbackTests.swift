@@ -46,7 +46,9 @@ final class WorkspaceLoopbackTests: XCTestCase {
         let topic = try XCTUnwrap(board.topics.first)
         store.open(.topic(topic.id))
         let scene = try XCTUnwrap(UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first)
-        let view = UIHostingController(rootView: WorkspaceHome(preview: store).environment(\.locale, Locale(identifier: "zh_CN")))
+        let view = UIHostingController(rootView: WorkspaceHome(preview: store, isTabVisible: true)
+            .environment(\.scenePhase, .active)
+            .environment(\.locale, Locale(identifier: "zh_CN")))
         let window = UIWindow(windowScene: scene)
         window.overrideUserInterfaceStyle = .light
         window.rootViewController = view
@@ -58,6 +60,10 @@ final class WorkspaceLoopbackTests: XCTestCase {
         let generation = connection.currentConnectionGeneration
         let consumer = Task {
             for await update in updates {
+                if case .hostChanged(let change) = update, change.changedEntities.contains("workspace") {
+                    await connection.apply(update, client: client, generation: generation)
+                    continue
+                }
                 guard case .workspaceEvent(let event) = update else { continue }
                 switch event {
                 case .actorStarted: events.insert("started")
@@ -199,6 +205,103 @@ final class WorkspaceLoopbackTests: XCTestCase {
         XCTAssertEqual(store.board?.runs.first?.steps.map(\.kind), ["plan", "write", "test", "review"])
         try await Task.sleep(for: .milliseconds(450))
         try await attach("team-run-now", window: window)
+        try await checkFreeDiscussion(store, in: window)
+    }
+
+    private func checkFreeDiscussion(_ store: WorkspaceStore, in window: UIWindow) async throws {
+        XCTAssertTrue(store.supportsFreeDiscussion)
+        var group = WorkspaceCommand(.topic)
+        group.teamId = "dev"
+        group.name = "计数器方案讨论"
+        let created = await store.apply(group)
+        let snapshot = try XCTUnwrap(created)
+        let topic = try XCTUnwrap(snapshot.topics.first)
+        XCTAssertFalse(store.usesFreeDiscussion(topic))
+        store.setFreeDiscussion(true, for: topic)
+        store.routes = [.topic(topic.id)]
+        let question = "计数器刷新后应该保留吗？"
+        let command = try XCTUnwrap(store.discussionCommand(topic, text: question))
+        let sent = await store.apply(command, snapshot: snapshot)
+        let round = try XCTUnwrap(sent?.topics.first?.pendingDiscussionID, store.error ?? "No discussion")
+        try await waitFor("one public opinion while others decide silently") {
+            store.board?.topics.first?.messages.count == 2 && store.board?.topics.first?.pendingDiscussionID == round
+        }
+        XCTAssertTrue(store.liveChatActors(forTopic: topic.id).isEmpty)
+        try await attach("discussion-live", window: window)
+        try await waitFor("no more contributions") { store.board?.topics.first?.pending == nil }
+        let settled = try XCTUnwrap(store.board)
+        let saved = try XCTUnwrap(settled.topics.first)
+        XCTAssertNil(saved.error)
+        XCTAssertEqual(saved.messages.map(\.author), ["user", "qa", "review", "qa", "dev"])
+        XCTAssertTrue(saved.messages.allSatisfy { $0.discussionId == round })
+        XCTAssertEqual(saved.messages.map(\.tokens), [0, 17, 17, 17, 17])
+        XCTAssertEqual(saved.messages.last?.outcome, "needsInput")
+        XCTAssertEqual(saved.messages.dropLast().last?.replyTo, saved.messages.dropLast(2).last?.id)
+        XCTAssertTrue(store.liveChatActors(forTopic: topic.id).isEmpty)
+        XCTAssertEqual(settled.runs.map(\.id), snapshot.runs.map(\.id))
+        XCTAssertEqual(settled.delegations, snapshot.delegations)
+        XCTAssertEqual(settled.routines.first?.nextAt, snapshot.routines.first?.nextAt)
+        try await attach("discussion-exchange", window: window)
+        guard saved.messages.count == 5 else { return XCTFail("Missing discussion messages") }
+        let idea = saved.messages[2]
+        let seed = try XCTUnwrap(saved.discussionTaskSeed(idea: idea))
+        XCTAssertEqual(seed.teamID, topic.teamId)
+        XCTAssertEqual(seed.topicID, topic.id)
+        XCTAssertTrue(seed.goal.contains(question) && seed.goal.contains(idea.text))
+        XCTAssertFalse(seed.goal.contains(saved.messages[1].text))
+        store.open(.compose(seed))
+        try await Task.sleep(for: .milliseconds(400))
+        try await attach("discussion-task-draft", window: window)
+        store.back()
+        let quiet = try XCTUnwrap(store.discussionCommand(saved, text: "没别的意见就到这里。"))
+        let quietResult = await store.apply(quiet)
+        XCTAssertNotNil(quietResult)
+        try await waitFor("everyone passed") { store.board?.topics.first?.pending == nil }
+        let quietTopic = try XCTUnwrap(store.board?.topics.first)
+        XCTAssertNil(quietTopic.error)
+        XCTAssertEqual(quietTopic.messages.count, 6)
+        XCTAssertEqual(quietTopic.messages.last?.author, "user")
+        XCTAssertTrue(store.liveChatActors(forTopic: topic.id).isEmpty)
+        try await attach("discussion-quiet", window: window)
+        let next = try XCTUnwrap(store.discussionCommand(quietTopic, text: "那跨设备呢？"))
+        let started = await store.apply(next)
+        let nextID = try XCTUnwrap(started?.topics.first?.pendingDiscussionID)
+        try await Task.sleep(for: .milliseconds(500))
+        var stop = WorkspaceCommand(.stopDiscussion, id: nextID)
+        stop.topicId = topic.id
+        let stopped = await store.apply(stop)
+        XCTAssertNil(stopped?.topics.first?.pending)
+        XCTAssertEqual(stopped?.topics.first?.discussionStopped, true)
+        XCTAssertEqual(stopped?.topics.first?.messages.count, 7)
+        XCTAssertTrue(store.liveChatActors(forTopic: topic.id).isEmpty)
+        await store.refresh()
+        XCTAssertEqual(store.board?.topics.first?.messages, stopped?.topics.first?.messages)
+        XCTAssertEqual(store.board?.runs.map(\.id), snapshot.runs.map(\.id))
+        try await attach("discussion-stopped", window: window)
+        let last = try XCTUnwrap(stopped?.topics.first)
+        let action = try XCTUnwrap(store.discussionCommand(last, text: "请运行命令检查计数器初值是否为 1，写入核对结果。", tools: .coding))
+        let requested = await store.apply(action)
+        XCTAssertNotNil(requested, store.error ?? "Discussion command failed")
+        try await waitFor("chair assigned verification to QA") { !store.approvals(forTopic: last.id).isEmpty }
+        await store.refresh()
+        let approval = try XCTUnwrap(store.approvals(forTopic: last.id).first)
+        XCTAssertEqual(approval.botId, "qa")
+        XCTAssertEqual(approval.toolName, "bash")
+        XCTAssertTrue(approval.runId.isEmpty)
+        XCTAssertEqual(store.board?.topics.first?.discussion?.botId, "qa")
+        XCTAssertEqual(store.board?.topics.first?.discussion?.mode, "operate")
+        XCTAssertEqual(store.board?.topics.first?.discussion?.toolPolicy, .coding)
+        try await attach("discussion-command", window: window)
+        await store.respondToApproval(approval, decision: .allowOnce)
+        try await waitFor("chair compared tool results with the user goal") { store.board?.topics.first?.pending == nil }
+        let verified = try XCTUnwrap(store.board?.topics.first)
+        XCTAssertNil(verified.error)
+        XCTAssertEqual(verified.messages.last?.outcome, "met")
+        XCTAssertEqual(verified.messages.last?.author, topic.coordinator)
+        XCTAssertEqual(verified.messages.dropLast().last?.tools?.first?.status, "completed")
+        XCTAssertEqual(store.board?.runs.map(\.id), snapshot.runs.map(\.id))
+        XCTAssertTrue(store.approvals(forTopic: last.id).isEmpty)
+        try await attach("discussion-verified", window: window)
     }
 
     func testSoloRoutinePostsToPrivateChat() async throws {
@@ -424,7 +527,7 @@ final class WorkspaceLoopbackTests: XCTestCase {
     private func waitFor(_ stage: String, timeout: Duration = .seconds(20), _ condition: () -> Bool) async throws {
         let deadline = ContinuousClock.now.advanced(by: timeout)
         while !condition() && ContinuousClock.now < deadline { try await Task.sleep(for: .milliseconds(25)) }
-        if !condition() { throw LoopbackError.timeout(stage) }
+        if !condition() { print("Loopback timed out waiting for \(stage)"); throw LoopbackError.timeout(stage) }
     }
 
     private enum LoopbackError: Error { case timeout(String) }

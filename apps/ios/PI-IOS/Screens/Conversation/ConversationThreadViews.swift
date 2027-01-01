@@ -8,25 +8,28 @@ extension ConversationScreen {
     func threadSection(proxy: ScrollViewProxy) -> some View {
         VStack(alignment: .leading, spacing: PISpacing.s8) {
             if session.view.hasMoreHistory || session.historyError != nil {
+                let loadEarlierDisabled = !session.isOnline || session.isAttaching || session.isLoadingEarlierHistory || historyPagingID != nil || isRestoringReadingPosition
                 VStack(alignment: .leading, spacing: PISpacing.s8) {
                     Button {
                         Task { await loadEarlierHistoryPreservingPosition(proxy: proxy) }
                     } label: {
                         HStack(spacing: PISpacing.s8) {
-                            if session.isLoadingEarlierHistory { ProgressView().controlSize(.small) }
-                            Label(
-                                session.isLoadingEarlierHistory ? "正在加载更早消息…" : "加载更早消息",
-                                systemImage: "clock.arrow.circlepath"
-                            )
+                            if session.isLoadingEarlierHistory {
+                                ProgressView().controlSize(.small)
+                                Text("正在加载更早消息…").lineLimit(1)
+                            } else {
+                                Label("加载更早消息", systemImage: "clock.arrow.circlepath")
+                                    .lineLimit(1)
+                            }
                         }
                         .font(PIFont.captionStrong)
-                        .foregroundStyle(PIColor.text2)
-                        .piRowInsets(vertical: 10)
-                        .frame(maxWidth: .infinity)
-                        .piGlassSurface(in: Capsule(), isInteractive: true, fallback: AnyShapeStyle(PIColor.surface2))
+                        .foregroundStyle(loadEarlierDisabled ? PIColor.text3 : PIColor.text2)
+                        .padding(.horizontal, PISpacing.s16)
+                        .frame(maxWidth: .infinity, minHeight: PIMetrics.minHitTarget)
+                        .piGlassSurface(in: Capsule(), isInteractive: !loadEarlierDisabled, fallback: AnyShapeStyle(PIColor.surface2))
                     }
                     .buttonStyle(PIPressableButtonStyle())
-                    .disabled(!session.isOnline || session.isAttaching || session.isLoadingEarlierHistory || historyPagingID != nil || isRestoringReadingPosition)
+                    .disabled(loadEarlierDisabled)
                     .accessibilityIdentifier("conversation.loadEarlierHistory")
                     if let error = session.historyError {
                         // 状态由图标表达，说明文字走中性色——避免整段红字压在消息流上。

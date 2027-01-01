@@ -44,6 +44,7 @@ struct PersistentToggle: View {
 
     var body: some View {
         let enabled = session.nextPersistent != nil
+        let isDisabled = session.isBusy || isSubmitting || !session.isOnline
         return Button {
             PIHaptics.selection()
             if enabled {
@@ -56,17 +57,19 @@ struct PersistentToggle: View {
         } label: {
             HStack(spacing: 4) {
                 Image(systemName: "infinity")
-                    .font(.system(size: 13, weight: .semibold))
+                    .font(.footnote.weight(.semibold))
                     .accessibilityHidden(true)
                 if enabled {
                     Text(session.nextPersistent?.resumeTurnId == nil ? "持续" : "恢复")
-                        .font(PIFont.metaSmall.weight(.semibold))
+                        .font(PIFont.captionStrong)
+                        .lineLimit(1)
+                        .fixedSize(horizontal: true, vertical: false)
                 }
             }
-            .foregroundStyle(enabled ? PIColor.accent : PIColor.text2)
+            .foregroundStyle(isDisabled ? PIColor.text3 : (enabled ? PIColor.accent : PIColor.text2))
             .padding(.horizontal, enabled ? 10 : 9)
             .padding(.vertical, 6)
-            .piGlassCapsule(isInteractive: true, accented: enabled)
+            .piGlassCapsule(isInteractive: !isDisabled, accented: enabled && !isDisabled)
             .frame(minWidth: PIMetrics.minHitTarget, minHeight: PIMetrics.minHitTarget)
             .contentShape(Rectangle())
         }
@@ -74,7 +77,7 @@ struct PersistentToggle: View {
         .accessibilityLabel("下一轮持续执行")
         .accessibilityValue(enabled ? "开" : "关")
         .accessibilityIdentifier("composer.persistent")
-        .disabled(session.isBusy || isSubmitting || !session.isOnline)
+        .disabled(isDisabled)
     }
 }
 
@@ -88,9 +91,11 @@ struct PersistentStatus: View {
     @Environment(ConnectionModel.self) private var connection
     @State private var checkpointToResume: RACPTurnRef?
 
-    private func statusAction(_ label: String) -> some View {
-        Text(label).piCaptionStrong(PIColor.accent)
-            .fixedSize()
+    private func statusAction(_ label: String, enabled: Bool) -> some View {
+        Text(label).piCaptionStrong(enabled ? PIColor.accent : PIColor.text3)
+            .lineLimit(1)
+            .fixedSize(horizontal: true, vertical: false)
+            .padding(.horizontal, PISpacing.s4)
             .frame(minWidth: PIMetrics.minHitTarget, minHeight: PIMetrics.minHitTarget)
             .contentShape(Rectangle())
     }
@@ -101,53 +106,61 @@ struct PersistentStatus: View {
             let showsInputPrompt = needsInput && !session.isTurnRunning && session.nextPersistent?.resumeTurnId == nil
             let showsDetail = !needsInput && !state.detail.isEmpty
             let isResumingThis = session.nextPersistent?.resumeTurnId == turn.id
+            let barDisabled = !session.isOnline || (!session.isTurnRunning && (session.isBusy || isSubmitting))
+            let editable = connection.info?.supports(.persistentEditing) == true
+                && session.view.summary?.readOnlyReason == nil
+            let editEnabled = !barDisabled && !session.isBusy && !isSubmitting
+            let pauseEnabled = !barDisabled && session.canInterrupt
+            let resumeEnabled = !barDisabled && session.pendingApprovals.isEmpty && session.sendAdmission.isAllowed
+            let progressText = turn.progress.map { "\($0.requests) 次 · \(PIFormat.compactTokens($0.tokens.total)) Token" }
 
             VStack(alignment: .leading, spacing: 0) {
-                HStack(spacing: PISpacing.s8) {
-                    PIStatusPill(text: state.phaseLabel, icon: "infinity", tone: state.pillTone)
-                        .layoutPriority(1)
-                    if let progress = turn.progress {
-                        Text("\(progress.requests) 次 · \(PIFormat.compactTokens(progress.tokens.total)) Token")
+                VStack(alignment: .leading, spacing: 2) {
+                    HStack(spacing: PISpacing.s4) {
+                        PIStatusPill(text: state.phaseLabel, icon: "infinity", tone: state.pillTone)
+                            .layoutPriority(1)
+                        Spacer(minLength: PISpacing.s4)
+                        Button { persistentTarget = PersistentEditTarget(turn) } label: {
+                            statusAction(editable ? "编辑" : "查看", enabled: editEnabled)
+                        }
+                        .buttonStyle(PIPressableButtonStyle())
+                        .disabled(!editEnabled)
+                        .accessibilityIdentifier("persistent.edit")
+
+                        if session.isTurnRunning {
+                            Button { Task { await session.interrupt(pausing: turn.id) } } label: {
+                                statusAction("暂停", enabled: pauseEnabled)
+                            }
+                            .buttonStyle(PIPressableButtonStyle())
+                            .disabled(!pauseEnabled)
+                            .accessibilityIdentifier("persistent.pause")
+                        } else if isResumingThis {
+                            Button { session.nextPersistent = nil } label: {
+                                statusAction("取消恢复", enabled: !barDisabled)
+                            }
+                            .buttonStyle(PIPressableButtonStyle())
+                            .disabled(barDisabled)
+                        } else {
+                            Button {
+                                if needsInput { answer(turn) }
+                                else { checkpointToResume = turn }
+                            } label: {
+                                statusAction("恢复", enabled: resumeEnabled)
+                            }
+                            .buttonStyle(PIPressableButtonStyle())
+                            .disabled(!resumeEnabled)
+                            .accessibilityIdentifier("persistent.resume")
+                        }
+                    }
+                    if let progressText {
+                        Text(progressText)
                             .font(PIFont.metaSmall)
                             .monospacedDigit()
                             .lineLimit(1)
-                            .foregroundStyle(PIColor.text2)
-                    }
-                    Spacer(minLength: 0)
-                    let editable = connection.info?.supports(.persistentEditing) == true
-                        && session.view.summary?.readOnlyReason == nil
-                    Button { persistentTarget = PersistentEditTarget(turn) } label: {
-                        statusAction(editable ? "编辑" : "查看")
-                    }
-                    .buttonStyle(PIPressableButtonStyle())
-                    .disabled(session.isBusy || isSubmitting)
-                    .accessibilityIdentifier("persistent.edit")
-
-                    if session.isTurnRunning {
-                        Button { Task { await session.interrupt(pausing: turn.id) } } label: {
-                            statusAction("暂停")
-                        }
-                        .buttonStyle(PIPressableButtonStyle())
-                        .disabled(!session.canInterrupt)
-                        .accessibilityIdentifier("persistent.pause")
-                    } else if isResumingThis {
-                        Button { session.nextPersistent = nil } label: {
-                            statusAction("取消恢复")
-                        }
-                        .buttonStyle(PIPressableButtonStyle())
-                    } else {
-                        Button {
-                            if needsInput { answer(turn) }
-                            else { checkpointToResume = turn }
-                        } label: {
-                            statusAction("恢复")
-                        }
-                        .buttonStyle(PIPressableButtonStyle())
-                        .disabled(!session.pendingApprovals.isEmpty || !session.sendAdmission.isAllowed)
-                        .accessibilityIdentifier("persistent.resume")
+                            .foregroundStyle(PIColor.text3)
+                            .padding(.bottom, PISpacing.s4)
                     }
                 }
-                .disabled(!session.isOnline || (!session.isTurnRunning && (session.isBusy || isSubmitting)))
                 .padding(.horizontal, PISpacing.s12)
                 .padding(.vertical, PISpacing.s4)
 
@@ -246,10 +259,17 @@ struct PersistentDetails: View {
         let verification = verificationInfo
         PICard(contentPadding: PISpacing.s16) {
             VStack(alignment: .leading, spacing: PISpacing.s12) {
-                HStack(spacing: PISpacing.s8) {
-                    PIStatusPill(text: "持续执行 · \(state.phaseLabel)", icon: "infinity", tone: state.pillTone)
-                    Spacer(minLength: 0)
-                    PIStatusPill(text: verification.text, tone: verification.tone)
+                ViewThatFits(in: .horizontal) {
+                    HStack(spacing: PISpacing.s8) {
+                        PIStatusPill(text: "持续执行 · \(state.phaseLabel)", icon: "infinity", tone: state.pillTone)
+                        Spacer(minLength: PISpacing.s4)
+                        PIStatusPill(text: verification.text, tone: verification.tone)
+                    }
+                    VStack(alignment: .leading, spacing: PISpacing.s8) {
+                        PIStatusPill(text: "持续执行 · \(state.phaseLabel)", icon: "infinity", tone: state.pillTone)
+                        PIStatusPill(text: verification.text, tone: verification.tone)
+                    }
+                    .frame(maxWidth: .infinity, alignment: .leading)
                 }
 
                 Text(state.goal).piRowTitle()
@@ -275,12 +295,14 @@ struct PersistentDetails: View {
                         .padding(.top, PISpacing.s8)
                 }
                 .font(PIFont.captionStrong)
+                .foregroundStyle(PIColor.text)
 
                 DisclosureGroup("当前要求与配置") {
                     PersistentConfigurationSummary(value: state.configuration(budget: budget))
                         .padding(.top, PISpacing.s8)
                 }
                 .font(PIFont.captionStrong)
+                .foregroundStyle(PIColor.text)
 
                 steps("补充要求", state.constraints)
                 steps("验收条件", state.criteria)
@@ -313,6 +335,7 @@ struct PersistentDetails: View {
                 .padding(.top, PISpacing.s4)
             }
             .font(PIFont.captionStrong)
+            .foregroundStyle(PIColor.text)
         }
     }
 }

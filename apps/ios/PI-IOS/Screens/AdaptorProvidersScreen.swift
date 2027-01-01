@@ -136,12 +136,15 @@ struct AdaptorProvidersScreen: View {
                 subtitle: "\(provider.baseUrl) · \(provider.models.count) 个模型 · \(secretText(for: provider))",
                 showsDivider: index < list.count - 1
             ) {
-                HStack(spacing: PISpacing.s16) {
+                HStack(spacing: PISpacing.s8) {
                     Button {
                         startEditing(provider)
                     } label: {
                         Text("编辑").piCaptionStrong(PIColor.accent)
-                            .frame(minHeight: PIMetrics.minHitTarget)
+                            .lineLimit(1)
+                            .fixedSize(horizontal: true, vertical: false)
+                            .frame(minWidth: PIMetrics.minHitTarget, minHeight: PIMetrics.minHitTarget)
+                            .contentShape(Rectangle())
                     }
                     .buttonStyle(.plain)
                     .accessibilityIdentifier("providers.edit.\(provider.name)")
@@ -158,7 +161,10 @@ struct AdaptorProvidersScreen: View {
                         Text("删除")
                             .font(PIFont.captionStrong)
                             .foregroundStyle(PIColor.danger)
-                            .frame(minHeight: PIMetrics.minHitTarget)
+                            .lineLimit(1)
+                            .fixedSize(horizontal: true, vertical: false)
+                            .frame(minWidth: PIMetrics.minHitTarget, minHeight: PIMetrics.minHitTarget)
+                            .contentShape(Rectangle())
                     }
                     .buttonStyle(.plain)
                     .accessibilityIdentifier("providers.delete.\(provider.name)")

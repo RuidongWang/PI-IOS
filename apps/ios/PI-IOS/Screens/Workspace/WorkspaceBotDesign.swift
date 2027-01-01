@@ -179,6 +179,10 @@ struct WorkspaceBotDesignPanel: View {
                     PISecondaryButton(title: "查看原对话") { store.open(.topic(design.topicId)) }
                 }
                 Button("丢弃方案", role: .destructive) { discarding = design }
+                    .font(PIFont.captionStrong)
+                    .lineLimit(1)
+                    .fixedSize(horizontal: true, vertical: false)
+                    .padding(.horizontal, PISpacing.s8)
                     .frame(minHeight: PIMetrics.minHitTarget)
                     .disabled(store.blocked)
             }
@@ -191,7 +195,7 @@ struct WorkspaceBotDesignPanel: View {
             HStack(spacing: PISpacing.s8) {
                 if let bot {
                     WorkspaceBotIcon(name: bot.name, prompt: bot.prompt, id: bot.id, size: 36)
-                    Text(bot.name).font(PIFont.navTitle).foregroundStyle(PIColor.text)
+                    Text(bot.name).font(PIFont.navTitle).foregroundStyle(PIColor.text).lineLimit(1)
                     PIStatusPill(text: "已创建", tone: .success)
                 } else {
                     Text("已创建的助手已移除").font(PIFont.compactTitle).foregroundStyle(PIColor.text2)
@@ -270,13 +274,15 @@ private struct WorkspaceBotDesignPreview: View {
                 WorkspaceBotIcon(name: draft.name, prompt: draft.prompt, size: 38)
                 VStack(alignment: .leading, spacing: 3) {
                     Text(draft.name.workspaceTrimmed.isEmpty ? "新助手" : draft.name)
-                        .font(PIFont.navTitle).foregroundStyle(PIColor.text)
+                        .font(PIFont.navTitle).foregroundStyle(PIColor.text).lineLimit(1)
                     Text("首席方案 · \(PIFormat.compactTokens(draft.design.tokens)) Token")
-                        .font(PIFont.metaSmall).foregroundStyle(PIColor.text2)
+                        .font(PIFont.metaSmall).foregroundStyle(PIColor.text2).lineLimit(1)
                 }
-                Spacer(minLength: 0)
+                Spacer(minLength: PISpacing.s4)
                 Button(editing ? "预览" : "编辑") { editing.toggle() }
                     .font(PIFont.captionStrong).foregroundStyle(PIColor.accent)
+                    .lineLimit(1)
+                    .fixedSize(horizontal: true, vertical: false)
                     .frame(minWidth: PIMetrics.minHitTarget, minHeight: PIMetrics.minHitTarget)
                     .accessibilityIdentifier("workspace.design.edit")
             }
@@ -325,10 +331,14 @@ private struct WorkspaceBotDesignPreview: View {
             HStack {
                 if !stale {
                     Button("重新分析", action: regenerate)
+                        .lineLimit(1)
+                        .fixedSize(horizontal: true, vertical: false)
                         .disabled(!canRegenerate).accessibilityIdentifier("workspace.design.regenerate")
                 }
                 Spacer()
                 Button("丢弃方案", role: .destructive, action: discard)
+                    .lineLimit(1)
+                    .fixedSize(horizontal: true, vertical: false)
                     .disabled(store.blocked).accessibilityIdentifier("workspace.design.discard")
             }
             .font(PIFont.captionStrong)

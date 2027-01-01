@@ -213,9 +213,10 @@ struct ModelProviderDetailSheet: View {
 
     private func modelRow(_ item: StoredModelBinding, isDefault: Bool) -> some View {
         VStack(alignment: .leading, spacing: PISpacing.s8) {
-            HStack(alignment: .firstTextBaseline) {
+            HStack(alignment: .firstTextBaseline, spacing: PISpacing.s8) {
                 Text(item.displayName).piRowTitle()
-                Spacer()
+                    .lineLimit(2)
+                Spacer(minLength: PISpacing.s4)
                 if isDefault {
                     PIStatusPill(text: "当前", tone: .accent)
                 }
@@ -235,6 +236,7 @@ struct ModelProviderDetailSheet: View {
             )
             .font(PIFont.meta)
             .foregroundStyle(PIColor.text3)
+            .fixedSize(horizontal: false, vertical: true)
             HStack(spacing: PISpacing.s12) {
                 if !isDefault {
                     Button {
@@ -243,6 +245,9 @@ struct ModelProviderDetailSheet: View {
                         Text("设为默认")
                             .font(PIFont.captionStrong)
                             .foregroundStyle(canUpdate && !isSaving ? PIColor.accent : PIColor.text3)
+                            .lineLimit(1)
+                            .fixedSize(horizontal: true, vertical: false)
+                            .padding(.horizontal, PISpacing.s4)
                             .frame(minWidth: PIMetrics.minHitTarget, minHeight: PIMetrics.minHitTarget)
                             .contentShape(Rectangle())
                     }
@@ -255,6 +260,9 @@ struct ModelProviderDetailSheet: View {
                     Text("编辑模型")
                         .font(PIFont.captionStrong)
                         .foregroundStyle(canUpdate && !isSaving ? PIColor.text2 : PIColor.text3)
+                        .lineLimit(1)
+                        .fixedSize(horizontal: true, vertical: false)
+                        .padding(.horizontal, PISpacing.s4)
                         .frame(minWidth: PIMetrics.minHitTarget, minHeight: PIMetrics.minHitTarget)
                         .contentShape(Rectangle())
                 }

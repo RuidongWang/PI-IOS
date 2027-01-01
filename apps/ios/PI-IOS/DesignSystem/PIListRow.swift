@@ -17,6 +17,7 @@ struct PIListRow<Trailing: View>: View {
     var showsDivider: Bool = true
     var action: (() -> Void)? = nil
     @ViewBuilder var trailing: () -> Trailing
+    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
 
     var body: some View {
         VStack(spacing: 0) {
@@ -37,6 +38,21 @@ struct PIListRow<Trailing: View>: View {
         }
     }
 
+    private var titleText: some View {
+        Text(title)
+            .font(PIFont.listTitle)
+            .foregroundStyle(isEnabled || isReadOnly ? PIColor.text : PIColor.text2)
+            .multilineTextAlignment(.leading)
+    }
+
+    private func valueText(_ text: String) -> some View {
+        Text(text)
+            .font(PIFont.caption)
+            .monospacedDigit()
+            .foregroundStyle(PIColor.text2)
+            .multilineTextAlignment(.leading)
+    }
+
     private var content: some View {
         HStack(alignment: .center, spacing: PISpacing.s12) {
             if let icon {
@@ -47,26 +63,39 @@ struct PIListRow<Trailing: View>: View {
                 )
             }
             VStack(alignment: .leading, spacing: 2) {
-                Text(title)
-                    .font(PIFont.listTitle)
-                    .foregroundStyle(isEnabled || isReadOnly ? PIColor.text : PIColor.text2)
-                    .multilineTextAlignment(.leading)
+                if let value {
+                    if dynamicTypeSize.isAccessibilitySize {
+                        titleText.fixedSize(horizontal: false, vertical: true)
+                        valueText(value).fixedSize(horizontal: false, vertical: true)
+                    } else {
+                        ViewThatFits(in: .horizontal) {
+                            HStack(alignment: .firstTextBaseline, spacing: PISpacing.s12) {
+                                titleText
+                                    .lineLimit(1)
+                                    .fixedSize(horizontal: true, vertical: false)
+                                Spacer(minLength: PISpacing.s8)
+                                valueText(value)
+                                    .lineLimit(1)
+                                    .fixedSize(horizontal: true, vertical: false)
+                            }
+                            VStack(alignment: .leading, spacing: 2) {
+                                titleText.fixedSize(horizontal: false, vertical: true)
+                                valueText(value).fixedSize(horizontal: false, vertical: true)
+                            }
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                        }
+                    }
+                } else {
+                    titleText.fixedSize(horizontal: false, vertical: true)
+                }
                 if let subtitle, !subtitle.isEmpty {
                     Text(subtitle).piCaption()
                         .fixedSize(horizontal: false, vertical: true)
                         .multilineTextAlignment(.leading)
                 }
             }
+            .frame(maxWidth: .infinity, alignment: .leading)
             .accessibilityElement(children: .combine)
-            Spacer(minLength: PISpacing.s4)
-            if let value {
-                Text(value)
-                    .font(PIFont.caption)
-                    .monospacedDigit()
-                    .foregroundStyle(PIColor.text2)
-                    .lineLimit(1)
-                    .truncationMode(.tail)
-            }
             trailing()
             if showsChevron {
                 PIRowChevron()

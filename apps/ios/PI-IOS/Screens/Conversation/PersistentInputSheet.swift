@@ -109,6 +109,7 @@ struct PersistentInputSheet: View {
                 }
             }
             .piDetailNavBar(question.choices.isEmpty ? "补充信息" : "选择下一步")
+            .piKeyboardDoneToolbar()
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
                     Button("稍后处理") { dismiss() }
@@ -130,6 +131,8 @@ struct PersistentInputSheet: View {
                     } label: {
                         Label("填入回复，准备恢复", systemImage: "infinity")
                             .font(PIFont.button)
+                            .lineLimit(1)
+                            .minimumScaleFactor(0.84)
                     }
                     .buttonStyle(PIFilledButtonStyle())
                     .disabled(!canConfirm)

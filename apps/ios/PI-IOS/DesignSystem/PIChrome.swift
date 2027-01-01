@@ -54,7 +54,7 @@ struct PIHostBadge: View {
             Text(name).piCaptionStrong(PIColor.text)
                 .lineLimit(1)
                 .truncationMode(.middle)
-                .frame(maxWidth: 184)
+                .frame(maxWidth: 168)
             if showsChevron {
                 Image(systemName: "chevron.up.chevron.down")
                     .font(.caption2.weight(.semibold))
@@ -73,6 +73,8 @@ struct PIStatusPill: View {
     var tone: PIPillTone = .neutral
     var showsDot: Bool = false
     var showsSpinner: Bool = false
+    /// 设为有限宽度时允许长文本单行截断（如服务器名称）；默认保持完整单行不被邻近文本压碎。
+    var maxWidth: CGFloat? = nil
 
     var body: some View {
         HStack(spacing: 5) {
@@ -96,17 +98,21 @@ struct PIStatusPill: View {
                 .monospacedDigit()
                 .foregroundStyle(tone.foreground)
                 .lineLimit(1)
+                .truncationMode(maxWidth == nil ? .tail : .middle)
         }
         .padding(.horizontal, 9)
-        .padding(.vertical, 3.5)
+        .padding(.vertical, 4)
+        .frame(maxWidth: maxWidth)
+        .fixedSize(horizontal: maxWidth == nil, vertical: false)
         .background(tone.background, in: Capsule())
         .accessibilityElement(children: .combine)
     }
 }
 
-/// 吸底操作栏：统一的轻毛玻璃底 + 极淡顶部发丝线，与全 App 浮层、配置页与任务页一致。
+/// 吸底操作栏：统一的轻毛玻璃底 + 物理像素发丝线，与全 App 浮层、配置页与任务页一致。
 struct PIBottomActionBar<Content: View>: View {
     @ViewBuilder let content: () -> Content
+    @Environment(\.displayScale) private var displayScale
 
     var body: some View {
         VStack(alignment: .leading, spacing: PISpacing.s8) {
@@ -119,8 +125,8 @@ struct PIBottomActionBar<Content: View>: View {
         .background(.ultraThinMaterial)
         .overlay(alignment: .top) {
             Rectangle()
-                .fill(PIColor.separator.opacity(0.45))
-                .frame(height: PIMetrics.hairline)
+                .fill(PIColor.separator.opacity(0.65))
+                .frame(height: 1 / max(displayScale, 1))
         }
     }
 }
@@ -138,6 +144,7 @@ struct PISegmentedControl<Value: Hashable>: View {
     let items: [PISegmentedItem<Value>]
     @Binding var selection: Value
     @Environment(\.colorScheme) private var colorScheme
+    @Environment(\.displayScale) private var displayScale
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
 
@@ -153,6 +160,7 @@ struct PISegmentedControl<Value: Hashable>: View {
     }
 
     var body: some View {
+        let lineWidth = 1 / max(displayScale, 1)
         HStack(spacing: 2) {
             ForEach(items) { item in
                 let isSelected = selection == item.value
@@ -170,6 +178,8 @@ struct PISegmentedControl<Value: Hashable>: View {
                                 .font(.caption2.weight(.bold))
                                 .monospacedDigit()
                                 .foregroundStyle(PIColor.warning)
+                                .lineLimit(1)
+                                .fixedSize(horizontal: true, vertical: false)
                                 .padding(.horizontal, 5)
                                 .padding(.vertical, 1)
                                 .background(PIColor.warningSoft, in: Capsule())
@@ -182,6 +192,14 @@ struct PISegmentedControl<Value: Hashable>: View {
                         if isSelected {
                             Capsule()
                                 .fill(thumbColor)
+                                .overlay(
+                                    Capsule()
+                                        .strokeBorder(
+                                            PIColor.separator.opacity(colorScheme == .dark ? 0.45 : 0.65),
+                                            lineWidth: lineWidth
+                                        )
+                                )
+                                .padding(.vertical, 3)
                         }
                     }
                     .contentShape(Rectangle())
@@ -192,7 +210,7 @@ struct PISegmentedControl<Value: Hashable>: View {
                 .accessibilityLabel(item.badge > 0 ? "\(item.title)，\(item.badge) 项待处理" : item.title)
             }
         }
-        .padding(3)
+        .padding(.horizontal, 3)
         .accessibilityElement(children: .contain)
         .piGlassSurface(
             in: Capsule(),

@@ -102,6 +102,8 @@ struct TurnBudgetFields: View {
         } label: {
             Label(allUnlimited ? "恢复默认预算" : "全部设为不限", systemImage: allUnlimited ? "arrow.uturn.backward" : "infinity")
                 .font(PIFont.captionStrong)
+                .lineLimit(1)
+                .fixedSize(horizontal: true, vertical: false)
                 .foregroundStyle(allowsUnlimited || allUnlimited ? PIColor.accent : PIColor.text2)
                 .padding(.horizontal, PISpacing.s8)
                 .frame(minHeight: PIMetrics.minHitTarget)
@@ -115,7 +117,18 @@ struct TurnBudgetFields: View {
     @ViewBuilder private func limit(_ label: String, id: String, unit: String, fallback: String, range: String,
                                     value: Binding<TurnBudgetDraft.Limit>, last: Bool = false) -> some View {
         let fixed = value.wrappedValue.mode == .fixed
-        PIPickerRow(title: label, selection: value.mode, showsDivider: !last || fixed, identifier: "budget.\(id).mode") {
+        let display: String = switch value.wrappedValue.mode {
+        case .automatic: "默认（\(fallback)）"
+        case .fixed: "自定义"
+        case .unlimited: "不限"
+        }
+        PIPickerRow(
+            title: label,
+            selection: value.mode,
+            displayValue: display,
+            showsDivider: !last || fixed,
+            identifier: "budget.\(id).mode"
+        ) {
             Text("默认（\(fallback)）").tag(TurnBudgetDraft.Limit.Mode.automatic)
             Text("自定义").tag(TurnBudgetDraft.Limit.Mode.fixed)
             Text("不限").tag(TurnBudgetDraft.Limit.Mode.unlimited).disabled(!allowsUnlimited)
@@ -151,6 +164,8 @@ struct PersistentSectionHelp<Content: View>: View {
         Button { presented = true } label: {
             HStack(spacing: PISpacing.s4) {
                 Text(title).font(PIFont.section)
+                    .lineLimit(1)
+                    .fixedSize(horizontal: true, vertical: false)
                 Image(systemName: "info.circle").font(PIFont.caption)
             }
             .foregroundStyle(PIColor.text2)

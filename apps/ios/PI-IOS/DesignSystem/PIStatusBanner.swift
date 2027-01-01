@@ -59,7 +59,7 @@ struct PIStatusBanner: View {
 
     var body: some View {
         Group {
-            if dynamicTypeSize.isAccessibilitySize, hasAction {
+            if dynamicTypeSize >= .xxLarge, hasAction {
                 VStack(alignment: .leading, spacing: PISpacing.s4) {
                     message
                     actionButton
@@ -102,6 +102,9 @@ struct PIStatusBanner: View {
         if let actionTitle, let action {
             Button(action: action) {
                 Text(actionTitle).piCaptionStrong(PIColor.accent)
+                    .lineLimit(1)
+                    .fixedSize(horizontal: true, vertical: false)
+                    .padding(.horizontal, PISpacing.s8)
                     .frame(minWidth: PIMetrics.minHitTarget, minHeight: PIMetrics.minHitTarget)
                     .contentShape(Rectangle())
             }
