@@ -15,21 +15,16 @@ jobs:
 
   wire-contract:
     needs: guardrails
-    # This image ships an existing iPhone 16 Pro simulator.
-    runs-on: macos-15
-    timeout-minutes: 40
+    runs-on: xcode-27
+    timeout-minutes: 25
     env:
-      DEVELOPER_DIR: /Applications/Xcode_26.2.app/Contents/Developer
+      DEVELOPER_DIR: /Applications/Xcode_27.3.app/Contents/Developer
     steps:
       - uses: actions/checkout@v4
         with:
           submodules: true
           persist-credentials: false
-      - name: Select the existing iPhone 16 Pro and OpenSSL
-        run: |
-          device=$(python3 scripts/pi_simulator.py)
-          echo "PI_SIM_UDID=$device" >> "$GITHUB_ENV"
-          echo "$(brew --prefix openssl@3)/bin" >> "$GITHUB_PATH"
+      - run: echo "$(brew --prefix openssl@3)/bin" >> "$GITHUB_PATH"
       - run: swift test --package-path apps/ios/PIiOSKit --skip Real
       - run: python3 scripts/pi-one.py HostV2WireTests/testMethodInventoryIncludesEveryV2Family
       - run: python3 scripts/pi-one.py RACPRouteFallbackTests/testHandshakeSendsV2InitializeContract
@@ -39,6 +34,23 @@ jobs:
       - run: python3 scripts/pi-one.py SessionChangeDeliveryTests/testBackpressurePreservesReliableOrderingOrExplicitlyDisconnects
       - run: python3 scripts/pi-one.py AdaptorReleaseManifestTests/testBundledReleaseMatchesManifestAndPinnedArtifacts
       - run: python3 scripts/pi-one.py GitHubReleaseListTests/testSelectsHighestCompatibleStableReleaseWithCompleteTargetAssets
+
+  app-regression:
+    needs: guardrails
+    # This image ships an existing iPhone 16 Pro simulator.
+    runs-on: macos-15
+    timeout-minutes: 30
+    env:
+      DEVELOPER_DIR: /Applications/Xcode_26.2.app/Contents/Developer
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          submodules: true
+          persist-credentials: false
+      - name: Select the existing iPhone 16 Pro
+        run: |
+          device=$(python3 scripts/pi_simulator.py)
+          echo "PI_SIM_UDID=$device" >> "$GITHUB_ENV"
       - run: python3 scripts/pi-one.py PI-IOSTests/ConversationReconnectTests/testDraftRestoresOnlyForMatchingHostAndNeverReplacesNewEdits
       - run: python3 scripts/pi-one.py PI-IOSTests/ConversationReconnectTests/testLatePhotoReadCannotUploadToAnotherSessionOrHost
       - run: python3 scripts/pi-one.py PI-IOSTests/StatePersistenceTests/testRebindingRetiresOldCredentialsAndResumesInterruptedCleanup
