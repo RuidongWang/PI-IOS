@@ -43,6 +43,10 @@ struct TaskIndex: Codable, Sendable {
     private(set) var botsUsageCursor: TokenUsageCursor?
     private var usageMigrated: Bool?
 
+    init(binding: TaskBinding) {
+        self.binding = binding
+    }
+
     private enum CodingKeys: String, CodingKey {
         case binding, revision, lastSync, retention, turns, titles, submissions, confirmedKeys
         case accepted, reports, sources, usageCursor, botsUsageCursor, usageMigrated, usageRevision
