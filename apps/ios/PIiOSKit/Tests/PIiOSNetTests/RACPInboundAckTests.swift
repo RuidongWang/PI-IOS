@@ -44,10 +44,13 @@ extension SessionChangeDeliveryTests {
             await client.setOnlineForTesting(route: route)
             let pump = socket.forwardInbound(to: client)
             defer { pump.cancel() }
+            // Pace the stream against a single clock. Relative sleeps accumulate
+            // scheduler delays on hosted runners and change the simulated rate.
+            let start = ContinuousClock.now
             for sequence in 1...80 {
+                try await Task.sleep(until: start + .milliseconds((sequence - 1) * 10), clock: .continuous)
                 let event = #"{"jsonrpc":"2.0","method":"events/event","params":{"event":{"scope":"session","kind":"item.delta","sessionId":"session","epoch":"epoch","sequence":\#(sequence),"payload":{"itemId":"item","itemType":"message","delta":"hi"}}}}"#
                 await client.receiveForTesting(Data(event.utf8))
-                try await Task.sleep(for: .milliseconds(10))
             }
             let deadline = ContinuousClock.now + .seconds(2)
             while socket.ackRecords().last?.sequence != 80, ContinuousClock.now < deadline {
